@@ -208,7 +208,7 @@ class PairHomeCardTests(unittest.TestCase):
                       text)
         self.assertIn("**personal surfaces**", text)
         self.assertIn("/statusviewers — shows who viewed it", text)
-        self.assertIn("never on the public bot", text)
+        self.assertIn("public bot included", text)
         # The old single-paragraph enumeration is gone.
         self.assertNotIn("personal surfaces on these accounts:",
                          text)

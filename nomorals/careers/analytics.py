@@ -29,8 +29,10 @@ __all__ = [
     "pipeline_analytics",
     "analytics_parallel",
     "attention_queue",
+    "cohort_analytics",
     "export_rows",
     "export_csv",
+    "import_csv",
     "import_rows",
 ]
 
@@ -152,10 +154,9 @@ def analytics_parallel(rows: Sequence[Any], *,
     """Shard-parallel analytics: identical totals, lanes not serial.
 
     Rows split into per-lane shards; each shard computes the full
-    analytic shape and the additive fields merge.  (Rates/medians
-    recompute from merged counts where exact; time-in-stage medians
-    merge as sample-weighted means of shard medians, named as such
-    via ``parallel: True`` — totals/conversion are exact.)
+    analytic shape and the additive fields merge.  Rates recompute
+    from merged counts and time-in-stage from merged duration
+    samples, so every field is exact — identical to serial.
     """
     seq = list(rows)
     if len(seq) < 8:
@@ -212,19 +213,21 @@ def analytics_parallel(rows: Sequence[Any], *,
                                       bucket["submitted"]),
               "offer_rate": _rate(bucket["offer"], bucket["submitted"])}
         for src, bucket in sorted(sources.items())}
-    tis: dict[str, dict[str, Any]] = {}
-    for part in parts:
-        for stage, stats in part["time_in_stage_days"].items():
-            acc = tis.setdefault(stage, {"samples": 0, "_days": 0.0,
-                                         "max_days": 0.0})
-            acc["samples"] += stats["samples"]
-            acc["_days"] += stats["mean_days"] * stats["samples"]
-            acc["max_days"] = max(acc["max_days"], stats["max_days"])
+    # Exact time-in-stage: duration samples merge, so median/mean/
+    # max are identical to the serial computation (the old merge
+    # dropped median_days and approximated the mean).
+    now_f = time.time() if now is None else float(now)
+    durations: dict[str, list[float]] = {s: [] for s in STAGES}
+    for row in seq:
+        app = _as_app(row)
+        for stage, secs in _stage_durations(app, now_f).items():
+            durations[stage].append(secs / _DAY)
     merged["time_in_stage_days"] = {
-        stage: {"samples": acc["samples"],
-                "mean_days": round(acc["_days"] / acc["samples"], 3),
-                "max_days": acc["max_days"]}
-        for stage, acc in tis.items() if acc["samples"]}
+        stage: {"samples": len(days),
+                "median_days": round(statistics.median(days), 3),
+                "mean_days": round(statistics.fmean(days), 3),
+                "max_days": round(max(days), 3)}
+        for stage, days in durations.items() if days}
     merged["parallel"] = True
     merged["shards"] = len(shards)
     return merged
@@ -257,12 +260,14 @@ _EXPORT_FIELDS = ("id", "company", "role", "stage", "source", "link",
 
 
 def export_rows(store: CareerStore) -> list[dict[str, Any]]:
+    """Every application as a row, history/notes included (round-trip)."""
     return [{field: getattr(app, field) for field in _EXPORT_FIELDS}
             | {"history": app.history, "notes": app.notes}
             for app in store.list()]
 
 
 def export_csv(store: CareerStore) -> str:
+    """The pipeline as CSV (flat fields; history stays in JSON export)."""
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=list(_EXPORT_FIELDS))
     writer.writeheader()
@@ -292,3 +297,71 @@ def import_rows(store: CareerStore, rows: Sequence[dict[str, Any]], *,
     result = store.add_many(to_add)
     result["skipped_duplicates"] = skipped
     return result
+
+
+def cohort_analytics(rows: Iterable[Any], *,
+                     now: float | None = None) -> dict[str, Any]:
+    """Monthly cohorts: applications filed per month and how far
+    each cohort got (submitted/interview/offer/accepted rates).
+
+    The trend view the funnel snapshot cannot give: is this
+    month's pipeline converting better than last month's?
+    """
+    cohorts: dict[str, dict[str, int]] = {}
+    for row in rows or []:
+        app = _as_app(row)
+        stamp = app.created_at or app.stage_since()
+        if not stamp:
+            key = "(undated)"
+        else:
+            key = time.strftime("%Y-%m", time.gmtime(stamp))
+        bucket = cohorts.setdefault(
+            key, {"total": 0, "submitted": 0, "interview": 0,
+                  "offer": 0, "accepted": 0, "closed": 0})
+        bucket["total"] += 1
+        if app.reached("applied"):
+            bucket["submitted"] += 1
+        if app.reached("interview"):
+            bucket["interview"] += 1
+        if app.reached("offer"):
+            bucket["offer"] += 1
+        if app.stage == "accepted":
+            bucket["accepted"] += 1
+        if app.closed:
+            bucket["closed"] += 1
+    return {"cohorts": {
+        key: {**bucket,
+              "interview_rate": _rate(bucket["interview"],
+                                      bucket["submitted"]),
+              "offer_rate": _rate(bucket["offer"],
+                                  bucket["submitted"])}
+        for key, bucket in sorted(cohorts.items())}}
+
+
+def import_csv(store: CareerStore, text: str, *,
+               dedupe: bool = True) -> dict[str, Any]:
+    """Import the CSV shape ``export_csv`` writes (round-trip pair).
+
+    Numeric fields coerce; blank rows skip; dedupe and per-row
+    isolation ride ``import_rows``.
+    """
+    reader = csv.DictReader(io.StringIO(text or ""))
+    rows: list[dict[str, Any]] = []
+    for raw in reader:
+        if not raw or not any((v or "").strip() for v in raw.values()
+                              if isinstance(v, str)):
+            continue
+        row: dict[str, Any] = {}
+        for field in _EXPORT_FIELDS:
+            value = raw.get(field)
+            if value is None or value == "":
+                continue
+            if field in ("next_action_due", "created_at", "updated_at"):
+                try:
+                    row[field] = float(value)
+                    continue
+                except ValueError:
+                    continue
+            row[field] = value
+        rows.append(row)
+    return import_rows(store, rows, dedupe=dedupe)

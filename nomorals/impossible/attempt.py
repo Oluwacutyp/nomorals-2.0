@@ -14,6 +14,13 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "DEFAULT_QUEUE",
+    "DEFAULT_SPECS",
+    "AttemptQueue",
+    "build_hardware_spec",
+]
+
 import contextlib
 import json
 import re
@@ -26,6 +33,7 @@ DEFAULT_SPECS = Path("data/impossible_specs")
 
 
 class AttemptQueue:
+    """Durable queue of attempt specs awaiting execution."""
     def __init__(self, path: str | Path | None = None, spec_dir: str | Path | None = None):
         self.path = Path(path) if path else DEFAULT_QUEUE
         self.spec_dir = Path(spec_dir) if spec_dir else DEFAULT_SPECS

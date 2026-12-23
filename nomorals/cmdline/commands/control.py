@@ -14,6 +14,10 @@ verifies the hash-chained provenance chain.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_control",
+]
+
 import argparse
 import json
 import sys

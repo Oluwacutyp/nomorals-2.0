@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import threading
+import tokenize
 import time
 import types
 from collections.abc import Callable, Iterator
@@ -783,7 +784,8 @@ def _init_attr_map(cls: type) -> tuple[dict[str, type], dict[str, str]]:
         try:
             src = inspect.getsource(init)
             tree = ast.parse(_dedent_source(src))
-        except (OSError, TypeError, SyntaxError):
+        except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
             tree = None
         if tree is not None:
             local_imports = _local_import_map(init, tree)
@@ -916,7 +918,8 @@ def _factory_returns_model_backed(fn: Any, *, depth: int,
     try:
         src = inspect.getsource(fn)
         tree = ast.parse(_dedent_source(src))
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
         _FACTORY_CACHE[key] = result
         return result
     local_imports = _local_import_map(fn, tree)
@@ -1212,7 +1215,8 @@ def _function_returns(fn: Any, *, depth: int, cache: dict, active: set,
     try:
         src = inspect.getsource(fn)
         tree = ast.parse(_dedent_source(src))
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
         return None, {}
     # The guard MUST be added before the context build: the build
     # itself re-enters _function_returns for this same function
@@ -1497,7 +1501,8 @@ def _cached_ast(fn: Any) -> ast.Module | None:
         try:
             src = inspect.getsource(fn)
             _AST_CACHE[key] = ast.parse(_dedent_source(src))
-        except (OSError, TypeError, SyntaxError):
+        except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
             _AST_CACHE[key] = None
     return _AST_CACHE[key]
 
@@ -1863,7 +1868,7 @@ def _fn_model_backed(fn: Any, *, depth: int = 7,
         return False, "cycle"
     try:
         src = inspect.getsource(fn)
-    except (OSError, TypeError):
+    except (OSError, TypeError, tokenize.TokenError):
         return False, "source-unavailable"
     try:
         # Tool functions are usually nested inside register() — their
@@ -2075,7 +2080,8 @@ def _verb_branches(fn: Any) -> tuple[dict[str, list[ast.stmt]],
     """
     try:
         tree = ast.parse(_dedent_source(inspect.getsource(fn)))
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
         return None, {}, None
     root = next(
         (n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
@@ -2165,7 +2171,8 @@ def _fn_model_backed_branch(fn: Any, verb: str, *, depth: int = 7,
     try:
         src = inspect.getsource(fn)
         tree = ast.parse(_dedent_source(src))
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError,
+                tokenize.TokenError):
         return None
     active: set = set()
     ctx = _build_function_context(fn, tree, self_cls, depth, cache,
@@ -2826,7 +2833,7 @@ def derive_tool_needs_brain(
         return True, ev, False
     try:
         tree = ast.parse(_dedent_source(inspect.getsource(fn)))
-    except (OSError, TypeError):
+    except (OSError, TypeError, tokenize.TokenError):
         return False, "source-unavailable", False
     except SyntaxError:
         return False, "source-unparseable", False
@@ -3666,6 +3673,10 @@ class ToolRegistry:
             # wave-13 department surfaces
             "books_department", "assets_department",
             "meta_department", "hub_department",
+            # wave-14 department surfaces (C dept tools.py surfaces
+            # already ride existing wrappers — not double-registered)
+            "tier0_rollback", "museum_failures", "tui",
+            "hijack_guard",  # wave-14H owner-sovereignty guard tool
             "backup", "build_app", "captcha", "cloudcam",  # cipher: agents.cipher (superset+vault) registers it; tools.cipher was shadowing it
             "camwall", "facemcap", "facemesh", "code_executor", "compress",
             "connectors", "code_indexer", "code_graph", "codecard",

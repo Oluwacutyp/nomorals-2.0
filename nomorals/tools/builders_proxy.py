@@ -3,7 +3,10 @@
 Thin registration wrapper: the corporation is
 :mod:`nomorals.builders_proxy.department`; this module only puts its
 ``builders_proxy_department`` tool on the registry surface the brain calls.
-Actions: health | metrics | learning | qa.
+Actions: health | metrics | learning | qa.  Also wires the wave-14
+``builders_proxy_traffic`` tool from the department register (the
+other department verbs already ride other surfaces — filtering
+proxy, never double-register).
 """
 from __future__ import annotations
 
@@ -36,4 +39,17 @@ def register(registry: Any) -> Any:
         return {"ok": False, "error": f"unknown action {action!r}",
                 "actions": ["health", "metrics", "learning", "qa"]}
 
+    # Wave-14 traffic tool: delegate to the department register
+    # through a filtering proxy so exactly one new tool lands.
+    class _TrafficOnly:
+        context = getattr(registry, "context", None)
+
+        def register(self, name: str, **kwargs: Any) -> Any:
+            if name != "builders_proxy_traffic":
+                return lambda fn: fn
+            return registry.register(name, **kwargs)
+
+    from ..builders_proxy.department import register as _dept_register
+
+    _dept_register(_TrafficOnly())
     return _tool

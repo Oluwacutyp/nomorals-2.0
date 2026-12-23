@@ -1,31 +1,45 @@
-"""``nm pulse`` — the autonomous morning-pulse pipeline from the CLI.
+"""``nm pulse`` — owner-editable briefing slots from the CLI.
 
-``nm pulse run`` runs the full pipeline now (news → briefing → voice →
-deliver), ``nm pulse status`` shows the scheduler job + prefs,
-``nm pulse config`` shows time/timezone/hosts.  Thin wrappers over
-``nomorals.agents.morning_pulse`` — no duplicated pipeline logic.
+``nm pulse status`` is HEALTH (last/next runs, stale flags, job +
+model state); ``nm pulse config`` is the EDITABLE settings with
+the commands that change them — different renders, never the same
+output (wave-14 root-cause fix).  Edit verbs ride the same
+``handle_pulse_command`` truth as chat/buttons:
+
+    nm pulse set morning time 07:00 tz Africa/Lagos
+    nm pulse set owner timezone Africa/Lagos
+    nm pulse add gym-brief 05:30 Africa/Lagos voice
+    nm pulse voice morning off · nm pulse off evening
+    nm pulse policy catchup · nm pulse run [slot] · nm pulse ensure
+
+The parser carries every verb plus ``rest`` nargs="*" (wave-14M),
+so the CLI, chat and buttons all ride this one truth.
 """
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_pulse",
+]
+
 import json
 import sys
-import time
 from typing import Any
-
-from ..emit import _emit
 
 
 def _cmd_pulse(args: Any, context: Any) -> int:
-    """Route ``nm pulse <action>``."""
+    """Route ``nm pulse <action> [rest...]``."""
     from ...agents import morning_pulse as mp
 
-    action = str(getattr(args, "action", "") or "").strip().lower() or "status"
+    action = str(getattr(args, "action", "") or "").strip().lower() \
+        or "status"
+    rest = [str(x) for x in (getattr(args, "rest", None) or [])]
     as_json = bool(getattr(args, "json", False))
-    if action == "run":
+
+    if action == "run" and not rest:
         try:
             res = mp.run_pulse(context)
-        except Exception as exc:  # noqa: BLE001 - fail fast with the real error
+        except Exception as exc:  # noqa: BLE001
             print(f"pulse run failed: {type(exc).__name__}: {exc}",
                   file=sys.stderr)
             return 1
@@ -39,63 +53,37 @@ def _cmd_pulse(args: Any, context: Any) -> int:
         audio = res.get("audio_path")
         print(f"  audio: {'delivered' if res.get('delivered_audio') else ('not sent' if not audio else 'NOT delivered')}")
         return 0
-    if action == "status":
-        from ...agents.scheduler import Scheduler
 
-        sched = Scheduler(context)
-        jobs = [j for j in sched.list_jobs()
-                if j.get("name") == mp.PULSE_JOB_NAME]
-        job = jobs[0] if jobs else None
-        payload = {
-            "job": job,
-            "time": mp.pulse_time(context),
-            "timezone": mp.pulse_timezone(context),
-            "enabled": mp.pulse_enabled(context),
-        }
-        if as_json:
-            print(json.dumps(payload, indent=2, default=str))
-            return 0
-        if job:
-            nxt = job.get("next_run_iso") or "—"
-            print(f"morning pulse: {'on' if job.get('enabled') else 'off'} "
-                  f"(daily {payload['time']} {payload['timezone']}, next {nxt})")
-            print(f"  policies: missed={job.get('missed_fire_policy')} "
-                  f"overlap={job.get('overlap_policy')} "
-                  f"timeout={job.get('run_timeout_s')}s")
-            if job.get("last_result"):
-                from ...agents.job_reports import summarize_last_result
+    if action in ("status", "config") and as_json:
+        rows = mp.slot_rows(context, with_jobs=(action == "status"))
+        if action == "status":
+            payload = {
+                "health": {r["id"]: {k: v for k, v in r.items()
+                                     if k != "job"} for r in rows},
+                "model": mp.model_state(context),
+                "owner_timezone": mp.owner_timezone(context),
+            }
+        else:
+            payload = {
+                "settings": {r["id"]: {
+                    "time": r["time"], "timezone": r["timezone"],
+                    "enabled": r["enabled"], "voice": r["voice"],
+                    "title": r["title"], "catchup": r["catchup"],
+                } for r in rows},
+                "owner_timezone": mp.owner_timezone(context),
+                "catchup_policy": str(
+                    mp._store(context).get("catchup_policy") or "skip"),
+                "hosts": [mp.HOST_1_NAME, mp.HOST_2_NAME],
+            }
+        print(json.dumps(payload, indent=2, default=str))
+        return 0
 
-                print(f"  last: "
-                      f"{summarize_last_result(job, with_mark=False)}")
-        else:
-            print("morning pulse: no scheduler job "
-                  "(starts automatically with the runtime)")
-        _emit(args, payload, "")
-        return 0
-    if action == "config":
-        payload = {
-            "time": mp.pulse_time(context),
-            "timezone": mp.pulse_timezone(context),
-            "enabled": mp.pulse_enabled(context),
-            "hosts": [mp.HOST_1_NAME, mp.HOST_2_NAME],
-        }
-        if as_json:
-            print(json.dumps(payload, indent=2, default=str))
-            return 0
-        print(f"pulse time: {payload['time']} ({payload['timezone']})")
-        print(f"enabled: {payload['enabled']}")
-        print(f"hosts: {', '.join(payload['hosts'])}")
-        return 0
-    if action == "ensure":
-        res = mp.ensure_pulse_job(context)
-        if as_json:
-            print(json.dumps(res, indent=2, default=str))
-            return 0
-        if res.get("already_scheduled"):
-            print(f"morning pulse already scheduled ({res.get('job_id', '')[:8]})")
-        else:
-            print(f"morning pulse scheduled ({res.get('job_id', '')[:8]})")
-        return 0
-    print(f"unknown pulse action: {action} (run|status|config|ensure)",
-          file=sys.stderr)
-    return 2
+    tail = " ".join([action, *rest])
+    result = mp.handle_pulse_command(context, tail)
+    if as_json:
+        print(json.dumps({"action": action, "ok": result.get("ok"),
+                          "text": result["text"]},
+                         indent=2, default=str))
+    else:
+        print(result["text"])
+    return 0 if result.get("ok", True) else 2

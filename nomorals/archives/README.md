@@ -6,22 +6,32 @@ honest partials), digest into knowledge/memory, and the one bundle
 seam every family packs through — plus the corporation around the
 specialists.
 
-- `core.py` — the specialist bench: `Archivist`, magic-byte
-  identification, traversal/bomb safety, bundle seam
+- `identify.py` — magic-byte identification (content beats
+  extension), filename-encoding surfacing.
+- `safety.py` — traversal gate, member audit, extraction caps.
+- `digest.py` — streaming SHA-256, parallel hashing, manifest
+  compare/verify.
+- `bundle.py` — the one manifest bundle seam
   (`create_bundle` / `open_bundle` / `verify_bundle` /
-  `extract_bundle` / `read_bundle_members`), the registered
-  `archive` tool. Bundle member hashing and extraction run on
-  parallel lanes.
+  `extract_bundle` / `read_bundle_members`), parallel member
+  hashing/writes.
+- `core.py` — the `Archivist` engines: list/create/compress,
+  append/remove members, nested/password extraction with honest
+  partials, digest into knowledge/memory, the registered
+  `archive` tool.
+- `pipeline.py` — parallel batch lanes (`detect_many` /
+  `info_many` / `list_many` / `sha256_many` / `verify_many` /
+  `extract_many` / `create_many` / `scan_archives`), retry with
+  capped backoff, owner lane.
+- `index.py` — durable `ArchiveIndex` store (schema, migration,
+  stat cache with honest cached errors, member search, corrupt
+  quarantine).
+- `learning.py` — metrics + true-label department learning.
 - `department.py` — the corporation: `SPECIALISTS` registry,
-  parallel batch pipeline (`info_many` / `list_many` /
-  `sha256_many` / `verify_many` / `extract_many` / `create_many` /
-  `detect_many` / `scan_archives`), the durable `ArchiveIndex`
-  store (schema, migration, stat cache, member search, corrupt
-  quarantine), metrics/health, recovery (retry/backoff, error
-  isolation), department learning (success and failure, true
-  labels), QA (`qa_self_check`) and the standalone proof.
+  health, QA (`qa_self_check`), standalone proof, doctor CLI.
 
-Standalone: `python -m nomorals.archives [demo|doctor|health|json]`
+Standalone: `python -m nomorals.archives
+[demo|doctor|health|json|metrics|learning|specialists]`
 — isolated temp workspace, no credentials or network, with
 serial-vs-parallel hash and cold-vs-cached index timing.
 

@@ -8,6 +8,10 @@ installed/enabled view (a CLI process is not the resident host).
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_plugin",
+]
+
 import json
 import sys
 from pathlib import Path

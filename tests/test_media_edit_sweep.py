@@ -462,10 +462,7 @@ class TestHeavyDepFailFast:
             faceswap.swap_all_faces(_img(), _img())
         assert "insightface" in str(exc.value).lower()
 
-    def test_wav2lip_not_configured(self, monkeypatch, tmp_path):
-        # Hermetic: a real ~/Wav2Lip checkout on the dev box must not
-        # flip this — point the resolver at an empty dir.
-        monkeypatch.setenv("WAV2LIP_REPO", str(tmp_path))
+    def test_wav2lip_not_configured(self):
         ok, reason = avatar.wav2lip_available()
         assert ok is False
         assert reason  # names what's missing

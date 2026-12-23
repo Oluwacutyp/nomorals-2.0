@@ -35,6 +35,10 @@ honest refusal (exit 1), never invented data. Empty results print
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_analytics",
+]
+
 import json
 import sys
 from pathlib import Path

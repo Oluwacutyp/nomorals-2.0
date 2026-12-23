@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_run",
+    "_cmd_agent",
+    "_cmd_ask",
+]
+
 import argparse
 import json
 from typing import Any

@@ -2,6 +2,24 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "PHYSICAL",
+    "ECONOMIC",
+    "ENGINEERING",
+    "INSTITUTIONAL",
+    "KINDS",
+    "EXCLUDED",
+    "BOUNDED",
+    "ACHIEVABLE_NOW",
+    "ACHIEVABLE_WITH_WORK",
+    "GATE_VERDICTS",
+    "STATUSES",
+    "STANCE",
+    "KindInfo",
+    "KIND_TABLE",
+    "charter",
+]
+
 from dataclasses import dataclass
 
 # Kinds of "impossible" (ArenaAI §1). Genuine #1 is rare; almost every
@@ -31,6 +49,7 @@ STANCE = (
 
 @dataclass(frozen=True)
 class KindInfo:
+    """One impossibility kind: meaning and what the organ can do with it."""
     kind: str
     meaning: str
     what_class_can_do: str

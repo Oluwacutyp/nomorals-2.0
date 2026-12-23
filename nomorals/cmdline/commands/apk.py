@@ -5,6 +5,10 @@ toolchain, decode, edit, patch, undo, build, keys, splits, jadx
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_apk",
+]
+
 from typing import Any
 
 

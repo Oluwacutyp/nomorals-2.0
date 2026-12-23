@@ -3,6 +3,10 @@ against history, watched live (analysis only)."""
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_pattern",
+]
+
 from typing import Any
 
 from ..emit import _emit

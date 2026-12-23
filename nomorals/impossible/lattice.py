@@ -9,6 +9,18 @@ known-hard problems, and known_impossible entries with the REASON.
 
 from __future__ import annotations
 
+__all__ = [
+    "ZONES",
+    "LAYERS",
+    "COURSES",
+    "KnownImpossible",
+    "Cell",
+    "register_course",
+    "lattice",
+    "known_impossible_for",
+    "find_wall",
+]
+
 from dataclasses import dataclass, field
 
 ZONES = ("physical", "biological", "digital", "social", "economic")
@@ -29,6 +41,7 @@ COURSES: dict[str, list[str]] = {
 
 @dataclass
 class KnownImpossible:
+    """A claim known impossible in a cell, with reason and kind."""
     claim: str
     reason: str
     kind: str = "physical"  # physical / economic / engineering / institutional
@@ -36,6 +49,7 @@ class KnownImpossible:
 
 @dataclass
 class Cell:
+    """One zone x course x layer cell of the impossibility lattice."""
     zone: str
     course: str
     layer: str
@@ -96,6 +110,7 @@ _SOURCES: dict[str, list[str]] = {
 
 
 def register_course(zone: str, course: str) -> None:
+    """Register a course under a zone (owner-extensible, idempotent)."""
     COURSES.setdefault(zone, [])
     if course not in COURSES[zone]:
         COURSES[zone].append(course)
@@ -123,6 +138,7 @@ def lattice() -> dict:
 
 
 def known_impossible_for(zone: str, course: str) -> list[dict]:
+    """Known-impossible claims recorded for one zone/course cell."""
     return [{"claim": k.claim, "reason": k.reason, "kind": k.kind}
             for k in _KNOWN.get((zone, course), [])]
 

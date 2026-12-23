@@ -42,6 +42,8 @@ class SeverityRule:
 
 @dataclass
 class AlertRecord:
+    """One delivered alert: severity, message, channels, outcome."""
+
     severity: str
     message: str
     channels: tuple[str, ...]

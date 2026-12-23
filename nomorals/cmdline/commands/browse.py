@@ -13,6 +13,10 @@ Two flows, one command surface:
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_browse",
+]
+
 import json
 import sys
 from pathlib import Path

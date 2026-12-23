@@ -8,6 +8,10 @@ case), ack (a recorded acknowledgement; never a resolution).
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_outcomes",
+]
+
 import argparse
 import json
 from typing import Any

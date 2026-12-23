@@ -22,6 +22,13 @@ makes research genuinely autonomous:
 
 from __future__ import annotations
 
+__all__ = [
+    "watch_id_for",
+    "ensure_schema",
+    "OrganTickReport",
+    "ResearchOrgan",
+]
+
 import json
 import time
 from dataclasses import dataclass
@@ -59,6 +66,7 @@ _WISDOM_HINTS = (
 
 
 def ensure_schema(db: Any) -> None:
+    """Create autonomy + pipeline + bus tables. Idempotent."""
     from .pipeline import ensure_schema as _pens
     _pens(db)
     _bus.ensure_schema(db)
@@ -120,6 +128,7 @@ def ensure_schema(db: Any) -> None:
 
 @dataclass
 class OrganTickReport:
+    """Counts from one autonomy organ tick: watches, findings, deliveries."""
     watches_run: int = 0
     findings: int = 0
     delivered: int = 0

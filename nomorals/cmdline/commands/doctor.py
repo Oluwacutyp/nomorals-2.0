@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_doctor",
+    "_cmd_models",
+    "_cmd_models_doctor",
+    "_cmd_setup",
+    "_cmd_setup_interactive",
+]
+
 import argparse
 import json
 import os

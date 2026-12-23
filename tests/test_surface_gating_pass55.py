@@ -1,15 +1,18 @@
-"""Pass #55 — surface gating on the Telegram bots (owner's model).
+"""Pass #55 — surface gating on the Telegram bots, as corrected
+2026-12-22 (owner screenshot: document Next/Contents in a group on
+the public bot answered "personal controls stay off it").
 
-The owner's rule (2026-10-20): "the main bot is meant to be gated since
-it's public. Only personal and userbot weren't supposed to be gated."
-Gating is a property of the SURFACE, not the person:
+The identity + audience rule replacing the 2026-10-20 surface veto:
+Devon is Stephanie — the owner is the owner on EVERY surface.
+Identity authorizes personal controls; the audience decides
+privacy:
 
-* ``telegram-bot`` (the public bot) — GATED for everyone on it, owner
-  included: restricted brain mode (no owner-private context), the
-  PUBLIC command catalog only, owner-only commands neither listed nor
-  runnable, owner-power NL hooks (money send, explicit post, ...) off.
-* ``telegram-personal`` + ``telegram`` (userbot) — the owner's private
-  surfaces: full owner treatment, unchanged.
+* owner DM on any surface (public bot included) — full owner
+  treatment: owner context, full catalog, personal commands run;
+* a group — public audience whoever speaks: restricted context,
+  public catalog render, personal replies delivered privately;
+* stranger DM — restricted, public commands only, personal
+  controls denied honestly.
 
 These tests drive the real gating decision (``partner.gating``), the
 real catalog renderers (``social.chat.control``), the real grant path
@@ -19,8 +22,10 @@ inbound pipeline (``PartnerRuntime._process`` with a fake adapter).
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -50,9 +55,8 @@ from nomorals.storage.db import Database
 
 OWNER_ID = "5478650254"
 PUBLIC_BOT_DENIAL = (
-    "that's not something I can do here — this is my public chat, "
-    "so I keep it to conversation and games. "
-    "try /game list to see what's on, or just talk to me."
+    "that one's just for the owner — public commands and games "
+    "work here: /help shows what's on, or just talk to me."
 )
 OWNER_ONLY_KINDS = ("/update", "/pull", "/deploy", "/restart", "/stop",
                     "/exness", "/stripe", "/tempmail", "/db", "/exec",
@@ -67,12 +71,12 @@ def _chat(platform: str, kind: str = ChatKind.DM, chat_id: str = OWNER_ID):
 # ── 1. the gate decision is a surface property ────────────────────────
 
 class GateDecisionSurfaceTests(unittest.TestCase):
-    def test_owner_dm_on_public_bot_is_gated(self):
+    def test_owner_dm_on_public_bot_is_owner_mode(self):
         mode = gate_decision(_chat("telegram-bot"), is_owner=True,
                              restricted_enabled=True)
-        self.assertEqual(mode, MODE_PRIVATE)
+        self.assertEqual(mode, MODE_OWNER)
 
-    def test_owner_group_on_public_bot_is_gated(self):
+    def test_owner_group_on_public_bot_is_group_audience(self):
         mode = gate_decision(_chat("telegram-bot", ChatKind.GROUP),
                              is_owner=True, restricted_enabled=True)
         self.assertEqual(mode, MODE_GROUP)
@@ -106,7 +110,11 @@ class GateDecisionSurfaceTests(unittest.TestCase):
         self.assertEqual(mode, MODE_OWNER)
 
     def test_effective_is_owner(self):
-        self.assertFalse(effective_is_owner(_chat("telegram-bot"), True))
+        # Identity + private audience: owner DM anywhere yes,
+        # owner in a group no (the room can read it).
+        self.assertTrue(effective_is_owner(_chat("telegram-bot"), True))
+        self.assertFalse(effective_is_owner(
+            _chat("telegram-bot", ChatKind.GROUP), True))
         self.assertTrue(effective_is_owner(_chat("telegram-personal"), True))
         self.assertTrue(effective_is_owner(_chat("telegram"), True))
         self.assertFalse(effective_is_owner(_chat("telegram"), False))
@@ -149,8 +157,13 @@ class CatalogPublicOnlyTests(unittest.TestCase):
         self.assertNotIn("self-update", gated)
 
     def test_public_help_topic_for_public_command_unchanged(self):
-        self.assertEqual(detailed_help("search", public_only=True),
-                         detailed_help("search"))
+        # Same page, except related commands that are personal
+        # scope are not advertised to a public audience.
+        public = detailed_help("search", public_only=True)
+        full = detailed_help("search")
+        self.assertIn("quick research", public)
+        self.assertNotIn("/memories", public)
+        self.assertIn("/memories", full)
 
     def test_public_help_topic_pages_not_served(self):
         gated = detailed_help("budget", public_only=True)
@@ -167,7 +180,7 @@ class CatalogPublicOnlyTests(unittest.TestCase):
         self.assertIn("/update", list_catalog(""))
 
 
-# ── 3. operator power is a surface property too ───────────────────────
+# ── 3. operator power is identity, on every surface ─────────────────
 
 def _bare_runtime():
     rt = PartnerRuntime.__new__(PartnerRuntime)
@@ -188,23 +201,25 @@ class OperatorSurfaceTests(unittest.TestCase):
     def setUp(self):
         self.rt = _bare_runtime()
 
-    def test_owner_is_not_operator_on_public_bot(self):
+    def test_owner_is_operator_on_public_bot(self):
         msg = _owner_msg("telegram-bot", "/status")
-        self.assertFalse(self.rt._is_operator(msg))
+        self.assertTrue(self.rt._is_operator(msg))
 
     def test_owner_is_operator_on_private_surfaces(self):
         for platform in ("telegram-personal", "telegram"):
             msg = _owner_msg(platform, "/status")
             self.assertTrue(self.rt._is_operator(msg), platform)
 
-    def test_owner_only_command_denied_on_public_bot(self):
-        # /quit is confirmable: pre-fix the grant passed and the reply
-        # was a confirm prompt (dispatch reached); the surface denial
-        # must come back instead — the handler never runs.
+    def test_owner_only_command_dispatches_on_public_bot(self):
+        # /quit is confirmable: the owner's identity authorizes it
+        # on the public bot too — dispatch reaches the confirm
+        # prompt, never a surface denial.
         out = self.rt.handle_control(
             "/quit", f"telegram-bot:{OWNER_ID}",
             message=_owner_msg("telegram-bot", "/quit"))
-        self.assertEqual(out, PUBLIC_BOT_DENIAL)
+        self.assertNotEqual(out, PUBLIC_BOT_DENIAL)
+        self.assertTrue(out.text.startswith("⚠️ confirm:"),
+                        out.text[:60])
 
     def test_owner_only_command_still_dispatches_on_personal(self):
         out = self.rt.handle_control(
@@ -214,13 +229,16 @@ class OperatorSurfaceTests(unittest.TestCase):
         self.assertTrue(out.text.startswith("⚠️ confirm:"),
                         out.text[:60])
 
-    def test_stack_cannot_smuggle_owner_command_on_public_bot(self):
+    def test_owner_stack_runs_on_public_bot(self):
+        # The owner stacking her own commands on the public bot is
+        # not smuggling — identity authorizes both steps. (A
+        # stranger's stack still stops at the grant: see
+        # test_command_surface_matrix scope pins.)
         out = self.rt.handle_control(
-            "/help\n/mood", f"telegram-bot:{OWNER_ID}",
-            message=_owner_msg("telegram-bot", "/help\n/mood"))
-        self.assertIn("stack stopped before it started", out)
-        self.assertIn("Nothing ran", out)
-        self.assertNotIn("── 2/2", out)
+            "/ping\n/mood", f"telegram-bot:{OWNER_ID}",
+            message=_owner_msg("telegram-bot", "/ping\n/mood"))
+        self.assertNotIn("stack stopped before it started", out)
+        self.assertIn("── 2/2", out)
 
 
 # ── 4. the real inbound pipeline on the public bot ────────────────────
@@ -253,6 +271,10 @@ class _FakeAdapter(ChatAdapter):
 
 def _make_runtime(platform: str):
     tmp = tempfile.TemporaryDirectory(prefix="nm-test-surface-gating-")
+    # Isolate cross-surface arbitration: the shared claims ledger
+    # otherwise dedupes identical fake inbounds across tests/runs.
+    os.environ["NM_SHARED_CLAIMS"] = os.path.join(
+        tmp.name, "shared-claims.db")
     settings = load_settings(
         overrides={
             "home": tmp.name,
@@ -273,7 +295,7 @@ def _inbound(platform: str, text: str) -> ChatMessage:
         chat=ChatRef(platform=platform, chat_id=OWNER_ID,
                      kind=ChatKind.DM, peer="owner"),
         incoming=True, text=text, sender="owner", sender_id=OWNER_ID,
-        meta={},
+        message_id=uuid.uuid4().hex, meta={},
     )
 
 
@@ -300,27 +322,26 @@ class PublicBotPipelineTests(unittest.TestCase):
                          f"expected exactly one reply on {platform}")
         return self.adapter.sent[0]
 
-    def test_help_on_public_bot_is_public_catalog_with_typing(self):
-        # Pass55's law stands (no owner catalog on the public
-        # bot); the ARRIVAL SHAPE changed under the owner's
-        # 2026-11-07 paging law: bare /help opens the PUBLIC live
-        # menu — categories in one message, the public catalog
-        # paging inside it — instead of the public catalog text.
-        # The leak assertions stand verbatim.
+    def test_help_on_public_bot_owner_dm_is_full_menu_with_typing(self):
+        # The owner's DM on the public bot is a private audience:
+        # bare /help opens her full live menu (owner-gated mode),
+        # paging inside one message. A group/stranger audience
+        # still gets the public render (matrix tests).
         reply = self._run("telegram-bot", "/help")
-        self.assertNotIn("full catalog", reply)
-        for kind in ("/update", "/exness", "/tempmail"):
-            self.assertNotIn(kind, reply, kind)
         self.assertIn("command menu", reply)
-        self.assertIn("search", reply)
+        self.assertIn("mode: owner-gated", reply)
         self.assertTrue(self.adapter.typing_calls,
                         "command replies on telegram-bot must show typing")
 
-    def test_owner_command_on_public_bot_redirects_with_typing(self):
-        reply = self._run("telegram-bot", "/update")
-        self.assertEqual(reply, PUBLIC_BOT_DENIAL)
+    def test_owner_command_on_public_bot_runs_with_typing(self):
+        # /platforms is a personal control: the owner runs it on
+        # the public bot, no redirect. (/update would restart —
+        # never drive that in a test.)
+        reply = self._run("telegram-bot", "/platforms")
+        self.assertNotEqual(reply, PUBLIC_BOT_DENIAL)
+        self.assertNotIn("just for the owner", reply)
         self.assertTrue(self.adapter.typing_calls,
-                        "the redirect is a reply too — typing must show")
+                        "command replies must show typing")
 
     def test_public_command_on_public_bot_works_with_typing(self):
         reply = self._run("telegram-bot", "/decode")
@@ -329,20 +350,20 @@ class PublicBotPipelineTests(unittest.TestCase):
 
     def test_help_on_personal_bot_stays_full_catalog(self):
         reply = self._run("telegram-personal", "/help")
-        self.assertIn("full catalog", reply)
-        self.assertIn("/update", reply)
+        self.assertIn("command menu", reply)
+        self.assertIn("mode: owner-gated", reply)
 
-    def test_money_hook_does_not_fire_on_public_bot(self):
+    def test_money_hook_fires_for_owner_dm_on_public_bot(self):
+        # Identity authorizes owner hooks in her own DM on every
+        # surface; a stranger/group audience never reaches it
+        # (operator gate in the pipeline).
         self._setup("telegram-bot")
         with mock.patch.object(
                 self.runtime, "_money_send_hook",
-                return_value="MONEY_HOOK_FIRED") as hook, \
-                mock.patch.object(
-                    self.runtime.brain, "handle_message",
-                    side_effect=AssertionError("brain reached")):
+                return_value="MONEY_HOOK_FIRED") as hook:
             self.runtime._process(_inbound("telegram-bot", "send 5k to Mama"))
-        hook.assert_not_called()
-        self.assertEqual(self.adapter.sent, [])
+        hook.assert_called()
+        self.assertEqual(self.adapter.sent, ["MONEY_HOOK_FIRED"])
 
     def test_money_hook_still_fires_on_personal_bot(self):
         self._setup("telegram-personal")
@@ -354,10 +375,9 @@ class PublicBotPipelineTests(unittest.TestCase):
         hook.assert_called()
         self.assertEqual(self.adapter.sent, ["MONEY_HOOK_FIRED"])
 
-    def test_brain_flags_identity_but_gate_mode_is_surface(self):
-        # The brain still knows WHO the owner is (identity, style,
-        # presence) — but the mode it must apply on the public bot is
-        # the restricted one.
+    def test_brain_flags_identity_and_gate_mode_is_owner(self):
+        # Identity + private audience: the owner's public-bot DM
+        # gets owner mode, context included.
         self._setup("telegram-bot")
         chat = ChatRef(platform="telegram-bot", chat_id=OWNER_ID,
                        kind=ChatKind.DM)
@@ -365,7 +385,7 @@ class PublicBotPipelineTests(unittest.TestCase):
         self.assertTrue(flags["is_owner"])
         mode = gate_decision(chat, is_owner=flags["is_owner"],
                              restricted_enabled=True)
-        self.assertEqual(mode, MODE_PRIVATE)
+        self.assertEqual(mode, MODE_OWNER)
 
 
 if __name__ == "__main__":

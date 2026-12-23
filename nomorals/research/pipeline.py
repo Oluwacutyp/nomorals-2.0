@@ -10,6 +10,33 @@ ever sent twice.
 
 from __future__ import annotations
 
+__all__ = [
+    "ResearchBudget",
+    "ensure_schema",
+    "ResearchJob",
+    "ResearchFinding",
+    "Assessment",
+    "ResearchContext",
+    "DEFAULT_GOAL_KEYWORDS",
+    "weak_domains",
+    "run_job",
+    "assess_worth",
+    "format_finding",
+    "deliver_digest",
+    "deliver",
+    "JobReport",
+    "execute_job",
+    "decompose",
+    "SYNTHESIS_EMPTY",
+    "synthesize",
+    "synthesize_with_stats",
+    "clarify",
+    "DeepReport",
+    "Refinement",
+    "research_deep",
+    "register",
+]
+
 import hashlib
 import math
 import re
@@ -284,6 +311,7 @@ class ResearchJob:
 
 @dataclass
 class ResearchFinding:
+    """One research finding with source, snippet, and relevance."""
     job_id: str
     title: str
     url: str
@@ -294,6 +322,7 @@ class ResearchFinding:
 
 @dataclass
 class Assessment:
+    """Worth-interrupting judgment over a job's findings."""
     worth: bool
     score: float
     reasons: list[str]
@@ -555,10 +584,12 @@ def _domain_runs(db: Any, url: str) -> int:
 
 def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
                     *, actor: str = "system") -> list[Any]:
-    """Run tool calls in order, concurrently when the registry supports it.
+    """Run tool calls concurrently, results in input order.
 
     Prefers ``registry.call_many`` (order-preserving, bounded workers);
-    falls back to the serial loop for registries that predate it.
+    registries that predate it get the same treatment here — parallel
+    lanes sized by :func:`_research_workers`, never a one-by-one queue
+    where a slow fetch starves every query behind it.
 
     Dead-things revival: research dispatches only ``web_search`` /
     ``web_fetch``, both NET_OUT tools, and the registry is
@@ -589,9 +620,24 @@ def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
                               max_workers=_research_workers(len(calls),
                                                             cap=cap),
                               actor=actor, capabilities=grant))
-    return [registry.call(name, actor=actor, capabilities=grant,
-                          **kwargs)
-            for name, kwargs in calls]
+    width = _research_workers(len(calls), cap=cap)
+    if width <= 1 or len(calls) == 1:
+        return [registry.call(name, actor=actor, capabilities=grant,
+                              **kwargs)
+                for name, kwargs in calls]
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(call: tuple[str, dict[str, Any]]) -> Any:
+        name, kwargs = call
+        return registry.call(name, actor=actor, capabilities=grant,
+                             **kwargs)
+
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="nm-research-call") as pool:
+        futures = [pool.submit(_one, call) for call in calls]
+        # Input order, deterministic failure: the first failure in
+        # input order raises, exactly as the old path surfaced it.
+        return [future.result() for future in futures]
 
 
 def _emit_progress(progress: Any, phase: str, item: str) -> None:
@@ -1077,6 +1123,7 @@ def deliver(
 
 @dataclass
 class JobReport:
+    """Outcome of one scheduled research job run."""
     job_id: str
     findings: int
     delivered: int

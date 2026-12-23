@@ -16,11 +16,12 @@ The chat face of :mod:`nomorals.accounts.provisioning`:
   its own. (The host-side equivalent is the hidden-prompt CLI:
   ``nm account store-login``.)
 * The missing-credential offer: when a feature raises
-  :class:`~nomorals.core.errors.MissingCredentialError` on an owner
-  surface, the failure reply offers the drive and remembers the
-  request for the post-provision retry. Offers NEVER appear on the
-  gated public surface (pass #55: surface gating is law — on
-  ``telegram-bot`` nobody is an operator, so no offer is made).
+  :class:`~nomorals.core.errors.MissingCredentialError` for the
+  owner (identity, any surface — public bot included), the failure
+  reply offers the drive and remembers the request for the
+  post-provision retry. A secret handoff asked for in a group is
+  armed in the owner's DM instead: the command runs, the secret
+  never travels through the room.
 * Drives are watchable: every tab the drive opens gets a LiveView
   attached (default ON; ``NM_PROVISION_LIVE_VIEW=0`` opts out) and is
   registered in the watch registry that ``/browser watch`` attaches
@@ -381,8 +382,8 @@ class RuntimeProvisionMixin:
 
     def _control_provision(self, tail: str, *, chat_key: str = "",
                            message: Any = None) -> str:
-        """Self-provisioning from chat (owner only — the grant already
-        denied non-owners and the gated surface before dispatch)."""
+        """Self-provisioning from chat (owner only by identity, on
+        every surface — the grant already denied non-owners)."""
         from ...accounts.provisioning import (
             get_provision_service,
             provisioned_status,
@@ -437,7 +438,8 @@ class RuntimeProvisionMixin:
             svc = get_provision_service(parts[1])
             if svc is None:
                 return (f"no provisioning registry entry for {parts[1]!r}.")
-            return self._arm_login_intake(chat_key, svc, parts[2])
+            return self._arm_login_intake(chat_key, svc, parts[2],
+                                          message=message)
 
         targets = resolve_provision_services(parts[0])
         if not targets:
@@ -484,8 +486,8 @@ class RuntimeProvisionMixin:
                                      chat_key: str = "",
                                      message: Any = None) -> str:
         """The offer appended to a missing-credential failure, or ""
-        when no offer may be made (non-owner, gated surface — where
-        nobody is an operator — or an unregistered service). Arms the
+        when no offer may be made (non-owner, or an unregistered
+        service). The owner gets the offer on every surface. Arms the
         pending retry so the drive can re-run the original request."""
         if message is None or not chat_key:
             return ""
@@ -512,8 +514,9 @@ class RuntimeProvisionMixin:
             f"that's a missing credential, not a dead end: I can go get "
             f"a {svc.display} key myself — say /provision {svc.id} and "
             f"I'll fetch one on your account, vault it, wire it into "
-            f"{env_key} and re-run this. (The offer only exists here in "
-            f"your own chats — never on the public bot.)")
+            f"{env_key} and re-run this. (Owner-only offer — it "
+            f"follows you on every surface; secrets are handed over "
+            f"in our DM, never in a group.)")
 
     def _run_pending_provision_retry(self, chat_key: str,
                                      service_id: str) -> str:
@@ -534,13 +537,29 @@ class RuntimeProvisionMixin:
 
     # ── secure login handoff (one-time armed intake) ─────────────────
 
+    def _intake_chat_key(self, chat_key: str,
+                         message: Any = None) -> tuple[str, bool]:
+        """Where a secret intake arms: this chat, unless it is a
+        group — then the owner's DM on the same platform (the
+        command executes, the secret never enters the room).
+        Returns ``(key, moved_to_dm)``."""
+        chat = getattr(message, "chat", None)
+        if chat is not None and str(
+                getattr(chat, "kind", "") or "") == "group":
+            sender = str(getattr(message, "sender_id", "") or "")
+            platform = str(getattr(chat, "platform", "") or "")
+            if sender and platform:
+                return f"{platform}:{sender}", True
+        return chat_key, False
+
     def _arm_login_intake(self, chat_key: str, svc: Any,
-                          username: str) -> str:
+                          username: str, message: Any = None) -> str:
         if not chat_key:
             return ("I can only take a login handoff inside a chat — "
                     "or use the host CLI's hidden prompt: "
                     f"nm account store-login --service {svc.vault_service} "
                     f"--username {username}")
+        chat_key, _moved = self._intake_chat_key(chat_key, message)
         state = self._provision_state()
         state["intakes"][chat_key] = {
             "kind": "login",
@@ -551,8 +570,9 @@ class RuntimeProvisionMixin:
             "username": username,
             "expires": time.time() + _INTAKE_TTL_S,
         }
+        _where = "in our DM (not the group)" if _moved else "in this chat"
         return (
-            f"armed: your NEXT message in this chat is the {svc.display} "
+            f"armed: your NEXT message {_where} is the {svc.display} "
             f"password for {username}. It goes straight into the "
             "encrypted vault — it is consumed before the brain or any "
             "history/log sees it — and then I'll fetch the key without "
@@ -564,7 +584,8 @@ class RuntimeProvisionMixin:
 
     # ── secure API-key handoff (one-time armed intake) ───────────────
 
-    def _arm_key_intake(self, chat_key: str, svc: Any) -> str:
+    def _arm_key_intake(self, chat_key: str, svc: Any,
+                        message: Any = None) -> str:
         """Arm a one-time API-key handoff for a registry service.
 
         The owner's NEXT message is the key: consumed at the top of
@@ -573,6 +594,8 @@ class RuntimeProvisionMixin:
         if not chat_key:
             return ("I can only take a key handoff inside a chat — "
                     "set the key in the bot's environment instead.")
+        chat_key, _moved = self._intake_chat_key(chat_key, message)
+        _where = "in our DM (not the group)" if _moved else "in this chat"
         email_keys = [k for k in svc.env_keys if k.endswith("_EMAIL")]
         state = self._provision_state()
         state["intakes"][chat_key] = {
@@ -590,12 +613,12 @@ class RuntimeProvisionMixin:
         if email_keys:
             return (
                 f"armed: {svc.display} needs its account email first — "
-                f"your NEXT message in this chat is the email for "
+                f"your NEXT message {_where} is the email for "
                 f"{email_keys[0]}. (It's the account email, not a secret, "
                 "but it's consumed the same silent way — before the brain "
                 "or any history/log sees it.) Then I'll ask for the key.")
         return (
-            f"armed: your NEXT message in this chat is the {svc.display} "
+            f"armed: your NEXT message {_where} is the {svc.display} "
             f"key. It goes straight into the encrypted vault — consumed "
             "before the brain or any history/log sees it — and then I'll "
             "wire it in so the lookup rungs can use it. (Delete the key "
@@ -604,13 +627,16 @@ class RuntimeProvisionMixin:
             f"{svc.token_url or 'the service site'} if you don't have one.")
 
     def _arm_connector_intake(self, chat_key: str, connector_id: str, *,
-                              display: str = "", guide: str = "") -> str:
+                              display: str = "", guide: str = "",
+                              message: Any = None) -> str:
         """Arm a one-time token handoff for a connector whose connect()
         takes a token (e.g. GitHub's PAT). The owner's NEXT message is
         the token, consumed on the same silent path as the other
         handoffs and handed straight to the connector's connect()."""
         if not chat_key:
             return ("I can only take a token handoff inside a chat.")
+        chat_key, _moved = self._intake_chat_key(chat_key, message)
+        _where = "in our DM (not the group)" if _moved else "in this chat"
         state = self._provision_state()
         state["intakes"][chat_key] = {
             "kind": "connector_secret",
@@ -622,7 +648,7 @@ class RuntimeProvisionMixin:
         if guide:
             parts.append(guide)
         parts.append(
-            f"armed: your NEXT message in this chat is the "
+            f"armed: your NEXT message {_where} is the "
             f"{display or connector_id} token. It goes straight into "
             "the encrypted vault — consumed before the brain or any "
             "history/log sees it — and then I'll connect with it. "
@@ -847,7 +873,7 @@ class RuntimeProvisionMixin:
         if svc.id not in LOOKUP_KEY_SERVICE_IDS:
             return (f"{svc.display} isn't a hand-over key — it provisions "
                     f"itself: /provision {svc.id}.")
-        return self._arm_key_intake(chat_key, svc)
+        return self._arm_key_intake(chat_key, svc, message=message)
 
     def _try_consume_secret_intake(self, message: Any) -> bool:
         """Consume an armed secret intake — a login password, an API
@@ -3122,9 +3148,10 @@ class RuntimeProvisionMixin:
                 "itself: every status view, reaction and refusal, "
                 "newest first",
             ], title="personal surfaces")
-            card.note("all of them answer in your private chats "
-                      "(personal bot, userbot DM, WhatsApp "
-                      "self-chat), never on the public bot.")
+            card.note("all of them answer for you on every "
+                      "surface — public bot included; personal "
+                      "replies asked for in a group land in your "
+                      "DM, never in the room.")
             # Toggle buttons: one per personal-surface toggle per
             # account, labelled with its live state; a tap runs
             # the very /pair toggle command that flips it. On

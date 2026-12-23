@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_arena",
+    "_cmd_trial",
+    "_cmd_skill",
+    "_cmd_simulate",
+]
+
 import argparse
 import sys
 from typing import Any

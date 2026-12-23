@@ -14,13 +14,18 @@ composed into the one system, never a parallel truth:
   adapts.  Results keep input order (per-key ordering), one bad
   item never sinks the batch (error isolation / recovery), and a
   single owner call never waits behind a batch.
-- **State / persistence** — session state in memory (history optionally persisted by the model); no durable store of its own — the shared department-learning ledger is the durable record.
+- **State / persistence** — durable session store (`session.py`): schema-versioned atomic snapshot (scrollback, buffer, history, settings), v0 migration, corrupt quarantine + recovery, transcript export/search; history also persists atomically on submit.
 - **Metrics / observability** — per-action counters with latency
   and failure counts, plus a health/status surface
   (:func:`health`).
-- **Recovery / supervision** — batch error isolation, fail-open
-  metrics/learning (a learning failure never breaks domain work),
+- **Recovery / supervision** (`recovery.py`) — retry with capped
+  backoff, submit watchdog naming stuck lanes, frame-budget
+  monitor, batch error isolation, fail-open metrics/learning,
   honest status instead of silent absence.
+- **Themes / keybindings** (`themes.py`, `keybindings.py`) —
+  owner theme registry with terminal-bounds-checked resolution
+  and human key notation (`ctrl-p`, `F1`) with conflict
+  detection; explicitly empty owner maps are respected.
 - **Learning / evolution** — outcomes record into the shared
   department-learning contract
   (``core.department_learning.record_outcome``) under true labels
@@ -73,6 +78,27 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": 'The curses driver. Deliberately thin'},
     "model": {"module": "nomorals.tui.model",
               "responsibility": 'TUI state and layout — pure, with no curses import'},
+    "textwidth": {"module": "nomorals.tui.textwidth",
+                  "responsibility": "display-width layout: CJK/emoji/"
+                                    "combining/ZWJ/ANSI/control/"
+                                    "tab cell measurement, wrap, "
+                                    "truncate"},
+    "session_store": {"module": "nomorals.tui.session",
+                      "responsibility": "durable schema-versioned "
+                                        "session snapshot, atomic "
+                                        "save, migration, corrupt "
+                                        "quarantine, transcript "
+                                        "export/search"},
+    "themes": {"module": "nomorals.tui.themes",
+               "responsibility": "owner theme registry, validation, "
+                                 "bounds-checked colour resolution"},
+    "keybindings": {"module": "nomorals.tui.keybindings",
+                    "responsibility": "human key notation parsing, "
+                                      "owner merge (empty respected), "
+                                      "conflict detection, help export"},
+    "recovery": {"module": "nomorals.tui.recovery",
+                 "responsibility": "retry/backoff, submit watchdog, "
+                                   "frame-budget monitor"},
     "render_cache": {"module": "nomorals.tui.model",
                      "responsibility": "per-line wrapped-row cache + "
                                        "windowed render; display-width "
@@ -82,7 +108,7 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                        "owner input lane never waits, "
                                        "cancel retires a generation, "
                                        "busy refcount"},
-    "history_store": {"module": "nomorals.tui.model",
+    "history_store": {"module": "nomorals.tui.session",
                       "responsibility": "atomic fsynced history "
                                         "persistence on submit, "
                                         "corrupt-tolerant load"},
@@ -117,13 +143,16 @@ def _count(action: str, success: bool,
         row = _metrics.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,
             "denied": 0, "errored": 0, "last_error": "",
-            "latency_ms_total": 0.0, "latency_ms_max": 0.0})
+            "latency_ms_total": 0.0, "latency_ms_max": 0.0,
+            "last_success_at": 0.0, "last_failure_at": 0.0})
         row["calls"] += 1
         row["success" if success else "failure"] += 1
         if status in ("denied", "errored"):
             row[status] += 1
         if not success and detail:
             row["last_error"] = detail[:300]
+        row["last_success_at" if success else "last_failure_at"] = \
+            time.time()
         if latency_ms is not None:
             row["latency_ms_total"] += float(latency_ms)
             row["latency_ms_max"] = max(row["latency_ms_max"],
@@ -164,7 +193,13 @@ def metrics() -> dict[str, Any]:
         row["latency_ms_max"] = round(row["latency_ms_max"], 3)
     return {"department": DEPARTMENT, "actions": actions,
             "calls": sum(r["calls"] for r in actions.values()),
-            "failures": sum(r["failure"] for r in actions.values())}
+            "failures": sum(r["failure"] for r in actions.values()),
+            "last_success_at": max(
+                (r.get("last_success_at", 0.0)
+                 for r in actions.values()), default=0.0),
+            "last_failure_at": max(
+                (r.get("last_failure_at", 0.0)
+                 for r in actions.values()), default=0.0)}
 
 
 def learning_stats() -> dict[str, Any]:
@@ -185,7 +220,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline lanes: profile-aware sizing, owner override, no serial queue
+# Pipeline lanes: profile-aware sizing, owner override, no waiting behind batches
 # ---------------------------------------------------------------------------
 
 def resolve_workers(workers: int | None = None, *,
@@ -198,6 +233,15 @@ def resolve_workers(workers: int | None = None, *,
     work itself.  Capability is invariant: every profile runs the
     same domain pipeline; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                 or not isinstance(workers, int)):
+        raise ValueError(
+            f"workers must be an int or None, got {workers!r}")
+    if items is not None and (isinstance(items, bool)
+                               or not isinstance(items, int)
+                               or items < 0):
+        raise ValueError(f"items must be a non-negative int, "
+                         f"got {items!r}")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_TUI_WORKERS") or "").strip()
@@ -242,7 +286,8 @@ def _tune_workers() -> int | None:
 
 def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                  workers: int | None = None,
-                 capture_errors: bool = False) -> list[Any]:
+                 capture_errors: bool = False,
+                 owner: bool = False) -> list[Any]:
     """Run ``fn`` over ``items`` on parallel lanes, order preserved.
 
     Per-key ordering: result *i* answers item *i* however the lanes
@@ -256,17 +301,25 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     seq = list(items)
     if not seq:
         return []
-    width = resolve_workers(workers, items=len(seq))
+    width = len(seq) if owner else resolve_workers(
+        workers, items=len(seq))
     if width == 1 or len(seq) == 1:
         out = []
+        failures = 0
         for item in seq:
             try:
                 out.append(fn(item))
             except Exception as exc:  # noqa: BLE001
+                failures += 1
                 if not capture_errors:
                     raise
                 out.append({"ok": False,
                             "error": f"{type(exc).__name__}: {exc}"})
+        if failures:
+            record_outcome("parallel_map", False,
+                           detail=f"{failures}/{len(seq)} items "
+                                  "errored (isolated)",
+                           status="errored")
         return out
     with ThreadPoolExecutor(max_workers=width,
                             thread_name_prefix="tui-lane") as pool:
@@ -314,9 +367,13 @@ def health() -> dict[str, Any]:
         "curses_available": curses_ok,
         "render_cache": render_stats,
         "specialists": SPECIALISTS,
-        "state": 'session state in memory (history optionally persisted by the model); no durable store of its own — the shared department-learning ledger is the durable record',
-        "surface": ["python -m nomorals.tui "
-                    "[demo|doctor|health|json]"],
+        "state": "durable session store (session.py): schema-"
+                 "versioned atomic snapshot + quarantine recovery; "
+                 "history persists atomically on submit",
+        "surface": ["python -m nomorals.tui [demo|doctor|health|"
+                    "json|metrics|learning|specialists|themes]"],
+        "themes": _themes_census(),
+        "keybindings": _keybindings_census(),
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {"workers": resolve_workers(),
@@ -327,6 +384,28 @@ def health() -> dict[str, Any]:
                                 "a submit",
                   "capability_invariant": True},
     }
+
+
+def _themes_census() -> dict[str, Any]:
+    """Theme registry census (never raises)."""
+    try:
+        from .themes import available_themes
+
+        return {"available": available_themes()}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _keybindings_census() -> dict[str, Any]:
+    """Keybinding census (never raises)."""
+    try:
+        from .keybindings import bindings_help
+        from .model import DEFAULT_BINDINGS
+
+        return {"defaults": len(DEFAULT_BINDINGS),
+                "help_rows": len(bindings_help())}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _domain_checks(check):
@@ -363,6 +442,51 @@ def _domain_checks(check):
         count = loaded.load_history(path)
         check("history-atomic-roundtrip",
               saved and count == 2 and loaded.history[-1] == "beta")
+    from .keybindings import (bindings_from_notation,
+                              find_conflicts, merge_bindings,
+                              parse_notation)
+    from .model import KeyAction
+    from .session import (export_transcript, load_session,
+                          save_session, search_transcript)
+    from .textwidth import display_width as _dw
+    from .themes import available_themes, resolve_theme
+    check("textwidth-ansi-zwj",
+          _dw("\x1b[31mred\x1b[0m") == 3
+          and _dw("👨\u200d👩\u200d👧") == 2)
+    draft = TuiState(history=["old command"])
+    draft.buffer = "my draft"
+    draft.cursor = len(draft.buffer)
+    draft.history_prev()
+    draft.history_next()
+    check("history-draft-restored", draft.buffer == "my draft")
+    check("keybindings-notation",
+          parse_notation("ctrl-p") == "\x10"
+          and bindings_from_notation({"ctrl-p": "palette"})
+          == {"\x10": KeyAction.PALETTE}
+          and merge_bindings({}) == {}
+          and bool(find_conflicts({"ctrl-p": "palette",
+                                   "c-p": "quit"})))
+    check("themes-registry",
+          "default" in available_themes()
+          and resolve_theme({}) == {})
+    with tempfile.TemporaryDirectory() as tmp:
+        sess = TuiState(buffer="draft", history=["alpha"])
+        sess.say("hello transcript", kind="assistant")
+        path = Path(tmp) / "session.json"
+        saved = save_session(sess, path)
+        loaded = load_session(path)
+        check("session-roundtrip",
+              saved["saved"] and loaded["state"] is not None
+              and loaded["state"].buffer == "draft"
+              and loaded["state"].history == ["alpha"])
+        check("transcript-export-search",
+              "hello transcript" in export_transcript(sess)
+              and search_transcript(sess, "HELLO")["count"] == 1)
+        path.write_text("{corrupt", encoding="utf-8")
+        recovered = load_session(path)
+        check("session-corrupt-quarantine",
+              recovered["state"] is None
+              and bool(recovered["recovery"]))
     from .app import TuiApp
     app = TuiApp(state=TuiState(), on_submit=lambda text: None)
     app.state.set_busy()
@@ -433,13 +557,19 @@ def qa_self_check() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 — QA reports, never hides
         check("domain-checks", False,
               f"{type(exc).__name__}: {exc}")
-    outcome = record_outcome("qa_self_check", True,
-                             detail="qa gate completed")
+    ok = all(c["ok"] for c in checks)
+    failed = [c["check"] for c in checks if not c["ok"]]
+    outcome = record_outcome(
+        "qa_self_check", ok,
+        detail="qa gate passed" if ok
+        else f"qa gate failed: {', '.join(failed)}",
+        status=None if ok else "errored")
     check("learning-wired", isinstance(outcome, dict))
     ok = all(c["ok"] for c in checks)
-    if not ok:
+    if not ok and all(c["ok"] for c in checks[:-1]):
         record_outcome("qa_self_check", False,
-                       detail="qa gate failed", status="errored")
+                       detail="learning surface failed",
+                       status="errored")
     return {"department": DEPARTMENT, "ok": ok, "checks": checks}
 
 
@@ -467,14 +597,32 @@ def self_proof() -> dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI: ``python -m nomorals.tui [demo|doctor|health|json]``."""
+    """CLI: ``python -m nomorals.tui [demo|doctor|health|json|metrics|learning|specialists|themes]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.tui",
         description="Terminal UI department standalone proof / doctor.")
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=["demo", "doctor", "health", "json"])
+                        choices=["demo", "doctor", "health", "json", "metrics",
+                             "learning", "specialists", "themes"])
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        if args.action == "metrics":
+            print(json.dumps(metrics(), indent=2, default=str))
+            return 0
+        if args.action == "learning":
+            print(json.dumps(learning_stats(), indent=2, default=str))
+            return 0
+        if args.action == "specialists":
+            print(json.dumps(SPECIALISTS, indent=2, default=str))
+            return 0
+        if args.action == "themes":
+            from .themes import available_themes, theme_colors
+
+            print(json.dumps(
+                {name: theme_colors(name)
+                 for name in available_themes()},
+                indent=2, default=str))
+            return 0
         if args.action == "health":
             print(json.dumps(health(), indent=2, default=str))
             return 0

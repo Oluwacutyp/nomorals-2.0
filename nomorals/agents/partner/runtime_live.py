@@ -7,6 +7,23 @@ from .failures import record_failure
 class RuntimeLiveMixin:
     """RuntimeLiveMixin for :class:`PartnerRuntime`."""
 
+    def _offline_feature_refusal(self, matrix_feature: str):
+        """Fallback when the composed runtime's offline host is absent.
+
+        PartnerRuntime overrides this with the real matrix consult;
+        a bare mixin (tests, partial compositions) has observed no
+        transport state, so nothing is refused — and handlers that
+        call it must not crash on the missing method.
+        """
+        host = getattr(self, "_offline_host", None)
+        if host is None:
+            return None
+        status = host.feature_status(matrix_feature)
+        if not status["offline"] or status["allowed"]:
+            return None
+        note = status.get("note") or "needs the network."
+        return f"offline — {matrix_feature} is unavailable: {note}"
+
 
     # ── weather awareness + USA situations + timezones ───────────────────
     def _control_weather(self, tail: str) -> str:
@@ -2208,41 +2225,70 @@ class RuntimeLiveMixin:
             return ("interest profile\nbeats: " + profile["beats_text"]
                     + "\npins: "
                     + (", ".join(profile["pins"]) or "(none)"))
+        if verb == "original":
+            # /news original on|off — the original/translated toggle.
+            sub = parts[1].strip().lower() if len(parts) > 1 else ""
+            if sub in ("on", "off"):
+                agent.set_news_translation(
+                    show_original=(sub == "on"))
+                return (f"news originals: {sub} — translated stories "
+                        + ("keep the original headline as a small "
+                           "secondary line." if sub == "on" else
+                           "show only the translation."))
+            st = agent.news_translation()
+            return ("news originals: "
+                    f"{'on' if st['show_original'] else 'off'} — "
+                    "/news original on|off toggles the original "
+                    "headline under translated stories.")
         if verb == "target":
-            # Docs 19+21 (N1): the digest's translation posture.
-            # /news target           → inspect
-            # /news target <code>    → on, translating into <code>
-            # /news target on|off    → flip, keeping the stored target
+            # /news target                → inspect
+            # /news target <code>         → on, translating into <code>
+            # /news target <code> for <scope> → that user/group's target
+            # /news target on|off         → flip, keeping stored target
             from ...llm.languages import language_name, normalize_code
 
             sub = parts[1].strip().lower() if len(parts) > 1 else ""
+            scope = ""
+            if len(parts) > 3 and parts[2].lower() == "for":
+                scope = " ".join(parts[3:]).strip()
+            where = f" for {scope}" if scope else ""
             if sub == "off":
-                agent.set_news_translation(enabled=False)
-                return ("news translation: off — digests compose from "
-                        "the source text again.")
+                agent.set_news_translation(enabled=False, scope=scope)
+                return (f"news translation{where}: off — digests "
+                        "compose from the source text again.")
             if sub == "on":
-                st = agent.set_news_translation(enabled=True)
+                st = agent.set_news_translation(enabled=True,
+                                                scope=scope)
                 code = st["effective_target"]
-                return (f"news translation: on → {language_name(code)} "
-                        f"({code}) — stories are translated before "
-                        "they're summarized.")
+                return (f"news translation{where}: on → "
+                        f"{language_name(code)} ({code}) — stories "
+                        "are translated before they're summarized; "
+                        "untranslatable stories are labelled, never "
+                        "silent.")
             if sub:
                 code = normalize_code(sub)
                 if not code:
                     return (f"unknown language: {parts[1]} — use a code "
                             "or name like yo, yoruba, fr or en.")
-                agent.set_news_translation(enabled=True, target=code)
-                return (f"news translation: on → {language_name(code)} "
-                        f"({code}) — stories are translated before "
-                        "they're summarized.")
-            st = agent.news_translation()
+                agent.set_news_translation(enabled=True, target=code,
+                                           scope=scope)
+                return (f"news translation{where}: on → "
+                        f"{language_name(code)} ({code}) — stories "
+                        "are translated before they're summarized; "
+                        "untranslatable stories are labelled, never "
+                        "silent.")
+            st = agent.news_translation(scope)
             if not st["enabled"]:
-                return ("news translation: off — /news target <code> "
-                        "turns it on (e.g. /news target yo).")
+                return (f"news translation{where}: off — /news target "
+                        "<code> turns it on (e.g. /news target yo; "
+                        "/news target fr for <group> sets a group's).")
             code = st["effective_target"]
-            return (f"news translation: on → {language_name(code)} "
-                    f"({code}) — stories are translated before they're "
-                    "summarized. /news target off turns it off.")
+            return (f"news translation{where}: on → "
+                    f"{language_name(code)} ({code}) — stories are "
+                    "translated before they're summarized. "
+                    f"Originals: {'on' if st['show_original'] else 'off'} "
+                    "(/news original on|off). /news target off turns "
+                    "it off.")
         if verb == "run" or verb == "briefing":
             cap = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
             report = agent.run(cap)
@@ -2267,48 +2313,45 @@ class RuntimeLiveMixin:
             return (f"news digest — {report['items']} new items (of {report['fresh']} fresh)\n{src_line}{stood_line}\n\n{report['digest']}")
         return ("usage: /news [run [n]|briefing|poll|brief|status|"
                 "interest|pin <topic>|unpin <topic>|"
-                "target [<code>|on|off]]")
+                "target [<code>|on|off] [for <scope>]|"
+                "original [on|off]]")
 
     # ── pulse / briefings ──────────────────────────────────────────────
     def _control_pulse(self, tail: str) -> str:
-        """Briefing schedule + on-demand runs. Never raises.
+        """Briefing slots: health, editable config, runs. Never raises.
 
-        /pulse                → status (all four slots)
-/pulse status [slot]   → schedules + last runs
-        /pulse config [slot]  → times / enabled / voice
-        /pulse run [slot|all] → deliver the briefing now
-        /pulse catchup [slot] → run undelivered slots
-        /pulse stories [batch] [page] → page a delivered story list
-        Slots: morning · afternoon · evening · midnight.
+        /pulse                → status (HEALTH: last/next/stale/model)
+        /pulse status [slot]  → health render + run/catch-up buttons
+        /pulse config [slot]  → EDITABLE settings + edit buttons
+                                (steppers/toggles that actually edit)
+        /pulse set <slot> time 07:00 [timezone]
+        /pulse set <slot> timezone Africa/Lagos
+        /pulse set owner timezone Africa/Lagos
+        /pulse voice <slot> on|off · /pulse on|off <slot>
+        /pulse add <name> <time> [timezone] [voice]
+        /pulse remove <slot> · /pulse rename <slot> <name>
+        /pulse policy skip|catchup|window:6
+        /pulse run [slot|all] · /pulse catchup [slot|all]
+        /pulse ensure · /pulse stories [batch] [page]
         Anchor verbs (the timezone anchor behind the slots, via the
         ``pulses`` brain tool): /pulse anchor|confirm|drift|adopt.
+
+        Status and config are different renders from different
+        functions (wave-14 root-cause fix: they used to share one
+        renderer, so both buttons answered identically).  The
+        command truth lives in ``morning_pulse.handle_pulse_command``
+        so chat, CLI and buttons can never drift apart.
         """
         try:
-            from ..morning_pulse import (
-                BRIEFING_SLOTS,
-                _read_slot_marker,
-                _slot_prefs,
-                check_slot_catchup,
-                last_pulse_run,
-                run_slot,
-                slot_enabled,
-                slot_time,
-                slot_voice,
-            )
             parts = (tail or "").split()
             verb = parts[0].lower() if parts else "status"
-            slot = parts[1].lower() if len(parts) > 1 else "all"
 
             if verb in ("anchor", "confirm", "drift", "adopt"):
-                # Anchor verbs: the timezone anchor the morning pulse
-                # hangs on (the `pulses` package), through its own
-                # brain tool — never the pipeline's own slots.
-                # anchor → status; confirm/drift/adopt pass through.
                 action = "status" if verb == "anchor" else verb
                 try:
                     outcome = self.context.tools.call(
                         "pulses", action=action, target="")
-                except Exception as exc:  # noqa: BLE001 — a broken tool is a reply, not a crash
+                except Exception as exc:  # noqa: BLE001
                     return f"pulses {action} failed: {type(exc).__name__}: {exc}"
                 if not getattr(outcome, "ok", False):
                     error = getattr(outcome, "error", None)
@@ -2320,81 +2363,7 @@ class RuntimeLiveMixin:
                 return str(value) if value is not None else (
                     "pulses returned nothing.")
 
-            def _last_run_text(s: str) -> str:
-                try:
-                    m = (last_pulse_run(self.context) if s == "morning"
-                         else _read_slot_marker(self.context, s))
-                    ts = float(m.get("ts") or 0)
-                    if not ts:
-                        return "never"
-                    from datetime import datetime
-                    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-                except Exception as exc:  # noqa: BLE001
-                    record_failure("runtime_live._last_run_text", exc)
-                    return "?"
-
-            def _status_line(s: str) -> str:
-                spec = BRIEFING_SLOTS[s]
-                tz = str(_slot_prefs(self.context, s).get("timezone") or "")
-                return (f"• {s} — {slot_time(self.context, s)} {tz}, "
-                        f"{'on' if slot_enabled(self.context, s) else 'off'}, "
-                        f"voice {'on' if slot_voice(self.context, s) else 'off'}, "
-                        f"last run: {_last_run_text(s)} "
-                        f"({spec['title']})")
-
-            if verb == "run":
-                if slot in ("all", ""):
-                    lines = []
-                    for s in BRIEFING_SLOTS:
-                        r = run_slot(self.context, s)
-                        lines.append(
-                            f"• {s}: {'delivered' if r.get('delivered_text') else 'not delivered'}"
-                            + (f" (text+audio)" if r.get("delivered_audio") else ""))
-                    return "briefings run:\n" + "\n".join(lines)
-                if slot not in BRIEFING_SLOTS:
-                    return (f"unknown slot {slot!r} — "
-                            f"slots: {', '.join(BRIEFING_SLOTS)}")
-                r = run_slot(self.context, slot)
-                if r.get("ok"):
-                    return (f"{slot} briefing: "
-                            f"{'delivered' if r.get('delivered_text') else 'not delivered'}"
-                            + (f" (text+audio)" if r.get("delivered_audio") else "")
-                            + f" — {r.get('elapsed_s', 0)}s")
-                return f"{slot} briefing failed: {r.get('error', '?')}"
-            if verb == "status":
-                if slot in BRIEFING_SLOTS:
-                    return _status_line(slot)
-                if slot in ("all", ""):
-                    return ("briefing schedule:\n" + "\n".join(
-                        _status_line(s) for s in BRIEFING_SLOTS))
-                return (f"unknown slot {slot!r} — "
-                        f"slots: {', '.join(BRIEFING_SLOTS)}")
-            if verb == "config":
-                if slot in BRIEFING_SLOTS:
-                    return _status_line(slot)
-                if slot in ("all", ""):
-                    return ("briefing config:\n" + "\n".join(
-                        _status_line(s) for s in BRIEFING_SLOTS))
-                return (f"unknown slot {slot!r} — "
-                        f"slots: {', '.join(BRIEFING_SLOTS)}")
-            if verb == "catchup":
-                # Explicit catch-up: the owner asked for it, so a
-                # missed slot runs on demand.  (Automatic boot
-                # catch-up never fires a missed slot late.)
-                if slot in BRIEFING_SLOTS:
-                    r = check_slot_catchup(self.context, slot, explicit=True)
-                    return f"{slot} catch-up: {r}"
-                if slot in ("all", ""):
-                    from ..morning_pulse import check_all_catchup
-                    return f"catch-up: {check_all_catchup(self.context, explicit=True)}"
-                return (f"unknown slot {slot!r} — "
-                        f"slots: {', '.join(BRIEFING_SLOTS)}")
             if verb == "stories":
-                # The delivered story list's pager: /pulse stories
-                # [batch] [page] — the buttons on the delivered list
-                # ride exactly this grammar, and the render edits
-                # the ONE live message in place (session
-                # "pulse-stories").  No batch = the latest list.
                 from ...social.chat.tgbot_buttons import actionable
                 from ..morning_pulse import story_page_render
 
@@ -2414,10 +2383,18 @@ class RuntimeLiveMixin:
                 return actionable(render["text"], render["buttons"],
                                   session="pulse-stories",
                                   session_edit=True)
-            return ("usage: /pulse [status|config|run|catchup|stories] "
-                    "[morning|afternoon|evening|midnight|all] · "
-                    "/pulse anchor|confirm|drift|adopt "
-                    "(the timezone anchor behind the slots)")
+
+            from ..morning_pulse import handle_pulse_command
+
+            result = handle_pulse_command(self.context, tail or "")
+            if result.get("buttons"):
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(result["text"], result["buttons"],
+                                  session=result.get("session", ""),
+                                  session_edit=bool(
+                                      result.get("session")))
+            return result["text"]
         except Exception as exc:  # noqa: BLE001 — command never raises
             return f"pulse error: {exc}"
 

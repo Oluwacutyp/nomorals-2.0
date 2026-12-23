@@ -8,6 +8,10 @@ legal module attaches it; the router adds it to its own outputs).
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_legal",
+]
+
 import sys
 from typing import Any
 

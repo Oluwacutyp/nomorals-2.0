@@ -2652,9 +2652,9 @@ class RuntimeGroupMixin:
     def _group_admin_ok(self, message) -> bool:  # type: ignore[no-untyped-def]
         """Operator (on surfaces where operator power exists) OR
         the platform's own word that this sender admins the group.
-        On the gated public bot nobody is an operator — surface law
-        — so platform admin status is the authority there, exactly
-        how group-helper bots work."""
+        For a non-owner, platform admin status is the authority,
+        exactly how group-helper bots work; the owner is operator
+        by identity on every surface."""
         try:
             if self._is_operator(message):
                 return True
@@ -4044,9 +4044,10 @@ class RuntimeGroupMixin:
             return None
         from ...social.chat.base import ChatKind
 
-        if message.chat.kind != ChatKind.GROUP:
+        chat = getattr(message, "chat", None)
+        if getattr(chat, "kind", None) != ChatKind.GROUP:
             return None
-        return message.chat.key
+        return getattr(chat, "key", None)
 
     def _site_page_url(self, key: str, page: str) -> str:
         """The group's public page URL for one page family

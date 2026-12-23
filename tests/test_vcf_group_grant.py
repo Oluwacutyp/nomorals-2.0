@@ -2,9 +2,10 @@
 (owner live report, 2026-11-10).
 
 The defect: ``vcf`` is a control command, not a public one, and
-on the gated public bot (``telegram-bot``) NOBODY is an operator
-— the owner included — so the outer grant killed /vcf for every
-group user before the handler's own gate could run. That handler
+the outer grant killed /vcf for every group user before the
+handler's own gate could run. (2026-12-22: the owner is operator
+by identity on every surface; the group-admin grant remains for
+non-owner admins.) That handler
 gate (operator, or the platform's word that the sender admins
 the group) was designed for exactly this use; it was simply
 unreachable behind the outer grant.
@@ -13,9 +14,8 @@ The fix is a group-scoped grant in the GROUP_DECISION_COMMANDS
 family: ``GROUP_ADMIN_COMMANDS = {"vcf"}`` passes the outer
 grant ONLY inside a group chat, on any surface; the handler's
 admin rule stays the authority in the room. ``vcf`` is NOT in
-PUBLIC_COMMANDS (a DM on the public bot is still refused,
-exactly as before), ``caller_may_run`` itself is unchanged, and
-no sibling control command gains anything.
+PUBLIC_COMMANDS (a stranger DM is refused honestly; the owner
+runs it anywhere), and no sibling control command gains anything.
 
 These tests drive the REAL pipeline (``PartnerRuntime._process``
 with fake adapters, the pass-55 harness shape): the claim gates,
@@ -56,8 +56,7 @@ ADMIN_ID = "111"
 MEMBER_ID = "222"
 TG_GROUP_ID = "-100123"
 
-PUBLIC_BOT_DENIAL = (
-    "that's not something I can do here — this is my public chat")
+PUBLIC_BOT_DENIAL = "that one's just for the owner"
 HANDLER_REFUSAL = (
     "that's the owner's or a group admin's call, not a member's")
 
@@ -171,8 +170,7 @@ class GrantTableTests(unittest.TestCase):
                          frozenset({"vcf"}))
 
     def test_vcf_still_not_a_public_command(self):
-        # The grant is group-scoped, NOT public membership: a DM
-        # on the public bot must stay refused.
+        # The grant is group-scoped, NOT public membership.
         self.assertNotIn("vcf", PUBLIC_COMMANDS)
 
     def test_caller_may_run_itself_unchanged(self):
@@ -265,8 +263,7 @@ class PublicBotGroupTests(_PipelineCase):
         self.assert_cards_flowed(adapter)
 
     def test_group_owner_gets_the_cards(self):
-        # The owner is not an operator on the gated surface; the
-        # group grant + his creator standing carry the command.
+        # The owner is operator by identity; creator standing too.
         adapter = self._run(
             "telegram-bot", _FakeTelegram("telegram-bot"),
             _tg_group("telegram-bot"), OWNER_ID)
@@ -292,16 +289,16 @@ class PublicBotGroupTests(_PipelineCase):
 
 
 class PublicBotDmTests(_PipelineCase):
-    def test_dm_owner_still_refused_on_the_public_bot(self):
+    def test_dm_owner_not_surface_refused_on_the_public_bot(self):
         adapter = self._run(
             "telegram-bot", _FakeTelegram("telegram-bot"),
             _tg_dm("telegram-bot", OWNER_ID), OWNER_ID)
-        self.assertEqual(adapter.media, [])
         joined = "\n".join(adapter.sent)
-        # The shipped owner-identity redirect (the gate stands;
-        # he is told where the command lives) — unchanged.
-        self.assertIn("doesn't run here", joined)
-        self.assertNotIn("📇", joined)
+        # Identity authorizes on every surface: no surface refusal.
+        # (In a DM there is no group roster to export, so the
+        # handler answers honestly instead of sending cards.)
+        self.assertNotIn("doesn't run here", joined)
+        self.assertNotIn("just for the owner", joined)
 
     def test_dm_stranger_still_gets_the_public_denial(self):
         adapter = self._run(

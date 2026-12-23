@@ -10,6 +10,11 @@ system explicitly. Every output names its system.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_backup",
+    "_cmd_backup_coordinator",
+]
+
 import argparse
 import json
 from typing import Any

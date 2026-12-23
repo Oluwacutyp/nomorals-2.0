@@ -13,6 +13,13 @@ probe. This command wires it into the CLI:
 
 from __future__ import annotations
 
+__all__ = [
+    "DEFAULT_STREAM_PORT",
+    "_cmd_stream_serve",
+    "_cmd_stream_status",
+    "_cmd_stream",
+]
+
 import argparse
 import json
 import sys

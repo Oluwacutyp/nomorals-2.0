@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_benchmark",
+]
+
 import argparse
 import time
 from typing import Any

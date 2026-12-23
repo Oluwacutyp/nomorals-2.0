@@ -81,6 +81,18 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                            "department_learning "
                                            "record_outcome wiring, "
                                            "evolution targets"},
+    "valuation": {"module": "nomorals.assets.valuation",
+              "responsibility": "depreciation (straight-line / "
+                                "declining / usage), residual value, "
+                                "repair-vs-replace horizon, portfolio "
+                                "valuation lanes"},
+    "interchange": {"module": "nomorals.assets.interchange",
+              "responsibility": "CSV export/import of assets + service "
+                                "history, row error isolation, "
+                                "round-trip fidelity"},
+    "warranty": {"module": "nomorals.assets.warranty",
+              "responsibility": "coverage windows, expiry alert lanes, "
+                                "claim readiness"},
     "surface": {"module": "nomorals.assets.surface",
                 "responsibility": "tool registration + API-shaped "
                                   "dispatch over the whole domain "
@@ -356,6 +368,26 @@ def _domain_checks(check):
         reloaded = AssetLedger(path)
         check("durable-reload",
               reloaded.get_asset(asset.id).name == "Generator")
+        from .interchange import (export_assets_csv, export_service_csv,
+                                  import_assets_csv, import_service_csv)
+        from .valuation import value_asset
+        from .warranty import warranty_status
+        ledger.update_asset(asset.id, metadata={
+            "purchase_price_minor": 100_000_00,
+            "warranty_end": "2027-01-01"})
+        reloaded = AssetLedger(path)  # fresh read after the update
+        valued = value_asset(reloaded.get_asset(asset.id))
+        check("valuation", 0 < valued["value_minor"] <= 100_000_00)
+        check("warranty-covered",
+              warranty_status(reloaded.get_asset(asset.id),
+                              as_of=date(2026, 6, 1))["status"]
+              == "covered")
+        clone = AssetLedger()
+        check("csv-round-trip",
+              import_assets_csv(clone, export_assets_csv(reloaded))["ok"]
+              and import_service_csv(
+                  clone, export_service_csv(reloaded))["ok"]
+              and clone.total_cost(asset.id) == 15000)
 
 def _domain_demo():
     """Register a fleet and compute reminders in parallel."""

@@ -21,6 +21,10 @@ fleet home is ``<home>/fleet``.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_fleet",
+]
+
 import argparse
 import json
 import sys

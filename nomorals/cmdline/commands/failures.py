@@ -17,6 +17,15 @@ agents-only (its classifier grades that ledger alone).
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_list",
+    "_cmd_grade",
+    "_cmd_train",
+    "_cmd_grades",
+    "_cmd_status",
+    "_cmd_failures",
+]
+
 import os
 from typing import Any
 

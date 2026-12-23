@@ -7,6 +7,10 @@ ask_library) and the reader reworks from there.
 
 from __future__ import annotations
 
+__all__ = [
+    "control_impossible",
+]
+
 from .charter import charter as _charter
 from .core import ImpossibleMadePossible
 from .first_principles import worked_example_car, worked_example_software
@@ -57,6 +61,7 @@ def _shelve_fn(graph):
 
 def control_impossible(text: str, context=None, chat_key: str = "chat",
                        graph=None, **_kwargs) -> str:
+    """Chat/console control surface: parse one /impossible command and reply as text."""
     words = (text or "").strip()
     if words.startswith("/impossible"):
         words = words[len("/impossible"):].strip()

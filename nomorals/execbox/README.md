@@ -14,7 +14,7 @@ corporation, not one flat module.
   `detect_language()`, `execbox_health()`, `metrics()`,
   `learning_stats()`, `qa_self_check()`, `self_proof()`.
 - Tool: `run_code` with actions `run | until_green | languages | detect |
-  batch | health | metrics`.
+  batch | report | health | metrics`.
 - CLI / standalone: `python -m nomorals.execbox
   [demo|doctor|health|json|languages]`.
 
@@ -25,7 +25,10 @@ sandboxed runner pipeline (bwrap → unshare → rlimit, network off by
 default, L2 only through an egress token, stdin via pipe never
 interpolated), repair loop, project green criteria, batch lanes,
 metrics/learning, tool surface, corporation organ
-(`department.py`: specialists registry, lane sizing, QA, proof).
+(`department.py`: specialists registry, lane sizing, QA, proof),
+and the evidence department (`evidence/`: durable run journal
+with replay specs, pytest/unittest/JUnit/go/cargo/coverage report
+parsers, content-addressed compile cache with LRU/TTL).
 
 ## Speed / lanes
 

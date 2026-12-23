@@ -31,3 +31,6 @@ capability never shrinks with the profile.
 
 Proof: `python -m nomorals.exporter demo`;
 tests: `tests/test_wave5_exporter.py`.
+
+
+Corpus department (`nomorals/exporter/corpus/`): WhatsApp/Discord/JSONL/CSV source importers into the one dialog shape (same windowing/PII/dedup/exclusion pipeline), deterministic stratified train/validation/test splits with simhash leakage checking, and auditable dataset cards (JSON + Markdown, checksum, lineage, limitations). Tool verb: `exporter_corpus`.

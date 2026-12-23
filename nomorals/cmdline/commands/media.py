@@ -2,6 +2,24 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_media",
+    "_cmd_artist",
+    "_cmd_media_scene_intel",
+    "_cmd_media_motion",
+    "_cmd_media_status",
+    "_cmd_media_craft",
+    "_cmd_trendops",
+    "_cmd_studio",
+    "_cmd_studio_cv_video",
+    "_cmd_media_edit",
+    "_cmd_media_wait",
+    "_cmd_media_probe",
+    "_cmd_media_jobs",
+    "_cmd_media_convert",
+    "_cmd_studio_layer",
+]
+
 import argparse
 import json
 import sys

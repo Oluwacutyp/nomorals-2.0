@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_project",
+]
+
 import argparse
 import sys
 from typing import Any

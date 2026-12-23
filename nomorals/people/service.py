@@ -114,6 +114,7 @@ def _home_of(context: Any = None, home: Any = None) -> Path | None:
 
 
 def default_db_path(context: Any = None, home: Any = None) -> Path:
+    """``<home>/data/people.sqlite`` — the spine file."""
     base = _home_of(context, home) or Path.cwd()
     return base / "data" / "people.sqlite"
 
@@ -276,6 +277,8 @@ class PeopleService:
         cfg = people_config()
         everyone = self.store.top_contacts(limit=_UNBOUNDED)
         ranking = [_closeness_row(p, now) for p in everyone]
+        ranking.sort(key=lambda r: (-r["fresh_closeness"],
+                                    str(r["person_id"])))
         cap = _effective_limit(limit)
         if cap != _UNBOUNDED:
             ranking = ranking[:cap]
@@ -310,12 +313,16 @@ class PeopleService:
 
 
 def _closeness_row(person: dict[str, Any], now: float) -> dict[str, Any]:
+    """One ranking row; fresh closeness decays with silence."""
+    from .insights import fresh_closeness
+
     last = max(float(person.get("last_inbound") or 0),
                float(person.get("last_outbound") or 0))
     return {
         "person_id": person.get("person_id"),
         "display_name": person.get("display_name") or person.get("person_id"),
         "closeness": float(person.get("closeness") or 0),
+        "fresh_closeness": fresh_closeness(person, now=now),
         "warmth": float(person.get("warmth") or 0),
         "inbound_count": person.get("inbound_count", 0),
         "outbound_count": person.get("outbound_count", 0),
@@ -328,6 +335,7 @@ def _closeness_row(person: dict[str, Any], now: float) -> dict[str, Any]:
 # ── designed rendering ───────────────────────────────────────────────
 
 def person_buttons(people: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Tappable per-person buttons."""
     buttons = [
         {"label": f"👤 {p.get('display_name') or p.get('person_id')}",
          "command": f"/people show {p.get('display_name') or p['person_id']}"}
@@ -340,6 +348,7 @@ def person_buttons(people: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 def render_people(people: list[dict[str, Any]], *,
                   title: str = "people (closest first)") -> str:
+    """The designed frame for a people list."""
     lines = ["╭─ 👥 ─────────────────────────────",
              f"│ {title} ({len(people)})",
              "├──────────────────────────────────"]
@@ -362,6 +371,7 @@ def render_people(people: list[dict[str, Any]], *,
 
 
 def render_person(person: dict[str, Any]) -> str:
+    """The designed frame for one person."""
     name = person.get("display_name") or person.get("person_id")
     lines = ["╭─ 👤 ─────────────────────────────",
              f"│ {name} (id {person.get('person_id')})",
@@ -389,6 +399,7 @@ def render_person(person: dict[str, Any]) -> str:
 
 
 def render_people_status(status: dict[str, Any]) -> str:
+    """The designed frame for spine status."""
     cfg = status["config"]
     closest = status.get("closest") or {}
     lines = ["╭─ 👥 ─────────────────────────────",

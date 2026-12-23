@@ -193,9 +193,14 @@ class Translator:
     def __init__(self, catalogs: CatalogSet,
                  upstream: Any | None = None,
                  formatter: Any | None = None,
-                 default: str = DEFAULT_LOCALE) -> None:
+                 default: str = DEFAULT_LOCALE,
+                 overrides: Any | None = None) -> None:
         self.catalogs = catalogs
         self.upstream = upstream
+        # Owner translation overrides (LocaleStore or a
+        # (locale, key) -> text|None callable): consulted before
+        # every catalog, never cached, provenance source="override".
+        self._overrides = overrides
         self._formatter = formatter if formatter is not None \
             else _PlainFormat()
         self._looked_up: set[str] = set()
@@ -241,6 +246,15 @@ class Translator:
 
     def _resolve_template(self, key: str, requested: str,
                           count: float | None) -> tuple[str, str, str]:
+        if self._overrides is not None:
+            try:
+                lookup = getattr(self._overrides, "override", None)
+                text = lookup(requested, key) if callable(lookup) \
+                    else self._overrides(requested, key)
+            except Exception:  # noqa: BLE001 — overrides fail open
+                text = None
+            if text is not None:
+                return (str(text), requested, "override")
         cache_key = (key, requested, count)
         with self._stats_lock:
             hit = self._lookup_cache.get(cache_key)
@@ -284,13 +298,13 @@ class Translator:
             key, requested, count)
         with self._stats_lock:
             self._stats["lookups"] += 1
-            if source == "catalog":
+            if source in ("catalog", "override"):
                 self._stats["catalog_hits"] += 1
                 if served != requested:
                     self._stats["fallbacks"] += 1
             else:
                 self._stats["source_string_misses"] += 1
-        if source != "catalog":
+        if source not in ("catalog", "override"):
             self._record_miss(key, requested)
         try:
             rendered = _interpolate(text, values, key)
@@ -704,7 +718,13 @@ def default_translator() -> Translator:
     global _default
     catalogs = load_catalogs_cached()
     if _default is None or _default.catalogs is not catalogs:
-        _default = Translator(catalogs)
+        try:
+            from .store import default_store
+
+            overrides: Any = default_store()
+        except Exception:  # noqa: BLE001 — catalogs still serve
+            overrides = None
+        _default = Translator(catalogs, overrides=overrides)
     return _default
 
 
@@ -716,11 +736,13 @@ def reset_default_translator() -> None:
 
 def translate(key: str, locale: str | None = None,
               *, count: float | None = None, **params: Any) -> str:
+    """Render one key via the default translator (text only)."""
     return default_translator().translate(key, locale, count=count, **params)
 
 
 def translate_detailed(key: str, locale: str | None = None,
                        *, count: float | None = None,
                        **params: Any) -> Translation:
+    """Render one key with its serving-locale/source record."""
     return default_translator().translate_detailed(
         key, locale, count=count, **params)

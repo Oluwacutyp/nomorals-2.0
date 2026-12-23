@@ -10,6 +10,10 @@ session frame by frame.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_facemcap",
+]
+
 import argparse
 import json
 import sys

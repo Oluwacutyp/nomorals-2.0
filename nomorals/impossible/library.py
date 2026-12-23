@@ -19,6 +19,18 @@ build ``KnowledgeGraph(db)`` and pass it in.
 
 from __future__ import annotations
 
+__all__ = [
+    "PROVENANCE",
+    "MAX_SHELVE_PER_CALL",
+    "ABSTRACT_CAP",
+    "max_shelve_per_call",
+    "abstract_cap",
+    "shelve_digestion",
+    "retrieve_digested",
+    "summarize_digestion",
+    "ask_library",
+]
+
 import logging
 import re
 from collections import Counter

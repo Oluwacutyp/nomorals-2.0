@@ -11,6 +11,14 @@ See :mod:`nomorals.verification.matrix`.
 
 from .matrix import (
     DEPARTMENTS,
+    domain_risk,
+    domain_weight,
+    export_ledger,
+    import_ledger,
+    parse_date,
+    render_csv,
+    render_markdown,
+    unregister_domain,
     clear_seed_cache,
     compact_ledger,
     diff_matrices,
@@ -74,4 +82,7 @@ __all__ = [
     "SPECIALISTS", "health", "learning_stats", "main", "metrics",
     "parallel_map", "qa_self_check", "record_outcome",
     "resolve_workers", "self_proof",
+    "domain_risk", "domain_weight", "export_ledger",
+    "import_ledger", "parse_date", "render_csv",
+    "render_markdown", "unregister_domain",
 ]

@@ -12,6 +12,10 @@ own exit, so a setter would be a lie; in-process callers use
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_env",
+]
+
 import argparse
 import json
 import os

@@ -1,14 +1,18 @@
 # tui — the terminal UI department
 
 Pure state/layout model (`model.py`, no curses import, unit-tested)
-plus a thin curses driver (`app.py`) and the corporation organ
+plus a specialist bench — `textwidth.py` (cell measurement),
+`session.py` (durable snapshot/transcript), `themes.py`,
+`keybindings.py`, `recovery.py` (retry/watchdog/frame budget) —
+a thin curses driver (`app.py`) and the corporation organ
 (`department.py`: specialists, lanes, metrics, learning, QA,
 standalone proof).
 
 ## Surface
 - `from nomorals.tui import run, TuiApp, TuiState, render, health,
   qa_self_check, self_proof, metrics, learning_stats`
-- CLI / standalone: `python -m nomorals.tui [demo|doctor|health|json]`;
+- CLI / standalone: `python -m nomorals.tui
+  [demo|doctor|health|json|metrics|learning|specialists|themes]`;
   `nm tui` launches the live terminal.
 
 ## Speed / lanes
@@ -23,11 +27,17 @@ driver repaints only changed rows. Layout is display-width correct
 lane width adapts (`NM_TUI_WORKERS` owner override, unlimited).
 
 ## State / recovery
-History persists atomically (tmp + fsync + replace) on every submit,
-not only at clean exit; load tolerates corrupt bytes. Scrollback /
-history ceilings are owner caps (`NM_TUI_MAX_LINES`,
-`NM_TUI_MAX_HISTORY`, 0 = unlimited). `follow_output=False` keeps
-new output from yanking the owner's scroll position.
+Durable session store (`session.py`): schema-versioned atomic
+snapshot (scrollback, buffer, history, settings), v0 migration,
+corrupt quarantine + recovery, transcript export/search. History
+also persists atomically (tmp + fsync + replace) on every submit,
+not only at clean exit; load tolerates corrupt bytes. History
+navigation restores the in-progress draft. Scrollback / history
+ceilings are owner caps (`NM_TUI_MAX_LINES`, `NM_TUI_MAX_HISTORY`,
+0 = unlimited). `follow_output=False` keeps new output from
+yanking the owner's scroll position. Submit watchdog names stuck
+lanes; frame budget measures render cost; dispatch failures clean
+up inflight/busy and are named, never leaked.
 
 ## Learning
 Submit outcomes, owner cancels (denied access path, never failure),

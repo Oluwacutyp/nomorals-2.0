@@ -58,6 +58,22 @@ reason named, and the miss is still recorded so it is visible.
 
 from __future__ import annotations
 
+__all__ = [
+    "log",
+    "DEV_ANSWERS_FILENAME",
+    "DEFAULT_LIMIT",
+    "MAX_CODE_BLOCKS",
+    "MAX_SENTENCES",
+    "DEV_DOMAIN_TIERS",
+    "dev_boost",
+    "DevQuery",
+    "parse_dev_query",
+    "DevAnswerStore",
+    "open_dev_answer_store",
+    "answer_dev_question",
+    "format_dev_answer_reply",
+]
+
 import importlib
 import json
 import re

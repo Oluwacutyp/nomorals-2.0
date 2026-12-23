@@ -14,6 +14,11 @@ same dict chat ``/storage`` and the ``storage_status`` brain tool use.
 
 from __future__ import annotations
 
+__all__ = [
+    "storage_verb",
+    "_cmd_storage",
+]
+
 import argparse
 import sys
 from typing import Any

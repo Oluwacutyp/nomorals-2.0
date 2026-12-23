@@ -28,7 +28,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .model import DEFAULT_BINDINGS, KeyAction, Panel, TuiState, action_for, render
+from .keybindings import merge_bindings
+from .model import KeyAction, Panel, TuiState, action_for, render
+from .recovery import FrameBudget, SubmitWatchdog
+from .themes import resolve_theme
 
 __all__ = ["TuiApp", "run", "CURSES_AVAILABLE"]
 
@@ -52,13 +55,19 @@ class TuiApp:
         on_submit: Callable[[str], None] | None = None,
         bindings: dict[str, KeyAction] | None = None,
         history_path: str | None = None,
-        theme: dict[str, int] | None = None,
+        theme: dict[str, Any] | None = None,
+        theme_name: str = "default",
     ) -> None:
         self.context = context
         self.state = state or TuiState()
         self.on_submit = on_submit or (lambda text: None)
-        self.bindings = bindings or DEFAULT_BINDINGS
-        self.theme = theme or {}
+        # An explicitly empty owner map is respected exactly —
+        # never silently replaced by the defaults.
+        self.bindings = merge_bindings(bindings)
+        self.theme = theme
+        self.theme_name = theme_name
+        self.watchdog = SubmitWatchdog()
+        self.frame_budget = FrameBudget()
         if history_path:
             self.state.history_path = history_path
             self.state.load_history()
@@ -306,14 +315,31 @@ class TuiApp:
             self._submit_seq += 1
             seq, generation = self._submit_seq, self._generation
             self._inflight[seq] = generation
-        if self._screen is None:
-            # Embedded/test mode: run inline so the caller sees the
-            # result before handle() returns.
-            self._run_submit(text, seq, generation)
-        else:
-            # Live mode: parallel lane so the input loop (the owner
-            # lane) keeps redrawing and accepting keys.
-            self._dispatch(text, seq, generation)
+        self.watchdog.track(seq)
+        try:
+            if self._screen is None:
+                # Embedded/test mode: run inline so the caller sees
+                # the result before handle() returns.
+                self._run_submit(text, seq, generation)
+            else:
+                # Live mode: parallel lane so the input loop (the
+                # owner lane) keeps redrawing and accepting keys.
+                self._dispatch(text, seq, generation)
+        except Exception as exc:  # noqa: BLE001 — dispatch failure
+            # Never leak inflight/busy: clean up and name it.
+            with self._submit_lock:
+                self._inflight.pop(seq, None)
+                still_busy = any(
+                    gen == self._generation
+                    for gen in self._inflight.values())
+            self.watchdog.release(seq)
+            if not still_busy:
+                state.set_idle()
+            state.error(f"submit dispatch failed: "
+                        f"{type(exc).__name__}: {exc}")
+            self._record("submit_dispatch", False,
+                         detail=f"errored: {type(exc).__name__}: "
+                                f"{exc}", status="errored")
         return True
 
     def _dispatch(self, text: str, seq: int, generation: int) -> None:
@@ -368,6 +394,7 @@ class TuiApp:
                 current = generation == self._generation
             if current and not still_busy:
                 self.state.set_idle()
+            self.watchdog.release(seq)
             self._record("submit", outcome, detail=detail,
                          latency_ms=(time.perf_counter() - started) * 1000,
                          status=status)
@@ -389,7 +416,10 @@ class TuiApp:
         if self._screen is None:
             return
         height, width = self._screen.getmaxyx()
+        started = time.perf_counter()
         frame = render(self.state, width=width, height=height)
+        self.frame_budget.record(
+            (time.perf_counter() - started) * 1000)
         try:
             curses.curs_set(0 if self.state.help_visible else 1)
         except curses.error:  # noqa: E103 - some terminals reject cursor visibility changes
@@ -404,7 +434,11 @@ class TuiApp:
                 continue  # unchanged row: no repaint, no flicker
             attribute = curses.A_NORMAL
             if curses.has_colors():
-                attribute = curses.color_pair(_KINDS.get(kind, 0))
+                pair = _KINDS.get(kind, 0)
+                # COLOR_PAIRS bounds pair indices (COLORS bounds
+                # colour numbers) — never index past the terminal.
+                if 0 < pair < max(1, curses.COLOR_PAIRS):
+                    attribute = curses.color_pair(pair)
             if kind == "status":
                 attribute |= curses.A_REVERSE
             if kind in ("help", "md_head", "search_match"):
@@ -432,13 +466,21 @@ class TuiApp:
         _require_curses()
         self._screen = screen
         self._running = True
-        curses.curs_set(1)
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass  # some terminals reject cursor visibility changes
         if curses.has_colors():
             curses.start_color()
             curses.use_default_colors()
+            resolved = resolve_theme(self.theme, name=self.theme_name,
+                                     curses_module=curses)
             for kind, index in _KINDS.items():
-                if index and index < curses.COLORS:
-                    curses.init_pair(index, _color_for(kind, self.theme), -1)
+                if index and index < max(1, curses.COLOR_PAIRS):
+                    curses.init_pair(
+                        index,
+                        resolved.get(kind,
+                                     _color_for(kind, self.theme)), -1)
         screen.keypad(True)
         # Poll instead of blocking forever: the loop redraws ~8x a second so
         # the busy indicator animates while a submit handler runs in a worker.
@@ -458,20 +500,46 @@ class TuiApp:
                     continue
                 except KeyboardInterrupt:  # noqa: E106 - deliberate: break the input loop
                     break
+                if not isinstance(code, str) and \
+                        code == getattr(curses, "KEY_RESIZE", -999):
+                    self._last_frame = []  # force a full repaint
+                    self._last_size = (0, 0)
+                    continue
                 key = code if isinstance(code, str) else _key_name(code)
                 if not self.handle(key):
                     break
         finally:
             self.state.save_history()
+            self.close()
+            self._screen = None
 
     def stop(self) -> None:
+        """Stop the input loop (submit lanes finish tracked)."""
         self._running = False
 
+    def close(self) -> None:
+        """Stop and shut down the submit pool (idempotent)."""
+        self.stop()
+        with self._submit_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=False)
 
-def _color_for(kind: str, theme: dict[str, int] | None = None) -> int:
+    def status(self) -> dict[str, Any]:
+        """App census: inflight, watchdog, frame budget, theme."""
+        return {"inflight": self.inflight(),
+                "watchdog": self.watchdog.status(),
+                "frame_budget": self.frame_budget.status(),
+                "theme": self.theme_name,
+                "bindings": len(self.bindings)}
+
+
+def _color_for(kind: str, theme: dict[str, Any] | None = None) -> int:
+    """Curses colour number for a row kind (theme-aware, bounded)."""
     _require_curses()
-    if theme and kind in theme:
-        return theme[kind]
+    if theme is not None and kind in theme:
+        return resolve_theme(theme, curses_module=curses).get(
+            kind, curses.COLOR_WHITE)
     return {
         "status": curses.COLOR_WHITE, "input": curses.COLOR_GREEN,
         "error": curses.COLOR_RED, "tool": curses.COLOR_YELLOW,
@@ -502,11 +570,14 @@ def run(
     *,
     on_submit: Callable[[str], None] | None = None,
     history_path: str | None = None,
-    theme: dict[str, int] | None = None,
+    theme: dict[str, Any] | None = None,
+    theme_name: str = "default",
 ) -> int:
     """Start the TUI. Returns 0 on clean exit."""
     _require_curses()
-    app = TuiApp(context, on_submit=on_submit, history_path=history_path, theme=theme)
+    app = TuiApp(context, on_submit=on_submit,
+                 history_path=history_path, theme=theme,
+                 theme_name=theme_name)
     try:
         curses.wrapper(app.run)
     except curses.error as exc:  # pragma: no cover - not a terminal

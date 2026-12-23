@@ -13,6 +13,10 @@ catalog and Crescendo runs, via ``agents.redteam.control_redteam``.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_redteam",
+]
+
 from typing import Any
 
 

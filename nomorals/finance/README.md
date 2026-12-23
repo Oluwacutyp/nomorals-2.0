@@ -32,3 +32,26 @@ remainders round half-up, never truncate.
   credentials or money movement). Tool surface:
   `nomorals.tools.finance_department` (`finance_department`,
   coordinator registers).
+- **Feed validation / MT5 integration** (`feed_validation`, wave
+  14J): GoldenSwing (separate repo) owns the root-cause fix for
+  its worker spread bug; quarantine is not a fix. Nomorals owns
+  correct units — MT5 candle `spread` is POINTS, so
+  `normalize_mt5_quote` converts with symbol point size/digits
+  (XAUUSD 30 points = 0.30 price ≈ 1.1 bps, sane) — plus honest
+  labelling/isolation: one symbol's genuinely garbage dataframe
+  (absurd-after-conversion spread, stale/future tick, inverted
+  bid/ask or candle, NaN, absurd price jump, empty/garbled frame,
+  provider exception) is labelled and isolated to that symbol —
+  the signal engine starts
+  degraded-honest listing quarantined symbols with plain reasons,
+  auto-retry backoff and self-provision hints, instead of
+  "MT5 engine FAILED to start". Recovery needs a sane streak
+  inside a stricter spread band (hysteresis; flapping raises the
+  bar; a stable new price level after a genuine gap is accepted).
+  Owner force-include is always available and recorded
+  (learning label `permission`, never a data success); every
+  threshold is `NM_FINANCE_FEED_*` env-configurable, `0` disables
+  a check, per-symbol spread/point-size overrides win. Wired via
+  `connectors.mt5_bridge.start_signal_engine` and department
+  `health()["feed"]`. Standalone:
+  `python -m nomorals.finance.feed_validation`.

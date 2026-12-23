@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_snapshot",
+]
+
 import argparse
 import contextlib
 import json

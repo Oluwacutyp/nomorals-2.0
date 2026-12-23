@@ -71,20 +71,35 @@ _log = logging.getLogger(__name__)
 SPECIALISTS: dict[str, dict[str, str]] = {
     "matrix": {"module": "nomorals.verification.matrix",
               "responsibility": 'Capability verification matrix — what is proven, what is not, honestly'},
-    "intake_lanes": {"module": "nomorals.verification.matrix",
+    "records": {"module": "nomorals.verification.records",
+                     "responsibility": "capability rows, charter "
+                                       "statuses, studio org chart"},
+    "domains": {"module": "nomorals.verification.domains",
+                     "responsibility": "domain registry (owner "
+                                       "domains incl. built-in "
+                                       "replacement), risk weights, "
+                                       "staleness window"},
+    "intake_lanes": {"module": "nomorals.verification.intake",
                      "responsibility": "parallel per-domain intake "
                                        "specialists, error isolation, "
                                        "source-signature seed cache, "
                                        "owner-registered domains"},
-    "ledger_store": {"module": "nomorals.verification.matrix",
+    "ledger_store": {"module": "nomorals.verification.ledger",
                      "responsibility": "locked atomic fsynced ledger, "
                                        "history/stats/compaction with "
                                        "backup, corrupt refusal"},
-    "freshness_qa": {"module": "nomorals.verification.matrix",
+    "freshness_qa": {"module": "nomorals.verification.qa",
                      "responsibility": "evidence QA + date validity + "
                                        "staleness window "
                                        "(NM_VERIFICATION_STALE_DAYS), "
                                        "query/diff surfaces"},
+    "direction": {"module": "nomorals.verification.direction",
+                       "responsibility": "summary, gap ranking, "
+                                         "query, diff, department "
+                                         "workload report"},
+    "report": {"module": "nomorals.verification.report",
+                       "responsibility": "human/markdown/csv "
+                                         "rendering of matrix + gaps"},
     "pipeline_lanes": {"module": "nomorals.verification.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -116,13 +131,16 @@ def _count(action: str, success: bool,
         row = _metrics.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,
             "denied": 0, "errored": 0, "last_error": "",
-            "latency_ms_total": 0.0, "latency_ms_max": 0.0})
+            "latency_ms_total": 0.0, "latency_ms_max": 0.0,
+            "last_success_at": 0.0, "last_failure_at": 0.0})
         row["calls"] += 1
         row["success" if success else "failure"] += 1
         if status in ("denied", "errored"):
             row[status] += 1
         if not success and detail:
             row["last_error"] = detail[:300]
+        row["last_success_at" if success else "last_failure_at"] = \
+            time.time()
         if latency_ms is not None:
             row["latency_ms_total"] += float(latency_ms)
             row["latency_ms_max"] = max(row["latency_ms_max"],
@@ -163,7 +181,13 @@ def metrics() -> dict[str, Any]:
         row["latency_ms_max"] = round(row["latency_ms_max"], 3)
     return {"department": DEPARTMENT, "actions": actions,
             "calls": sum(r["calls"] for r in actions.values()),
-            "failures": sum(r["failure"] for r in actions.values())}
+            "failures": sum(r["failure"] for r in actions.values()),
+            "last_success_at": max(
+                (r.get("last_success_at", 0.0)
+                 for r in actions.values()), default=0.0),
+            "last_failure_at": max(
+                (r.get("last_failure_at", 0.0)
+                 for r in actions.values()), default=0.0)}
 
 
 def learning_stats() -> dict[str, Any]:
@@ -184,7 +208,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline lanes: profile-aware sizing, owner override, no serial queue
+# Pipeline lanes: profile-aware sizing, owner override, no waiting behind batches
 # ---------------------------------------------------------------------------
 
 def resolve_workers(workers: int | None = None, *,
@@ -197,6 +221,15 @@ def resolve_workers(workers: int | None = None, *,
     work itself.  Capability is invariant: every profile runs the
     same domain pipeline; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                 or not isinstance(workers, int)):
+        raise ValueError(
+            f"workers must be an int or None, got {workers!r}")
+    if items is not None and (isinstance(items, bool)
+                               or not isinstance(items, int)
+                               or items < 0):
+        raise ValueError(f"items must be a non-negative int, "
+                         f"got {items!r}")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_VERIFICATION_WORKERS") or "").strip()
@@ -241,7 +274,8 @@ def _tune_workers() -> int | None:
 
 def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                  workers: int | None = None,
-                 capture_errors: bool = False) -> list[Any]:
+                 capture_errors: bool = False,
+                 owner: bool = False) -> list[Any]:
     """Run ``fn`` over ``items`` on parallel lanes, order preserved.
 
     Per-key ordering: result *i* answers item *i* however the lanes
@@ -255,17 +289,25 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     seq = list(items)
     if not seq:
         return []
-    width = resolve_workers(workers, items=len(seq))
+    width = len(seq) if owner else resolve_workers(
+        workers, items=len(seq))
     if width == 1 or len(seq) == 1:
         out = []
+        failures = 0
         for item in seq:
             try:
                 out.append(fn(item))
             except Exception as exc:  # noqa: BLE001
+                failures += 1
                 if not capture_errors:
                     raise
                 out.append({"ok": False,
                             "error": f"{type(exc).__name__}: {exc}"})
+        if failures:
+            record_outcome("parallel_map", False,
+                           detail=f"{failures}/{len(seq)} items "
+                                  "errored (isolated)",
+                           status="errored")
         return out
     with ThreadPoolExecutor(max_workers=width,
                             thread_name_prefix="verification-lane") as pool:
@@ -317,14 +359,27 @@ def health() -> dict[str, Any]:
         "matrix": matrix_state,
         "specialists": SPECIALISTS,
         "state": 'the durable verification ledger under $NM_HOME (recorded checks with evidence) plus the shared department-learning journal',
-        "surface": ["python -m nomorals.verification "
-                    "[demo|doctor|health|json]"],
+        "surface": ["python -m nomorals.verification [demo|doctor|"
+                    "health|json|metrics|learning|specialists|"
+                    "gaps|ledger]"],
+        "domains": _domains_census(),
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {"workers": resolve_workers(),
                   "owner_override_env": "NM_VERIFICATION_WORKERS",
                   "capability_invariant": True},
     }
+
+
+def _domains_census() -> dict[str, Any]:
+    """Registered-domain census (never raises)."""
+    try:
+        from .domains import registered_domains, stale_after_days
+
+        return {"registered": list(registered_domains()),
+                "stale_after_days": stale_after_days()}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _domain_checks(check):
@@ -373,6 +428,36 @@ def _domain_checks(check):
         check("ledger-compaction",
               compacted["before"] == 2 and compacted["after"] == 1
               and compacted["backup"])
+    from .ledger import export_ledger, import_ledger
+    from .matrix import _apply_ledger
+    from .report import render_csv, render_markdown
+    forged = [Row("forged", "llm", "unverified", "seed evidence")]
+    _apply_ledger(forged, [{
+        "domain": "llm", "name": "forged",
+        "status": "verified_live", "result": "failed",
+        "evidence": "hand-edited", "recorded_at": "2026-01-01"}])
+    check("forged-verified-refused",
+          forged[0].status == "unverified")
+    dup = [Row("a", "llm", "unknown", "x"),
+           Row("a", "llm", "unknown", "y")]
+    dup_qa = run_evidence_qa(dup)
+    check("duplicate-rows-named",
+          any("duplicate" in v["problem"]
+              for v in dup_qa["violations"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        record_verification("export-probe", "tools", "verified_live",
+                            "qa export", result="passed", home=home)
+        bundle = export_ledger(home)
+        other = Path(tmp) / "other"
+        imported = import_ledger(bundle, other)
+        check("ledger-export-import",
+              imported["added"] == 1
+              and import_ledger(bundle, other)["added"] == 0)
+    matrix_like = {"rows": [r.to_dict() for r in rows[:3]]}
+    check("report-formats",
+          "| Domain |" in render_markdown(matrix_like)
+          and render_csv(matrix_like).startswith("domain,name"))
 
 def _domain_demo():
     """Seed the matrix (parallel intake + seed cache) and census
@@ -425,13 +510,19 @@ def qa_self_check() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 — QA reports, never hides
         check("domain-checks", False,
               f"{type(exc).__name__}: {exc}")
-    outcome = record_outcome("qa_self_check", True,
-                             detail="qa gate completed")
+    ok = all(c["ok"] for c in checks)
+    failed = [c["check"] for c in checks if not c["ok"]]
+    outcome = record_outcome(
+        "qa_self_check", ok,
+        detail="qa gate passed" if ok
+        else f"qa gate failed: {', '.join(failed)}",
+        status=None if ok else "errored")
     check("learning-wired", isinstance(outcome, dict))
     ok = all(c["ok"] for c in checks)
-    if not ok:
+    if not ok and all(c["ok"] for c in checks[:-1]):
         record_outcome("qa_self_check", False,
-                       detail="qa gate failed", status="errored")
+                       detail="learning surface failed",
+                       status="errored")
     return {"department": DEPARTMENT, "ok": ok, "checks": checks}
 
 
@@ -459,14 +550,38 @@ def self_proof() -> dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI: ``python -m nomorals.verification [demo|doctor|health|json]``."""
+    """CLI: ``python -m nomorals.verification [demo|doctor|health|json|metrics|learning|specialists|gaps|ledger]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.verification",
         description="Verification matrix department standalone proof / doctor.")
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=["demo", "doctor", "health", "json"])
+                        choices=["demo", "doctor", "health", "json", "metrics",
+                             "learning", "specialists", "gaps",
+                             "ledger"])
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        if args.action == "metrics":
+            print(json.dumps(metrics(), indent=2, default=str))
+            return 0
+        if args.action == "learning":
+            print(json.dumps(learning_stats(), indent=2, default=str))
+            return 0
+        if args.action == "specialists":
+            print(json.dumps(SPECIALISTS, indent=2, default=str))
+            return 0
+        if args.action == "gaps":
+            from .matrix import build_matrix, gaps, render_gaps
+            from .records import Row
+
+            matrix = build_matrix()
+            rows = [Row.from_dict(r) for r in matrix["rows"]]
+            print(render_gaps(gaps(rows, limit=20)))
+            return 0
+        if args.action == "ledger":
+            from .ledger import ledger_stats
+
+            print(json.dumps(ledger_stats(), indent=2, default=str))
+            return 0
         if args.action == "health":
             print(json.dumps(health(), indent=2, default=str))
             return 0

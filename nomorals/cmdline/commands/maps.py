@@ -26,6 +26,10 @@ The operator surface over :mod:`nomorals.maps.pipeline`:
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_maps",
+]
+
 import argparse
 import sys
 from pathlib import Path

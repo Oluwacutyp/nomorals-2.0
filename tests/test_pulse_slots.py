@@ -34,7 +34,7 @@ def test_slots_defined():
 
 def test_slot_prefs_defaults():
     ctx = FakeContext()
-    assert mp.slot_time(ctx, "morning") == "23:00"
+    assert mp.slot_time(ctx, "morning") == "06:00"  # owner-anchored (wave-14)
     assert mp.slot_time(ctx, "afternoon") == "13:00"
     assert mp.slot_time(ctx, "evening") == "19:00"
     assert mp.slot_time(ctx, "midnight") == "00:00"
@@ -53,7 +53,7 @@ def test_slot_prefs_override():
     assert mp.slot_enabled(ctx, "evening") is False
     assert mp.slot_voice(ctx, "afternoon") is True
     # morning untouched
-    assert mp.slot_time(ctx, "morning") == "23:00"
+    assert mp.slot_time(ctx, "morning") == "06:00"  # owner-anchored (wave-14)
 
 
 def test_ledger_no_repeats_across_slots():
@@ -118,9 +118,9 @@ def test_disabled_slot_removes_job():
 def test_legacy_prefs_still_work():
     """Old flat time/enabled keys map to the morning slot."""
     ctx = FakeContext()
-    assert mp.pulse_time(ctx) == "23:00"
+    assert mp.pulse_time(ctx) == "06:00"
     assert mp.pulse_enabled(ctx) is True
-    assert mp.pulse_timezone(ctx) == "America/Denver"
+    assert mp.pulse_timezone(ctx) == "Africa/Lagos"
 
 
 def test_slot_marker_roundtrip():

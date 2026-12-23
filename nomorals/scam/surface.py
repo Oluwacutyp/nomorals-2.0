@@ -37,6 +37,7 @@ def _bar(score: float) -> str:
 
 
 def scam_usage() -> str:
+    """Usage screen for the ``/scam`` chat surface."""
     return "\n".join([
         "🛡 ━━━ 𝗦𝗖𝗔𝗠 𝗖𝗛𝗘𝗖𝗞 ━━━ 🛡",
         "Assess any message, text, link or listing for scam signals.",
@@ -60,6 +61,7 @@ def scam_usage() -> str:
 
 def format_assessment(result: dict[str, Any], *,
                       title: str = "SCAM ASSESSMENT") -> str:
+    """Render one assessment verdict for chat (flags + why)."""
     verdict = str(result.get("verdict") or "ok")
     score = float(result.get("score") or 0.0)
     flags = list(result.get("flags") or [])
@@ -115,6 +117,7 @@ def format_assessment(result: dict[str, Any], *,
 
 
 def format_status(info: dict[str, Any] | None = None) -> str:
+    """Render descriptor/threshold status for chat."""
     info = info or status()
     kinds = ", ".join(f"{k}×{v}" for k, v in
                       sorted(info["descriptor_kinds"].items()))
@@ -144,6 +147,7 @@ def format_status(info: dict[str, Any] | None = None) -> str:
 
 
 def format_caps(info: dict[str, Any] | None = None) -> str:
+    """Render limits/threshold caps for chat (unlimited shown)."""
     info = info or caps()
     def _cap(value: Any) -> str:
         return "unlimited" if not value else str(value)

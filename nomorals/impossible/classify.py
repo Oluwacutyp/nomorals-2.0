@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "classify",
+]
+
 import re
 
 from .charter import ECONOMIC, ENGINEERING, INSTITUTIONAL, PHYSICAL

@@ -8,6 +8,10 @@ ask/read/library/digest/physics shelve and retrieve exactly as in chat.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_impossible",
+]
+
 import sys
 from typing import Any
 

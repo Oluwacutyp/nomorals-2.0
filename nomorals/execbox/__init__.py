@@ -290,6 +290,19 @@ class CodeRunner:
 
     def __init__(self, context: Any) -> None:
         self.context = context
+        self._journal: Any = None
+
+    def attach_journal(self, journal: Any) -> Any:
+        """Attach a durable run journal (evidence.RunJournal).
+
+        Every subsequent :meth:`run` appends its result (hash of
+        the code by default; code text only if the journal was
+        created with ``store_code=True``).  Journal failures are
+        fail-open: execution never depends on journaling.
+        Returns the journal for chaining.
+        """
+        self._journal = journal
+        return journal
 
     # ── capability discovery (languages specialist) ──────────────────────
     def languages(self, *, refresh: bool = False) -> dict[str, Language]:
@@ -368,6 +381,13 @@ class CodeRunner:
                     f"exit={result.get('exit_code')} "
                     f"timed_out={result.get('timed_out')}"),
             latency_ms=(time.perf_counter() - started) * 1000)
+        if self._journal is not None:
+            try:
+                self._journal.append_result(
+                    result, code=code, timeout=timeout,
+                    stdin=stdin, args=args)
+            except Exception:  # noqa: BLE001 — fail-open journaling
+                pass
         return result
 
     def run_many(self, jobs: list[dict[str, Any]], *,
@@ -1222,6 +1242,7 @@ class CodeRunner:
 
 
 def register(registry: Any) -> None:
+    """Register the ``run_code`` tool on the shared registry."""
     context = registry.context
 
     @registry.register(
@@ -1241,7 +1262,9 @@ def register(registry: Any) -> None:
             "path) green = the test suite (unittest/pytest/npm test). "
             "| languages | detect (code|file -> language) | batch "
             "(jobs=[{code,lang,timeout,stdin,args,env}] run on parallel "
-            "lanes, per-key ordered) | health | metrics. run accepts "
+            "lanes, per-key ordered) | report (output -> structured "
+            "pytest/unittest/junit/go/cargo verdict + coverage) | "
+            "health | metrics. run accepts "
             "args=[...] argv and env={...} (sandbox-scrubbed)."
         ),
         capability=Capability.EXEC_SHELL,
@@ -1266,6 +1289,10 @@ def register(registry: Any) -> None:
             from .department import execbox_health
 
             return execbox_health(box)
+        if action == "report":
+            from .evidence import parse_output
+
+            return parse_output(code, framework=lang).to_dict()
         if action == "metrics":
             return {"metrics": metrics(), "learning": learning_stats()}
         if action == "until_green":

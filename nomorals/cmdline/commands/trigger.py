@@ -19,6 +19,10 @@ them.
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_trigger",
+]
+
 import json
 import sys
 from typing import Any

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_idea",
+]
+
 import argparse
 import asyncio
-import concurrent.futures
 import json
 import sys
 from typing import Any
@@ -22,8 +25,25 @@ def _drive(coro: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+    # Already inside a loop: drive the coroutine on a dedicated
+    # thread with its own loop (no pool queue to wait behind).
+    import threading
+
+    box: dict[str, Any] = {}
+
+    def _drive_thread() -> None:
+        try:
+            box["result"] = asyncio.run(coro)
+        except BaseException as exc:  # noqa: BLE001 — re-raised below
+            box["error"] = exc
+
+    thread = threading.Thread(target=_drive_thread,
+                              name="nm-idea-async", daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
 
 
 def _cmd_idea(args: argparse.Namespace, context: Any) -> int:

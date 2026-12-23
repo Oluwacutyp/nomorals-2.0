@@ -9,6 +9,10 @@ seam, so a refused control never reaches a device.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_smarthome",
+]
+
 import argparse
 import asyncio
 import json

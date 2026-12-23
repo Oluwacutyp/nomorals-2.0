@@ -12,6 +12,18 @@ this package computes *when*, the pipeline fires.
 from __future__ import annotations
 
 from .adoption import AdoptionStore, default_pulses_path, record_adoption
+from .command_truth import audit_surfaces
+from .slots import (
+    PulseConfigError,
+    apply_edit,
+    catchup_decision,
+    next_run_utc,
+    parse_time,
+    render_config,
+    render_status,
+    staleness,
+    validate_timezone,
+)
 from .timezone import (
     PROPOSED_OWNER_SCHEDULE,
     PulseAnchor,
@@ -23,6 +35,16 @@ from .timezone import (
 
 __all__ = [
     "AdoptionStore",
+    "PulseConfigError",
+    "apply_edit",
+    "audit_surfaces",
+    "catchup_decision",
+    "next_run_utc",
+    "parse_time",
+    "render_config",
+    "render_status",
+    "staleness",
+    "validate_timezone",
     "PROPOSED_OWNER_SCHEDULE",
     "PulseAnchor",
     "confirm_routine",

@@ -21,7 +21,9 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["OFFLINE_MATRIX", "LEVELS", "offline_level", "features_at", "matrix_table"]
+__all__ = ["OFFLINE_MATRIX", "LEVELS", "offline_level", "features_at",
+           "matrix_table", "explain", "matrix_summary",
+           "register_feature", "validate_matrix"]
 
 LEVELS: tuple[str, ...] = ("full", "degraded", "unavailable")
 
@@ -157,3 +159,67 @@ def matrix_table() -> list[dict[str, Any]]:
     """The whole matrix as sorted rows: feature, level, notes."""
     return [{"feature": f, "level": e["level"], "notes": e["notes"]}
             for f, e in sorted(OFFLINE_MATRIX.items())]
+
+
+def explain(feature: str) -> dict[str, Any]:
+    """One feature's offline decision, as data for gates/briefings.
+
+    ``allowed`` is False only for ``unavailable`` — a degraded
+    feature queues instead of refusing, a full feature just works.
+    Unknown features explain themselves honestly (fail-closed).
+    """
+    entry = OFFLINE_MATRIX.get(str(feature or ""))
+    if entry is None:
+        return {"feature": feature, "level": "unavailable",
+                "allowed": False, "known": False,
+                "notes": "Unlisted feature: claims nothing offline. "
+                         "Register it with register_feature()."}
+    return {"feature": feature, "level": entry["level"],
+            "allowed": entry["level"] != "unavailable",
+            "known": True, "notes": entry["notes"]}
+
+
+def matrix_summary() -> dict[str, Any]:
+    """Counts per level + total (metrics/observability)."""
+    counts = {level: 0 for level in LEVELS}
+    for entry in OFFLINE_MATRIX.values():
+        if entry["level"] in counts:
+            counts[entry["level"]] += 1
+    return {"features": len(OFFLINE_MATRIX), "by_level": counts,
+            "levels": list(LEVELS)}
+
+
+def register_feature(feature: str, level: str, notes: str = "",
+                     *, replace: bool = False) -> dict[str, Any]:
+    """Owner extension: declare a feature's offline level at runtime.
+
+    The matrix is data, and the owner owns the data: new organs
+    register their offline posture without editing this file.
+    Refuses to silently overwrite an existing declaration unless
+    ``replace=True`` (a level change is a decision, stated).
+    """
+    name = str(feature or "").strip()
+    if not name:
+        raise ValueError("register_feature needs a feature name")
+    if level not in LEVELS:
+        raise ValueError(
+            f"unknown offline level {level!r}; expected {LEVELS}")
+    if name in OFFLINE_MATRIX and not replace:
+        raise ValueError(
+            f"feature {name!r} already declared "
+            f"({OFFLINE_MATRIX[name]['level']}); pass replace=True "
+            "to change its offline posture")
+    OFFLINE_MATRIX[name] = {"level": level, "notes": str(notes or "")}
+    return explain(name)
+
+
+def validate_matrix() -> dict[str, Any]:
+    """QA gate over the matrix data: levels legal, notes present."""
+    problems: list[str] = []
+    for feature, entry in sorted(OFFLINE_MATRIX.items()):
+        if entry.get("level") not in LEVELS:
+            problems.append(f"{feature}: bad level {entry.get('level')!r}")
+        if not str(entry.get("notes") or "").strip():
+            problems.append(f"{feature}: missing notes")
+    return {"ok": not problems, "problems": problems,
+            **matrix_summary()}

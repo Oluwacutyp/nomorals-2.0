@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_render",
+]
+
 import json
 from pathlib import Path
 from typing import Any

@@ -44,7 +44,8 @@ __all__ = [
 DEPARTMENT = "games"
 SCHEMA = "games-learning/1"
 ACTIONS = ('game_start', 'game_move', 'game_move_fenced',
-           'game_finish')
+           'game_finish', 'xp_award_deferred',
+           'stat_points_backfill')
 TOOL_SPEC = {
     "name": "games_learning",
     "description": "games department learning: stats, QA, proof. "

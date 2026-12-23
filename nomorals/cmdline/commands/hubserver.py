@@ -12,6 +12,11 @@ tool; a foreground ``serve`` is stopped with Ctrl-C.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_hubserver",
+    "_cmd_hubserver_serve",
+]
+
 import argparse
 import json
 import sys

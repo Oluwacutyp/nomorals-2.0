@@ -14,6 +14,10 @@ surface; the other two keep their jobs.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_bench",
+]
+
 import argparse
 import json
 from typing import Any

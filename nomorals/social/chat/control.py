@@ -63,6 +63,9 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "list_catalog", "LIST_GROUPS", "LIST_ONELINERS", "GAME_COMMANDS",
            "GAME_START_COMMANDS",
            "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "caller_may_run",
+           "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
+           "GROUP_DECISION_COMMANDS", "command_scope",
+           "callback_may_run", "private_reply_required",
            "callback_command_kind",
            "public_menu_text", "menu_home_text", "register_dynamic_command",
            "unregister_dynamic_command", "dynamic_commands",
@@ -244,10 +247,15 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
 #: commands, the command families the FEI gap waves added (reactions,
 #: anime, fun one-shots, makers & tools, group governance), /game and
 #: the public game commands. ``/menu`` and ``/list`` are NOT in here —
-#: bare /menu is a menu trigger, not a menu item. public_menu_text()
-#: below lists every kind in this set, and tests/test_public_menu.py
-#: pins the two together — a wave that adds a kind here must add its
-#: menu line in the same change.
+#: bare /menu is a menu trigger, not a menu item (catalog navigation
+#: is public by scope, see CATALOG_COMMANDS/command_scope below).
+#: A kind whose handler/label is owner-only must NOT sit in here:
+#: ``flyer`` and ``fedauto`` did, so strangers were promised a public
+#: command that refused them and the owner was refused on the public
+#: bot too (scope audit, 2026-12-22) — they are personal scope now.
+#: public_menu_text() below lists every kind in this set, and
+#: tests/test_public_menu.py pins the two together — a wave that adds
+#: a kind here must add its menu line in the same change.
 PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "help", "ping", "search", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt", "news", "translate", "tl", "book", "books", "novel", "music", "play", "video", "podcast",
     "map-route", "headline", "teardown", "movie",
@@ -276,7 +284,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
     "ffgirl",
-    "removebg", "imgedit", "productshot", "flyer", "qr", "ocr", "shorturl", "unshorten", "bible",
+    "removebg", "imgedit", "productshot", "qr", "ocr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "thanks", "quests", "treasury",
     "welcomequests", "referral", "directory", "motw", "addbot", "modsync",
@@ -302,7 +310,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "unpin", "purge", "slowmode", "report", "appeal", "massreport",
     "tban", "resetwarns",
     "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
-    "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
+    "fedjoin", "fedleave", "fedadmin", "fedsync",
     "cleanup", "rmdeleted", "rminactive",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
@@ -336,7 +344,7 @@ GROUP_DECISION_COMMANDS: frozenset[str] = frozenset([
 #: authority in the room — the outer grant must not kill the
 #: command before that gate can run, or the feature is dead on
 #: every surface where operator power does not exist (the gated
-#: public bot, where nobody is an operator, owner included).
+#: public bot, where a non-owner admin has no operator grant).
 GROUP_ADMIN_COMMANDS: frozenset[str] = frozenset([
     "vcf",
 ])
@@ -368,17 +376,84 @@ def public_menu_text() -> str:
     return menu_home_text("telegram", public_only=True)
 
 
-def caller_may_run(kind: str, is_owner: bool) -> bool:
-    """Capability grant: may this caller run this command kind?
+#: Catalog navigation kinds. They are not BotFather public-menu
+#: entries (bare /menu is the trigger), but navigating the catalog
+#: is public on every surface: the RENDER is audience-filtered
+#: (public-only for a group or a stranger, full for the owner's
+#: DM), so the grant must admit everyone or the menu's own section
+#: buttons (``list <section> [page]``) are dead taps on the public
+#: bot — the same class as the reader Next button answering with a
+#: personal-controls refusal (owner screenshot, 2026-12-22).
+CATALOG_COMMANDS: frozenset[str] = frozenset({
+    "list", "commands", "menu",
+})
 
-    Owner → anything registered. Non-owner → the public list, or any
-    game command (games are social — the menu curates the 52, the game
-    dispatch stays open per the existing social contract). Everything
-    else is owner-only: deny without grant.
+
+def command_scope(kind: str, tail: str = "") -> str:
+    """The scope of one command invocation — the registry's truth
+    about who may run it, judged by kind AND verb form.
+
+    * ``"public"`` — anyone, on any surface (PUBLIC_COMMANDS, game
+      commands, catalog navigation).
+    * ``"continuation"`` — a control on content already delivered
+      to this chat: ``read go <token> <verb>`` (Next/Prev/Contents/
+      jump) and ``read get <token> <fmt>`` (the edition buttons on
+      that same document). The token is bound to the chat the
+      document was delivered to (enforced in the live reader), so
+      paging it is not a personal control — whoever can see page 1
+      may turn to page 2, in place. The /read DESK forms (bare,
+      ``list``, ``open``) enumerate/reopen routed outputs and stay
+      personal.
+    * ``"group_decision"`` / ``"group_admin"`` — the group's own
+      commands (handlers enforce the admin rule in the room).
+    * ``"personal"`` — the owner's controls. Identity authorizes
+      them on EVERY surface (the owner is the owner on the public
+      bot and in a group too); the surface/audience only decides
+      where the reply is delivered (see
+      :func:`private_reply_required`), never whether it runs.
+    """
+    kind = str(kind or "").strip().lower()
+    if kind in PUBLIC_COMMANDS or kind in GAME_COMMANDS \
+            or kind in CATALOG_COMMANDS:
+        return "public"
+    if kind == "read":
+        parts = str(tail or "").strip().split()
+        if len(parts) >= 3 and parts[0].lower() in ("go", "get"):
+            return "continuation"
+        return "personal"
+    if kind in GROUP_DECISION_COMMANDS:
+        return "group_decision"
+    if kind in GROUP_ADMIN_COMMANDS:
+        return "group_admin"
+    return "personal"
+
+
+def caller_may_run(kind: str, is_owner: bool, tail: str = "") -> bool:
+    """Capability grant: may this caller run this invocation?
+
+    Owner (by identity, on any surface) → anything registered.
+    Non-owner → public scope and chat-bound continuations.
+    Group-decision/group-admin kinds return False here: the
+    runtime passes them only inside a group, where the handler's
+    admin rule is the authority. Everything else is personal:
+    deny without grant, honestly.
     """
     if is_owner:
         return True
-    return kind in PUBLIC_COMMANDS or kind in GAME_COMMANDS
+    return command_scope(kind, tail) in ("public", "continuation")
+
+
+def private_reply_required(kind: str, tail: str = "") -> bool:
+    """True when this invocation's reply is personal data that must
+    not land in a group audience: personal-scope commands (the
+    owner's controls — they still RUN from a group, the answer is
+    delivered by ephemeral/DM) and the sensitive public kinds in
+    EPHEMERAL_GROUP_KINDS (``balance``). Public commands and
+    document continuations answer in place: their content already
+    belongs to the room."""
+    if str(kind or "").strip().lower() in EPHEMERAL_GROUP_KINDS:
+        return True
+    return command_scope(kind, tail) == "personal"
 
 
 #: Colon-stamp callback families whose stamp head is NOT their
@@ -420,6 +495,31 @@ def callback_command_kind(data: str) -> str:
         family = head.split(":", 1)[0].lower()
         return _CALLBACK_STAMP_KINDS.get(family, family)
     return head.lower()
+
+
+def callback_may_run(data: str, is_owner: bool = False) -> bool:
+    """May this button payload re-enter dispatch for this caller?
+
+    The adapter-level gate (Telegram ``chat_allow``) must judge the
+    payload by its scope, verb form included — classifying by kind
+    alone killed ``read go …`` Next/Contents taps and ``list …``
+    menu taps in chats outside the allowlist, even though both are
+    continuations/navigation on content already in the room.
+    Group-decision/group-admin payloads pass: they only exist on
+    group messages and their handlers enforce the admin rule.
+    Personal payloads pass only for the owner (identity, any
+    surface); dispatch re-checks the grant regardless, so this
+    gate can never grant more than typing the command would.
+    """
+    text = (data or "").strip().lstrip("/")
+    if not text:
+        return False
+    kind = callback_command_kind(text)
+    tail = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+    if caller_may_run(kind, is_owner, tail):
+        return True
+    return command_scope(kind, tail) in (
+        "group_decision", "group_admin")
 
 
 #: kind -> (min_args, max_args) — used by /help and by validation.
@@ -621,7 +721,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "namethetune": (0, 1),  # alias of /guesssong — see GAME_ALIASES
     # wave 87: the Core Mind — manual override over natural-language routing
     "mind": (0, None),       # /mind [status|clear|<goal>] — the core mind
-    "news": (0, 2),          # /news [run|briefing|status|target]
+    "news": (0, None),       # /news [run [n]|briefing|poll|brief|status|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]
     "briefing": (0, None),   # /briefing [today | open <date|id> | read <date|id> | list] — re-open a stored morning briefing, mark one read
     "translate": (0, None),   # /translate [to <lang>] <text> | <url> | (as a reply) | lang <code> | status
     "tl": (0, None),          # alias of /translate
@@ -765,7 +865,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "tagall": (0, None),      # /tagall [text] — mention all (capped)
     "hidetag": (0, None),     # /hidetag [text] — mention all, hidden
     "antitag": (0, 1),        # /antitag [on|off] — mass-tag DM flags
-    "pulse": (0, None),       # /pulse [status|config|run|catchup|stories] [slot] | anchor|confirm|drift|adopt (anchor verbs via the pulses tool)
+    "pulse": (0, None),       # /pulse status [slot]=health | config [slot]=editable | set/add/remove/rename/voice/on/off/policy edits | run/catchup/ensure/stories | anchor|confirm|drift|adopt (anchor verbs via the pulses tool)
     "motivation": (0, 2),  # /motivation [status|now|history] [morning|evening] — daily motivation: armed rolls + last runs, a piece now, or recent pieces
     # /research is ONE command (single registry entry — a duplicate key
     # here would silently discard one meaning): ad-hoc web research on
@@ -1150,7 +1250,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Lagos Life default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
     "glossary": (0, None),    # /glossary [list [glossary] [scope]] | set <glossary> <scope> <term> = <translation> | del <glossary> [scope] <term> — the translation glossary board: every named glossary in the shipped store with its per-scope counts (owner/domain/global, empty scopes named), the entries themselves, and add/replace/remove through the store's own write path; an edit changes the glossary's fingerprint, so translations cached under the old fingerprint stop matching (owner-only)
-    "read": (0, None),        # /read [list] | open <n> | go <token> <verb> | get <token> <html|pdf|epub|txt> — routed long outputs in the reader, editions + raw downloads (owner-only)
+    "read": (0, None),        # /read [list] | open <n> | go <token> <verb> | get <token> <html|pdf|epub|txt> — routed long outputs in the reader, editions + raw downloads (desk forms personal; go/get are chat-bound continuations anyone in the chat may page — see command_scope)
     "insights": (0, None),    # /insights [days] — native money analytics
     "subscriptions": (0, None),  # /subscriptions [list|upcoming [days]|used <merchant> [YYYY-MM-DD]|cancel <merchant>] — subscription auditor (gap 9): detected from the real Ledger, unused flags from recorded usage, draft cancel text only
     "recurring": (0, None),   # /recurring [list|upcoming|sync] — subscription intelligence: detected from the real Ledger, upcoming bills, bill-alert sync (audit gap R1-1)
@@ -1406,7 +1506,7 @@ _HELP_TEXT = "\n".join(
         "   the living cast — NPCs with memory, mood, and boundaries",
         "  /dm mood [grim|whimsical|epic|deadpan|neutral]",
         "   the narrator's persona for this game",
-        "  /news [run|status]                      fetch + summarize the feeds",
+        "  /news [run|brief|poll|status|interest|pin <topic>|target]  fetch + summarize the feeds",
         "  /research [run [domain]|status]         lifestyle | tech | cyber",
         "  /code <what to build>                   the coding bot (draft→run→fix)",
         "  /checkpoint [label]                   snapshot the coding workdir",
@@ -3304,8 +3404,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                    "plain messages are moves and the engine owns the turns.",
              "usage": "/political", "example": "/political",
              "related": "/game list · /game leaderboard political · /game quit"},
-    "news": {"what": "fetch and summarize the news feeds.",
-             "usage": "/news [run [n]|briefing|status|target]", "example": "/news run",
+    "news": {"what": "fetch and summarize the news feeds: run/briefing digests the latest, brief shows what is held undelivered, poll fetches without pushing, status is delivery/interest health, interest/pin/unpin steer what counts, target/original control translation.",
+             "usage": "/news [run [n]|briefing|poll|brief|status|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]", "example": "/news run",
              "related": "/research · /pulse"},
     "briefing": {"what": "The stored morning briefing, re-opened on demand: today's briefing again, any past date's, or the list of recent ones — each marked read or unread. A briefing push carries its own Open / Mark-read buttons for that briefing's date. Opening a briefing marks it read; marking read without opening dismisses it from the unread list. (Not the news digest — that is /news run.)",
              "usage": "/briefing | /briefing today | /briefing open <date YYYY-MM-DD|id> | /briefing read <date YYYY-MM-DD|id> | /briefing list",
@@ -3922,8 +4022,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/yeet [@someone] · /yeet (as a reply to their message)",
             "example": "/yeet",
             "related": "/gif · /react"},
-    "pulse": {"what": "briefings: morning, afternoon, evening, midnight — check the schedule or trigger any briefing on demand. Each briefing covers what's new since the last one; long briefings arrive in full, paginated. The anchor verbs (anchor|confirm|drift|adopt) report the timezone anchor the slots hang on.",
-             "usage": "/pulse [status|config|run|catchup|stories] [morning|afternoon|evening|midnight|all] | anchor|confirm|drift|adopt", "example": "/pulse run midnight",
+    "pulse": {"what": "briefing slots (morning, afternoon, evening, midnight, plus any you add): status is HEALTH (last/next runs, stale flags, job + model), config is the EDITABLE settings — different answers, never the same render. Edit time/timezone/voice/policy right here; each briefing covers what's new since the last one and long briefings arrive in full, paginated. The anchor verbs (anchor|confirm|drift|adopt) report the timezone anchor the slots hang on.",
+             "usage": "/pulse status [slot] (health) · /pulse config [slot] (editable) · /pulse set <slot> time 07:00 tz Africa/Lagos · /pulse set <slot> timezone Africa/Lagos · /pulse set owner timezone Africa/Lagos · /pulse add <name> <time> [tz <timezone>] [voice] · /pulse remove <slot> · /pulse rename <slot> <name> · /pulse voice <slot> on|off · /pulse on|off <slot> · /pulse policy [slot] skip|catchup|window:6 · /pulse run [slot|all] · /pulse catchup [slot|all] · /pulse ensure · /pulse stories [batch] [page] | anchor|confirm|drift|adopt", "example": "/pulse set morning time 07:00 tz Africa/Lagos",
              "related": "/news · /brief"},
     "motivation": {"what": "daily motivation, morning and evening: the armed rolls, the last runs and whether the pool is stocked — or a fresh piece now, written for you from the Library, never a bare news headline.",
              "usage": "/motivation [status|now|history] [morning|evening]", "example": "/motivation now",
@@ -4329,15 +4429,15 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/integrations [list] | /integrations status [name] | /integrations email | calendar | smarthome | twin | shopping | routines | voice | market | payments",
             "example": "/integrations email",
             "related": "/connectors /smarthome /markets"},
-    "connect": {"what": "connect a service from chat: /connect github arms a one-time silent token handoff (your NEXT message is the token, consumed before the brain or any log sees it, vaulted after the connector validates it). Same guided flow as /connectors connect — a connector that takes a token asks for it here; anything else takes its key from the bot's environment. Owner only; never offered on the public bot.",
+    "connect": {"what": "connect a service from chat: /connect github arms a one-time silent token handoff (your NEXT message is the token, consumed before the brain or any log sees it, vaulted after the connector validates it). Same guided flow as /connectors connect — a connector that takes a token asks for it here; anything else takes its key from the bot's environment. Owner only, on every surface; a handoff asked for in a group arms in your DM, never in the room.",
             "usage": "/connect <name>",
             "example": "/connect github",
             "related": "/connectors /keys /provision"},
-    "keys": {"what": "hand lookup API keys over in chat: /keys shows which lookup rungs have a key; /keys set <service> arms a one-time silent handoff — your NEXT message is the key, consumed before the brain or any history/log sees it, vaulted, validated, and wired in live (router rebuilt) for lookup + LLM services: numverify, dehashed, intelx, truecaller, leakcheck, groq, openrouter, venice, anthropic, deepseek, gemini, openai, huggingface, hf_serverless. Owner only; never offered on the public bot.",
+    "keys": {"what": "hand lookup API keys over in chat: /keys shows which lookup rungs have a key; /keys set <service> arms a one-time silent handoff — your NEXT message is the key, consumed before the brain or any history/log sees it, vaulted, validated, and wired in live (router rebuilt) for lookup + LLM services: numverify, dehashed, intelx, truecaller, leakcheck, groq, openrouter, venice, anthropic, deepseek, gemini, openai, huggingface, hf_serverless. Owner only, on every surface; a handoff asked for in a group arms in your DM, never in the room.",
             "usage": "/keys | /keys set <service>",
             "example": "/keys set numverify",
             "related": "/connect /connectors /provision /lookup"},
-    "provision": {"what": "self-provisioning: when a feature dies for a missing API key, Devon offers to fetch one herself — logs in (or creates the account, your identity, one per service), creates the key, validates it, vaults it and retries. Owner only; never offered on the public bot.",
+    "provision": {"what": "self-provisioning: when a feature dies for a missing API key, Devon offers to fetch one herself — logs in (or creates the account, your identity, one per service), creates the key, validates it, vaults it and retries. Owner only, on every surface; a handoff asked for in a group arms in your DM, never in the room.",
             "usage": "/provision [service] | /provision login <service> <username>",
             "example": "/provision hf",
             "related": "/connectors /browser watch"},
@@ -6400,7 +6500,7 @@ LIST_ONELINERS: dict[str, str] = {
     "money": "money-making opportunities hunter",
     "searchhist": "your recent research runs",
     "research": "web research on any topic + the always-on research loop (status/ideas/approve)",
-    "news": "fetch + summarize the feeds",
+    "news": "fetch + summarize the feeds — run|brief|poll|status|interest|pin|target|original",
     "briefing": "stored morning briefings: re-open one, mark one read, list recent",
     "translate": "translate text, a replied-to message, or a link — /translate [to <lang>] <text>",
     "tl": "alias of /translate",
@@ -6556,7 +6656,7 @@ LIST_ONELINERS: dict[str, str] = {
     "tagall": "mention every member (chunked, capped at 100) — /tagall [text]",
     "hidetag": "mention every member, names hidden — /hidetag [text]",
     "antitag": "mass-tags of you flagged to your DM — /antitag [on|off]",
-    "pulse": "briefings — schedule + run any slot on demand; anchor|confirm|drift|adopt report the timezone anchor",
+    "pulse": "briefing slots — status=health, config=editable settings, set/add/remove/rename/voice/on/off/policy edits, run/catchup any slot; anchor|confirm|drift|adopt report the timezone anchor",
     "motivation": "daily motivation — armed rolls, a piece now, or recent pieces",
     "osint": "read-only public-intel: reports, campaigns, graph",
     "dns": "DNS records, zero dependencies",
@@ -7006,7 +7106,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
     No topic: the full categorized catalog.  A topic (group name or
     alias): just that group.  Every line is ``/cmd — what it does``.
 
-    ``public_only`` renders the gated public surface's version: only
+    ``public_only`` renders the public-audience version: only
     PUBLIC_COMMANDS are listed, and groups with no public commands
     left in them drop out (including from the "available" pointer).
 
@@ -7082,7 +7182,7 @@ def detailed_help(topic: str = "", *, public_only: bool = False) -> str:
     * ``/help budget|goals|builds|skills|missions|modes`` — topic pages.
     * unknown — fuzzy match or a pointer, never a dead end.
 
-    ``public_only`` renders the gated public surface's version: the
+    ``public_only`` renders the public-audience version: the
     overview lists PUBLIC_COMMANDS only, and pages for owner-only
     commands / owner-system topic pages are not served.
 
@@ -7107,12 +7207,16 @@ def detailed_help(topic: str = "", *, public_only: bool = False) -> str:
             # Each related command individually copyable (owner
             # rule: never one code span holding several commands).
             refs = [r for r in d["related"].split()
-                    if r.startswith("/") and r[1:] in COMMAND_DETAILS]
+                    if r.startswith("/") and r[1:] in COMMAND_DETAILS
+                    and (not public_only
+                         or command_scope(r[1:]) == "public")]
             if refs:
                 lines.append("🔗 related: "
                              + " · ".join(cmd(r) for r in refs))
-            else:
+            elif not public_only:
                 lines.append(f"🔗 related: {escape(d['related'])}")
+            # public audience + every related command personal:
+            # omit the line — naming them advertises owner controls.
         lines.append("")
         lines.append(f"{cmd('/help')} — catalog  ·  {cmd('/help')} topics — subject guides")
         return "\n".join(lines)

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_repo",
+]
+
 import json
 import sys
 from pathlib import Path

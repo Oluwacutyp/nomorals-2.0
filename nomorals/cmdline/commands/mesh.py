@@ -1,6 +1,13 @@
 """``nm mesh`` — device mesh: nodes, presence, task dispatch."""
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_mesh",
+    "_cmd_mesh_department",
+    "_cmd_mesh_shard_composition",
+    "_cmd_mesh_serve",
+]
+
 import json
 import sys
 from typing import Any

@@ -12,6 +12,23 @@ interface per studio, never a parallel parser to drift.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_godtier",
+    "_cmd_verify_matrix",
+    "_cmd_wiki",
+    "_cmd_recruit",
+    "_cmd_deep_eval",
+    "_cmd_tier0_rollback",
+    "_cmd_museum_failures",
+    "_cmd_archives",
+    "_cmd_verification",
+    "_cmd_console",
+    "_cmd_careers",
+    "_cmd_assets",
+    "_cmd_retrieval",
+    "_cmd_hijack_guard",
+]
+
 from typing import Any
 
 
@@ -50,5 +67,76 @@ def _cmd_recruit(args: Any, context: Any) -> int:
 def _cmd_deep_eval(args: Any, context: Any) -> int:
     """Deep eval studio: department quality bars beyond braineval."""
     from ...tools.deep_eval import main
+
+    return main(_words(args))
+
+
+# Wave-14 department commands: each delegates verbatim to the
+# department corporation's own main() — one grammar per department,
+# the same surface ``python -m nomorals.<dept>`` proves standalone.
+
+def _cmd_tier0_rollback(args: Any, context: Any) -> int:
+    """Tier0 rollback department: demo/doctor/health/metrics/learning."""
+    from ...tier0_rollback.corporation import main
+
+    return main(_words(args))
+
+
+def _cmd_museum_failures(args: Any, context: Any) -> int:
+    """Museum failures department: demo/doctor/health/metrics/learning."""
+    from ...museum_failures.corporation import main
+
+    return main(_words(args))
+
+
+def _cmd_archives(args: Any, context: Any) -> int:
+    """Archives department: demo/doctor/health/metrics/learning."""
+    from ...archives.department import main
+
+    return main(_words(args))
+
+
+def _cmd_verification(args: Any, context: Any) -> int:
+    """Verification department: demo/doctor/health/metrics/learning/gaps."""
+    from ...verification.department import main
+
+    return main(_words(args))
+
+
+def _cmd_console(args: Any, context: Any) -> int:
+    """Console department: demo/doctor/health/json/tool-spec."""
+    from ...console.department import main
+
+    return main(_words(args))
+
+
+def _cmd_careers(args: Any, context: Any) -> int:
+    """Careers department: demo/doctor/health + pipeline verbs."""
+    from ...careers.department import main
+
+    return main(_words(args))
+
+
+def _cmd_assets(args: Any, context: Any) -> int:
+    """Assets department: demo/doctor/health/list/due/costs/metrics."""
+    from ...assets.department import main
+
+    return main(_words(args))
+
+
+def _cmd_retrieval(args: Any, context: Any) -> int:
+    """Retrieval department: demo/doctor/health + spine verbs."""
+    from ...retrieval.department import main
+
+    return main(_words(args))
+
+
+def _cmd_hijack_guard(args: Any, context: Any) -> int:
+    """Hijack guard: demo/check/health/metrics/learning/qa.
+
+    Owner-sovereignty pre-write authorization for delegated work;
+    Devon direct / override / self-provisioning always allowed.
+    """
+    from ...core.hijack_guard import main
 
     return main(_words(args))

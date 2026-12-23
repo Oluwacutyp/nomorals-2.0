@@ -516,6 +516,7 @@ def default_catalog_dir() -> Path:
 
 
 def catalog_dirs_from_env() -> list[Path]:
+    """Extra catalog directories named by the owner env override."""
     raw = os.environ.get(ENV_CATALOG_DIRS, "")
     return [Path(p) for p in raw.split(os.pathsep) if p.strip()]
 

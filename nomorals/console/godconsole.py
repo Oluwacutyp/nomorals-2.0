@@ -62,7 +62,7 @@ except ImportError:  # pragma: no cover - non-Windows
 
 from .palette import (
     paint, CYAN, YELLOW, BRIGHT_CYAN, DIM, GREEN, MAGENTA, BOLD, WHITE,
-    supports_color,
+    supports_color, truncate_visible,
 )
 from .widgets import _ScreenGuard, _ALT_SCREEN_ON, _ALT_SCREEN_OFF, _HIDE_CURSOR, _SHOW_CURSOR
 
@@ -484,6 +484,19 @@ class GodConsole:
         self._command_seq = 0
         self._commands_completed = 0
         self._commands_failed = 0
+        self._commands_cancelled = 0
+        # Backpressure: pending command list is bounded (owner
+        # override NM_CONSOLE_MAX_PENDING, 0 = unlimited); a flood
+        # of submissions sheds the OLDEST still-queued command
+        # (cancelled, counted) instead of growing without limit.
+        raw_pending = (os.environ.get("NM_CONSOLE_MAX_PENDING")
+                       or "").strip()
+        try:
+            self._max_pending = int(raw_pending) if raw_pending else 256
+        except ValueError:
+            self._max_pending = 256
+        self._idle_event = threading.Event()
+        self._idle_event.set()
 
     # -- command lanes --------------------------------------------------
 
@@ -523,18 +536,32 @@ class GodConsole:
         seq = self._command_seq
         started = time.perf_counter()
 
-        def run() -> str:
+        def run() -> tuple[bool, str]:
             try:
                 result = str(self._on_command(cmd))
             except Exception as exc:  # noqa: BLE001 — pane, not crash
                 _learn_command(False, time.perf_counter() - started)
-                return f"error: {exc}"
+                return False, f"error: {exc}"
             _learn_command(True, time.perf_counter() - started)
-            return result
+            return True, result
 
         future = self._command_lanes().submit(
             run, priority=INTERACTIVE, key=f"console:{seq}")
+        if self._max_pending > 0:
+            while len(self._pending_commands) >= self._max_pending:
+                old_seq, _old_cmd, old_future = \
+                    self._pending_commands.pop(0)
+                if old_future.cancel():
+                    self._commands_cancelled += 1
+                else:
+                    # Already running: it will land via its lane;
+                    # keep accounting honest by re-queueing it.
+                    self._pending_commands.insert(
+                        0, (old_seq, _old_cmd, old_future))
+                    break
         self._pending_commands.append((seq, cmd, future))
+        self._idle_event.clear()
+        future.add_done_callback(lambda _f: self._poll_command_results())
         self._show_output = True
         if self._command_grace_s > 0:
             try:
@@ -545,35 +572,65 @@ class GodConsole:
         return seq
 
     def _poll_command_results(self) -> None:
-        """Append finished command output to the pane (UI thread)."""
-        still: list[tuple[int, str, Any]] = []
-        for seq, cmd, future in self._pending_commands:
-            if not future.done():
-                still.append((seq, cmd, future))
-                continue
-            try:
-                result = future.result()
-                self._commands_completed += 1
-            except Exception as exc:  # noqa: BLE001
-                result = f"error: {exc}"
-                self._commands_failed += 1
-            self._output_lines.append(f"❯ {cmd}")
-            self._output_lines.extend(str(result).split("\n")[:50])
-            self._output_lines = self._output_lines[-200:]
-            self._show_output = True
-        self._pending_commands = still
+        """Append finished command output to the pane.
+
+        Safe from lane callbacks and the UI thread: a lock makes
+        each finished command land exactly once, failed commands
+        count as FAILED (the old code counted an error string as
+        completed), and the idle event wakes ``wait_idle`` without
+        polling.
+        """
+        with self._lanes_lock:
+            still: list[tuple[int, str, Any]] = []
+            for seq, cmd, future in self._pending_commands:
+                if not future.done():
+                    still.append((seq, cmd, future))
+                    continue
+                if future.cancelled():
+                    self._commands_cancelled += 1
+                    continue
+                try:
+                    ok, result = future.result()
+                except Exception as exc:  # noqa: BLE001
+                    ok, result = False, f"error: {exc}"
+                if ok:
+                    self._commands_completed += 1
+                else:
+                    self._commands_failed += 1
+                self._output_lines.append(f"❯ {cmd}")
+                self._output_lines.extend(str(result).split("\n")[:50])
+                self._output_lines = self._output_lines[-200:]
+                self._show_output = True
+            self._pending_commands = still
+            if not still:
+                self._idle_event.set()
 
     def wait_idle(self, timeout: float = 5.0) -> bool:
-        """Wait for pending commands (tests/shutdown); True if idle."""
-        deadline = time.monotonic() + max(0.0, timeout)
-        while self._pending_commands:
-            self._poll_command_results()
-            if not self._pending_commands:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.005)
-        return True
+        """Wait for pending commands (tests/shutdown); True if idle.
+
+        Event-driven (lane completion callbacks set the idle
+        event) — no polling sleep on any thread.
+        """
+        self._poll_command_results()
+        if not self._pending_commands:
+            return True
+        return self._idle_event.wait(timeout=max(0.0, timeout)) \
+            and not self._pending_commands
+
+    def cancel_pending(self) -> int:
+        """Cancel still-queued commands; returns how many cancelled.
+
+        Running commands finish and land normally (a lane job is
+        never killed mid-flight); queued ones shed immediately.
+        """
+        cancelled = 0
+        with self._lanes_lock:
+            pending = list(self._pending_commands)
+        for _seq, _cmd, future in pending:
+            if future.cancel():
+                cancelled += 1
+        self._poll_command_results()
+        return cancelled
 
     def command_stats(self) -> dict[str, Any]:
         """Command-lane posture for health/audit."""
@@ -581,7 +638,9 @@ class GodConsole:
             "submitted": self._command_seq,
             "completed": self._commands_completed,
             "failed": self._commands_failed,
+            "cancelled": self._commands_cancelled,
             "pending": len(self._pending_commands),
+            "max_pending": self._max_pending,
             "grace_s": self._command_grace_s,
         }
         if self._lanes is not None:
@@ -608,25 +667,12 @@ class GodConsole:
             return 80, 24
 
     def _truncate(self, s: str, width: int) -> str:
-        """Truncate to width, preserving ANSI codes."""
-        # Simple version: strip ANSI, truncate, re-add
-        # For now, just truncate the visible length
-        visible = ""
-        ansi_buf = ""
-        in_ansi = False
-        for ch in s:
-            if ch == "\x1b":
-                in_ansi = True
-                ansi_buf = ch
-            elif in_ansi:
-                ansi_buf += ch
-                if ch == "m":
-                    in_ansi = False
-            else:
-                if len(visible) >= width:
-                    break
-                visible += ch
-        return s[:len(s) - (len(s) - len(visible) - len(ansi_buf))] if len(visible) >= width else s
+        """Truncate to ``width`` display cells, ANSI/wide-char safe.
+
+        Delegates to the palette specialist (the old hand-rolled
+        version miscounted escape bytes and could slice mid-code).
+        """
+        return truncate_visible(s, width)
 
     def _render_header(self, w: int) -> list[str]:
         snap = self._snapshot()

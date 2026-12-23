@@ -44,6 +44,7 @@ __all__ = [
     "estimate_complexity",
     "explain_failure",
     "get_brain",
+    "model_is_mock",
     "reset_brain",
 ]
 
@@ -52,6 +53,33 @@ _log = get_logger(__name__)
 #: Router names that are not a real brain — the scripted test double and
 #: friends.  Centralised here so subsystems stop reimplementing the check.
 _NON_BRAIN_NAMES = frozenset({"mock", "offline", "test"})
+
+
+def model_is_mock(context: Any) -> bool:
+    """True when the router serves only mock providers (or none).
+
+    Mock is a stand-in, never a brain: a mock-only router must
+    never satisfy a needs-brain consult or a translation rung.
+    Lives at the llm layer (wave-14M) so L3 organs and the L5
+    brain-dispatch gate share ONE check — the gate's copy read
+    ``router.providers`` as a list while the real
+    :class:`~nomorals.llm.router.LLMRouter` exposes it as a
+    method, so every real router read as mock. Both shapes are
+    accepted here; an unreadable router is no brain.
+    """
+    router = getattr(context, "router", None) \
+        if context is not None else None
+    if router is None:
+        return True
+    try:
+        providers = router.providers
+        names = list(providers() if callable(providers)
+                     else providers)
+    except Exception:  # noqa: BLE001 - unreadable router = no brain
+        return True
+    if not names:
+        return True
+    return all(str(n).lower() in _NON_BRAIN_NAMES for n in names)
 
 #: error-text → likely fix, for the honest-failure message.  Substring
 #: match, first hit wins.  These are hints, not diagnoses.  The typed

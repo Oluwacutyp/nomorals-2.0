@@ -20,6 +20,10 @@ report and the local zip path is printed, so nothing is lost.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_build",
+]
+
 import argparse
 from typing import Any
 

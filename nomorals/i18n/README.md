@@ -16,13 +16,14 @@ so, never invented. See `PARITY.md` for coverage.
 | formatting | `format.py` | number/date/currency/percent per locale |
 | checker | `check.py` | checker gate on parallel per-locale lanes |
 | upstream/bridge | `upstream.py`, `parity.py`, `bridge.py` | craft-i18n parity; family packs + MT seam |
+| store | `store.py` | durable state: per-scope locale preferences + owner translation overrides; schema/migration, atomic save, backup recovery, audit |
 | control | `control.py` | one control: `/i18n`, `nm i18n`, brain tool `i18n` |
 | corporation | `department.py` | specialists, lanes, metrics, health, learning, QA, standalone proof |
 
 ## Verbs
 
 `status locales translate plural check format bridge mt health
-stats batch` — identical on chat, console and tool surfaces.
+stats batch pref override` — identical on chat, console and tool surfaces.
 
 ## Speed (never design-down)
 

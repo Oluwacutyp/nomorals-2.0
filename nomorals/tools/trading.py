@@ -933,6 +933,11 @@ def register(registry: Any) -> None:
             "exness_risk. mode=paper|live (exness_*, default paper); "
             "paper|demo|mt5 (execute|positions|manage, default paper); "
             "live orders need confirmed=true or a human checkpoint. "
+            "feed_status/force_include/retry/release_override are the "
+            "signal-feed validation verbs (per-symbol quarantine, "
+            "recorded owner override; symbol= picks the symbol, "
+            "reason=/ttl_s= shape force_include) and stay available "
+            "when trading is disabled, like doctor/kill. "
             "action=..."),
         capability=Capability.NET_OUT,
         parameters={
@@ -941,7 +946,8 @@ def register(registry: Any) -> None:
                       "live_unlock|live_order|kill|"
                       "exness_snapshot|exness_positions|exness_size|"
                       "exness_open|exness_close|exness_mark|exness_stats|"
-                      "exness_journal|exness_unlock|exness_risk",
+                      "exness_journal|exness_unlock|exness_risk|"
+                      "feed_status|force_include|retry|release_override",
             "symbol": "str — e.g. BTC/USDT, XAUUSD",
             "symbols": "str — comma-separated, for compare",
             "market": "str — crypto|forex|stocks",
@@ -977,10 +983,24 @@ def register(registry: Any) -> None:
         # `kill` (safety) always stay available — and so do
         # pipeline_status (a read) and pipeline_stop (safety).
         if action not in ("doctor", "kill", "pipeline_status",
-                          "pipeline_stop"):
+                          "pipeline_stop", "feed_status",
+                          "force_include", "feed_force_include",
+                          "retry", "feed_retry",
+                          "release_override",
+                          "feed_release_override"):
             if not getattr(_trading_settings(context), "enabled", True):
                 return {"ok": False,
                         "error": "trading is disabled (NM_TRADING_ENABLED=0 / settings.trading.enabled=false)"}
+        from ..finance.feed_validation import (
+            FEED_TOOL_ACTIONS, feed_tool_action)
+
+        if action in FEED_TOOL_ACTIONS:
+            return feed_tool_action(
+                action,
+                str(kwargs.get("symbol")
+                    or kwargs.get("instrument") or ""),
+                reason=str(kwargs.get("reason") or ""),
+                ttl_s=float(kwargs.get("ttl_s") or 0.0))
         if action.startswith("exness_"):
             return exness_action(context, action, **kwargs)
         symbol = str(kwargs.get("symbol") or "")

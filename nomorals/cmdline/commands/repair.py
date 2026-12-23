@@ -11,6 +11,10 @@ through a shipped surface; no new prompt system exists.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_repair",
+]
+
 import argparse
 import os
 import shlex

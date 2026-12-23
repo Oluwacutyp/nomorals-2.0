@@ -102,12 +102,12 @@ class PulsePoliciesTests(unittest.TestCase):
         from unittest.mock import MagicMock
 
         sched = MagicMock()
-        sched.list_jobs.return_value = []
-        sched.add.return_value = {"id": "job-1"}
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "created"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             ensure_pulse_job(_ctx())
-        _, kwargs = sched.add.call_args
+        _, kwargs = sched.ensure_job.call_args
         # Owner order 2026-11-20: a missed pulse is skipped, never
         # fired late.
         self.assertEqual(kwargs.get("missed_fire_policy"), "skip")
@@ -118,30 +118,28 @@ class PulsePoliciesTests(unittest.TestCase):
         from unittest.mock import MagicMock
 
         sched = MagicMock()
-        sched.list_jobs.return_value = [{
-            "id": "job-1", "name": PULSE_JOB_NAME,
-            "spec": "23:00 America/Denver", **PULSE_POLICIES}]
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "unchanged"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             res = ensure_pulse_job(_ctx())
         self.assertTrue(res.get("already_scheduled"))
-        sched.add.assert_not_called()
 
     def test_ensure_replaces_on_policy_drift(self):
         from unittest.mock import MagicMock
 
+        # Policy drift reconciles through the upsert seam in place
+        # (status "updated"), preserving owner state/history.
         sched = MagicMock()
-        sched.list_jobs.return_value = [{
-            "id": "job-1", "name": PULSE_JOB_NAME, "spec": "23:00",
-            "missed_fire_policy": "skip", "overlap_policy": "concurrent",
-            "run_timeout_s": 0.0}]
-        sched.add.return_value = {"id": "job-2"}
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "updated"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             res = ensure_pulse_job(_ctx())
-        self.assertTrue(res.get("scheduled"))
-        sched.remove.assert_called_once_with("job-1")
-        sched.add.assert_called_once()
+        sched.ensure_job.assert_called_once()
+        _, kwargs = sched.ensure_job.call_args
+        self.assertEqual(kwargs.get("overlap_policy"), "skip")
+        self.assertTrue(res.get("already_scheduled"))
 
 
 class PipelineTests(unittest.TestCase):

@@ -441,8 +441,8 @@ class WorkspaceHubTests(unittest.TestCase):
 
 class FunnelProgressTests(unittest.TestCase):
     def _slow_rt(self, adapter=None, delay=0.05, platform="telegram-bot"):
-        # Owner surface: /workspace is owner-only (caller_may_run),
-        # and the gated public bot grants operator power to nobody.
+        # /workspace is owner-only (caller_may_run); identity
+        # authorizes the owner on every surface.
         rt = _live_runtime(adapter, platform)
         rt._command_progress_delay_s = delay
         rt.context.workspace = _SlowWorkspace()

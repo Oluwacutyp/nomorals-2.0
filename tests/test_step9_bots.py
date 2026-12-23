@@ -330,10 +330,9 @@ class TestChatUpdateDispatch(unittest.TestCase):
     """Runtime dispatch for /update etc. — proves the branch runs (this
     is where a missing ``Path`` import hid: no test exercised it).
 
-    Pass #55 made the surface decide: on the gated public bot
-    (telegram-bot) NOBODY reaches the update machinery — the surface
-    refusal comes first, owner included. Dispatch itself is proven on
-    the owner's own surface (telegram-personal), where it must work."""
+    Identity decides (2026-12-22): a non-owner never reaches the
+    update machinery on any surface; the owner reaches it on every
+    surface, public bot included."""
 
     def _make_runtime(self, platform="telegram-bot"):
         import tempfile
@@ -372,9 +371,8 @@ class TestChatUpdateDispatch(unittest.TestCase):
             meta={"is_owner": True} if owner else {})
 
     def test_non_owner_denied_before_update_machinery(self):
-        # On the gated public bot the surface refusal comes first —
-        # the update machinery is never constructed, for anyone
-        # (pass #55: the surface decides, not the caller).
+        # A non-owner is denied at the grant — the update
+        # machinery is never constructed for a stranger.
         from unittest import mock
         runtime, context, tmp = self._make_runtime()
         try:
@@ -383,11 +381,7 @@ class TestChatUpdateDispatch(unittest.TestCase):
                     side_effect=AssertionError("must not be constructed")):
                 reply = runtime.handle_control("/update", "telegram-bot:c1",
                                                message=self._msg(owner=False))
-            self.assertEqual(
-                reply,
-                "that's not something I can do here — this is my public "
-                "chat, so I keep it to conversation and games. "
-                "try /game list to see what's on, or just talk to me.")
+            self.assertEqual(reply, "that one's just for the owner.")
         finally:
             try:
                 runtime.stop()
@@ -397,10 +391,7 @@ class TestChatUpdateDispatch(unittest.TestCase):
             tmp.cleanup()
 
     def test_owner_pull_dispatches_to_controller(self):
-        # Dispatch is proven on the owner's own surface: on
-        # telegram-personal the owner's /pull reaches the controller
-        # (on the gated public bot it is refused at the surface —
-        # see the non-owner test above; pass #55).
+        # Dispatch: the owner's /pull reaches the controller.
         from unittest import mock
         runtime, context, tmp = self._make_runtime("telegram-personal")
         seen = {}

@@ -33,6 +33,12 @@ contract, so the phone/PC serves it on the next start.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_model_broker",
+    "_cmd_models_setup",
+    "_cmd_models_provisioning",
+]
+
 import argparse
 from typing import Any
 

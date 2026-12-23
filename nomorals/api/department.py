@@ -155,6 +155,12 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                         "responsibility": "standalone /v1 OpenAI-shaped + "
                                           "/v1/devon/* endpoints, async "
                                           "jobs, honest 503s"},
+    "department_routes": {
+        "module": "nomorals.api.department_routes",
+        "responsibility": "/<department>/health|metrics|learning for "
+                          "the wave-14 corporations + parallel "
+                          "/departments/health sweep, guarded, "
+                          "grant-honoring, lazy delegation"},
     "surface_docs": {"module": "nomorals.api.surface",
                      "responsibility": "human markdown docs from the "
                                        "live table, docs-coverage QA "

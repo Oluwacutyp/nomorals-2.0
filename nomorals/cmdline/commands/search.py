@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_search",
+]
+
 import json
 import sys
 from datetime import datetime, timezone

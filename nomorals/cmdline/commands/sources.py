@@ -27,6 +27,11 @@ own store and the health loop sees it on its next run.
 
 from __future__ import annotations
 
+__all__ = [
+    "CLASSES",
+    "_cmd_sources",
+]
+
 import argparse
 import sys
 import time

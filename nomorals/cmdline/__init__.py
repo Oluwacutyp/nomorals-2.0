@@ -9,7 +9,7 @@ name resolves lazily (PEP 562) from parser / emit / style / dispatch
 / commands on first access, and the parser tree itself is lazy
 (``parse_cli_args`` materialises only the chosen command).  So
 ``python -m nomorals --help`` pays for the shallow command index,
-not ~244 subparser builders, ~180 command modules, or the security
+not ~253 subparser builders, ~180 command modules, or the security
 package that used to ride in through the engage import.
 """
 

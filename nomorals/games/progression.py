@@ -28,6 +28,7 @@ Level is *derived* from XP — single source of truth, no drift.
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext as _nullcontext
 from typing import Any
 
 # ── the curve ────────────────────────────────────────────────────────────────
@@ -147,43 +148,209 @@ def describe_level_up(new_level: int) -> str:
 
 
 # ── awarding ─────────────────────────────────────────────────────────────────
+#
+# Exactly-once XP ledger (wave-14K root-cause repair). Slice 190
+# (merge e0222db3) made a failed XP write inside the atomic settle
+# ABORT the whole finish (``defer=False`` -> StorageError -> settle
+# rollback x3 -> "nothing was paid"), because a background replay of
+# a relative increment plus the settle retry's own award would apply
+# the XP twice. The abort was the regression Stephanie hit live: on
+# a busy box the bounded settle write fails, the level-up fanfare
+# and its stat points never fire in the reply, and the recovery
+# sweep later settles silently — level up, no points line, unspent
+# auto-spent out of sight. Suppression/abort is not a fix; the root
+# cause is that a relative increment had no durable identity.
+#
+# ``game_xp_awards`` gives every keyed award one: the claim row is
+# inserted in the same transaction as the settle (an aborted settle
+# rolls the claim back, so its retry re-claims cleanly), the XP
+# increment and the ``applied`` flip land in one transaction, and
+# only the caller that flips ``applied`` 0->1 moves XP. A deferred
+# award therefore survives as a pending ledger row the owner can
+# see, applies exactly once whenever the writer frees, and the
+# level-up + stat-point grant fire immediately from the expected
+# total (CR-1) instead of being aborted away.
+
+def _ensure_xp_awards(db: Any) -> bool:
+    if db is None:
+        return False
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS game_xp_awards ("
+            "award_key TEXT PRIMARY KEY, player_key TEXT NOT NULL, "
+            "amount INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '', "
+            "pre_xp INTEGER NOT NULL DEFAULT 0, "
+            "applied INTEGER NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL DEFAULT 0, "
+            "applied_at REAL NOT NULL DEFAULT 0)")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_game_xp_awards_pending "
+            "ON game_xp_awards(applied, player_key)")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def xp_award_state(db: Any, award_key: str) -> dict[str, Any] | None:
+    """One ledger row as a dict (``None`` = no such award)."""
+    if not _ensure_xp_awards(db):
+        return None
+    try:
+        row = db.query_one(
+            "SELECT award_key, player_key, amount, reason, pre_xp, "
+            "applied, created_at, applied_at FROM game_xp_awards "
+            "WHERE award_key = ?", (str(award_key),))
+        return dict(row) if row else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pending_xp_awards(db: Any, player_key: str = "") -> list[dict[str, Any]]:
+    """Owner-visible owed XP: keyed awards claimed but not yet applied."""
+    if not _ensure_xp_awards(db):
+        return []
+    try:
+        if player_key:
+            rows = db.query(
+                "SELECT award_key, player_key, amount, reason, pre_xp, "
+                "applied, created_at, applied_at FROM game_xp_awards "
+                "WHERE applied = 0 AND player_key = ? "
+                "ORDER BY created_at", (str(player_key),)) or []
+        else:
+            rows = db.query(
+                "SELECT award_key, player_key, amount, reason, pre_xp, "
+                "applied, created_at, applied_at FROM game_xp_awards "
+                "WHERE applied = 0 ORDER BY created_at") or []
+        return [dict(r) for r in rows]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def apply_pending_xp_award(store: Any, award_key: str) -> bool:
+    """Apply one pending keyed award exactly once.
+
+    The ``applied`` flip and the XP increment commit in ONE
+    transaction, and only the flip winner increments — concurrent
+    retries, a settle replay, and the backfill sweep can all call
+    this and the XP still lands once. Returns True when this call
+    applied it (or it was already applied), False when it is still
+    pending and a later retry should try again. Never raises.
+    """
+    db = getattr(store, "db", None)
+    if not _ensure_xp_awards(db):
+        return False
+    lock = getattr(store, "_lock", None)
+    try:
+        # RLock on PlayerStore: the background retry already holds it.
+        with lock if lock is not None else _nullcontext():
+            with db.transaction():
+                row = db.query_one(
+                    "SELECT player_key, amount, applied "
+                    "FROM game_xp_awards WHERE award_key = ?",
+                    (str(award_key),))
+                if row is None:
+                    return False
+                if int(row["applied"] or 0):
+                    return True
+                cur = db.execute(
+                    "UPDATE game_xp_awards SET applied = 1, "
+                    "applied_at = ? WHERE award_key = ? AND applied = 0",
+                    (time.time(), str(award_key)))
+                if cur is not None and getattr(cur, "rowcount", 1) == 0:
+                    return True  # a concurrent applier won the flip
+                amount = max(0, int(row["amount"] or 0))
+                if amount:
+                    # The store's own bounded increment (the seam a
+                    # held writer fails): if it cannot land, raising
+                    # rolls the flip back with it, so the award stays
+                    # honestly pending instead of marked-applied.
+                    once = getattr(store, "_add_xp_once", None)
+                    if callable(once):
+                        if not once(str(row["player_key"]), amount):
+                            raise RuntimeError(
+                                "xp award write did not land")
+                    else:  # pragma: no cover - legacy stores
+                        db.execute(
+                            "UPDATE game_players SET xp = xp + ?, "
+                            "updated_at = ? WHERE player_key = ?",
+                            (amount, time.time(),
+                             str(row["player_key"])))
+        return True
+    except Exception:  # noqa: BLE001 - still pending; retry later
+        return False
+
 
 def award_xp(store: Any, player: Any, amount: int,
-             reason: str = "", *, defer: bool = True) -> tuple[int, list[int]]:
+             reason: str = "", *, defer: bool = True,
+             award_key: str = "") -> tuple[int, list[int]]:
     """Add XP to a player's profile. Returns (new_level, levels_gained).
 
     ``levels_gained`` holds every level crossed (usually 0-1 entries;
-    several on a big award).  Never raises — progression must never
-    break a game finish — UNLESS ``defer=False``: a caller that
-    settles inside a transaction — the engine's settle (slice 190)
-    — passes ``defer=False`` so a failed award aborts the settle
-    (rollback, retry) instead of queuing a background replay that
-    the retry's own inline award would double (24 instead of 12).
-    With the default ``defer=True`` the never-raises contract is
-    unchanged.
+    several on a big award). Never raises — progression must never
+    break a game finish — UNLESS ``defer=False`` without an
+    ``award_key`` (the legacy slice-190 loud path, kept for callers
+    that have no durable award identity).
 
-    The increment is a single atomic UPDATE (``PlayerStore.add_xp``),
-    so two games finishing at once can't lose one award — the old
-    read-modify-write-upsert could.
+    With ``award_key`` the award is claimed in ``game_xp_awards``
+    first (see the ledger note above): a duplicate claim returns the
+    ORIGINAL crossing without moving XP again; a write that cannot
+    land now leaves a pending row for
+    :func:`apply_pending_xp_award` and the crossing is derived from
+    the expected total (CR-1), so the level-up event and its stat
+    points fire in this finish instead of being aborted away.
 
-    ``add_xp`` returns ``None`` when the write was deferred to a
-    background retry (or the re-read failed) — never ``0`` (CR-1):
-    ``level_for_xp(0) == 1`` used to make a deferred award look like
-    no level was crossed at all. On ``None`` the levels gained are
-    computed from the *expected* total (pre-write XP + amount); the
-    XP itself lands via the retry, and the grant is idempotent, so
-    the level-up event survives the deferral instead of being lost.
+    Without a key the increment is the single atomic UPDATE
+    (``PlayerStore.add_xp``); ``add_xp`` returns ``None`` when the
+    write was deferred — never ``0`` (CR-1) — and the crossing is
+    likewise derived from the expected total.
     """
     amount = max(0, int(amount))
     try:
         prof = store.get(player.key, name=player.name,
                          platform=player.platform)
     except Exception:  # noqa: BLE001
-        if not defer:
+        if not defer and not award_key:
             raise
         return 1, []
     old_xp = max(0, int(prof.xp))
     old_level = level_for_xp(old_xp)
+    if award_key:
+        db = getattr(store, "db", None)
+        if _ensure_xp_awards(db):
+            try:
+                cur = db.execute(
+                    "INSERT OR IGNORE INTO game_xp_awards (award_key, "
+                    "player_key, amount, reason, pre_xp, applied, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                    (str(award_key), str(player.key), amount,
+                     str(reason or ""), old_xp, time.time()))
+                claimed = not (cur is not None
+                               and getattr(cur, "rowcount", 1) == 0)
+            except Exception:  # noqa: BLE001
+                claimed = None
+            if claimed is False:
+                # Duplicate claim: this award already exists (pending
+                # or applied) — report its original crossing, move
+                # nothing. Exactly-once, never a second increment.
+                row = xp_award_state(db, award_key) or {}
+                pre = max(0, int(row.get("pre_xp") or 0))
+                amt = max(0, int(row.get("amount") or 0))
+                new_level = level_for_xp(pre + amt)
+                return new_level, list(
+                    range(level_for_xp(pre) + 1, new_level + 1))
+            if claimed:
+                # Try to land it now, through the same flip the
+                # deferred retry uses. A held writer leaves the row
+                # pending; the caller queues the retry post-commit.
+                apply_pending_xp_award(store, award_key)
+                new_level = level_for_xp(old_xp + amount)
+                return new_level, list(
+                    range(old_level + 1, new_level + 1))
+        # No db / claim could not land: fall through to the legacy
+        # path below with deferral on — the receipt the caller
+        # stores (xp_applied=False) is the recovery signal, and the
+        # level-up still fires from the expected total.
+        defer = True
     add_xp = getattr(store, "add_xp", None)
     try:
         if callable(add_xp):

@@ -11,7 +11,10 @@ exception is bank administration: wiping the verified trivia bank is
 not a game action, so ``trivia_bank purge`` refuses on this surface
 and the purge itself lives in the separate ``trivia_bank_purge``
 tool, registered with the owner capability — the same gate the
-codebase puts on every owner-only operation.
+codebase puts on every owner-only operation. Stat-point
+reconciliation is the same shape: ``games_stat_points``
+(backfill|ledger, owner capability) — granting owed points is
+administration, not a public game action.
 """
 from __future__ import annotations
 
@@ -195,6 +198,8 @@ def register(registry: Any) -> None:
                     "note": render_full_profile(
                         prof,
                         title=TitleStore(eng.db).active(prof.key))}
+
+        if action == "trivia_bank":
             forge = eng.forge
             sub_act = (sub or "status").strip().lower()
             if sub_act == "status":
@@ -413,7 +418,7 @@ def register(registry: Any) -> None:
                     "note": status.get("status_text", "")}
 
         return {"ok": False,
-                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament/leaderboard/season/ratings/profile/onboarding"}
+                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament/leaderboard/season/ratings/profile/onboarding/trivia_bank"}
 
     @registry.register(
         "trivia_bank_purge",
@@ -432,6 +437,70 @@ def register(registry: Any) -> None:
         registry at call time)."""
         forge = _engine(registry).forge
         return {"ok": True, **forge.purge_bank(question)}
+
+    @registry.register(
+        "games_stat_points",
+        description=(
+            "Owner stat-point reconciliation (wave-14M): action="
+            "backfill applies pending keyed XP awards, then grants "
+            "every player the attribute points their persisted XP "
+            "level owes (exactly-once, idempotent rerun grants 0, "
+            "never claws back); action=ledger renders one player's "
+            "stat-point grant ledger (name= player name or key; "
+            "empty means Devon). OWNER ONLY — administration, not "
+            "a public game action; the public games tool never "
+            "grants points."
+        ),
+        capability=Capability.DB_ADMIN,
+    )
+    def games_stat_points(*, action: str = "backfill",
+                          name: str = "") -> dict[str, Any]:
+        """Backfill owed points / read the ledger (owner capability
+        enforced by the registry at call time)."""
+        from ..games.stats import (
+            backfill_owed_stat_points,
+            describe_point_ledger,
+        )
+
+        eng = _engine(registry)
+        if eng.db is None:
+            return {"ok": False,
+                    "error": "no database on this engine — stat "
+                             "points have nowhere durable to land"}
+        verb = (action or "backfill").strip().lower()
+        if verb == "backfill":
+            summary = backfill_owed_stat_points(
+                eng.db, source="owner-tool")
+            return {"ok": True, "action": "backfill", **summary,
+                    "note": (
+                        f"stat-point backfill: checked "
+                        f"{summary['players_checked']} player(s), "
+                        f"{summary['players_owed']} owed, granted "
+                        f"{summary['points_granted']} point(s), "
+                        f"applied {summary['xp_awards_applied']} "
+                        f"pending XP award(s). Rerun is a no-op; "
+                        f"nobody is clawed back.")}
+        if verb in ("ledger", "describe", "status"):
+            want = (name or "").strip().lower()
+            key = ""
+            if want:
+                for cand in eng.store.all():
+                    if want == cand.key.lower() or \
+                            want in cand.key.lower() or \
+                            want in cand.name.lower():
+                        key = cand.key
+                        break
+                if not key:
+                    return {"ok": False,
+                            "error": f"no player found matching "
+                                     f"{name!r}"}
+            else:
+                key = _player("spine", "devon", "Devon").key
+            return {"ok": True, "action": "ledger", "player": key,
+                    "note": describe_point_ledger(eng.db, key)}
+        return {"ok": False,
+                "error": f"unknown action {action!r} — "
+                         f"backfill|ledger"}
 
 
 def _invented_names(eng: Any) -> set[str]:

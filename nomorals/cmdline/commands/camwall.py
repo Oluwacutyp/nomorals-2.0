@@ -9,6 +9,10 @@ except through an explicit ``add``.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_camwall",
+]
+
 import argparse
 import json
 import sys

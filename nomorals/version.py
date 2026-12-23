@@ -6,17 +6,44 @@ surface shares, so ``0.1.0``, ``1.2``, ``2.0.0-rc.3`` and
 ``3.1.4+build.9`` all mean the same thing everywhere; malformed
 input raises ``ValueError`` naming the bad component instead of
 crashing package import with a bare ``int()`` traceback.
+
+Wave 14 completes the corporation: correct prerelease ordering
+(``dev < alpha < beta < candidate < final`` via
+:meth:`VersionInfo.sort_key` — raw tuple comparison orders the
+level strings alphabetically and is kept only for
+``sys.version_info`` shape compatibility), ``compare_versions``
+and ``satisfies`` for upgrade gates, and metrics/health/QA with
+a standalone entry (``python -m nomorals.version``).  QA records
+its true verdict into department learning under ``version``
+(lazily, fail-open; ``NM_VERSION_LEARNING=0`` disables) — parsing
+itself never records, never imports, never does I/O.
+Docs: ``docs/ROOT_ENTRY.md``.
 """
 
 from __future__ import annotations
 
+import os
 import re
-from typing import NamedTuple
+import sys
+import threading
+import time
+from typing import Any, NamedTuple, Sequence
 
 __version__ = "0.1.0"
 
+DEPARTMENT = "version"
+SCHEMA = "nomorals.version/v2"
+
+_LOCK = threading.Lock()
+_METRICS: dict[str, Any] = {
+    "parses": 0, "parse_failures": 0, "comparisons": 0,
+    "qa_runs": 0, "qa_failures": 0, "last_qa_ok": None,
+}
+
 __all__ = ["__version__", "version_info", "version_tuple",
-           "parse_version", "VersionInfo"]
+           "parse_version", "VersionInfo", "DEPARTMENT", "SCHEMA",
+           "compare_versions", "satisfies", "metrics", "health",
+           "qa_self_check", "main"]
 
 
 class VersionInfo(NamedTuple):
@@ -29,15 +56,31 @@ class VersionInfo(NamedTuple):
     serial: int = 0
 
     def __str__(self) -> str:
+        """Canonical string; bare pre-1.0 alpha stays unspelled."""
         base = f"{self.major}.{self.minor}.{self.patch}"
-        # Bare alpha (the pre-1.0 label) is not spelled in the
-        # canonical string, so str(version_info) == __version__.
-        if self.releaselevel not in ("final", "alpha") \
-                or self.serial:
+        # Bare alpha on a 0.x line (the pre-1.0 label) is not
+        # spelled, so str(version_info) == __version__.  An alpha
+        # on a release line is real information and is spelled.
+        bare_alpha = self.releaselevel == "alpha" \
+            and self.major == 0 and not self.serial
+        if self.releaselevel != "final" and not bare_alpha:
             base += f"-{self.releaselevel}"
             if self.serial:
                 base += f".{self.serial}"
+        elif self.serial:
+            base += f"-{self.releaselevel}.{self.serial}"
         return base
+
+    @property
+    def is_prerelease(self) -> bool:
+        """True for dev/alpha/beta/candidate builds."""
+        return self.releaselevel != "final"
+
+    @property
+    def sort_key(self) -> tuple[int, int, int, int, int]:
+        """Correct ordering key: dev<alpha<beta<candidate<final."""
+        return (self.major, self.minor, self.patch,
+                _LEVEL_ORDER.get(self.releaselevel, 4), self.serial)
 
 
 # Back-compat private alias (older imports).
@@ -49,6 +92,8 @@ _LEVELS = {
     "rc": "candidate", "candidate": "candidate",
     "dev": "dev", "final": "final", "": "final",
 }
+_LEVEL_ORDER = {"dev": 0, "alpha": 1, "beta": 2, "candidate": 3,
+                "final": 4}
 _RE = re.compile(
     r"^\s*v?(?P<major>\d+)(?:\.(?P<minor>\d+))?"
     r"(?:\.(?P<patch>\d+))?"
@@ -60,6 +105,10 @@ _RE = re.compile(
 def parse_version(text: str) -> VersionInfo:
     """Parse a version string; ``ValueError`` on malformed input."""
     match = _RE.match(str(text or ""))
+    with _LOCK:
+        _METRICS["parses"] += 1
+        if match is None:
+            _METRICS["parse_failures"] += 1
     if match is None:
         raise ValueError(f"unparseable version: {text!r}")
     parts = match.groupdict()
@@ -80,3 +129,149 @@ if version_info.major == 0 and version_info.releaselevel == "final":
 #: Plain comparable tuple for ``version_tuple >= (0, 1, 0)`` checks.
 version_tuple: tuple[int, int, int] = (
     version_info.major, version_info.minor, version_info.patch)
+
+def compare_versions(left: str | VersionInfo,
+                     right: str | VersionInfo) -> int:
+    """-1/0/1 by correct prerelease ordering (upgrade gates)."""
+    a = left if isinstance(left, VersionInfo) \
+        else parse_version(str(left))
+    b = right if isinstance(right, VersionInfo) \
+        else parse_version(str(right))
+    with _LOCK:
+        _METRICS["comparisons"] += 1
+    return (a.sort_key > b.sort_key) - (a.sort_key < b.sort_key)
+
+
+def satisfies(version: str | VersionInfo, spec: str) -> bool:
+    """True if ``version`` meets a comma spec (``>=1.2,<2``).
+
+    Operators: ``>= <= > < == !=`` (bare version means ``==``).
+    A malformed clause raises ``ValueError`` naming it — an
+    upgrade gate must never silently pass on a typo.
+    """
+    info = version if isinstance(version, VersionInfo) \
+        else parse_version(str(version))
+    for clause in str(spec or "").split(","):
+        clause = clause.strip()
+        if not clause:
+            continue
+        match = re.match(r"^(>=|<=|==|!=|>|<)?\s*(.+)$", clause)
+        if match is None:  # pragma: no cover - regex is total
+            raise ValueError(f"unparseable spec clause: {clause!r}")
+        op = match.group(1) or "=="
+        try:
+            bound = parse_version(match.group(2))
+        except ValueError:
+            raise ValueError(
+                f"unparseable spec clause: {clause!r}") from None
+        cmp = (info.sort_key > bound.sort_key) - \
+            (info.sort_key < bound.sort_key)
+        holds = {">=": cmp >= 0, "<=": cmp <= 0, ">": cmp > 0,
+                 "<": cmp < 0, "==": cmp == 0, "!=": cmp != 0}[op]
+        if not holds:
+            return False
+    return True
+
+
+def metrics() -> dict[str, Any]:
+    """Version metrics: parse/compare/QA counters (in-process)."""
+    with _LOCK:
+        return {**_METRICS, "department": DEPARTMENT,
+                "schema": SCHEMA, "version": __version__}
+
+
+def _record_outcome(action: str, success: bool, *,
+                    detail: str = "",
+                    latency_ms: float | None = None,
+                    status: str | None = None) -> dict[str, Any]:
+    """Record one version outcome; learning never breaks parsing."""
+    if os.environ.get("NM_VERSION_LEARNING", "").strip() == "0":
+        return {"recorded": False, "error": "learning disabled by env"}
+    try:
+        from .core.department_learning import record_outcome
+
+        return record_outcome(DEPARTMENT, action, bool(success),
+                              detail=detail, latency_ms=latency_ms,
+                              status=status)
+    except Exception as exc:  # noqa: BLE001 - fail-open by contract
+        return {"recorded": False, "error": str(exc)}
+
+
+def health() -> dict[str, Any]:
+    """Department health: version, metrics, learning consumption."""
+    report: dict[str, Any] = {
+        "department": DEPARTMENT, "schema": SCHEMA, "ok": True,
+        "version": __version__, "version_info": str(version_info),
+        "is_prerelease": version_info.is_prerelease,
+        "metrics": metrics(),
+        "standalone": "python -m nomorals.version",
+    }
+    learning: dict[str, Any] = {"department": DEPARTMENT}
+    try:
+        from .core.department_learning import (
+            department_learning_stats,
+            evolution_targets,
+        )
+
+        learning["stats"] = department_learning_stats(DEPARTMENT)
+        learning["evolution_targets"] = evolution_targets(5)
+    except Exception as exc:  # noqa: BLE001 - honest absence
+        learning["known"] = False
+        learning["error"] = f"{type(exc).__name__}: {exc}"
+    report["learning"] = learning
+    return report
+
+
+def qa_self_check() -> dict[str, Any]:
+    """Standalone proof: parsing, ordering, spec gates, recovery."""
+    started = time.perf_counter()
+    checks: dict[str, bool] = {}
+    checks["canonical"] = str(version_info) == __version__
+    checks["ordering"] = (
+        parse_version("2.0.0-dev").sort_key
+        < parse_version("2.0.0-alpha").sort_key
+        < parse_version("2.0.0-beta.2").sort_key
+        < parse_version("2.0.0-rc.3").sort_key
+        < parse_version("2.0.0").sort_key)
+    checks["alpha_spelled_on_release_line"] = \
+        str(parse_version("1.0.0-alpha")) == "1.0.0-alpha"
+    checks["build_metadata_ignored"] = \
+        compare_versions("3.1.4+build.9", "3.1.4") == 0
+    checks["satisfies"] = satisfies("1.5", ">=1.2,<2") and \
+        not satisfies("2.0.0-rc.1", ">=2")
+    try:
+        parse_version("not-a-version")
+        checks["malformed_raises_named"] = False
+    except ValueError as exc:
+        checks["malformed_raises_named"] = "not-a-version" in str(exc)
+    try:
+        satisfies("1.0", ">=banana")
+        checks["bad_spec_raises_named"] = False
+    except ValueError as exc:
+        checks["bad_spec_raises_named"] = "banana" in str(exc)
+    ok = all(checks.values())
+    with _LOCK:
+        _METRICS["qa_runs"] += 1
+        _METRICS["qa_failures"] += 0 if ok else 1
+        _METRICS["last_qa_ok"] = ok
+    _record_outcome("qa_self_check", ok, detail=str(checks),
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                    status=None if ok else "errored")
+    return {"department": DEPARTMENT, "schema": SCHEMA, "ok": ok,
+            "checks": checks, "metrics": metrics(),
+            "standalone": "python -m nomorals.version"}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Standalone: print version, or QA verdict with ``--qa``."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--qa" in args or "qa" in args:
+        report = qa_self_check()
+        print(report)
+        return 0 if report["ok"] else 1
+    print(__version__)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

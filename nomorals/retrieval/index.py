@@ -239,9 +239,29 @@ class RetrievalIndex:
         return dict(prepared)
 
     def upsert_many(self, docs: Iterable[dict[str, Any]], *,
-                    workers: int | None = None) -> dict[str, Any]:
-        """Parallel prepare, single atomic commit, per-item isolation."""
+                    workers: int | None = None,
+                    chunk: bool = False,
+                    chunk_chars: int = 1200,
+                    chunk_overlap: int = 150) -> dict[str, Any]:
+        """Parallel prepare, single atomic commit, per-item isolation.
+
+        With ``chunk=True`` each document first passes the ingestion
+        chunking specialist (structure-aware passages with parent
+        provenance, ``<id>#<n>``) so long documents are retrievable
+        by passage, not one diluted whole; a document that cannot
+        chunk is isolated into ``errors`` like any bad row.  Default
+        off: existing corpora keep their exact ids.
+        """
         seq = list(docs)
+        chunk_errors: list[dict[str, Any]] = []
+        if chunk:
+            from .chunking import chunk_documents
+
+            expanded = chunk_documents(
+                seq, max_chars=chunk_chars,
+                overlap_chars=chunk_overlap, workers=workers)
+            seq = expanded["documents"]
+            chunk_errors = expanded["errors"]
         from .department import parallel_map
 
         prepared = parallel_map(
@@ -258,10 +278,12 @@ class RetrievalIndex:
                 for doc in ok_docs:
                     current[doc["id"]] = doc
                 self._save(current)
+        errors = chunk_errors + errors
         self._record("index_upsert_many", not errors,
                      detail=f"{len(ok_docs)}/{len(seq)} upserted")
         return {"ok": not errors, "upserted": len(ok_docs),
-                "errors": errors, "total": len(seq)}
+                "errors": errors, "total": len(seq),
+                "chunked": bool(chunk)}
 
     def get(self, doc_id: str) -> dict[str, Any] | None:
         with self._lock:

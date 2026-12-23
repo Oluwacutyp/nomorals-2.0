@@ -32,7 +32,7 @@ ACTIONS = (
     "search", "batch_search", "evaluate", "index_upsert",
     "index_upsert_many", "index_get", "index_remove", "index_list",
     "index_stats", "index_doctor", "index_export", "index_import",
-    "index_clear", "tokenize", "embed", "fuse", "rerank",
+    "index_clear", "tokenize", "embed", "fuse", "rerank", "chunk",
     "health", "qa", "speed", "parallel", "demo", "learning",
     "status", "capabilities", "backends", "metrics",
 )
@@ -105,7 +105,10 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "document": _index(path).upsert(doc)}
     if action == "index_upsert_many":
         return _index(path).upsert_many(
-            kw.get("docs") or [], workers=kw.get("workers"))
+            kw.get("docs") or [], workers=kw.get("workers"),
+            chunk=bool(kw.get("chunk")),
+            chunk_chars=int(kw.get("chunk_chars") or 1200),
+            chunk_overlap=int(kw.get("chunk_overlap") or 150))
     if action == "index_get":
         doc = _index(path).get(str(kw.get("id") or ""))
         return {"ok": doc is not None, "document": doc}
@@ -127,6 +130,22 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
             workers=kw.get("workers"))
     if action == "index_clear":
         return {"ok": True, "removed": _index(path).clear()}
+    if action == "chunk":
+        from .chunking import chunk_documents, chunk_text
+
+        if kw.get("docs") is not None:
+            return chunk_documents(
+                kw.get("docs") or [],
+                max_chars=int(kw.get("chunk_chars") or 1200),
+                overlap_chars=int(kw.get("chunk_overlap") or 150),
+                workers=kw.get("workers"))
+        chunks = chunk_text(
+            str(kw.get("text") or ""),
+            max_chars=int(kw.get("chunk_chars") or 1200),
+            overlap_chars=int(kw.get("chunk_overlap") or 150),
+            parent_id=str(kw.get("id") or ""))
+        return {"ok": True, "chunks": [c.to_dict() for c in chunks],
+                "count": len(chunks)}
     if action == "tokenize":
         from .spine import tokenize
 

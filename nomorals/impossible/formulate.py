@@ -8,6 +8,12 @@ instead of a guessed answer — that is human-like, not a failure.
 
 from __future__ import annotations
 
+__all__ = [
+    "FRAMES",
+    "Formulation",
+    "formulate",
+]
+
 import re
 from dataclasses import dataclass, field
 
@@ -25,6 +31,7 @@ _TIMEFRAME = re.compile(r"\b(by|within|in)\s+\d+\s*(days?|weeks?|months?|years?)
 
 @dataclass
 class Formulation:
+    """A wish restated as goal function, pain, and testable criteria."""
     raw: str
     goal_function: str           # what it must DO, not what it must BE
     pain: str                    # the ache underneath the wish

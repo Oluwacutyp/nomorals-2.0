@@ -55,3 +55,6 @@ security status.
 Live Telegram/WhatsApp tap-through, regulatory fetcher, scam feed mode, and
 Tor/AV/keyed security sources need the owner's box/keys; status surfaces name
 what is missing rather than faking it.
+
+
+Scam intel department (`nomorals/scam/intel/`): durable verdict store with owner feedback precision/recall and allow/block lists, identity evidence (homoglyph/typosquat domains, email-header authentication, indicators), and campaign clustering over parallel batch assessment.

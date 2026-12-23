@@ -19,6 +19,8 @@ from .failures import record_failure
 
 @dataclass
 class CommandEntry:
+    """One discoverable command: name, help, usage count."""
+
     name: str
     help: str = ""
     usage_count: int = 0

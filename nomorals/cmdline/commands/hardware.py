@@ -10,6 +10,10 @@ reading.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_hardware",
+]
+
 import argparse
 import json
 import sys

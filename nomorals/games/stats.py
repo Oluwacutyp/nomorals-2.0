@@ -40,6 +40,7 @@ __all__ = [
     "LEVELUP_MODES", "LEVELUP_MODE_DEFAULT",
     "LEVELUP_ALLOCS", "LEVELUP_ALLOC_DEFAULT",
     "apply_stats_to_fighter", "describe_stats",
+    "backfill_owed_stat_points", "describe_point_ledger",
 ]
 
 _log = get_logger(__name__)
@@ -239,8 +240,69 @@ class StatStore:
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_game_attributes_player "
                 "ON game_attributes(player_key)")
+            # Owner-visible stat-point ledger (wave-14K): every
+            # level range whose points were granted — live level-up
+            # or owed-points backfill — is one durable row, unique
+            # per (player, kind, from_level, to_level), so a rerun
+            # can never double-grant or double-record, and the owner
+            # can audit exactly what was owed and what landed.
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS game_stat_point_ledger ("
+                "id TEXT PRIMARY KEY, player_key TEXT NOT NULL, "
+                "kind TEXT NOT NULL, from_level INTEGER NOT NULL, "
+                "to_level INTEGER NOT NULL, points INTEGER NOT NULL, "
+                "source TEXT NOT NULL DEFAULT '', "
+                "status TEXT NOT NULL DEFAULT 'applied', "
+                "created_at REAL NOT NULL DEFAULT 0, "
+                "applied_at REAL NOT NULL DEFAULT 0, "
+                "UNIQUE(player_key, kind, from_level, to_level))")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS "
+                "idx_game_stat_point_ledger_player "
+                "ON game_stat_point_ledger(player_key, created_at)")
         except Exception:  # noqa: BLE001
             _log.debug("game_attributes ensure failed", exc_info=True)
+
+    def _ledger_record(self, player_key: str, kind: str,
+                       from_level: int, to_level: int, points: int,
+                       source: str, status: str = "applied") -> None:
+        """One ledger row, exactly once per level range. Best-effort
+        on the live grant path (the grant itself is the atomic
+        ``level_applied`` update); the backfill path checks the row
+        back before it reports success."""
+        if self.db is None or points <= 0 or to_level <= from_level:
+            return
+        self._ensure()
+        try:
+            self.db.execute(
+                "INSERT OR IGNORE INTO game_stat_point_ledger (id, "
+                "player_key, kind, from_level, to_level, points, "
+                "source, status, created_at, applied_at) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id(), player_key, kind, int(from_level),
+                 int(to_level), int(points), str(source or ""), status,
+                 time.time(),
+                 time.time() if status == "applied" else 0.0))
+        except Exception:  # noqa: BLE001
+            _log.warning("stat point ledger write failed",
+                         exc_info=True)
+
+    def point_ledger(self, player_key: str) -> list[dict[str, Any]]:
+        """This player's stat-point ledger, oldest first — the
+        owner-visible record of every grant and backfill."""
+        self._ensure()
+        if self.db is None:
+            return []
+        try:
+            rows = self.db.query(
+                "SELECT kind, from_level, to_level, points, source, "
+                "status, created_at, applied_at "
+                "FROM game_stat_point_ledger WHERE player_key = ? "
+                "ORDER BY created_at, from_level", (player_key,)) or []
+            return [dict(r) for r in rows]
+        except Exception:  # noqa: BLE001
+            _log.debug("stat point ledger read failed", exc_info=True)
+            return []
 
     # ── reads ──────────────────────────────────────────────────────────────
     def get(self, player_key: str) -> StatBlock:
@@ -309,6 +371,9 @@ class StatStore:
         except Exception:  # noqa: BLE001
             _log.warning("grant_level_points failed", exc_info=True)
             return 0, stats
+        self._ledger_record(player_key, "level_up",
+                            stats.level_applied, level, points,
+                            source="grant_level_points")
         return points, self.get(player_key)
 
     # ── level-up preferences ─────────────────────────────────────────
@@ -469,6 +534,78 @@ class StatStore:
                 spent[name] = got
         return points, spent, fresh
 
+    # ── owed-points reconciliation (backfill) ─────────────────────────
+    def reconcile_owed_points(
+            self, player_key: str, current_level: int,
+            source: str = "backfill") -> dict[str, Any]:
+        """Grant stat points owed for levels already reached.
+
+        Reconciliation alongside the restored award path — never a
+        substitute for it. Owed = levels above ``level_applied``;
+        the grant honours the player's level-up mode (auto spends,
+        manual/prompt leave unspent), lands through the same atomic
+        ``level_applied`` update as a live level-up, and writes one
+        owner-visible ledger row for the range. Idempotent: a rerun
+        finds ``level_applied == current_level``, grants 0, and adds
+        no ledger row. NEVER claws back: ``level_applied`` ahead of
+        the current level (points granted for a level since lost,
+        or the owner's own grants) is reported as ``ahead`` and left
+        exactly as it stands — only the owner can say otherwise.
+        """
+        current_level = max(1, int(current_level))
+        before = self.get(player_key)
+        result: dict[str, Any] = {
+            "player_key": player_key,
+            "current_level": current_level,
+            "level_applied_before": before.level_applied,
+            "owed_points": 0, "granted_points": 0, "spent": {},
+            "ahead_levels": max(0, before.level_applied
+                                - current_level),
+            "unspent": before.unspent, "source": source}
+        if current_level <= before.level_applied:
+            return result
+        owed = (current_level - before.level_applied) \
+            * POINTS_PER_LEVEL
+        result["owed_points"] = owed
+        # Pending ledger row first: if the process dies between the
+        # grant and the mark, a rerun sees the row + the advanced
+        # level_applied and completes the record without re-granting.
+        self._ledger_record(player_key, "backfill",
+                            before.level_applied, current_level, owed,
+                            source=source, status="pending")
+        points, spent, stats = self.grant_and_auto_spend(
+            player_key, current_level)
+        # grant_level_points also wrote its level_up row for the
+        # range; the backfill row is the reconciliation record.
+        if self.db is not None and stats.level_applied \
+                >= current_level:
+            try:
+                self.db.execute(
+                    "UPDATE game_stat_point_ledger SET "
+                    "status = 'applied', applied_at = ?, points = ? "
+                    "WHERE player_key = ? AND kind = 'backfill' "
+                    "AND from_level = ? AND to_level = ?",
+                    (time.time(), int(points) if points else owed,
+                     player_key, before.level_applied, current_level))
+            except Exception:  # noqa: BLE001
+                _log.warning("backfill ledger mark failed",
+                             exc_info=True)
+        result.update({
+            "granted_points": int(points), "spent": dict(spent),
+            "level_applied_after": stats.level_applied,
+            "unspent": stats.unspent})
+        try:
+            from .learning import record_outcome
+            record_outcome(
+                "stat_points_backfill", bool(points),
+                detail=(f"levels {before.level_applied}->"
+                        f"{current_level} owed={owed} "
+                        f"granted={points} source={source}"),
+                status=None if points else "errored")
+        except Exception:  # noqa: BLE001 - learning is fail-open
+            pass
+        return result
+
     # ── spending ───────────────────────────────────────────────────────────
     def spend(self, player_key: str, name: str,
               points: int = 1, stats: "StatBlock | None" = None) -> tuple[bool, str]:
@@ -536,3 +673,71 @@ class StatStore:
                  stats.level_applied, time.time()))
         except Exception:  # noqa: BLE001
             _log.warning("game_attributes save failed", exc_info=True)
+
+
+def backfill_owed_stat_points(
+        db: Any, source: str = "backfill") -> dict[str, Any]:
+    """Reconcile owed stat points for EVERY player, exactly once.
+
+    Order matters: pending keyed XP awards apply first (a level the
+    XP ledger already earned must count), then each player's level
+    is derived from persisted XP — the single source of truth — and
+    :meth:`StatStore.reconcile_owed_points` grants whatever range
+    ``level_applied`` has not covered. Rerunning grants nothing and
+    adds no ledger rows. Nobody is clawed back. Returns an
+    owner-visible summary; per-player detail is in the ledger.
+    """
+    summary: dict[str, Any] = {
+        "players_checked": 0, "players_owed": 0,
+        "points_granted": 0, "xp_awards_applied": 0, "results": []}
+    if db is None:
+        return summary
+    from .players import PlayerStore
+    from .progression import (
+        apply_pending_xp_award, level_for_xp, pending_xp_awards)
+    store = PlayerStore(db)
+    for award in pending_xp_awards(db):
+        if apply_pending_xp_award(store, award["award_key"]):
+            summary["xp_awards_applied"] += 1
+    stats_store = StatStore(db)
+    try:
+        rows = db.query(
+            "SELECT player_key, xp FROM game_players") or []
+    except Exception:  # noqa: BLE001
+        _log.warning("backfill player scan failed", exc_info=True)
+        return summary
+    for row in rows:
+        summary["players_checked"] += 1
+        level = level_for_xp(max(0, int(row["xp"] or 0)))
+        res = stats_store.reconcile_owed_points(
+            str(row["player_key"]), level, source=source)
+        if res["owed_points"] or res["granted_points"]:
+            summary["players_owed"] += 1
+            summary["points_granted"] += int(res["granted_points"])
+            summary["results"].append(res)
+    try:
+        from .learning import record_outcome
+        record_outcome(
+            "stat_points_backfill", True,
+            detail=(f"sweep checked={summary['players_checked']} "
+                    f"owed={summary['players_owed']} "
+                    f"granted={summary['points_granted']} "
+                    f"xp_applied={summary['xp_awards_applied']} "
+                    f"source={source}"))
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        pass
+    return summary
+
+
+def describe_point_ledger(db: Any, player_key: str) -> str:
+    """Owner-visible stat-point ledger for one player."""
+    rows = StatStore(db).point_ledger(player_key)
+    if not rows:
+        return "📊 stat-point ledger: no grants recorded yet."
+    lines = ["📊 stat-point ledger:"]
+    for r in rows:
+        lines.append(
+            f"• {r['kind']} levels {r['from_level']}→{r['to_level']}: "
+            f"+{r['points']} points ({r['status']}"
+            + (f", {r['source']}" if r.get("source") else "") + ")")
+    return "\n".join(lines)

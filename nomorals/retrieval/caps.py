@@ -26,6 +26,8 @@ Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
 
 from __future__ import annotations
 
+__all__ = ["RETRIEVAL_CAPS"]
+
 #: (env key, default, description, protective).
 #: Every default here is the value the call site already used;
 #: 0 opts out of that bound at the enforcement point above.

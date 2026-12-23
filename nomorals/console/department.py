@@ -61,12 +61,13 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT", "DEPARTMENT_SCHEMA", "SPECIALISTS", "WORKERS_ENV",
-    "health", "lane_stats", "learned", "learning_stats", "main",
-    "make_lanes", "metrics", "parallel_map", "qa_self_check",
-    "record_outcome", "resolve_workers", "self_proof",
+    "complete_many", "event_stats", "health", "lane_stats",
+    "learned", "learning_stats", "main", "make_lanes", "metrics",
+    "parallel_map", "qa_self_check", "record_outcome",
+    "render_panels", "render_views_many", "resolve_workers",
+    "run_commands_many", "search_many", "self_proof",
     "suppress_learning", "tool_spec", "with_retry",
-] + ["complete_many", "event_stats", "render_panels",
-    "render_views_many", "run_commands_many", "search_many"]
+]
 
 DEPARTMENT = "console"
 DEPARTMENT_SCHEMA = "nomorals.console.department/v1"
@@ -92,6 +93,10 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                           "responsibility": "alert policy, cost meter, debug hub, failure ledger, session recording"},
     "widgets": {"module": "nomorals.console.widgets",
                 "responsibility": "charts, gauges, tables, watch screens, message feed"},
+    "transcript": {"module": "nomorals.console.transcript",
+                "responsibility": "session transcript export (markdown/json/plain), plain-text accessible rendering, replay audit"},
+    "tools": {"module": "nomorals.console.tools",
+                "responsibility": "registry tool + CLI surface: views/commands/search/transcript dispatch, true-label learning"},
     "pipeline": {"module": "nomorals.console.department",
                  "responsibility": "parallel panel/command/search lanes, per-session FIFO, owner lane, backpressure"},
     "corporation": {"module": "nomorals.console.department",

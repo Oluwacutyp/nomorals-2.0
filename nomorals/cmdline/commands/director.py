@@ -17,6 +17,16 @@ Nothing here raises a traceback — failures print cleanly.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_cover",
+    "_cmd_plan",
+    "_cmd_shoot",
+    "_cmd_regen",
+    "_cmd_show",
+    "_cmd_styles",
+    "cmd_director",
+]
+
 import argparse
 import sys
 from pathlib import Path

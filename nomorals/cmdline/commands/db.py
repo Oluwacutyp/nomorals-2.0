@@ -45,6 +45,10 @@ Plus the cutover flow itself (P6, the Mongo program's final phase):
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_db",
+]
+
 import json
 import sys
 from typing import Any

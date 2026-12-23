@@ -604,40 +604,6 @@ class UnifiedScheduler:
                 return dict(mission)
         return None
 
-    def _claim_missions(self, mission_ids: list[str],
-                        now: float) -> dict[str, dict[str, Any]]:
-        """Batch form of :meth:`_claim_mission`: one load, one persist.
-
-        Same lease fencing per mission (live claim elsewhere or a
-        resolved status simply omits that id); claiming N due
-        missions costs one fsync'd queue write, not N.
-        """
-        claimed: dict[str, dict[str, Any]] = {}
-        if not mission_ids:
-            return claimed
-        wanted = set(mission_ids)
-        with self._lock, self._file_lock():
-            self._load()
-            for mission in self._missions:
-                if mission["id"] not in wanted:
-                    continue
-                if mission["status"] == "running":
-                    claimed_at = float(mission.get("claimed_at") or 0.0)
-                    if (mission.get("claim_token")
-                            and self.claim_ttl_s > 0
-                            and now - claimed_at < self.claim_ttl_s):
-                        continue  # live lease elsewhere
-                elif mission["status"] != "pending":
-                    continue
-                mission["status"] = "running"
-                mission["claim_token"] = _new_id("claim")
-                mission["claimed_at"] = now
-                mission["attempts"] = int(mission.get("attempts") or 0) + 1
-                claimed[mission["id"]] = dict(mission)
-            if claimed:
-                self._persist()
-        return claimed
-
     def _finish_mission(self, claimed: dict[str, Any], *,
                         status: str, error: str = "",
                         verification: str = "",
@@ -997,7 +963,6 @@ class UnifiedScheduler:
         # are decided before dispatch so parallel executors never
         # race the queue file or double-fire.
         plan: list[tuple[str, Any, dict[str, Any] | None]] = []
-        pending_claims: list[tuple[int, dict[str, Any]]] = []
         for mission in due_missions:
             key = f"mission:{mission['id']}"
             with self._lock:
@@ -1025,20 +990,14 @@ class UnifiedScheduler:
                     "kind": "mission", "id": mission["id"],
                     "status": "deferred", "reason": reason}))
                 continue
-            pending_claims.append((len(plan), mission))
-            plan.append(("mission", mission, None))
-        if pending_claims:
-            claimed_by_id = self._claim_missions(
-                [m["id"] for _i, m in pending_claims], now_ts)
-            for index, mission in pending_claims:
-                claimed = claimed_by_id.get(mission["id"])
-                if claimed is None:
-                    plan[index] = ("mission", mission, {
-                        "kind": "mission", "id": mission["id"],
-                        "status": "deferred",
-                        "reason": "claimed by another stack (live lease)"})
-                else:
-                    plan[index] = ("mission", claimed, None)
+            claimed = self._claim_mission(mission["id"], now_ts)
+            if claimed is None:
+                plan.append(("mission", mission, {
+                    "kind": "mission", "id": mission["id"],
+                    "status": "deferred",
+                    "reason": "claimed by another stack (live lease)"}))
+                continue
+            plan.append(("mission", claimed, None))
         for name, tick in due_ticks:
             key = f"tick:{name}"
             with self._lock:

@@ -8,6 +8,39 @@ research project. Extensible: register_material() adds entries.
 
 from __future__ import annotations
 
+__all__ = [
+    "C",
+    "G",
+    "H",
+    "KB",
+    "NA",
+    "R_GAS",
+    "SIGMA_SB",
+    "G_EARTH",
+    "RHO_WATER",
+    "CP_WATER",
+    "RHO_AIR",
+    "ATM_PA",
+    "DIMENSIONLESS",
+    "LENGTH",
+    "MASS",
+    "TIME",
+    "ENERGY",
+    "FORCE",
+    "POWER",
+    "PRESSURE",
+    "VELOCITY",
+    "CURRENT",
+    "TEMPERATURE",
+    "CHARGE",
+    "UNIT_DIMENSIONS",
+    "Material",
+    "MATERIALS",
+    "register_material",
+    "get_material",
+    "pareto_front",
+]
+
 from dataclasses import dataclass, field
 
 # --- Physical constants (SI) ---
@@ -106,10 +139,12 @@ _seed()
 
 
 def register_material(m: Material) -> None:
+    """Add or replace a material in the registry (owner-extensible)."""
     MATERIALS[m.name] = m
 
 
 def get_material(name: str) -> Material | None:
+    """Look a material up by exact or partial name; None when unknown."""
     key = (name or "").strip().lower()
     for m in MATERIALS.values():
         if m.name.lower() == key or key in m.name.lower() or m.name.lower() in key:

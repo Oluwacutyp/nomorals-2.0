@@ -30,6 +30,8 @@ class _Entry:
 
 @dataclass
 class OrganCost:
+    """Per-organ cost totals: tokens, NGN, calls."""
+
     organ: str
     tokens: int = 0
     ngn: float = 0.0

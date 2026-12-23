@@ -6,6 +6,14 @@ sessions the ``mocap`` brain tool drives, from the terminal.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_mocap",
+    "_cmd_mocap_ingest",
+    "_cmd_mocap_rig",
+    "_cmd_mocap_mvn",
+    "_cmd_mocap_kinect",
+]
+
 import argparse
 import json
 import sys

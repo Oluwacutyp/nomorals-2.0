@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_money",
+]
+
 
 
 def _cmd_money(args, context):

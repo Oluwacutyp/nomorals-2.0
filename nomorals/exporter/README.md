@@ -13,7 +13,7 @@ the complete corporation around those verbs.
   corporation surface (`run_export_pipeline`, `convert_examples`,
   `ExportLedger`, `validate_examples`, `quality_report`,
   `exporter_health`, `exporter_self_proof`, …).
-- Tool: `export_training_data` via `register(registry)`
+- Tools: `export_training_data`, `exporter_corpus` via `register(registry)`
   (unchanged hook); CLI: `nm train export-telegram`.
 - Department surface: `python -m nomorals.exporter demo|doctor|health|json`
   (mock dialogs only — never touches an account).
@@ -30,6 +30,9 @@ the complete corporation around those verbs.
 | formats | chatml/alpaca/sharegpt/plain, atomic JSONL + manifest, checksum verify |
 | state | `ExportLedger` history + checkpoints, schema v1, v0 migration, quarantine + rebuild, resume plan |
 | registry | dataset registration (shared training organ) |
+| sources | WhatsApp/Discord/JSONL/CSV importers into the one dialog shape |
+| splits | deterministic stratified train/val/test, simhash leakage check, k-fold |
+| dataset_card | auditable card: sources, hygiene, lineage, limitations, checksum |
 | qa | `validate_examples`, `quality_report`, `qa_self_check`, standalone proof |
 | metrics | per-action counters/latency/failures, health/status |
 | learning | shared `core.department_learning.record_outcome`, success **and** failure, true labels |

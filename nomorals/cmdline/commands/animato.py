@@ -32,6 +32,23 @@ Nothing here raises a traceback — failures print cleanly.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_new",
+    "_cmd_list",
+    "_cmd_show",
+    "_cmd_spark",
+    "_cmd_cast",
+    "_cmd_queue",
+    "_cmd_post",
+    "_cmd_export",
+    "_cmd_status",
+    "_cmd_templates",
+    "_cmd_template",
+    "_cmd_autopost",
+    "HANDLERS",
+    "cmd_animato",
+]
+
 import argparse
 import json
 import sys

@@ -13,6 +13,10 @@ same stores:
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_craft",
+]
+
 import argparse
 from typing import Any
 

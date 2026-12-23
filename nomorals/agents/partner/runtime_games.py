@@ -6878,7 +6878,7 @@ class RuntimeGamesMixin:
                 if cand and cand != sender_id:
                     wa_alias_key = f"whatsapp:{cand}"
                     break
-        sender = (message.sender or "").strip()
+        sender = (getattr(message, "sender", "") or "").strip()
         if not sender:
             # Never a literal "unknown" player: a member whose
             # display name genuinely didn't arrive is labelled by

@@ -31,6 +31,7 @@ __all__ = [
     "TOOL_SPEC", "specialist_registry", "surface_census",
     "capability_matrix", "record_cmdline_outcome", "learning_stats",
     "department_status", "health", "qa_self_check", "speed_proof",
+    "boot_proof",
     "main",
 ]
 
@@ -87,13 +88,14 @@ TOOL_SPEC = {
     "name": "cmdline_department",
     "description": "Cmdline department: surface census, boot/parse "
                    "speed, parallel dispatch proof, health, learning.",
-    "actions": ["status", "surface", "health", "qa", "speed",
+    "actions": ["status", "surface", "health", "qa", "speed", "boot",
                 "learning", "capabilities"],
     "department": DEPARTMENT,
 }
 
 
 def specialist_registry() -> list[dict[str, Any]]:
+    """The corporation's specialists as plain dicts."""
     return [dict(s) for s in SPECIALISTS]
 
 
@@ -126,6 +128,7 @@ def surface_census() -> dict[str, Any]:
 
 
 def capability_matrix() -> dict[str, Any]:
+    """Every declared capability and the specialist owning it."""
     covered = {c for s in SPECIALISTS for c in s["capabilities"]}
     return {"department": DEPARTMENT, "modules": list(MODULES),
             "capabilities": list(CAPABILITIES),
@@ -137,6 +140,7 @@ def capability_matrix() -> dict[str, Any]:
 
 def record_cmdline_outcome(action: str, success: bool, **kwargs: Any
                            ) -> dict[str, Any]:
+    """Record one cmdline outcome, true label, fail-open."""
     try:
         from ..core.department_learning import record_outcome
         return record_outcome(DEPARTMENT, action, success, **kwargs)
@@ -146,6 +150,7 @@ def record_cmdline_outcome(action: str, success: bool, **kwargs: Any
 
 
 def learning_stats() -> dict[str, Any]:
+    """Shared department-learning stats + evolution targets."""
     try:
         from ..core.department_learning import (
             department_learning_stats, evolution_targets)
@@ -159,6 +164,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 def qa_self_check() -> dict[str, Any]:
+    """QA gate: census parity, aliases, lanes, cache isolation."""
     started = time.perf_counter()
     checks: list[dict[str, Any]] = []
 
@@ -206,10 +212,14 @@ def qa_self_check() -> dict[str, Any]:
 
 
 def speed_proof(reps: int = 50) -> dict[str, Any]:
-    """Parse-cache speed + parallel dispatch vs serial.
+    """Parse-cache speed + parallel dispatch vs serial, exact outputs.
 
-    Deterministic offline commands only (profile/mesh proof verbs,
-    config) — no network, no brain boot.
+    Deterministic offline commands only (profile/mesh proof verbs)
+    — no network, no brain boot.  The batch repeats the verb set so
+    lanes have real work; correctness is byte-exact output equality
+    (not merely non-empty), and ``ok`` requires it plus a sub-5ms
+    cached parse.  Speed is reported, never bought by cutting the
+    command surface: the census rides along.
     """
     import statistics
     from .dispatch import dispatch_many, run_command_string
@@ -220,33 +230,90 @@ def speed_proof(reps: int = 50) -> dict[str, Any]:
         t0 = time.perf_counter()
         parse_cli_args(["fx", "1", "USD"])
         times.append((time.perf_counter() - t0) * 1000)
-    cmds = ["profile capability", "profile meanings",
+    base = ["profile capability", "profile meanings",
             "mesh shard health", "profile gaps"]
+    cmds = base * 6
+    # Warm each verb once: first-run one-time warnings/imports are
+    # boot cost, not dispatch cost, and must not pollute the exact
+    # serial-vs-parallel output comparison.
+    for cmd in base:
+        run_command_string(cmd)
+    dispatch_many(base)  # warm shared lanes (console shape)
     t0 = time.perf_counter()
     serial = [run_command_string(c) for c in cmds]
     serial_s = time.perf_counter() - t0
     t0 = time.perf_counter()
     parallel = dispatch_many(cmds)
     parallel_s = time.perf_counter() - t0
-    out = {"parse_cached_median_ms": round(statistics.median(times), 3),
-           "commands": cmds,
+    census = surface_census()
+    outputs_match = serial == parallel and all(serial)
+    parse_median = statistics.median(times)
+    ok = outputs_match and parse_median < 5.0 \
+        and not census["parser_only"] and not census["dispatch_only"]
+    out = {"ok": ok,
+           "parse_cached_median_ms": round(parse_median, 3),
+           "commands": base, "batch_size": len(cmds),
            "serial_s": round(serial_s, 3),
            "parallel_s": round(parallel_s, 3),
+           "speedup": round(serial_s / parallel_s, 2)
+           if parallel_s > 0 else None,
            "parallel_faster": parallel_s < serial_s,
-           "outputs_match": [bool(x) for x in serial]
-           == [bool(x) for x in parallel]}
-    record_cmdline_outcome("speed_proof", out["outputs_match"],
-                           latency_ms=parallel_s * 1000)
+           "outputs_match": outputs_match,
+           "parser_commands": census["parser_commands"],
+           "dispatch_commands": census["dispatch_commands"]}
+    record_cmdline_outcome("speed_proof", ok,
+                           latency_ms=parallel_s * 1000,
+                           status=None if ok else "errored")
+    return out
+
+
+def boot_proof() -> dict[str, Any]:
+    """Help/boot contract: shallow index, no command-module imports.
+
+    Measures building the command index and parsing a known command
+    plus an unknown one (suggestion path), and reports how many
+    command modules this process has imported — in a fresh process
+    that count is zero after help/index work (the subprocess test
+    proves the fresh-process shape; here it is reported honestly).
+    Capability is untouched: the full census must be present.
+    """
+    from .parser import command_index, parse_cli_args
+
+    t0 = time.perf_counter()
+    index = command_index()
+    index_ms = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter()
+    ns = parse_cli_args(["profile", "capability"])
+    parse_ms = (time.perf_counter() - t0) * 1000
+    imported = sorted(
+        name for name in sys.modules
+        if name.startswith("nomorals.cmdline.commands."))
+    census = surface_census()
+    ok = (len(index) == census["parser_commands"]
+          and ns.command == "profile"
+          and not census["parser_only"]
+          and not census["dispatch_only"])
+    out = {"ok": ok, "commands": len(index),
+           "aliases": census["aliases"],
+           "index_ms": round(index_ms, 3),
+           "known_command_parse_ms": round(parse_ms, 3),
+           "command_modules_imported": len(imported),
+           "parser_commands": census["parser_commands"],
+           "dispatch_commands": census["dispatch_commands"]}
+    record_cmdline_outcome("boot_proof", ok, latency_ms=index_ms,
+                           status=None if ok else "errored")
     return out
 
 
 def department_status() -> dict[str, Any]:
+    """Full status: capability matrix plus learning ledger."""
     return {"department": DEPARTMENT, "schema": SCHEMA,
             "capability_matrix": capability_matrix(),
             "learning": learning_stats()}
 
 
 def health() -> dict[str, Any]:
+    """Health verdict from the QA gate and surface census."""
     qa = qa_self_check()
     return {"ok": qa["ok"], "department": DEPARTMENT,
             "surface": qa["surface"],
@@ -255,15 +322,17 @@ def health() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: python -m nomorals.cmdline.department <verb>."""
     args = list(sys.argv[1:] if argv is None else argv)
     verb = args[0] if args else "health"
     verbs = {"health": health, "qa": qa_self_check,
-             "speed": speed_proof, "surface": surface_census,
+             "speed": speed_proof, "boot": boot_proof,
+             "surface": surface_census,
              "learning": learning_stats, "status": department_status,
              "capabilities": capability_matrix}
     if verb not in verbs:
         print("usage: python -m nomorals.cmdline.department "
-              "[health|qa|speed|surface|learning|status|capabilities]")
+              "[health|qa|speed|boot|surface|learning|status|capabilities]")
         return 2
     data = verbs[verb]()
     print(json.dumps(data, indent=2, default=str))

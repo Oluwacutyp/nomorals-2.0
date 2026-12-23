@@ -8,6 +8,10 @@ whether the pose is simulated.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_robot",
+]
+
 import argparse
 import json
 import sys

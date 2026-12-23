@@ -30,6 +30,14 @@ and evidence, and scan paths are repo-relative.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_verify",
+    "_cmd_list",
+    "_cmd_find",
+    "_cmd_scan",
+    "_cmd_organs",
+]
+
 import argparse
 import json
 import sys

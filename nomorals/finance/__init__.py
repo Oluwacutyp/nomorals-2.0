@@ -129,6 +129,11 @@ from .trading_desk import (
     size_position,
     expected_value_r,
 )
+# feed_validation is deliberately NOT imported here: it is a
+# standalone organ (`python -m nomorals.finance.feed_validation`)
+# and importing it in the package init makes runpy warn/re-execute.
+# Import it as `nomorals.finance.feed_validation` (department
+# SPECIALISTS registry + health()["feed"] carry it).
 
 __all__ = [
     # style

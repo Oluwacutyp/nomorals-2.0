@@ -11,3 +11,6 @@ denied — permission never success), QA gate and standalone proof.
 - Tools (coordinator registers `nomorals.retrieval.tools.register`):
   `retrieval` domain verbs + `retrieval_department` corporation verbs.
 - Hermetic proof: no network, no credentials, isolated NM_HOME.
+- Ingestion chunking (`chunking.py`): structure-aware passages with
+  exact source offsets, overlap and parent provenance; opt-in via
+  `index_upsert_many(chunk=True)` or the `chunk` tool verb.

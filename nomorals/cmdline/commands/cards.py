@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_cards",
+]
+
 import argparse
 from typing import Any
 from ..emit import _emit

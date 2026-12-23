@@ -3,6 +3,11 @@ history, favorites, plus the song-composition actions."""
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_music_album",
+    "_cmd_music",
+]
+
 import argparse
 import json
 import os

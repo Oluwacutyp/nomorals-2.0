@@ -7188,7 +7188,8 @@ class RuntimeSystemMixin:
         except VaultLockedError as exc:
             raise _ConnectorsChatError(str(exc)) from exc
 
-    def _control_connectors(self, tail: str, *, chat_key: str = "") -> Any:
+    def _control_connectors(self, tail: str, *, chat_key: str = "",
+                            message=None) -> Any:
         """Manage the service connectors from chat (whatever the registry holds).
 
         /connectors                  — status table (vault state, no network)
@@ -7578,7 +7579,7 @@ class RuntimeSystemMixin:
             arm = getattr(self, "_arm_connector_intake", None)
             if chat_key and callable(arm) and _connect_takes_token(conn):
                 return arm(chat_key, cid, display=conn.name,
-                           guide=guide[:1500])
+                           guide=guide[:1500], message=message)
             return (f"connect {cid} needs input I can't take in chat:\n{msg}\n"
                     f"set the key in the bot's environment, then run "
                     f"/connectors connect {cid} again — the key is never "

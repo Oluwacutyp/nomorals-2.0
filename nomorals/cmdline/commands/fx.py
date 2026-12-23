@@ -6,6 +6,10 @@ Thin shell over the one rate source (``nomorals.finance.fx_rates``):
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_fx",
+]
+
 import argparse
 from typing import Any
 

@@ -8,6 +8,10 @@ nomorals/llm/prompt_compiler.py.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_prompt",
+]
+
 import argparse
 import importlib
 import sys

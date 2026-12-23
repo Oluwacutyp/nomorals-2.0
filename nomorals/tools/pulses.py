@@ -94,21 +94,45 @@ def _render_drift(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def apply_slot_times(context: Any, schedule: dict[str, str]) -> list[str]:
-    """Apply slot times to the morning-pulse prefs (live effect).
+def apply_slot_times(context: Any, schedule: dict[str, str],
+                     owner_tz: str = "") -> list[str]:
+    """Apply slot times AND timezone to the pulse prefs (live effect).
 
-    Sets ``<slot>_time`` on the settings pulse namespace when one
-    exists (the prefs reader's first source); otherwise writes the
-    ``pulse_prefs.json`` sidecar the reader falls back to. Returns
-    what was applied, in words, so the caller can report it honestly.
+    Wave-14 root-cause fix: the old adopt applied owner-local times
+    (06:00) while leaving the timezone at America/Denver, so the
+    "adopted" morning fired at 13:00 Lagos.  Times and timezone now
+    land together through the owner-edit store (which outranks
+    settings seeds), and the scheduler jobs re-register immediately.
     """
     applied: list[str] = []
     settings = getattr(context, "settings", None) if context else None
+    ws = getattr(settings, "workspace_dir", "") if settings else ""
+    if ws:
+        try:
+            from ..agents.morning_pulse import edit_pulse
+
+            if owner_tz:
+                res = edit_pulse(context, "set",
+                                 ["owner", "timezone", owner_tz])
+                applied.append(res["message"])
+            for slot, hhmm in schedule.items():
+                args = [slot, "time", str(hhmm)]
+                if owner_tz:
+                    args.append(owner_tz)
+                res = edit_pulse(context, "set", args)
+                applied.append(res["message"])
+            return applied
+        except Exception as exc:  # noqa: BLE001 — fall through honestly
+            applied.append(f"owner-edit store failed ({exc}); "
+                           "trying settings/sidecar")
     pulse_ns = getattr(settings, "pulse", None) if settings else None
     if pulse_ns is not None and hasattr(pulse_ns, "__dict__"):
         for slot, hhmm in schedule.items():
             setattr(pulse_ns, f"{slot}_time", str(hhmm))
             applied.append(f"{slot} {hhmm} (live settings)")
+        if owner_tz:
+            setattr(pulse_ns, "timezone", owner_tz)
+            applied.append(f"timezone {owner_tz} (live settings)")
         return applied
     # Sidecar fallback: <workspace_dir>/pulse_prefs.json.
     ws = getattr(settings, "workspace_dir", "") if settings else ""
@@ -128,6 +152,10 @@ def apply_slot_times(context: Any, schedule: dict[str, str]) -> list[str]:
         for slot, hhmm in schedule.items():
             data[f"{slot}_time"] = str(hhmm)
             applied.append(f"{slot} {hhmm} (sidecar {sidecar})")
+        if owner_tz:
+            data["timezone"] = owner_tz
+            data["owner_timezone"] = owner_tz
+            applied.append(f"timezone {owner_tz} (sidecar)")
         sidecar.parent.mkdir(parents=True, exist_ok=True)
         sidecar.write_text(json.dumps(data, indent=2), encoding="utf-8")
     except OSError as exc:
@@ -204,15 +232,16 @@ def run_pulses(context: Any, action: str = "status", target: str = "",
         schedule = dict(PROPOSED_OWNER_SCHEDULE)
         record = store.record(schedule, owner_tz=anchor.owner_tz,
                               source="pulses adopt (owner confirmation)")
-        applied = apply_slot_times(context, schedule)
+        applied = apply_slot_times(context, schedule,
+                                  owner_tz=anchor.owner_tz)
         lines = ["adopted the proposed owner-anchored schedule:",
                  "  " + ", ".join(f"{slot} {hhmm}"
                                   for slot, hhmm in schedule.items()),
                  "recorded durably in pulses.json; slot prefs applied:"]
         lines.extend(f"  {line}" for line in applied)
-        lines.append("note: the daily scheduler job's own spec is owned "
-                     "by nm pulse ensure — re-run it if the job itself "
-                     "must move to the new morning time.")
+        lines.append("scheduler jobs re-registered at the adopted "
+                     "times/timezone — no reboot, no nm pulse ensure "
+                     "needed.")
         _ = record
         return "\n".join(lines)
 

@@ -11,6 +11,10 @@ stays finance savings goals.)
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_goals",
+]
+
 import argparse
 from typing import Any
 

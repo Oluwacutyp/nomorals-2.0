@@ -1,13 +1,15 @@
 """The archives department — one complete corporation.
 
-``core`` is the specialist bench (the Archivist, magic-byte
-identification, traversal-safe extraction, nested/password
-archives, member surgery, digest, the bundle seam, the registered
-``archive`` tool). ``department`` is the corporation around it:
-specialists registry, parallel pipeline lanes, the durable
-:class:`ArchiveIndex` store/cache, metrics/health, recovery,
-department learning/evolution, QA and the standalone proof
-(``python -m nomorals.archives``).
+Specialist bench, one module per sub-department: ``identify``
+(magic-byte identification), ``safety`` (traversal gate + audit),
+``digest`` (hashing + manifest verification), ``bundle`` (the
+manifest bundle seam), ``core`` (the Archivist engines, nested /
+password archives, member surgery, the registered ``archive``
+tool), ``pipeline`` (parallel batch lanes), ``index`` (the
+durable :class:`ArchiveIndex` store/cache), ``learning``
+(metrics + true-label department learning). ``department`` is the
+corporation around them: specialists registry, health, recovery,
+QA and the standalone proof (``python -m nomorals.archives``).
 
 Every name the old single module ``nomorals/archives.py`` exported
 is re-exported here unchanged — ``from nomorals.archives import
@@ -17,33 +19,47 @@ organs already reach for) keep working exactly as before.
 
 from __future__ import annotations
 
-from .core import (
+from .bundle import (
     BUNDLE_FORMAT,
     BUNDLE_FORMAT_VERSION,
     BUNDLE_MANIFEST_NAME,
-    MAGIC_SIGNATURES,
+    _BundleArchive,
+    bundle_manifest,
+    create_bundle,
+    extract_bundle,
+    list_bundle,
+    open_bundle,
+    read_bundle_members,
+    verify_bundle,
+)
+from .core import (
     Archivist,
     ToolError,
-    _BundleArchive,
     _MAX_EXTRACT_BYTES,
     _MAX_EXTRACT_FILES,
     _MAX_LIST,
     _MAX_NEST_DEPTH,
-    bundle_manifest,
-    create_bundle,
+    extract_for_downloader,
+    register,
+)
+from .digest import (
+    compare_manifests,
+    hash_files,
+    sha256_bytes,
+    sha256_file,
+    verify_manifest_files,
+)
+from .identify import (
+    MAGIC_SIGNATURES,
     detect_file_magic,
     detect_format,
     detect_magic_bytes,
-    extract_bundle,
-    extract_for_downloader,
+)
+from .safety import (
+    audit_members,
     is_safe_member_name,
-    list_bundle,
-    open_bundle,
-    read_bundle_members,
-    register,
-    sha256_file,
     validate_archive_members,
-    verify_bundle,
+    within_root,
 )
 from .department import (
     SPECIALISTS,
@@ -106,4 +122,5 @@ __all__ = [
     "validate_archive_members",
     "verify_bundle",
     "verify_many",
+    "audit_members",
 ]

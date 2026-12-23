@@ -5,6 +5,14 @@ from failed attempts. Not a slogan: each is real logic used by the core.
 
 from __future__ import annotations
 
+__all__ = [
+    "INTUITIVE_PHYSICS",
+    "common_sense",
+    "mental_simulation",
+    "plan_with_backtracking",
+    "learn_from_failure",
+]
+
 import re
 
 # Intuitive physics: the rules a human uses without thinking.

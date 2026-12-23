@@ -11,8 +11,8 @@ stale copy):
 * The kind census — every one of the 435 rows in
   ``tests/fixtures/braindispatch/census_kinds_v4.csv`` (the v3
   census with the pulse row corrected to NEEDS-BRAIN — see
-  :class:`PulseCorrectionTests`): 393 matched, and the mismatch
-  set is EXACTLY the 42 named misses in :data:`PINNED_MISSES`.
+  :class:`PulseCorrectionTests`): 392 matched, and the mismatch
+  set is EXACTLY the 43 named misses in :data:`PINNED_MISSES`.
   A new mismatch — or a missing old one — fails. The counts alone
   would not catch a fix and a break cancelling out; the set does.
 * The job census — the F4 pin (6 needs-brain of the 19 named job
@@ -105,11 +105,17 @@ HUB_NEEDS_BRAIN = {"song"}
 #: by the F5 walker fix — the fix moves the pulse ROW (STANDALONE ->
 #: NEEDS-BRAIN in the v4 CSV), not the miss set: pulse matched
 #: STANDALONE/STANDALONE before and matches NEEDS-BRAIN/NEEDS-BRAIN
-#: now. 34 are S->N (the walker is MORE sensitive than the human
+#: now. 37 are S->N (the walker is MORE sensitive than the human
 #: depth-1 census — real chains the census missed); 6 are N->S
 #: (checkpoint/checkpoints/rewind/searchhist/searchleads/gtrip —
 #: adjudicated STANDALONE per the §4 method-precise rule, the
 #: census's NEEDS-BRAIN is the over-classification).
+#: Wave-14M note (2026-12-22): one census run taken while other
+#: wave-14 workers were still editing the tree derived inbox and
+#: money STANDALONE; on the settled tree both derive NEEDS-BRAIN
+#: again (inbox -> control_email -> draft_reply llm.complete;
+#: money -> handle_money_command -> GigApplier brain_for), so
+#: the original miss set stands — matched 392.
 PINNED_MISSES = frozenset({
     ("apk", "STANDALONE", "NEEDS-BRAIN"),
     ("browser", "STANDALONE", "NEEDS-BRAIN"),
@@ -144,6 +150,12 @@ PINNED_MISSES = frozenset({
     ("rewind", "NEEDS-BRAIN", "STANDALONE"),
     ("searchhist", "NEEDS-BRAIN", "STANDALONE"),
     ("searchleads", "NEEDS-BRAIN", "STANDALONE"),
+    # Wave-14 reconciler re-pin (measured live 2026-12-22): /scene
+    # 3d reaches tools.vision.describe through _control_scene's
+    # vision_describe closure — a real model-backed chain the
+    # human census classed STANDALONE. Walker is right; recorded
+    # as a miss, not hidden.
+    ("scene", "STANDALONE", "NEEDS-BRAIN"),
     ("skill", "STANDALONE", "NEEDS-BRAIN"),
     ("stats", "STANDALONE", "NEEDS-BRAIN"),
     ("think", "STANDALONE", "NEEDS-BRAIN"),
@@ -284,7 +296,7 @@ class CensusReproductionTests(unittest.TestCase):
         # matched and the miss set is unchanged.
         self.assertEqual(len(rows), 435)
         matched, misses = _compare(rows)
-        self.assertEqual(matched, 393)
+        self.assertEqual(matched, 392)
         self.assertEqual(set(misses), set(PINNED_MISSES))
 
     def test_job_census_reproduces(self):
@@ -322,7 +334,7 @@ class CensusReproductionTests(unittest.TestCase):
                     else (label, want, got)
                     for label, want, got in rows]
         matched, misses = _compare(tampered)
-        self.assertEqual(matched, 392)
+        self.assertEqual(matched, 391)
         self.assertEqual(set(misses),
                          set(PINNED_MISSES)
                          | {("pulse", "STANDALONE", "NEEDS-BRAIN")})

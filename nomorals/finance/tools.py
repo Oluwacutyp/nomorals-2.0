@@ -780,15 +780,25 @@ def register(registry: Any) -> None:
         "finance_trade",
         description=(
             "Trading desk: risk-managed paper/live trading over Exness. "
-            "Args: action (size|open|close|positions|stats|heat|kelly), "
+            "Args: action (size|open|close|positions|stats|heat|kelly|"
+            "feed_status|force_include|retry|release_override), "
             "instrument (e.g. XAUUSD), side (buy|sell), volume, entry, "
             "stop_loss, take_profit, position_id. Paper mode is default — "
             "live needs unlock_live + confirmation. Every market order "
-            "requires a stop-loss."
+            "requires a stop-loss. Feed actions ride the signal-feed "
+            "validation engine (per-symbol quarantine, never engine "
+            "death): feed_status reports active/quarantined/"
+            "force-included symbols, force_include is the recorded "
+            "owner override for instrument= (reason=, ttl_s=0 means "
+            "no expiry), retry reports the retry schedule for "
+            "instrument= without fabricating a frame, "
+            "release_override drops an override."
         ),
         capability="finance",
         parameters={
-            "action": "str — size|open|close|positions|stats|heat|kelly",
+            "action": "str — size|open|close|positions|stats|heat|kelly|feed_status|force_include|retry|release_override",
+            "reason": "str — owner-override reason for force_include",
+            "ttl_s": "float — force_include override TTL seconds (0=no expiry)",
             "instrument": "str — e.g. XAUUSD",
             "side": "str — buy|sell",
             "volume": "float — lots",
@@ -804,7 +814,17 @@ def register(registry: Any) -> None:
         side: str = "", volume: float = 0.0, entry: float = 0.0,
         stop_loss: float = 0.0, take_profit: float = 0.0,
         position_id: str = "", risk_pct: float = 0.0,
+        reason: str = "", ttl_s: float = 0.0,
     ) -> dict[str, Any]:
+        # Feed-validation actions first: they need no Exness
+        # connector (the quarantine state is the point), so an
+        # unavailable execution rung must never hide them.
+        verb = (action or "stats").strip().lower()
+        from .feed_validation import FEED_TOOL_ACTIONS, feed_tool_action
+
+        if verb in FEED_TOOL_ACTIONS:
+            return feed_tool_action(verb, instrument, reason=reason,
+                                    ttl_s=ttl_s)
         from .trading_desk import DeskError, TradingDesk, size_position
         connector = getattr(context, "exness", None)
         if connector is None:

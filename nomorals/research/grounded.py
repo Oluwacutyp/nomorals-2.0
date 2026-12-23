@@ -40,6 +40,7 @@ class GroundedError(Exception):
 
 @dataclass
 class Source:
+    """One cited source: document id, title, and supporting snippet."""
     doc_id: str
     title: str
     snippet: str
@@ -58,6 +59,7 @@ class Claim:
 
 @dataclass
 class GroundedAnswer:
+    """Answer text with [n] citations, its sources, and refusal flag."""
     text: str                    # answer with [n] citations
     sources: list[Source] = field(default_factory=list)
     refused: bool = False

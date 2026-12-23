@@ -34,7 +34,7 @@ __all__ = ["control_i18n", "USAGE", "VERBS"]
 #: Every verb the one control serves (chat/console/tool share it).
 VERBS = ("status", "locales", "translate", "plural", "check",
          "format", "bridge", "mt", "health", "stats", "batch",
-         "help")
+         "pref", "override", "help")
 
 USAGE = (
     "🌍 i18n — catalog translations, plurals, formatting:\n"
@@ -51,7 +51,10 @@ USAGE = (
     "`/i18n mt <locale>` — translation-ladder code for a locale\n"
     "`/i18n health` — department health (catalogs, checker, metrics)\n"
     "`/i18n stats` — metrics + learning ledger\n"
-    "`/i18n batch <locale> <key> [key...]` — parallel batch translate"
+    "`/i18n batch <locale> <key> [key...]` — parallel batch translate\n"
+    "`/i18n pref [locale|clear]` — this chat's preferred locale (durable)\n"
+    "`/i18n override <locale> <key> <text...>` — owner translation override\n"
+    "`/i18n override list|clear <locale> <key>`"
 )
 
 
@@ -285,12 +288,60 @@ def _batch(words: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _pref(words: list[str], chat_key: str) -> str:
+    from .store import StoreError, default_store
+
+    store = default_store()
+    scope = chat_key or "owner"
+    if not words:
+        current = store.preference(scope)
+        return (f"🌍 preferred locale for {scope}: "
+                f"{current or '(none set — catalog default)'}")
+    if words[0].lower() in ("clear", "off", "none"):
+        existed = store.clear_preference(scope)
+        return (f"🌍 preference cleared for {scope}."
+                if existed else f"🌍 no preference was set for {scope}.")
+    try:
+        locale = store.set_preference(scope, words[0])
+    except StoreError as exc:
+        return f"couldn't set preference: {exc}"
+    return f"🌍 preferred locale for {scope} is now {locale} (durable)."
+
+
+def _override(words: list[str]) -> str:
+    from .store import StoreError, default_store
+
+    store = default_store()
+    if not words or words[0].lower() == "list":
+        rows = store.overrides()
+        if not rows:
+            return "🌍 no translation overrides set."
+        lines = ["🌍 translation overrides:"]
+        for locale in sorted(rows):
+            for key in sorted(rows[locale]):
+                lines.append(f"  • {locale} {key!r} → {rows[locale][key]!r}")
+        return "\n".join(lines)
+    if words[0].lower() == "clear":
+        if len(words) < 3:
+            return "usage: `/i18n override clear <locale> <key>`"
+        existed = store.clear_override(words[1], words[2])
+        return ("🌍 override cleared." if existed
+                else "🌍 no such override.")
+    if len(words) < 3:
+        return "usage: `/i18n override <locale> <key> <text...>`"
+    locale, key, text = words[0], words[1], " ".join(words[2:])
+    try:
+        store.set_override(locale, key, text)
+    except StoreError as exc:
+        return f"couldn't set override: {exc}"
+    return f"🌍 override set: {locale} {key!r} → {text!r} (durable)."
+
+
 def control_i18n(tail: str, *, context: Any = None,
                  chat_key: str = "") -> str:
-    """The ``/i18n`` control.  Never raises; ``context``/``chat_key``
-    are accepted for the shared control shape and unused — the
-    catalogs are pinned data, not per-chat state."""
-    _ = (context, chat_key)
+    """The ``/i18n`` control.  Never raises.  ``chat_key`` scopes
+    the durable locale preference; catalogs stay pinned data."""
+    _ = context
     import shlex
 
     from .department import record_outcome, suppress_learning
@@ -315,6 +366,8 @@ def control_i18n(tail: str, *, context: Any = None,
         "health": _health,
         "stats": _stats,
         "batch": lambda: _batch(rest),
+        "pref": lambda: _pref(rest, chat_key),
+        "override": lambda: _override(rest),
     }
     handler = handlers.get(verb)
     if handler is None:

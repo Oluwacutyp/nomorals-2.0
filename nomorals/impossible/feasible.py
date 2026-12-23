@@ -14,6 +14,19 @@ Every gate result carries a band, not a point.
 
 from __future__ import annotations
 
+__all__ = [
+    "dimensional_check",
+    "conservation_check",
+    "thermo_check",
+    "materials_check",
+    "scale_check",
+    "cost_check",
+    "manufacturability_check",
+    "maintenance_check",
+    "law_check",
+    "gate",
+]
+
 import re
 
 from .charter import ACHIEVABLE_NOW, ACHIEVABLE_WITH_WORK, BOUNDED, EXCLUDED
@@ -167,6 +180,7 @@ def manufacturability_check(process: str = "", tolerance_mm: float | None = None
 
 def maintenance_check(mtbf_hours: float | None = None, parts_available: bool | None = None,
                       skill: str = "") -> dict:
+    """Feasibility notes for upkeep: MTBF, parts, and skill requirements."""
     notes = []
     if mtbf_hours is not None:
         notes.append(f"MTBF {mtbf_hours}h = {mtbf_hours / 24:.1f} days between failures.")
@@ -181,6 +195,7 @@ def maintenance_check(mtbf_hours: float | None = None, parts_available: bool | N
 
 def law_check(needs_certification: bool = False, food_contact: bool = False,
               electrical: bool = False, jurisdiction: str = "") -> dict:
+    """Feasibility notes for certification, food-contact, and electrical rules."""
     notes = []
     if needs_certification:
         notes.append("Certification required — design the path that satisfies the constraint (testing, documentation, approved body).")

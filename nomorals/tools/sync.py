@@ -145,8 +145,10 @@ def register(registry: Any) -> None:
                     "into namespaces, two-way sync with the hub/peer, "
                     "apply merged state back. Scheduler-internal "
                     "(job 'device sync', NM_SYNC_MODE/JOB_SPEC). "
-                    "Never raises — an unconfigured peer is recorded "
-                    "honestly, never fatal to the job.",
+                    "Never raises — an unconfigured peer is a "
+                    "labelled not_configured skip (set NM_HUB_URL "
+                    "to enable; NM_SYNC_MODE=off disables), never "
+                    "a job failure.",
         capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )

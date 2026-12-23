@@ -20,6 +20,10 @@ chat) for every auto-fixable group.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_heal",
+]
+
 from typing import Any
 
 from ..emit import _emit

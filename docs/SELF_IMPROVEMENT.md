@@ -18,6 +18,9 @@ owner's force always preserved.
 | failure_digest | `nomorals.cognition.failure_digest` | ranked failure-learning targets consumed by every run |
 | department_learning | `nomorals.core.department_learning` | shared success+failure outcome ledger into evolution |
 | deep_eval | `nomorals.agents.deep_eval` | deeper capability/freedom gate, verified/unverified evidence |
+| experiments | `nomorals.self_improvement.experiments.registry` | durable experiment/run lineage, champion/challenger, honest unverified |
+| search | `nomorals.self_improvement.experiments.search` | hyperparameter grid/random/refine/successive-halving, parallel lanes, explicit budget |
+| regression | `nomorals.self_improvement.experiments.regression` | golden-case forgetting guard, canary promote/hold/rollback |
 | corporation | `nomorals.self_improvement.department` | specialists, evolution brief, metrics, health, QA, proof |
 
 Pipeline: evolution_brief → collect → curate → train → evaluate →

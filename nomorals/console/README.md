@@ -25,3 +25,23 @@ dashboard, commands, discovery, godconsole, cockpit, alerts, widgets).
   with completion); handled commands learn true-label (name only);
   `handle_many` parallel lanes, same-command FIFO. Docs:
   `docs/CONSOLE_DEPARTMENT.md`.
+
+## Wave-14 completion
+
+- Command lanes hardened: failed commands count as failed (not
+  completed), pending submissions are bounded with backpressure
+  (`NM_CONSOLE_MAX_PENDING`, 0 = unlimited; oldest queued sheds,
+  counted), `cancel_pending()`, event-driven `wait_idle` (no
+  polling), ANSI/wide-char-safe truncation via the palette.
+- `transcript.py` — session transcript export (markdown/json/
+  plain), accessible plain-text snapshot summary for screen
+  readers/pipes/`NO_COLOR`, parallel multi-session rendering,
+  standalone `python -m nomorals.console.transcript demo|doctor`.
+- Session recording is bounded (`NM_CONSOLE_RECORDING_MAX`,
+  0 = unlimited, drops counted) and saves atomically.
+- Serial-queue posture: typed commands dispatch to reserved
+  owner-interactive PriorityLaneExecutor lanes; panels/views/
+  commands/search batch in parallel with per-session FIFO, aging
+  and backpressure (`NM_CONSOLE_WORKERS`, 0 = unlimited).
+  Capability never shrinks with terminal size — narrower lanes,
+  same console.

@@ -306,12 +306,33 @@ class CareerStore:
         self._lock = _path_lock(self.path)
         #: True when the last load recovered from the .bak copy.
         self.recovered_from_backup = False
+        #: (mtime_ns, size) → parsed applications cache: board/
+        #: funnel/doctor reads stop re-parsing the whole file per
+        #: call; any external write invalidates by fingerprint.
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_apps: dict[str, dict[str, Any]] | None = None
 
     # ── persistence ──────────────────────────────────────────────
     def _backup_path(self) -> Path:
         return self.path.with_suffix(self.path.suffix + ".bak")
 
     def _load(self) -> dict[str, dict[str, Any]]:
+        """Applications map, fingerprint-cached (see __init__)."""
+        try:
+            stat = self.path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            key = None
+        if key is not None and key == self._cache_key \
+                and self._cache_apps is not None:
+            return {k: dict(v) for k, v in self._cache_apps.items()}
+        apps = self._load_uncached()
+        if key is not None and self._unreadable is None:
+            self._cache_key = key
+            self._cache_apps = {k: dict(v) for k, v in apps.items()}
+        return apps
+
+    def _load_uncached(self) -> dict[str, dict[str, Any]]:
         data, exc = read_json_file(
             self.path, site="careers.store._load", logger=_log)
         if exc is not None:
@@ -353,6 +374,8 @@ class CareerStore:
                 f"{self.path.name}.corrupt — refusing to overwrite them")
         payload = {"version": 1, "applications": apps}
         _atomic_write_json(self.path, payload)
+        self._cache_key = None
+        self._cache_apps = None
         if (os.environ.get("NM_CAREERS_BACKUP") or "1").strip() \
                 not in ("0", "false", "no"):
             try:
@@ -621,19 +644,40 @@ class CareerStore:
                     raise CareerError("row needs company and role")
                 if stage not in STAGES:
                     raise CareerError(f"unknown stage {stage!r}")
-                app_id = "app_" + uuid.uuid4().hex[:12]
+                # Round-trip fidelity: an exported row keeps its
+                # id/history/notes/cv/timestamps on re-import (the
+                # old bulk add silently reset all of them); a fresh
+                # row mints an id and opens its history now.
+                wanted_id = str(row.get("id") or "").strip()
+                app_id = wanted_id if wanted_id and \
+                    wanted_id not in apps else \
+                    "app_" + uuid.uuid4().hex[:12]
                 while app_id in apps:
                     app_id = "app_" + uuid.uuid4().hex[:12]
+                history = [dict(h) for h in row.get("history") or []
+                           if isinstance(h, dict)
+                           and h.get("stage") in STAGES]
+                if not history:
+                    history = [{"stage": stage, "at": ts,
+                                "note": "filed (bulk)"}]
+                elif history[-1].get("stage") in STAGES:
+                    stage = str(history[-1]["stage"])
+                created = _as_float_or_none(row.get("created_at")) or ts
                 app = Application(
                     id=app_id, company=company, role=role, stage=stage,
                     source=str(row.get("source") or "").strip(),
                     link=str(row.get("link") or "").strip(),
-                    history=[{"stage": stage, "at": ts,
-                              "note": "filed (bulk)"}],
+                    history=history,
+                    notes=[dict(n) for n in row.get("notes") or []
+                           if isinstance(n, dict)],
                     next_action=str(row.get("next_action") or "").strip(),
                     next_action_due=_as_float_or_none(
                         row.get("next_action_due")),
-                    created_at=ts, updated_at=ts)
+                    cv_artifact_id=str(
+                        row.get("cv_artifact_id") or "").strip(),
+                    created_at=created,
+                    updated_at=_as_float_or_none(
+                        row.get("updated_at")) or ts)
                 apps[app.id] = app.to_dict()
                 added.append(app.to_dict())
             except Exception as exc:  # noqa: BLE001 — isolate per row
@@ -742,3 +786,110 @@ class CareerStore:
                            if self._unreadable else None),
             "duplicates": self.find_duplicates(),
         }
+
+    @_locked
+    def merge_duplicates(self, keep_id: str,
+                         merge_id: str) -> dict[str, Any]:
+        """Merge a duplicate application into the keeper.
+
+        Histories interleave by timestamp (append-only facts from
+        both), notes union, the furthest stage wins, next action /
+        CV fill from whichever has them.  The merged row is removed
+        only after its facts live on the keeper, and a note records
+        the merge — never a silent auto-merge: the owner names both.
+        """
+        if keep_id == merge_id:
+            raise CareerError("cannot merge an application into itself")
+        apps = self._load()
+        keep = self._require(keep_id)
+        other = self._require(merge_id)
+        history = sorted(
+            [dict(h) for h in keep.history + other.history],
+            key=lambda h: float(h.get("at") or 0.0))
+        # Collapse consecutive same-stage entries (both filed at
+        # saved) so stage_since/durations stay truthful.
+        collapsed: list[dict[str, Any]] = []
+        for entry in history:
+            if collapsed and collapsed[-1].get("stage") == \
+                    entry.get("stage"):
+                continue
+            collapsed.append(entry)
+        notes = list(keep.notes)
+        seen = {(n.get("at"), n.get("text")) for n in notes}
+        for note in other.notes:
+            if (note.get("at"), note.get("text")) not in seen:
+                notes.append(dict(note))
+        notes.sort(key=lambda n: float(n.get("at") or 0.0))
+        # Furthest funnel stage wins (a duplicate filed later at
+        # "applied" must not regress an interview); a terminal
+        # keeper stays terminal.  If the winning stage is not the
+        # last history entry, append a merge entry so history and
+        # stage agree (from_dict trusts history).
+        def _rank(app: Application) -> int:
+            return FUNNEL_STAGES.index(app.stage) \
+                if app.stage in FUNNEL_STAGES else -1
+
+        if keep.closed:
+            winning = keep.stage
+        elif other.closed:
+            winning = keep.stage
+        else:
+            winning = keep.stage if _rank(keep) >= _rank(other) \
+                else other.stage
+        if collapsed and collapsed[-1].get("stage") != winning:
+            collapsed.append({"stage": winning, "at": time.time(),
+                              "note": "merge: furthest stage kept"})
+        merged = Application(
+            id=keep.id, company=keep.company, role=keep.role,
+            stage=winning,
+            source=keep.source or other.source,
+            link=keep.link or other.link,
+            history=collapsed, notes=notes,
+            next_action=keep.next_action or other.next_action,
+            next_action_due=(keep.next_action_due
+                             if keep.next_action_due is not None
+                             else other.next_action_due),
+            cv_artifact_id=keep.cv_artifact_id or other.cv_artifact_id,
+            created_at=min(keep.created_at, other.created_at),
+            updated_at=time.time())
+        merged.notes.append({
+            "at": merged.updated_at,
+            "text": f"merged duplicate {merge_id} "
+                    f"({other.company} — {other.role})"})
+        apps[keep.id] = merged.to_dict()
+        del apps[merge_id]
+        self._save(apps)
+        return {"ok": True, "kept": merged.to_dict(),
+                "merged_id": merge_id}
+
+    @_locked
+    def reopen(self, app_id: str, *, stage: str = "applied",
+               note: str = "", now: float | None = None) -> Application:
+        """Reopen a closed application as a NEW application.
+
+        The closed record stays closed (its outcome is a fact);
+        the retry is a fresh row linked by note to its predecessor,
+        inheriting company/role/source/link/CV.  Owner override of
+        the terminal rule without rewriting history.
+        """
+        if stage not in ACTIVE_STAGES:
+            raise CareerError(
+                f"reopen stage must be active ({', '.join(ACTIVE_STAGES)})")
+        old = self._require(app_id)
+        if not old.closed:
+            raise CareerError(
+                f"{old.company} — {old.role} is not closed "
+                f"({old.stage}); move it instead")
+        ts = time.time() if now is None else now
+        app = Application(
+            id="app_" + uuid.uuid4().hex[:12],
+            company=old.company, role=old.role, stage=stage,
+            source=old.source, link=old.link,
+            history=[{"stage": stage, "at": ts,
+                      "note": (note or f"reopened from {old.id} "
+                                       f"(was {old.stage})").strip()}],
+            notes=[{"at": ts,
+                    "text": f"retry of {old.id} (closed {old.stage})"}],
+            cv_artifact_id=old.cv_artifact_id,
+            created_at=ts, updated_at=ts)
+        return self._mutate(app)

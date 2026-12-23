@@ -6,6 +6,10 @@ Thin CLI over the cloudcam organ: the same sessions the
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_cloudcam",
+]
+
 import argparse
 import json
 import sys

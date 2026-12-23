@@ -244,13 +244,6 @@ class GuardrailStore:
                 return
             self._db = sqlite3.connect(path, check_same_thread=False)
             self._db.row_factory = sqlite3.Row
-            for _pragma in ("PRAGMA journal_mode=WAL",
-                            "PRAGMA synchronous=NORMAL",
-                            "PRAGMA busy_timeout=30000"):
-                try:
-                    self._db.execute(_pragma)
-                except Exception:
-                    pass
             self._init()
         except Exception as e:
             record_failure("guardrails.GuardrailStore.__init__", e)

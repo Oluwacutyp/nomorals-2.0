@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_finance",
+]
+
 import argparse
 from typing import Any
 from ..emit import _emit
@@ -26,6 +30,34 @@ def _cmd_finance(args: argparse.Namespace, context: Any) -> int:
     from ...connectors.plaid import PlaidConnector
 
     action = getattr(args, "action", "status")
+    if action == "journal":
+        # Wave-14G trading-journal integrity verbs; local files only,
+        # no connector/vault needed. Nothing is ever deleted.
+        from ...finance import trading_journal as tj
+
+        settings = getattr(context, "settings", None)
+        verb = getattr(args, "journal_verb", "inspect")
+        limit = getattr(args, "limit", None)
+        if verb == "inspect":
+            result = tj.inspect_journal(
+                settings=settings, limit=100 if limit is None else limit)
+        elif verb == "quarantine":
+            result = tj.quarantine_corrupt(settings=settings)
+        elif verb == "repair":
+            result = tj.repair_journal(settings=settings)
+        elif verb == "restore":
+            qpath = getattr(args, "quarantine_path", "")
+            result = (tj.restore_quarantine(qpath, settings=settings)
+                      if qpath else
+                      {"ok": False, "verb": "restore",
+                       "error": "--quarantine-path is required"})
+        else:  # equity
+            result = {"ok": True, "verb": "equity",
+                      **tj.equity_curve(
+                          settings=settings,
+                          limit=500 if limit is None else limit)}
+        _emit(args, result, str(result))
+        return 0 if result.get("ok", True) else 1
     provider = getattr(args, "provider", "auto").lower()
     account_id = getattr(args, "account_id", "")
 

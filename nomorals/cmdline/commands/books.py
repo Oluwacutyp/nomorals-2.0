@@ -3,6 +3,10 @@ reading companion (progress, bookmarks, notes, collections, tags, ratings)."""
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_books",
+]
+
 import argparse
 import sys
 from typing import Any

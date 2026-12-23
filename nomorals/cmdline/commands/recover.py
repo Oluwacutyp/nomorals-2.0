@@ -7,6 +7,10 @@ before touching the live state); ``--yes`` makes it non-interactive.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_recover",
+]
+
 import argparse
 import sys
 from typing import Any

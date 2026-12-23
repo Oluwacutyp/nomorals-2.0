@@ -13,6 +13,10 @@ Windows SCM / launchd). Devon's own in-process services are
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_host",
+]
+
 import argparse
 import json
 import sys

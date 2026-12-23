@@ -9,6 +9,10 @@ nomorals/tools/trace_view.py.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_trace",
+]
+
 import argparse
 import json
 import sys

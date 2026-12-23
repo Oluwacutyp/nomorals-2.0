@@ -42,6 +42,28 @@ fetcher), "manual" (web interface / DSL / download, no fetcher).
 
 from __future__ import annotations
 
+__all__ = [
+    "UA",
+    "SOURCES",
+    "OWNER_DOMAINS",
+    "sources",
+    "domains",
+    "sources_by_domain",
+    "free_sources",
+    "register_source",
+    "normalize_domain",
+    "infer_domains",
+    "search_doaj",
+    "search_chembl",
+    "search_clinicaltrials",
+    "search_wikipedia",
+    "search_gutendex",
+    "search_internet_archive",
+    "search_europe_pmc",
+    "fetch_from_source",
+    "digest_sources",
+]
+
 import urllib.parse
 
 from . import prior_art as _prior_art
@@ -242,16 +264,19 @@ def sources() -> list[dict]:
 
 
 def domains() -> list[str]:
+    """All knowledge domains covered by the source registry, sorted."""
     out = sorted({d for s in SOURCES.values() for d in s["domains"]})
     return out
 
 
 def sources_by_domain(domain: str) -> list[dict]:
+    """Registered sources serving one domain."""
     d = (domain or "").strip().lower()
     return [s for s in sources() if d in s["domains"]]
 
 
 def free_sources() -> list[dict]:
+    """Registered sources readable without a key or payment."""
     return [s for s in sources() if s["access"] == "free"]
 
 
@@ -334,6 +359,7 @@ def infer_domains(text: str) -> list[str]:
 # New fetchers use prior_art's HTTP helpers (reused, never duplicated).
 
 def search_doaj(query: str, limit: int = 5) -> list[dict]:
+    """Open-access journals/articles from DOAJ; honest unavailable row on failure."""
     url = "https://doaj.org/api/v4/search/articles/" + urllib.parse.quote(query) + "?" + urllib.parse.urlencode(
         {"page": 1, "pageSize": max(1, min(limit, 25))})
     data = _prior_art._get_json(url)
@@ -352,6 +378,7 @@ def search_doaj(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_chembl(query: str, limit: int = 5) -> list[dict]:
+    """Bioactive compounds from ChEMBL; honest unavailable row on failure."""
     url = "https://www.ebi.ac.uk/chembl/api/data/molecule.json?" + urllib.parse.urlencode(
         {"pref_name__icontains": query, "limit": max(1, min(limit, 25))})
     data = _prior_art._get_json(url)
@@ -371,6 +398,7 @@ def search_chembl(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_clinicaltrials(query: str, limit: int = 5) -> list[dict]:
+    """Trials from ClinicalTrials.gov; honest unavailable row on failure."""
     url = "https://clinicaltrials.gov/api/v2/studies?" + urllib.parse.urlencode(
         {"query.term": query, "pageSize": max(1, min(limit, 25))})
     data = _prior_art._get_json(url)
@@ -391,6 +419,7 @@ def search_clinicaltrials(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_wikipedia(query: str, limit: int = 5) -> list[dict]:
+    """Encyclopedia summary from Wikipedia; honest unavailable row on failure."""
     url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
         {"action": "query", "list": "search", "srsearch": query,
          "srlimit": max(1, min(limit, 25)), "format": "json"})
@@ -408,6 +437,7 @@ def search_wikipedia(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_gutendex(query: str, limit: int = 5) -> list[dict]:
+    """Public-domain books from Gutendex; honest unavailable row on failure."""
     url = "https://gutendex.com/books?" + urllib.parse.urlencode({"search": query})
     data = _prior_art._get_json(url)
     if not isinstance(data, dict):
@@ -423,6 +453,7 @@ def search_gutendex(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_internet_archive(query: str, limit: int = 5) -> list[dict]:
+    """Items from the Internet Archive; honest unavailable row on failure."""
     params = [("q", query), ("rows", str(max(1, min(limit, 25)))), ("output", "json")]
     for fl in ("identifier", "title", "creator", "date"):
         params.append(("fl[]", fl))
@@ -442,6 +473,7 @@ def search_internet_archive(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_europe_pmc(query: str, limit: int = 5) -> list[dict]:
+    """Life-science literature from Europe PMC; honest unavailable row on failure."""
     url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + urllib.parse.urlencode(
         {"query": query, "format": "json", "pageSize": max(1, min(limit, 25))})
     data = _prior_art._get_json(url)

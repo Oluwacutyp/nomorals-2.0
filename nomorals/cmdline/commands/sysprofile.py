@@ -8,6 +8,10 @@ department health/metrics/learning alongside the profile.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_sysprofile",
+]
+
 import argparse
 from typing import Any
 

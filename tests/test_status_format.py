@@ -1343,45 +1343,40 @@ class DirectRefusalFrameTests(unittest.TestCase):
         """A stranger's owner-only command on the public bot gets
         the gate refusal through _process_inner — framed."""
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-bot")
         chat = _frame_chat("telegram-bot:999", "telegram-bot")
         msg = _frame_msg(chat, text="/status")
         rt._process_inner(msg)
         sent = [s for s in rt.gateway.sent
-                if "public chat" in s]
+                if "just for the owner" in s]
         self.assertEqual(len(sent), 1, f"gate refusal missing: "
                          f"{rt.gateway.sent!r}")
         self.assertEqual(
             sent[0],
-            f"{design_header('status')}\n{divider()}\n"
-            "that's not something I can do here — this is my public "
-            "chat, so I keep it to conversation and games. try /game "
-            "list to see what's on, or just talk to me.")
+            f"{design_header('status', 'status')}\n{divider()}\n"
+            "that one's just for the owner — public commands and "
+            "games work here: /help shows what's on, or just talk "
+            "to me.")
 
-    def test_public_bot_gate_owner_variant_is_framed(self):
-        """The owner's own command on the public bot gets the
-        owner-variant redirect — framed with the command kind."""
+    def test_public_bot_owner_command_is_not_refused(self):
+        """The owner's own command on the public bot RUNS (identity
+        authorizes on every surface, 2026-12-22) — no owner-variant
+        redirect exists anymore."""
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-bot")
         rt._owner_sender_ids = {"u1"}
         chat = _frame_chat("telegram-bot:999", "telegram-bot")
         msg = _frame_msg(chat, text="/status")
         rt._process_inner(msg)
-        sent = [s for s in rt.gateway.sent
-                if "doesn't run here" in s]
-        self.assertEqual(len(sent), 1, f"owner-variant refusal "
-                         f"missing: {rt.gateway.sent!r}")
-        self.assertEqual(
-            sent[0],
-            f"{design_header('status')}\n{divider()}\n"
-            "that one's yours, but it doesn't run here — this is my "
-            "public bot, and personal controls stay off it. /status "
-            "answers in my private chats with you: your personal "
-            "bot chat, your userbot DM, or your WhatsApp self-chat.")
+        joined = "\n".join(rt.gateway.sent)
+        self.assertNotIn("doesn't run here", joined)
+        self.assertNotIn("personal controls stay off", joined)
+        self.assertTrue(rt.gateway.sent,
+                        "owner /status on public bot must answer")
 
     def test_stack_refusal_is_sent(self):
         """Two stacked game commands are refused directly through
@@ -1389,7 +1384,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
         (\"/trivia\\n/trivia\" parses as one malformed /trivia and
         never reaches the stack check)."""
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-bot")
         chat = _frame_chat("telegram-bot:999", "telegram-bot")
@@ -1401,18 +1396,16 @@ class DirectRefusalFrameTests(unittest.TestCase):
                          f"{rt.gateway.sent!r}")
         self.assertEqual(
             sent[0],
-            f"{design_header('game')}\n{divider()}\n"
+            f"{design_header('game', 'game')}\n{divider()}\n"
             "stacks can't include games — send one game command per "
             "message. Nothing ran.")
 
     def test_group_gate_refusal_is_framed(self):
         """A stranger's owner-only command in a userbot group gets
-        the group-gate refusal — framed. The public-bot branch
-        claims telegram-bot first, so the group gate is driven on
-        the userbot surface, where the group branch lives."""
+        the honest owner denial — framed (unified claim branch)."""
         from nomorals.social.chat.base import ChatKind
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram")
         chat = SimpleNamespace(key="telegram:999", platform="telegram",
@@ -1420,22 +1413,22 @@ class DirectRefusalFrameTests(unittest.TestCase):
         msg = _frame_msg(chat, text="/status")
         rt._process_inner(msg)
         sent = [s for s in rt.gateway.sent
-                if "owner-only" in s]
+                if "just for the owner" in s]
         self.assertEqual(len(sent), 1, f"group-gate refusal missing: "
                          f"{rt.gateway.sent!r}")
         self.assertEqual(
             sent[0],
-            f"{design_header('status')}\n{divider()}\n"
-            "that one's owner-only — I run it in the owner's own "
-            "chats. Games and the public list work here: /game list "
-            "shows what's on.")
+            f"{design_header('status', 'status')}\n{divider()}\n"
+            "that one's just for the owner — public commands and "
+            "games work here: /help shows what's on, or just talk "
+            "to me.")
 
     def test_stale_notice_is_framed(self):
         """A stale operator command (arrived while away, no answer
         claimed yet) gets the one honest line — framed with the
         command word, the kind the site derives itself."""
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-personal")
         chat = _frame_chat("telegram-personal:1", "telegram-personal")
@@ -1448,7 +1441,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
                          f"{rt.gateway.sent!r}")
         self.assertEqual(
             sent[0],
-            f"{design_header('status')}\n{divider()}\n"
+            f"{design_header('status', 'status')}\n{divider()}\n"
             "that command arrived while I was away, so I didn't run "
             "it — send it again and I'll pick it up.")
 
@@ -1462,7 +1455,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
 
         from nomorals.partner import chat_modes
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         tmp = tempfile.TemporaryDirectory(prefix="nm-p4-gamesoff-")
         old = os.environ.get("NOMORALS_CHAT_MODES_PATH")
@@ -1480,7 +1473,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
                              f"missing: {rt.gateway.sent!r}")
             self.assertEqual(
                 sent[0],
-                f"{design_header('trivia')}\n{divider()}\n"
+                f"{design_header('trivia', 'trivia')}\n{divider()}\n"
                 "Games are turned off in this chat — game commands "
                 "don't run here. The owner can turn them back on "
                 "with /chatmode games-on.")
@@ -1502,7 +1495,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
 
         from nomorals.partner import chat_modes
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         tmp = tempfile.TemporaryDirectory(prefix="nm-p4-gamesoff-")
         old = os.environ.get("NOMORALS_CHAT_MODES_PATH")
@@ -1527,7 +1520,7 @@ class DirectRefusalFrameTests(unittest.TestCase):
                              f"missing: {rt.gateway.sent!r}")
             self.assertEqual(
                 sent[0],
-                f"{design_header('games')}\n{divider()}\n"
+                f"{design_header('games', 'games')}\n{divider()}\n"
                 "Games are turned off in this chat — game commands "
                 "don't run here. The owner can turn them back on "
                 "with /chatmode games-on.")
@@ -1562,9 +1555,8 @@ class DirectRefusalFrameTests(unittest.TestCase):
                 if isinstance(n, ast.Constant)
                 and isinstance(n.value, str))
 
-        # What each assigned name can hold (a name may be assigned
-        # twice, e.g. `refusal` takes the stranger text, then the
-        # owner variant) — so the gate site's `refusal` arg resolves
+        # What each assigned name can hold — so the gate site's
+        # `refusal` arg resolves
         # through its assignments, not just through literals. A value
         # that is itself a name (``refusal = _PUBLIC_BOT_NOT_AVAILABLE``)
         # resolves one more step, to the module constant.
@@ -1596,10 +1588,8 @@ class DirectRefusalFrameTests(unittest.TestCase):
                 for text in resolve(node.args[0]):
                     framed.append(" ".join(text.split()))
         refusals = (
-            "that's not something I can do here",
-            "that one's yours, but it doesn't run here",
+            "that one's just for the owner — public commands",
             "stacks can't include games",
-            "that one's owner-only",
             "that command arrived while I was away",
             "that one's just for the owner.",
         )

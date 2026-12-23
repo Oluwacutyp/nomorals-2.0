@@ -4341,13 +4341,17 @@ class Scheduler:
         for r in rows:
             # AA-67: ``ok`` reads True only for a run that executed
             # and succeeded; a skipped/missed firing carries its
-            # true state in ``status`` (legacy rows derive it).
+            # true state in ``status`` (legacy rows derive it). A
+            # fenced_out run DID execute — its ok bit is the loser
+            # payload's true outcome, preserved beside the status
+            # (the winner's outcome stands on the job row).
             status = self._run_status(r)
             out.append({
                 "job_id": r["job_id"],
                 "started_at": r["started_at"],
                 "seconds": round(float(r.get("seconds") or 0.0), 2),
-                "ok": status == "ran" and bool(r.get("ok")),
+                "ok": status in ("ran", "fenced_out")
+                and bool(r.get("ok")),
                 "status": status,
                 "result": (r.get("result") or "")[:300],
                 "retry_attempt": int(r.get("retry_attempt") or 0),
@@ -4723,8 +4727,35 @@ class Scheduler:
                     if _renew_every and _claim_token and \
                             time.monotonic() - _last_renew >= _renew_every:
                         _last_renew = time.monotonic()
-                        self._renew_claim(str(row.get("id") or ""),
-                                          _claim_token)
+                        if not self._renew_claim(
+                                str(row.get("id") or ""), _claim_token):
+                            # Renewal fenced out: either a DB error
+                            # (claim still ours — keep renewing) or
+                            # the claim was stolen after the stale
+                            # window (winner owns the job row now).
+                            # Distinguish, log provenance once at
+                            # info, and stop renewing against the
+                            # winner. The payload thread cannot be
+                            # safely aborted; completion fencing
+                            # keeps the job-row outcome exactly-once
+                            # and the loser outcome is recorded
+                            # honestly (status=fenced_out).
+                            _cur = self._find(str(row.get("id") or "")) \
+                                or {}
+                            _holder = str(
+                                _cur.get("firing_claim") or "")
+                            if _holder and not _holder.startswith(
+                                    f"{_claim_token}:"):
+                                row["_claim_stolen_by"] = _holder
+                                _log.info(
+                                    "scheduler: job %s (%s) claim %s "
+                                    "superseded by %s mid-run; winner "
+                                    "owns the job row, this run's "
+                                    "outcome will be recorded as "
+                                    "fenced_out",
+                                    row.get("id"), row.get("name"),
+                                    _claim_token, _holder)
+                                _renew_every = 0.0
                     snap = _snapshot_progress_for(worker.ident or 0)
                     if snap is not None:
                         units = snap["units"]
@@ -5463,6 +5494,37 @@ class Scheduler:
                 if row.get("detached_retry") is not None else True
             will_retry = bool(not ok and detached_retry
                               and retry_count < effective_max)
+            # Fencing (wave-14G): a newer dispatch since this one
+            # (last_run moved past our stamp) owns the job row. The
+            # success branch below already fences on that stamp;
+            # the retry branch did not — a stale detached failure
+            # could clobber the newer dispatch's next_run/last_result
+            # (lost work). Now both branches fence: a superseded
+            # detached outcome records status=fenced_out, schedules
+            # no retry, and does not page.
+            _is_current = current is not None and \
+                float(current.get("last_run") or 0.0) == started
+            fenced_out = not _is_current
+            if fenced_out:
+                if will_retry:
+                    summary = (f"{summary} [fenced out: retry NOT "
+                               "scheduled by this run; newer "
+                               "dispatch stands]")
+                    will_retry = False
+                else:
+                    summary = (f"{summary} [fenced out: newer "
+                               "dispatch stands]")
+                status = "fenced_out"
+                _log.info(
+                    "scheduler: detached job %s (%s) completion "
+                    "fenced out — dispatch stamp %r superseded by "
+                    "last_run %r; newer outcome stands "
+                    "(last_result=%r); loser outcome recorded in "
+                    "run history (ok=%s, result=%r)",
+                    job_id, job_name, started,
+                    (current or {}).get("last_run"),
+                    str((current or {}).get("last_result") or "")[:160],
+                    ok, summary[:160])
             if will_retry:
                 retry_count += 1
                 delay = _backoff_delay(
@@ -5481,11 +5543,12 @@ class Scheduler:
                     self.db.execute(
                         "UPDATE schedule_jobs SET next_run = ?, "
                         "enabled = 1, retry_count = ?, last_result = ?, "
-                        "updated_at = ? WHERE id = ?",
+                        "updated_at = ? WHERE id = ? "
+                        "AND last_run IS ?",
                         (completed + delay, retry_count,
                          self._truncate_result(summary), time.time(),
-                         job_id))
-            else:
+                         job_id, started))
+            elif not fenced_out:
                 if ok or not will_retry:
                     retry_count = 0  # success / exhaustion resets
                 if current is not None and \
@@ -5504,11 +5567,14 @@ class Scheduler:
             self._ledger("run", job_id,
                          f"{job_name}: {summary[:160]}",
                          cost_seconds=seconds, ok=ok,
-                         learned="detached job finished",
+                         learned=("detached job fenced out; newer "
+                                  "dispatch stands" if fenced_out
+                                  else "detached job finished"),
                          metadata={"kind": row.get("kind"),
                                    "payload_kind": row.get("payload_kind"),
                                    "trigger_source": trigger_source,
                                    "detached": True,
+                                   "fenced_out": fenced_out,
                                    "will_retry": will_retry})
             self._emit_bus("scheduler.job.finished", {
                 "job_id": job_id, "name": job_name, "kind": row.get("kind"),
@@ -5516,9 +5582,12 @@ class Scheduler:
                 "retry_count": retry_count, "timed_out": False,
                 "trigger_source": trigger_source,
                 "detached": True,
+                "fenced_out": fenced_out,
             })
             alert = False
-            if not ok:
+            if fenced_out:
+                alert = False  # the newer dispatch owns the report
+            elif not ok:
                 alert = self._should_alert_failure(
                     row, will_retry=will_retry, prev_failed=prev_failed,
                     prev_retry_pending=prev_retry_pending,
@@ -5807,19 +5876,51 @@ class Scheduler:
             record_failure("scheduler.execute_completion", exc)
             _log.exception("scheduler completion update failed: %s",
                            job_id)
+        winner_claim = ""
         if fenced_out:
-            _log.warning("scheduler: job %s completion fenced out — "
-                         "claim was stolen; winner's state stands",
-                         job_id)
+            # Correct fencing, not lost work (wave-14G verdict): the
+            # completion UPDATE is CAS-fenced on the firing claim, so
+            # exactly one claimant's outcome stands on the job row.
+            # This is the expected loser path when a claim is stolen
+            # after the stale window — log it at INFO with full
+            # provenance (winner/loser claims, both outcomes), never
+            # as a WARN alarm. The loser outcome is still recorded
+            # honestly below: status=fenced_out in run history, its
+            # true ok/summary preserved, and no retry is claimed —
+            # the fenced retry UPDATE did not land, so will_retry
+            # must not say one was scheduled.
             current = self._find(job_id) or {}
+            winner_claim = str(current.get("firing_claim") or "")
             next_run = current.get("next_run", next_run)
+            retry_count = int(current.get("retry_count") or 0)
+            if will_retry:
+                summary = (f"{summary} [fenced out: retry NOT "
+                           "scheduled by this run; winner stands]")
+                will_retry = False
+            else:
+                summary = (f"{summary} [fenced out: winner's "
+                           "outcome stands]")
+            _log.info(
+                "scheduler: job %s (%s) completion fenced out — "
+                "loser claim %s superseded by winner claim %s; "
+                "winner outcome stands (last_result=%r); loser "
+                "outcome recorded in run history (ok=%s, "
+                "result=%r, idempotency_key=%s)",
+                job_id, job_name, _claim, winner_claim or "(released)",
+                str(current.get("last_result") or "")[:160], ok,
+                summary[:160], idem_key)
         self._finish_attempt(
             run_id, job_id, started, seconds, ok, summary,
             retry_count if will_retry else 0, trigger_source,
-            status="abandoned" if timed_out else "",
+            status=("abandoned" if timed_out
+                    else "fenced_out" if fenced_out else ""),
             scheduled_for=scheduled_for, idempotency_key=idem_key)
         learned = ""
-        if will_retry:
+        if fenced_out:
+            learned = ("fenced out; winner claim stands; loser "
+                       "outcome recorded honestly, no retry "
+                       "scheduled by the loser")
+        elif will_retry:
             learned = (f"failed; retry {retry_count}/{effective_max} scheduled "
                        f"({backoff} backoff)")
         elif not ok and max_retries:
@@ -5842,6 +5943,8 @@ class Scheduler:
                                "will_retry": will_retry,
                                "timed_out": timed_out,
                                "fenced_out": fenced_out,
+                               "claim": _claim or "",
+                               "winner_claim": winner_claim,
                                "chat_key": str(row.get("chat_key") or ""),
                                "profile_id": str(row.get("profile_id") or ""),
                                "silent": bool(ok and silent_reason)})
@@ -5851,6 +5954,8 @@ class Scheduler:
             "retry_count": retry_count, "timed_out": timed_out,
             "trigger_source": trigger_source,
             "fenced_out": fenced_out,
+            "claim": _claim or "",
+            "winner_claim": winner_claim,
             "chat_key": str(row.get("chat_key") or ""),
             "profile_id": str(row.get("profile_id") or ""),
         })
@@ -5929,6 +6034,8 @@ class Scheduler:
             "silent": bool(ok and silent_reason),
             "trigger_source": trigger_source,
             "fenced_out": fenced_out,
+            "claim": _claim or "",
+            "winner_claim": winner_claim,
             "idempotency_key": idem_key,
         }
 
@@ -6067,6 +6174,24 @@ class Scheduler:
         # run records failed with the error text preserved instead of
         # reading as a success in history/stats.
         declared = _declared_failure(value)
+        if declared is not None and isinstance(value, dict) \
+                and value.get("skipped") is True \
+                and value.get("status") in ("not_configured",
+                                            "disabled"):
+            # A labelled configuration skip is not a failure even
+            # when the tool shapes it ok=False: the owner has not
+            # configured the feature, so the run journals quietly
+            # instead of raising a RuntimeError for error
+            # intelligence to escalate as unknown (wave-14G sync
+            # tick). The label must be explicit — a bare ok=False
+            # still declares failure exactly as before.
+            declared = None
+            doc = None
+            silent = f"skipped — {value.get('status')}"
+            text = f"{tool}:\n{text}"
+            if _note:
+                text += f"\n\n{_note}"
+            return text, doc, silent
         if declared is not None:
             raise _DeclaredFailure(f"tool {tool} failed: {declared or text}")
         doc = None

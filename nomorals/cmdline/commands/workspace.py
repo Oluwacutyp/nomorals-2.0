@@ -14,6 +14,10 @@ brain tools over the same :class:`~nomorals.workspace.Workspace`:
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_workspace",
+]
+
 import argparse
 import json
 from typing import Any

@@ -117,6 +117,19 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "module": "nomorals.execbox",
         "responsibility": "run_code registry tool: run / until_green "
                           "/ languages / batch / health / metrics"},
+    "run_journal": {
+        "module": "nomorals.execbox.evidence.journal",
+        "responsibility": "durable run history JSONL, replay "
+                          "specs, per-language success/timeout truth"},
+    "test_reports": {
+        "module": "nomorals.execbox.evidence.reports",
+        "responsibility": "pytest/unittest/JUnit/go/cargo/coverage "
+                          "parsers, structured green/red verdicts, "
+                          "unparseable is unverified"},
+    "artifact_cache": {
+        "module": "nomorals.execbox.evidence.cache",
+        "responsibility": "content-addressed compile cache, LRU + "
+                          "TTL, hit-rate metrics, fail-open miss"},
     "corporation": {
         "module": "nomorals.execbox.department",
         "responsibility": "specialists registry, lane sizing, QA "
@@ -305,6 +318,12 @@ def execbox_health(box: Any = None) -> dict[str, Any]:
                  "max_rounds_env": "NM_EXECBOX_MAX_ROUNDS",
                  "note": "0 = unlimited on every cap; owner "
                          "override always wins"},
+        "evidence": {
+            "specialists": ["run_journal", "test_reports",
+                            "artifact_cache"],
+            "journal": "opt-in CodeRunner.attach_journal("
+                       "evidence.RunJournal)",
+        },
         "state": {
             "run_workdirs": "sandbox session dirs (durable, files "
                             "harvested into the run result)",
@@ -370,6 +389,62 @@ def qa_self_check() -> dict[str, Any]:
           bool(_env_override)
           or resolve_workers(items=100_000) < 100_000,
           f"default width {resolve_workers(items=100_000)}")
+    try:
+        import tempfile
+        from pathlib import Path as _Path
+
+        from .evidence import (ArtifactCache, RunJournal, cache_key,
+                                parse_output, replay_spec)
+
+        report = parse_output(
+            "FAILED tests/test_x.py::test_a - assert 1 == 2\n"
+            "1 failed, 9 passed in 0.50s")
+        check("evidence-pytest-report",
+              report.verified and report.failed == 1
+              and report.passed == 9 and not report.green
+              and report.failures == ["tests/test_x.py::test_a"])
+        check("evidence-unparseable-unverified",
+              not parse_output("some random output").verified)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = RunJournal(_Path(tmp) / "runs.jsonl")
+            journal.append_result(
+                {"language": "python", "ok": True,
+                 "exit_code": 0, "wall_s": 0.1,
+                 "backend": "rlimit"},
+                code="print(1)", timeout=5.0)
+            journal.append_result(
+                {"language": "python", "ok": False,
+                 "exit_code": 1, "timed_out": True,
+                 "wall_s": 5.0, "backend": "rlimit"},
+                code="raise SystemExit(1)")
+            agg = journal.aggregate()
+            check("evidence-journal-aggregate",
+                  agg["total"] == 2 and agg["ok"] == 1
+                  and agg["timeouts"] == 1
+                  and agg["by_language"]["python"][
+                      "success_rate"] == 0.5)
+            check("evidence-replay-hash-only",
+                  not replay_spec(journal.last(1)[0])["replayable"]
+                  and replay_spec(
+                      journal.last(1)[0])["code_hash"])
+            cache = ArtifactCache(_Path(tmp) / "cache",
+                                  max_bytes=100)
+            key = cache_key("int main(){}", language="c",
+                            compiler="cc")
+            artifact = _Path(tmp) / "a.out"
+            artifact.write_bytes(b"x" * 60)
+            path, was_hit = cache.get_or_build(
+                key, lambda: artifact, language="c")
+            path2, was_hit2 = cache.get_or_build(
+                key, lambda: (_ for _ in ()).throw(
+                    AssertionError("must not rebuild")),
+                language="c")
+            check("evidence-cache-hit",
+                  not was_hit and was_hit2 and path == path2
+                  and cache.stats()["hit_rate"] > 0)
+    except Exception as exc:  # noqa: BLE001 — QA reports, never hides
+        check("evidence-department", False,
+              f"{type(exc).__name__}: {exc}")
     outcome = record_outcome("qa_self_check", True,
                              detail="qa gate completed")
     check("learning-wired", isinstance(outcome, dict))

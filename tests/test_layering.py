@@ -349,6 +349,12 @@ LAYERS: dict[str, int] = {
     "self_improvement": 5,
     "compat": 1,
     "organs_bus": 0,
+    # Wave-14: former flat modules grown into department packages;
+    # measured layers match their MODULE_PINS (museum_failures
+    # imports core only -> L1; tier0_rollback imports nothing and is
+    # imported by nomorals/__init__ -> shared L0).
+    "museum_failures": 1,
+    "tier0_rollback": 0,
     # cmdline/ is the ``nm`` CLI implementation package (Wave H3 split of
     # cli.py): an entry point like cli itself, so L7 — it may import
     # anything, and nothing in the layer stack may import it.
@@ -558,12 +564,14 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.self_improvement": 5,  # wave-5 surface -> self_improvement (L5)
     "nomorals.bench": 7,
     "nomorals.tools.bench": 7,       # wave-13 surface -> bench (L7)
+    "nomorals.tools.tui": 6,         # wave-14 surface -> tui (L6)
     "nomorals.tools.books_department": 5,  # wave-13 surface -> books (L5)
     "nomorals.tools.hub_department": 5,    # wave-13 surface -> hub (L5)             # wave-13: surface QA corporation; department_speed_proofs drive core/tools/agents/media real paths
     "nomorals.tools.deals": 5,       # -> integrations.naija_deals
     "nomorals.tools.smarthome": 5,   # -> integrations.smarthome_integration
     "nomorals.tools.gameplayer": 5,  # -> games.player.session
     "nomorals.tools.games": 5,       # -> games.*
+    "nomorals.tools.pulses": 5,      # wave-14M pin: -> agents.morning_pulse (owner-edit truth)
     "nomorals.tools.services": 5,    # -> connectors.registry
     "nomorals.tools.trading": 5,     # -> connectors.* + agents.financial_expert
     "nomorals.tools.braineval": 5,   # tool surface over agents.braineval (the eval-pack engine)
@@ -1983,6 +1991,12 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.stats"),
     ("nomorals.tools.host_access", "nomorals.os"),
     ("nomorals.tools.installed_apps", "nomorals.system_profile.apps"),
+    # Wave-14G: trading_journal (L4) records finance department
+    # learning via finance.department (L5), fail-open lazy import.
+    # Repair: inject the recorder or move it to core; recorded,
+    # not blessed (pinning trading_journal L5 would strand its
+    # L4 goals importers).
+    ("nomorals.finance.trading_journal", "nomorals.finance.department"),
 })
 
 #: Repair-by date (ISO) + reason for every grandfathered pair (M-6).
@@ -2061,6 +2075,7 @@ KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
     ("nomorals.tools.builders_department", "nomorals.builders.department"): "2027-06-30",
     ("nomorals.tools.sync_department", "nomorals.sync.department"): "2027-06-30",
     ("nomorals.tools.system_profile_department", "nomorals.system_profile.department"): "2027-06-30",
+    ("nomorals.finance.trading_journal", "nomorals.finance.department"): "2027-06-30",
 }
 
 #: Imports of modules that do not exist in the tree (CR-15 follow-up).
@@ -2191,10 +2206,6 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # reports per-module ok/error; same shape as visuals above.
     ("nomorals/hardware/department.py", "nomorals.hardware.{...}"),
     ("nomorals/marketing/department.py", "nomorals.marketing.{...}"),
-    # Wave-10 department census probes: same own-package shape.
-    ("nomorals/builders/department.py", "nomorals.builders.{...}"),
-    ("nomorals/skills/department.py", "nomorals.skills.{...}"),
-    ("nomorals/ta/department.py", "nomorals.ta.{...}"),
 })
 
 

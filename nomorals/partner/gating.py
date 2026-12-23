@@ -18,15 +18,18 @@ plain words, no document furniture). The owner's explicit steering still
 works anywhere: an owner message in a group is classified as ``owner``,
 and control commands were already operator-gated at the runtime.
 
-**Surface rule (owner's model, 2026-10-20):** gating is a property of
-the SURFACE, not only of the person. The main Telegram bot
-(``telegram-bot``) is public, so it is gated for *everyone on it, owner
-included* — restricted context, public commands only. The owner's
-private surfaces (``telegram-personal``, the ``telegram`` userbot, the
-console) carry full owner treatment. :func:`is_owner_chat` still answers
-*who* someone is; :func:`effective_is_owner` answers what treatment a
-chat on this surface gets, and every gating consumer goes through it
-(via :func:`gate_decision` / :func:`classify_chat`).
+**Identity + audience rule (owner correction, 2026-12-22, replacing
+the 2026-10-20 surface veto):** the owner is the owner on EVERY
+surface — Devon is Stephanie, and identity authorizes personal
+controls, never the surface. What the surface/audience decides is
+*privacy*, not power: the owner's DM (public bot included) is a
+private audience and gets full owner treatment; a group is a public
+audience, so the persona/context there holds only the room's own
+lines and personal command replies are delivered privately
+(ephemeral/DM) instead of being refused. Strangers get the
+restricted version everywhere. :func:`is_owner_chat` answers *who*
+someone is; :func:`effective_is_owner` answers whether this chat's
+audience may receive owner-private treatment.
 """
 
 from __future__ import annotations
@@ -54,11 +57,12 @@ MODE_OWNER = "owner"
 MODE_PRIVATE = "private"  # DM with someone who is not the owner
 MODE_GROUP = "group"      # groups and channels (non-owner voice)
 
-#: Surfaces gated for EVERYONE on them, owner included. The main
-#: Telegram bot is the public endpoint: it must never hold owner
-#: context or owner power, no matter who is talking to it. The
-#: personal bot and the userbot are the owner's private surfaces and
-#: are deliberately NOT in this set.
+#: Public endpoints (strangers may talk to them). Descriptive only
+#: since the 2026-12-22 identity rule: being on a public endpoint
+#: does not strip the owner of owner treatment in her own DM, and
+#: does not grant a stranger anything. Audience (DM vs group) and
+#: identity decide treatment; this set names the endpoints whose
+#: menus/catalogs default to the public render for non-owners.
 GATED_SURFACES = frozenset({"telegram-bot"})
 
 
@@ -74,15 +78,21 @@ def is_gated_surface(chat: Any) -> bool:
 
 
 def effective_is_owner(chat: Any, is_owner: bool) -> bool:
-    """The owner TREATMENT test: identity AND an ungated surface.
+    """The owner-private TREATMENT test: identity AND a private
+    audience (a DM).
 
-    ``is_owner`` says who the person is (style mining, presence,
-    session identity keep using it raw). This says whether this chat
-    may receive owner treatment — full context, owner commands,
-    operator power. On a gated surface the answer is False for
-    everyone, the owner included.
+    ``is_owner`` says who the person is — and identity alone
+    authorizes owner commands on every surface. This narrower test
+    says whether this chat's AUDIENCE may receive owner-private
+    context: the owner's DM on any surface (public bot included)
+    yes; a group no, whoever is speaking, because the room can
+    read it. A chat with no kind (console/local shapes) is treated
+    as private — those surfaces have no audience but the owner.
     """
-    return bool(is_owner) and not is_gated_surface(chat)
+    if not is_owner:
+        return False
+    kind = str(getattr(chat, "kind", "") or "").strip().lower()
+    return kind in ("", ChatKind.DM)
 
 
 def classify_chat(chat, *, is_owner: bool) -> str:

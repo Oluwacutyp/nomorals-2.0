@@ -3,11 +3,10 @@
 The rule (owner's model, enforced in the brain/group runtime and
 now owned here as the context department's canonical gate):
 
-* **Own-room only** for every group, channel, gated surface, and
-  stranger DM — a restricted scope sees only records tagged with
+* **Own-room only** for every group, channel, and stranger DM — a restricted scope sees only records tagged with
   its own ``chat_key`` and never ``owner_private`` records.
-* **Owner-private + cross-chat** context enters ONLY an owner DM
-  on an ungated surface.
+* **Owner-private + cross-chat** context enters an owner DM on
+  ANY surface (identity + private audience, 2026-12-22).
 * The owner's explicit per-turn override wins — sovereignty, not
   a leak — and is always labelled ``owner_override`` so audits
   can tell it apart from an accidental widening.
@@ -44,9 +43,9 @@ __all__ = [
     "tag_record",
 ]
 
-#: Surfaces gated for everyone on them, owner included (the public
-#: bot).  Callers may pass their own set; the default mirrors the
-#: partner gating taxonomy names.
+#: Legacy public-endpoint names. Descriptive only since the
+#: 2026-12-22 identity rule: a public endpoint does not strip the
+#: owner's DM of owner context. Retained for caller compatibility.
 DEFAULT_GATED_SURFACES = frozenset({"gated", "public", "public_bot"})
 
 
@@ -68,7 +67,7 @@ class ContextScope:
     @classmethod
     def owner_room(cls, chat_key: str = "", *, platform: str = "",
                    sender_id: str = "") -> "ContextScope":
-        """The one unrestricted room: owner DM, ungated surface."""
+        """The one unrestricted room: the owner's DM, any surface."""
         return cls(chat_key=chat_key, platform=platform, kind="dm",
                    sender_id=sender_id, restricted=False,
                    allow_owner_private=True, allow_cross_chat=True)
@@ -143,18 +142,16 @@ def context_scope(*, chat_key: str = "", platform: str = "",
                   owner_override: bool = False) -> ContextScope:
     """Compute a turn's scope from chat facts.
 
-    Owner-private/cross-chat only for an owner DM on an ungated
-    surface.  An owner speaking in a group keeps owner treatment
-    elsewhere, but the group's prompt still holds only the
+    Owner-private/cross-chat for an owner DM on any surface
+    (``gated_surfaces`` is accepted for compatibility and no longer
+    vetoes the owner).  An owner speaking in a group keeps owner
+    command power, but the group's prompt still holds only the
     group's context.  ``owner_override`` is honoured only when
     ``is_owner_chat`` — a stranger cannot widen their own scope
     by asking.
     """
-    gated = (DEFAULT_GATED_SURFACES if gated_surfaces is None
-             else frozenset(str(g).strip().lower()
-                            for g in gated_surfaces))
-    owner_room = bool(is_owner_chat and kind == "dm"
-                      and platform.strip().lower() not in gated)
+    _ = gated_surfaces  # legacy parameter; audience+identity decide
+    owner_room = bool(is_owner_chat and kind == "dm")
     scope = ContextScope(
         chat_key=str(chat_key or ""), platform=str(platform or ""),
         kind=str(kind or ""), sender_id=str(sender_id or ""),

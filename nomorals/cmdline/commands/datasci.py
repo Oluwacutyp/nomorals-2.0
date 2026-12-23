@@ -13,6 +13,10 @@ A saved result (``--as``) is always the full result.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_datasci",
+]
+
 import json
 import sys
 from pathlib import Path

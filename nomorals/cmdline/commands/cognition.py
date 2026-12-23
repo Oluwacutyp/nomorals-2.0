@@ -7,6 +7,10 @@ dispatch the brain tool and ``/cognition`` chat verb call.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_cognition",
+]
+
 import argparse
 import sys
 from typing import Any

@@ -7,7 +7,8 @@ faked at the runtime's documented seams. No network, no real HF.
 
 What is pinned here:
 * a missing key on an owner surface produces the offer (+ armed
-  retry); on the gated public bot it produces NEITHER (pass #55);
+  retry); the offer follows the owner on every surface
+  (2026-12-22 identity rule), secrets via DM;
 * a successful /provision drive retries the original /image request;
 * the secure login handoff: the armed intake consumes the password
   message BEFORE the brain/autonomy — the secret lands in the vault
@@ -300,7 +301,9 @@ class ProvisionChatTests(unittest.TestCase):
         state = self.runtime._provision_state()
         self.assertIn("telegram-personal:" + OWNER_ID, state["retries"])
 
-    def test_image_missing_key_no_offer_on_gated_surface(self):
+    def test_image_missing_key_offer_follows_owner_on_public_bot(self):
+        # Devon self-provisions for Stephanie on every surface —
+        # the public bot included (identity, not surface).
         self._setup("telegram-bot")
         with mock.patch("nomorals.media_edit.generate.get_backend",
                         return_value=_missing_backend()):
@@ -308,7 +311,7 @@ class ProvisionChatTests(unittest.TestCase):
         self.assertEqual(len(self.adapter.sent), 1)
         reply = self.adapter.sent[0]
         self.assertIn("image generation failed", reply)
-        self.assertNotIn("/provision", reply)
+        self.assertIn("/provision", reply)
 
     # ── /provision command ───────────────────────────────────────────
 
@@ -367,13 +370,16 @@ class ProvisionChatTests(unittest.TestCase):
         self.assertIn("── The Odds API ──", out)
         self.assertIn("── football-data.org ──", out)
 
-    def test_provision_never_runs_on_gated_surface(self):
+    def test_provision_runs_for_owner_on_public_bot(self):
+        # Owner identity authorizes /provision on the public bot:
+        # it acks/drives instead of a surface refusal. (No vault
+        # login seeded, so nothing is provisioned synchronously.)
         self._setup("telegram-bot")
         self._run("telegram-bot", "/provision hf")
-        self.assertEqual(len(self.adapter.sent), 1)
-        self.assertNotIn("provisioned Hugging Face", self.adapter.sent[0])
-        vault = self.runtime._provision_vault()
-        self.assertEqual(vault.list_all(service="huggingface"), [])
+        self.assertTrue(self.adapter.sent)
+        joined = "\n".join(self.adapter.sent)
+        self.assertNotIn("just for the owner", joined)
+        self.assertNotIn("doesn't run here", joined)
 
     def test_drive_then_pending_image_retries(self):
         self._setup("telegram-personal")

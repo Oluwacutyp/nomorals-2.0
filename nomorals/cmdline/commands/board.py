@@ -19,6 +19,22 @@ raises a traceback — failures print cleanly.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_new",
+    "_cmd_add",
+    "_cmd_move",
+    "_cmd_remove",
+    "_cmd_bind",
+    "_cmd_unbind",
+    "_cmd_undo_redo",
+    "_cmd_show",
+    "_cmd_list",
+    "_cmd_delete",
+    "_cmd_render",
+    "_cmd_page",
+    "cmd_board",
+]
+
 import argparse
 import json
 import sys

@@ -37,6 +37,8 @@ from typing import Any
 __all__ = [
     "Profile",
     "ProfileStore",
+    "ProfileStoreError",
+    "SCHEMA_VERSION",
     "default_profiles_path",
     "DEFAULT_OWNER_PROFILE_ID",
     "DEFAULT_DEVON_PROFILE_ID",
@@ -44,6 +46,14 @@ __all__ = [
     "VERBOSITIES",
     "validate_profile_id",
 ]
+
+#: Persisted schema version (migration: v0 = bare profiles map).
+SCHEMA_VERSION = 1
+
+
+class ProfileStoreError(RuntimeError):
+    """A store operation refused in words (unreadable state)."""
+
 
 #: The profile every chat starts on.
 DEFAULT_OWNER_PROFILE_ID = "owner"
@@ -75,10 +85,26 @@ def default_profiles_path(home: Any = None) -> Path:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
+    """Unique tmp + fsync + replace + dir fsync (durable write)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(
         f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    try:
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 @dataclass
@@ -141,7 +167,24 @@ class Profile:
 
 
 def _validate_profile(profile: Profile) -> Profile:
+    """Validate + normalise one profile (name, kind, settings)."""
     profile.id = validate_profile_id(profile.id)
+    profile.name = str(profile.name or "").strip()
+    if not profile.name:
+        raise ValueError("a profile needs a name")
+    profile.locale = str(profile.locale or "").strip()
+    if profile.locale and not re.match(
+            r"^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})*$", profile.locale):
+        raise ValueError(f"unknown locale {profile.locale!r}")
+    profile.provider = str(profile.provider or "").strip().lower()
+    seen: set[str] = set()
+    chain: list[str] = []
+    for entry in profile.fallback_chain or []:
+        name = str(entry or "").strip().lower()
+        if name and name not in seen and name != profile.provider:
+            seen.add(name)
+            chain.append(name)
+    profile.fallback_chain = chain
     if profile.kind not in PROFILE_KINDS:
         raise ValueError(
             f"unknown profile kind {profile.kind!r} "
@@ -191,22 +234,32 @@ class ProfileStore:
         self.path = Path(path) if path is not None \
             else default_profiles_path(home)
         self._lock = threading.RLock()
+        #: :memory: stores keep their rows here (a put must read
+        #: back — the old no-op save silently lost every write).
+        self._memory: dict[str, Profile] | None = \
+            {} if str(self.path) == ":memory:" else None
+        self._unreadable: BaseException | None = None
+        self.recovered_from_backup = False
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
     # ── persistence ──────────────────────────────────────────────
-    def _load(self) -> dict[str, Profile]:
-        now = time.time()
-        out = _builtin_profiles(now)
-        if str(self.path) == ":memory:" or not self.path.exists():
-            return out
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return out
+    def _backup_path(self) -> Path:
+        """The backup mirror path."""
+        return self.path.with_suffix(self.path.suffix + ".bak")
+
+    def _parse(self, raw: Any) -> dict[str, Profile] | None:
+        """Rows from a decoded payload (v0/v1), or None if not a map."""
         if not isinstance(raw, dict):
-            return out
-        for pid, row in (raw.get("profiles") or {}).items():
+            return None
+        rows = raw.get("profiles")
+        if rows is None and raw and all(
+                isinstance(v, dict) for v in raw.values()):
+            rows = raw  # v0: bare profiles map (migration on save)
+        if not isinstance(rows, dict):
+            return None
+        out: dict[str, Profile] = {}
+        for pid, row in rows.items():
             if not isinstance(row, dict):
                 continue
             try:
@@ -217,14 +270,79 @@ class ProfileStore:
             out[pid] = prof
         return out
 
-    def _save(self, profiles: dict[str, Profile]) -> None:
-        if str(self.path) == ":memory:":
-            return
-        payload = {"profiles": {
+    def _load(self) -> dict[str, Profile]:
+        """Load profiles: built-ins + stored, backup recovery, quarantine.
+
+        Corrupt main bytes recover from the ``.bak`` mirror; with no
+        usable backup they are quarantined to ``profiles.json.corrupt``
+        and saves then REFUSE rather than overwriting them with a
+        builtins-only rewrite (the storeguard family rule).
+        """
+        now = time.time()
+        out = _builtin_profiles(now)
+        if self._memory is not None:
+            out.update(self._memory)
+            return out
+        if not self.path.exists():
+            return out
+        try:
+            parsed = self._parse(
+                json.loads(self.path.read_text(encoding="utf-8")))
+            if parsed is None:
+                raise ValueError("profiles file is not a profiles map")
+        except (OSError, ValueError) as exc:
+            backup = None
+            try:
+                backup = self._parse(json.loads(
+                    self._backup_path().read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                backup = None
+            if backup is not None:
+                self._unreadable = None
+                self.recovered_from_backup = True
+                out.update(backup)
+                try:
+                    self._write(out)
+                except OSError:
+                    pass
+                return out
+            try:
+                self.path.replace(
+                    self.path.with_suffix(
+                        self.path.suffix + ".corrupt"))
+            except OSError:
+                pass
+            self._unreadable = exc
+            return out
+        self._unreadable = None
+        out.update(parsed)
+        return out
+
+    def _write(self, profiles: dict[str, Profile]) -> None:
+        """Atomic write + backup mirror (schema-versioned payload)."""
+        payload = {"version": SCHEMA_VERSION, "profiles": {
             pid: prof.to_dict()
             for pid, prof in sorted(profiles.items())}}
-        _atomic_write_text(
-            self.path, json.dumps(payload, indent=2, sort_keys=True))
+        text = json.dumps(payload, indent=2, sort_keys=True)
+        _atomic_write_text(self.path, text)
+        if (os.environ.get("NM_PROFILES_BACKUP") or "1").strip() \
+                not in ("0", "false", "no"):
+            try:
+                _atomic_write_text(self._backup_path(), text)
+            except OSError:
+                pass  # insurance, not the save itself
+
+    def _save(self, profiles: dict[str, Profile]) -> None:
+        """Persist; refuse over quarantined unreadable bytes."""
+        if self._memory is not None:
+            self._memory = dict(profiles)
+            return
+        if self._unreadable is not None:
+            raise ProfileStoreError(
+                f"profile store {self.path} is unreadable "
+                f"({self._unreadable}); original bytes quarantined "
+                "— refusing to overwrite them")
+        self._write(profiles)
 
     # ── API ──────────────────────────────────────────────────────
     def list(self) -> list[Profile]:
@@ -270,3 +388,79 @@ class ProfileStore:
             del profiles[pid]
             self._save(profiles)
             return True
+
+    # ── export / import / doctor ─────────────────────────────────
+    def export_rows(self) -> list[dict[str, Any]]:
+        """Every stored profile as rows (backup / migration shape)."""
+        with self._lock:
+            return [p.to_dict() for p in self.list()]
+
+    def import_rows(self, rows: list[dict[str, Any]], *,
+                    replace: bool = False) -> dict[str, Any]:
+        """Import profile rows in ONE transaction, per-row isolation.
+
+        Existing ids are skipped (named) unless ``replace=True`` —
+        an import never silently clobbers the owner's profiles.
+        Built-ins may be updated (their settings are the owner's).
+        """
+        added: list[str] = []
+        skipped: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        with self._lock:
+            profiles = self._load()
+            for i, row in enumerate(rows or []):
+                try:
+                    if not isinstance(row, dict):
+                        raise ValueError("row must be a mapping")
+                    prof = Profile.from_dict(row)
+                    _validate_profile(prof)
+                    if prof.id in profiles and not replace \
+                            and prof.kind not in ("owner", "devon"):
+                        skipped.append({"id": prof.id,
+                                        "reason": "already exists"})
+                        continue
+                    now = time.time()
+                    existing = profiles.get(prof.id)
+                    if existing is not None and not prof.created_ts:
+                        prof.created_ts = existing.created_ts
+                    prof.created_ts = prof.created_ts or now
+                    prof.updated_ts = now
+                    profiles[prof.id] = prof
+                    added.append(prof.id)
+                except Exception as exc:  # noqa: BLE001 — isolate row
+                    errors.append({"index": i,
+                                   "error": f"{type(exc).__name__}: {exc}"})
+            if added:
+                self._save(profiles)
+        return {"ok": not errors, "added": added,
+                "skipped": skipped, "errors": errors}
+
+    def search(self, query: str = "") -> list[Profile]:
+        """Profiles matching free text (id/name/kind/provider/locale)."""
+        needle = (query or "").casefold()
+        rows = self.list()
+        if not needle:
+            return rows
+        return [p for p in rows if needle in " ".join(
+            [p.id, p.name, p.kind, p.provider, p.locale,
+             p.timezone]).casefold()]
+
+    def doctor(self) -> dict[str, Any]:
+        """Store health: counts by kind, backup, recovery state."""
+        with self._lock:
+            profiles = self.list()
+            by_kind: dict[str, int] = {}
+            for prof in profiles:
+                by_kind[prof.kind] = by_kind.get(prof.kind, 0) + 1
+            return {
+                "ok": self._unreadable is None,
+                "path": str(self.path),
+                "schema_version": SCHEMA_VERSION,
+                "profiles": len(profiles), "by_kind": by_kind,
+                "backup_exists": (
+                    self._backup_path().exists()
+                    if self._memory is None else False),
+                "recovered_from_backup": self.recovered_from_backup,
+                "unreadable": (str(self._unreadable)
+                               if self._unreadable else None),
+            }

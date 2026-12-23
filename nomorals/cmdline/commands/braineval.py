@@ -18,6 +18,10 @@ registry tool calls.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_braineval",
+]
+
 from typing import Any
 
 

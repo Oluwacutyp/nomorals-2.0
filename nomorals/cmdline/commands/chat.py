@@ -15,6 +15,11 @@ configured, what is waiting to be delivered.
 
 from __future__ import annotations
 
+__all__ = [
+    "CAPABILITY_MATRIX",
+    "_cmd_chat",
+]
+
 import argparse
 import importlib.util
 import json

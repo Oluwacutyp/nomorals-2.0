@@ -25,6 +25,24 @@ without changing any call site.
 
 from __future__ import annotations
 
+__all__ = [
+    "Theme",
+    "set_no_color",
+    "color_enabled",
+    "stylize",
+    "icon",
+    "ok",
+    "err",
+    "warn",
+    "info",
+    "title",
+    "dim",
+    "accent",
+    "Table",
+    "kv",
+    "spinner",
+]
+
 import os
 import shutil
 import sys

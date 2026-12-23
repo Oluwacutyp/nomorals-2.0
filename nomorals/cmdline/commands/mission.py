@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_mission",
+    "_cmd_mission_replay",
+    "_cmd_mission_redrive",
+]
+
 import argparse
 import json
 import sys

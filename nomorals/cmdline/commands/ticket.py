@@ -12,6 +12,10 @@ one engine and one rendering.
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_ticket",
+]
+
 from typing import Any
 
 

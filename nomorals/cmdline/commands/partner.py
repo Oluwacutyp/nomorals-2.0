@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_reason",
+    "_cmd_workspace_home",
+    "_cmd_partner",
+    "_cmd_partner_ask",
+]
+
 import sys
 from ...llm.brain import brain_for
 from ..emit import _emit

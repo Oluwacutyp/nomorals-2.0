@@ -114,6 +114,19 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "responsibility": "per-action metrics ledger, health/status, "
                           "department_learning record_outcome wiring, "
                           "evolution targets"},
+    "snapshot_history": {
+        "module": "nomorals.compat.snapshot",
+        "responsibility": "durable census snapshot store: schema "
+                          "migration, atomic write, corrupt "
+                          "quarantine, history ring, structural "
+                          "gained/lost/changed diff, parallel "
+                          "diff_many lanes"},
+    "environment": {
+        "module": "nomorals.compat.environment",
+        "responsibility": "interpreter/platform identity, env "
+                          "surface (names only), remediation plan "
+                          "with stdlib fallbacks, readiness "
+                          "verdict, parallel report_many lanes"},
     "corporation": {
         "module": "nomorals.compat.department",
         "responsibility": "specialists registry, lane sizing, QA "
@@ -383,6 +396,16 @@ def probe_all(*, workers: int | None = None,
 # Health / status / QA
 # ---------------------------------------------------------------------------
 
+def _environment_summary() -> dict[str, Any]:
+    """Readiness summary from the environment specialist (fail-open)."""
+    try:
+        from .environment import readiness
+
+        return readiness()
+    except Exception as exc:  # noqa: BLE001 — health never raises
+        return {"verdict": "unknown", "error": str(exc)}
+
+
 def compat_health() -> dict[str, Any]:
     """Department health: specialists, census, metrics, learning."""
     try:
@@ -411,7 +434,12 @@ def compat_health() -> dict[str, Any]:
             "learning_ledger": "$NM_HOME/department_learning "
                                "journal+snapshot store (shared, "
                                "recovery on corrupt lines)",
+            "snapshot_store": "$NM_HOME/compat/snapshots.json "
+                              "(schema-versioned census history, "
+                              "atomic write, migration, quarantine; "
+                              "owner override NM_COMPAT_SNAPSHOT)",
         },
+        "environment": _environment_summary(),
     }
 
 
@@ -614,11 +642,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Compat department standalone proof / doctor.")
     parser.add_argument(
         "action", nargs="?", default="demo",
-        choices=["demo", "doctor", "health", "json", "report"])
+        choices=["demo", "doctor", "health", "json", "report",
+                 "snapshot", "history", "environment", "plan"])
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         if args.action == "health":
             print(json.dumps(compat_health(), indent=2, default=str))
+            return 0
+        if args.action == "snapshot":
+            from .snapshot import capture_snapshot
+
+            print(json.dumps(capture_snapshot(), indent=2,
+                             default=str))
+            return 0
+        if args.action == "history":
+            from .snapshot import snapshot_history
+
+            print(json.dumps(snapshot_history(), indent=2,
+                             default=str))
+            return 0
+        if args.action == "environment":
+            from .environment import environment_report
+
+            print(json.dumps(environment_report(), indent=2,
+                             default=str))
+            return 0
+        if args.action == "plan":
+            from .environment import remediation_plan
+
+            print(json.dumps(remediation_plan(), indent=2,
+                             default=str))
             return 0
         if args.action == "report":
             from . import feature_report, report_as_text

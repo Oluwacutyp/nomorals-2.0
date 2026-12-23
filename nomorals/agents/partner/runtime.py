@@ -28,7 +28,7 @@ from ...partner.chat_modes import is_feature_disabled as _chat_modes_is_feature_
 from ...partner.chat_modes import is_game_disabled as _chat_modes_is_game_disabled
 from ...partner.chat_modes import is_games_disabled as _chat_modes_is_games_disabled
 from ...partner.chat_modes import is_games_only as _chat_modes_is_games_only
-from ...partner.gating import is_gated_surface, is_owner_chat
+from ...partner.gating import is_owner_chat
 from ...partner.presence import Presence, human_typing_seconds
 from ...social.chat.base import ChatKind, ChatMessage, ChatRef
 from ...social.chat.gateway import ChatGateway
@@ -400,13 +400,14 @@ class _NeedsBrain(Exception):
         super().__init__(reason or "needs brain judgment")
         self.reason = reason or "needs brain judgment"
 
-#: telegram-bot is the public endpoint: conversation + games only. A known
-#: non-game slash command there gets this redirect instead of running —
-#: owner/system controls live on the userbot (``telegram`` endpoint).
+#: Honest denial for a NON-owner asking for a personal control, on
+#: any surface. Identity authorizes personal controls (the owner
+#: runs them on the public bot and in groups too, 2026-12-22); this
+#: text is only ever for strangers, and it names the real reason —
+#: the command is the owner's — never a surface refusal.
 _PUBLIC_BOT_NOT_AVAILABLE = (
-    "that's not something I can do here — this is my public chat, "
-    "so I keep it to conversation and games. "
-    "try /game list to see what's on, or just talk to me."
+    "that one's just for the owner — public commands and games "
+    "work here: /help shows what's on, or just talk to me."
 )
 
 
@@ -520,6 +521,14 @@ def _numbered_button_fallback(runtime: Any, message: Any, text: str,
 #: concurrent dispatches each see only their own deliveries.
 _control_deliveries: contextvars.ContextVar[int] = (
     contextvars.ContextVar("nm_control_deliveries", default=0))
+
+#: True-label mark for the living-learning journal: set by the
+#: grant gate when a dispatch is DENIED (stranger + personal
+#: scope), read by handle_control's wrapper so the denial is
+#: recorded as an access-path slice — never as a competence
+#: success just because the refusal text is non-empty.
+_control_denied: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("nm_control_denied", default=False))
 
 
 def _env_float(name: str, default: float) -> float:
@@ -1318,19 +1327,14 @@ class PartnerRuntime(
         configured ``partner.owner_chats`` keys. That keeps one owner
         definition for queueing, gating and command power.
 
-        Two deliberate exclusions, both pinned by test:
-        - Groups are never owner pumps, even when the owner is the one
-          speaking in them. A pump drains its whole chat queue, so a
-          group pump parked on the owner pool would let that group's
-          other members ride it — and a busy group could park the one
-          owner worker, which is the exact failure this lane fixes.
-        - The owner's DM on the gated public bot is not an owner pump
-          either: :meth:`_is_operator` vetoes the gated surface for
-          everyone including the owner. Only the POOL follows the
-          veto — queue PRIORITY is a different question: an owner
-          command on the public bot still carries priority 10 via
-          :meth:`_is_owner_command`, and the router's bounded
-          overtake lets it jump queued non-command turns.
+        One deliberate exclusion: groups are never owner pumps, even
+        when the owner is the one speaking in them. A pump drains its
+        whole chat queue, so a group pump parked on the owner pool
+        would let that group's other members ride it — and a busy
+        group could park the one owner worker, which is the exact
+        failure this lane fixes. The owner's DM is an owner pump on
+        every surface, public bot included (identity rule,
+        2026-12-22).
         """
         chat = getattr(message, "chat", None)
         if chat is None or str(getattr(chat, "kind", "") or "") != ChatKind.DM:
@@ -1345,15 +1349,9 @@ class PartnerRuntime(
     _CHEAP_COMMAND_KINDS = frozenset({"help", "ping", "list"})
 
     def _is_owner_sender(self, message: ChatMessage) -> bool:
-        """True when the SENDER is the owner, by identity alone.
-
-        The same proofs as :meth:`_is_operator` but WITHOUT the gated
-        surface veto: the veto is about operator POWER (what a command
-        may do on the public surface), not about who is speaking.
-        Queue priority is not power — an owner command on the public
-        bot still waits behind nothing it should not, and its
-        execution is still gated by the veto where it matters.
-        """
+        """True when the SENDER is the owner, by identity alone —
+        the same proofs as :meth:`_is_operator` (identity authorizes
+        on every surface; there is no surface veto to subtract)."""
         meta = getattr(message, "meta", None)
         if isinstance(meta, dict) and meta.get("is_owner") is True:
             return True
@@ -1364,7 +1362,12 @@ class PartnerRuntime(
         sender_id = str(getattr(message, "sender_id", "") or "").strip()
         if sender_id and sender_id in getattr(self, "_owner_sender_ids", set()):
             return True
-        return is_owner_chat(message.chat, owner_chats=self._owner_chats)
+        # Chat-key proof only in a DM: in a group the sender is the
+        # identity, never the room.
+        chat = getattr(message, "chat", None)
+        if str(getattr(chat, "kind", "") or "") not in ("", ChatKind.DM):
+            return False
+        return is_owner_chat(chat, owner_chats=self._owner_chats)
 
     def _parsed_command(self, message: ChatMessage) -> Any | None:
         """The parsed control command for a slash message, or None.
@@ -1398,9 +1401,7 @@ class PartnerRuntime(
             and str(getattr(cmd, "kind", "")) in self._CHEAP_COMMAND_KINDS
 
     def _is_owner_command(self, message: ChatMessage) -> bool:
-        """True when the OWNER issued a slash command, on any surface
-        (including the gated public bot, where :meth:`_is_operator`
-        vetoes operator power but the sender is still the owner).
+        """True when the OWNER issued a slash command, on any surface.
         Owner commands carry priority 10 on the farm so they overtake
         queued non-command work farm-wide."""
         return self._is_owner_sender(message) \
@@ -3867,30 +3868,38 @@ class PartnerRuntime(
                             "dispatch in %s",
                             command.kind, message.chat.key)
                 return
-            # telegram-bot is the public endpoint: conversation + games
-            # + the PUBLIC command list only. A public command here goes
-            # through handle_control (which re-checks the caller's grant);
-            # a known non-public slash gets a friendly redirect instead of
-            # running — owner/system controls live on the userbot.
-            # Unknown slashes keep falling through to her as ordinary
-            # text, as before.
-            if message.chat.platform == "telegram-bot" and command is not None:
+            # Command claim, every surface (identity + scope rule,
+            # 2026-12-22): a recognized slash command is claimed
+            # exactly once here when it arrives on the public bot
+            # (any caller, DM or group) or from a non-operator in a
+            # DM/group on any other surface (WhatsApp included).
+            # Operators on other surfaces keep their branch below.
+            # The grant is scope-based (command_scope): public
+            # commands, catalog navigation and chat-bound document
+            # continuations (read go/get — Next/Contents taps) run
+            # for anyone; group-decision/group-admin kinds run in
+            # the group (handlers enforce the admin rule); personal
+            # controls run for the OWNER on every surface (identity
+            # authorizes — the reply is privatized from a group in
+            # handle_control) and are denied honestly to strangers.
+            # Unknown slashes keep falling through as ordinary text.
+            if command is not None and (
+                    message.chat.platform == "telegram-bot"
+                    or (message.chat.kind in (ChatKind.DM, ChatKind.GROUP)
+                        and not self._is_operator(message))):
                 from ...social.chat.control import (
                     GROUP_ADMIN_COMMANDS,
                     GROUP_DECISION_COMMANDS,
-                    PUBLIC_COMMANDS,
+                    caller_may_run,
                 )
 
-                # Bare /start and bare /menu are menu triggers (the menu
-                # text is public) — bare by the PARSED command, so the
-                # addressed form Telegram's command menu inserts
-                # (/menu@Nomorals_bot) is the same trigger when the
-                # addressee is THIS surface (a foreign addressee never
-                # reaches here: the stand-down arbitration already
-                # stood this copy down). /menu <group> and /start
-                # <platform> carry a tail, so they are NOT bare and
-                # fall to the redirect below — list_catalog would leak
-                # the owner-only catalog.
+                # Bare /start and bare /menu are menu triggers (the
+                # menu text is public) — bare by the PARSED command,
+                # so the addressed form Telegram's command menu
+                # inserts (/menu@Nomorals_bot) is the same trigger
+                # when the addressee is THIS surface. /menu <group>
+                # is catalog navigation (audience-filtered render);
+                # /start <platform> is the owner's hot-start.
                 bare_menu = (
                     command.kind in ("menu", "start")
                     and not command.tail
@@ -3898,144 +3907,47 @@ class PartnerRuntime(
                          or self._surface_usernames().get(
                              command.addressee)
                          == message.chat.platform))
-                if bare_menu or command.kind in PUBLIC_COMMANDS \
+                _is_op = self._is_operator(message)
+                if (bare_menu or command.kind == "error"
+                        or caller_may_run(command.kind, _is_op,
+                                          command.tail)
                         or (message.chat.kind == ChatKind.GROUP
                             and command.kind
-                            in GROUP_DECISION_COMMANDS) \
+                            in GROUP_DECISION_COMMANDS)
                         or (message.chat.kind == ChatKind.GROUP
                             and command.kind
-                            in GROUP_ADMIN_COMMANDS):
+                            in GROUP_ADMIN_COMMANDS)):
+                    if bare_menu:
+                        self._clear_menu_grid_once(message)
+                    # _run_control_command owns dispatch+send (and
+                    # the needs-brain escalation: False falls
+                    # through to the brain turn below).
+                    if self._run_control_command(message, command):
+                        return
+                else:
                     self._bump("controls")
-                    _log.info("public-bot command /%s from %s in %s",
+                    _log.info("command gate: denied /%s from %s in %s "
+                              "(personal scope, non-owner)",
                               command.kind, message.sender or "?",
                               message.chat.key)
+                    # Access-path learning, true label: a stranger's
+                    # denied personal control is a denied slice,
+                    # never a competence success/failure.
+                    self._record_command_outcome(
+                        command.kind, False, 0.0, status="denied")
+                    from ...social.chat.design import (
+                        frame_refusal as _frame_refusal)
+
+                    refusal = _frame_refusal(
+                        _PUBLIC_BOT_NOT_AVAILABLE, command.kind)
                     try:
-                        reply = self.handle_control(
-                            message.text, message.chat.key, message=message)
-                    except Exception as exc:  # noqa: BLE001
-                        _log.exception("public-bot command failed: %s", exc)
-                        reply = "that broke something on my end — try again."
-                    if reply:
-                        try:
-                            # The persistent catalog reply-keyboard
-                            # grid is retired (2026-11-06 menufix):
-                            # the inline menu is the action surface.
-                            # Bare-menu replies clear any grid a
-                            # client still holds — once per chat.
-                            if bare_menu:
-                                self._clear_menu_grid_once(message)
-                            _okind, _ometa = self._control_output_kind(command)
-                            self._send_control_reply(
-                                message, reply, output_kind=_okind,
-                                output_meta=_ometa,
-                                command_kind=command.kind)
-                        except Exception:  # noqa: BLE001
-                            _log.warning("public-bot reply send failed")
+                        self._typing_for(message.chat, refusal)
+                        self.gateway.send(message.chat.platform,
+                                          message.chat, refusal)
+                        self._record_command_answer(message)
+                    except Exception:  # noqa: BLE001
+                        _log.warning("command gate reply failed")
                     return
-                self._bump("controls")
-                _log.info("public-bot gate: blocked /%s from %s in %s",
-                          command.kind, message.sender or "?",
-                          message.chat.key)
-                # The gate itself stands (owner ruling,
-                # 2026-10-20: no operator power on the public
-                # bot, the owner included) — but when the caller
-                # IS verifiably the owner (sender-id allowlist,
-                # an identity check only; it grants nothing here),
-                # the stranger text ("try /game list") reads as
-                # "that command doesn't exist", which is how
-                # /statusreact reported dead (truth pass,
-                # 2026-11-07).  He gets told where the command
-                # actually lives instead.
-                refusal = _PUBLIC_BOT_NOT_AVAILABLE
-                if str(getattr(message, "sender_id", "") or "") \
-                        in getattr(self, "_owner_sender_ids", set()):
-                    refusal = (
-                        f"that one's yours, but it doesn't run "
-                        f"here — this is my public bot, and "
-                        f"personal controls stay off it. "
-                        f"/{command.kind} answers in my private "
-                        f"chats with you: your personal bot chat, "
-                        f"your userbot DM, or your WhatsApp "
-                        f"self-chat.")
-                # Format sweep phase 4: the gate refusal is sent
-                # directly, so it wears the refusal frame here — the
-                # command kind, the same head the funnel would use.
-                from ...social.chat.design import frame_refusal as _frame_refusal
-
-                refusal = _frame_refusal(refusal, command.kind)
-                try:
-                    self._typing_for(message.chat, refusal)
-                    self.gateway.send(message.chat.platform, message.chat,
-                                      refusal)
-                    self._record_command_answer(message)
-                except Exception:  # noqa: BLE001
-                    _log.warning("public-bot gate reply failed")
-                return
-            # Claimed once, groups on every surface (group build P0):
-            # the public-bot branch above claims recognized commands on
-            # telegram-bot. A GROUP on any other surface (the userbot's
-            # groups, WhatsApp, Discord) reaches here with a recognized
-            # non-game command from a non-operator still unclaimed —
-            # and would otherwise fall through to the persona and get a
-            # conversational reply, the double-claim the owner banned.
-            # Claim it the same way: a public command runs
-            # (handle_control re-checks the grant), an owner-only kind
-            # gets one honest redirect. Operators skip this — their own
-            # control branch below owns their commands. DMs keep the
-            # standing behavior; channels are their own posture.
-            if (command is not None
-                    and message.chat.kind == ChatKind.GROUP
-                    and not self._is_operator(message)):
-                from ...social.chat.control import (
-                    GROUP_ADMIN_COMMANDS,
-                    GROUP_DECISION_COMMANDS,
-                    PUBLIC_COMMANDS,
-                )
-
-                if (command.kind in PUBLIC_COMMANDS
-                        or command.kind in GROUP_DECISION_COMMANDS
-                        or command.kind in GROUP_ADMIN_COMMANDS
-                        or command.kind == "error"):
-                    self._bump("controls")
-                    _log.info("group command /%s from %s in %s",
-                              command.kind, message.sender or "?",
-                              message.chat.key)
-                    try:
-                        reply = self.handle_control(
-                            message.text, message.chat.key, message=message)
-                    except Exception as exc:  # noqa: BLE001
-                        _log.exception("group command failed: %s", exc)
-                        reply = "that broke something on my end — try again."
-                    if reply:
-                        try:
-                            _okind, _ometa = self._control_output_kind(command)
-                            self._send_control_reply(
-                                message, reply, output_kind=_okind,
-                                output_meta=_ometa,
-                                command_kind=command.kind)
-                        except Exception:  # noqa: BLE001
-                            _log.warning("group command reply send failed")
-                    return
-                self._bump("controls")
-                _log.info("group gate: blocked /%s from %s in %s",
-                          command.kind, message.sender or "?",
-                          message.chat.key)
-                try:
-                    # Format sweep phase 4: the group-gate refusal
-                    # is sent directly, so it wears the refusal
-                    # frame here.
-                    from ...social.chat.design import frame_refusal as _frame_refusal
-
-                    self.gateway.send(
-                        message.chat.platform, message.chat,
-                        _frame_refusal(
-                            "that one's owner-only — I run it in the owner's "
-                            "own chats. Games and the public list work here: "
-                            "/game list shows what's on.", command.kind))
-                    self._record_command_answer(message)
-                except Exception:  # noqa: BLE001
-                    _log.warning("group gate reply failed")
-                return
         # WisdomKeeper practice sessions own their chats while live: plain
         # words (pause/resume/stop) steer the run and the reply after a
         # session closes is journaled. Only active sessions and pending
@@ -8079,15 +7991,12 @@ class PartnerRuntime(
             return None, None
 
     def _is_operator(self, message: ChatMessage) -> bool:
-        # Surface rule (owner's model, 2026-10-20): operator power is a
-        # property of the surface, not just the person. On the gated
-        # public bot (telegram-bot) NOBODY is an operator — the owner
-        # included; owner power lives on the personal bot and the
-        # userbot. This check comes first, before every identity test,
-        # so no identity path (meta stamp, sender allowlist, chat key)
-        # can re-open operator power on the public surface.
-        if is_gated_surface(getattr(message, "chat", None)):
-            return False
+        # Identity rule (owner correction, 2026-12-22, replacing the
+        # 2026-10-20 surface veto): Devon is Stephanie — the owner is
+        # the owner on EVERY surface, public bot and groups included.
+        # Identity authorizes personal controls; the audience only
+        # decides where a personal reply is delivered (private
+        # ephemeral/DM from a group), never whether it runs.
         # Same single owner test as reply gating — a control command from a
         # chat the gating layer doesn't call owner must not run.
         # Prefer the gateway's verdict (stashed in meta) which includes the
@@ -8124,7 +8033,12 @@ class PartnerRuntime(
         sender_id = str(getattr(message, "sender_id", "") or "").strip()
         if sender_id and sender_id in getattr(self, "_owner_sender_ids", set()):
             return True
-        return is_owner_chat(message.chat, owner_chats=self._owner_chats)
+        # Chat-key proof only in a DM: a group key in owner_chats
+        # must never make every member an operator.
+        chat = getattr(message, "chat", None)
+        if str(getattr(chat, "kind", "") or "") not in ("", ChatKind.DM):
+            return False
+        return is_owner_chat(chat, owner_chats=self._owner_chats)
 
     # ── one command, one handling, across surfaces ─────────────
     # (owner order 2026-11-05; see command_claims.py for the
@@ -11973,6 +11887,7 @@ class PartnerRuntime(
         return adapter
 
     def _confirm_gate(self, kind: str, tail: str, chat_key: str,
+                      message: Any = None,
                       ) -> tuple[Any, bool, str]:
         """Confirm-flow gate for CONFIRMABLE commands.
 
@@ -12002,6 +11917,23 @@ class PartnerRuntime(
         pending: dict = getattr(self, "_pending_confirms", None)
         if pending is None:
             pending = self._pending_confirms = {}
+        # Privacy without refusal: a confirmable personal command
+        # asked in a group has its prompt delivered privately
+        # (ephemeral/DM), so the pending must ALSO answer to the
+        # owner's DM key on that platform — the Confirm tap lands
+        # there, not in the room. Both keys hold the same token;
+        # resolving pops both (single-use preserved).
+        keys = [chat_key]
+        chat = getattr(message, "chat", None)
+        sender = str(getattr(message, "sender_id", "") or "")
+        platform = str(getattr(chat, "platform", "") or "")
+        if (message is not None and sender and platform
+                and str(getattr(getattr(chat, "kind", None),
+                                "value", getattr(chat, "kind", ""))
+                        ).lower() in ("group", "channel")):
+            dm_key = f"{platform}:{sender}"
+            if dm_key != chat_key:
+                keys.append(dm_key)
         verb = (tail or "").strip().lower()
         if verb == "confirm":
             # Peek, don't pop: a confirm for the WRONG kind must neither
@@ -12009,27 +11941,32 @@ class PartnerRuntime(
             # mismatched "/quit confirm" after "/forget abc" used to eat
             # the forget confirmation). Only a kind-matching confirm
             # consumes the token — single-use, exact-bound (§5.3).
-            stored = pending.get(chat_key)
+            stored = next((pending[k] for k in keys
+                           if k in pending), None)
             if stored is None or stored[0] != kind:
                 return (f"nothing to confirm — send /{kind} … first, "
                         f"then /{kind} confirm within 5 minutes.", False, "")
             _, original_tail, expires_at = stored
             if expires_at < _time.time():
-                pending.pop(chat_key, None)
+                for k in keys:
+                    pending.pop(k, None)
                 self._mark_confirm_live(chat_key, kind, expires_at,
                                         "expired")
                 return (f"that confirmation expired — send /{kind} … again "
                         f"if you still want it.", False, "")
-            pending.pop(chat_key, None)
+            for k in keys:
+                pending.pop(k, None)
             self._mark_confirm_live(chat_key, kind, expires_at,
                                     "confirmed")
             return (None, True, original_tail)
         if verb == "cancel":
-            stored = pending.get(chat_key)
+            stored = next((pending[k] for k in keys
+                           if k in pending), None)
             if stored is None or stored[0] != kind:
                 return (f"nothing to cancel — no pending /{kind}.",
                         False, "")
-            pending.pop(chat_key, None)
+            for k in keys:
+                pending.pop(k, None)
             self._mark_confirm_live(chat_key, kind, stored[2],
                                     "cancelled")
             return (f"cancelled — /{kind} did not run.", False, "")
@@ -12040,7 +11977,8 @@ class PartnerRuntime(
                     "/quit confirm).", False, "")
         now = _time.time()
         expires_at = now + CONFIRM_TTL_S
-        pending[chat_key] = (kind, tail, expires_at)
+        for k in keys:
+            pending[k] = (kind, tail, expires_at)
         if kind == "quit":
             what = "shut Devon down"
         else:
@@ -12297,7 +12235,7 @@ class PartnerRuntime(
                         f"/{cmd.kind} can't be stacked (games, confirmations "
                         "and lifecycle commands go one per message). "
                         "Nothing ran — send it on its own.")
-            if not caller_may_run(cmd.kind, is_owner):
+            if not caller_may_run(cmd.kind, is_owner, cmd.tail):
                 return (f"stack stopped before it started — step {i + 1} "
                         f"/{cmd.kind} is owner-only, and you're not the "
                         "owner. Nothing ran.")
@@ -12404,7 +12342,7 @@ class PartnerRuntime(
             page = max(1, int(tail[1]))
         meta = getattr(message, "meta", None) or {}
         tapped = bool(meta.get("tapped_message_id"))
-        public_only = is_gated_surface(platform)
+        public_only = self._audience_public_only(message, chat_key)
         if topic.lower() in ("home", "index"):
             return menu_session_render(
                 platform=platform, public_only=public_only,
@@ -13937,13 +13875,24 @@ class PartnerRuntime(
             self._helpdesk_ledger = ledger
         return ledger
 
+    def _audience_public_only(self, message, chat_key: str = "") -> bool:  # type: ignore[no-untyped-def]
+        """True when this reply's AUDIENCE may only see the public
+        catalog: a group/channel room (whoever asked — the room can
+        read it) or a non-owner caller. The owner's DM on ANY
+        surface (public bot included) is a private audience and
+        gets the full catalog. Internal calls (message=None) are
+        the owner's own probes. Identity + audience, never surface
+        alone (2026-12-22)."""
+        if message is None:
+            return False
+        chat = getattr(message, "chat", None)
+        if str(getattr(chat, "kind", "") or "") in (
+                ChatKind.GROUP, ChatKind.CHANNEL):
+            return True
+        return not self._is_operator(message)
+
     def _help_public_only(self, message, chat_key: str) -> bool:  # type: ignore[no-untyped-def]
-        platform = (chat_key or "").partition(":")[0].strip().lower()
-        if is_gated_surface(platform):
-            return True
-        if message is not None and not self._is_operator(message):
-            return True
-        return False
+        return self._audience_public_only(message, chat_key)
 
     def _help_search_reply(self, query: str, chat_key: str,
                            message=None):  # type: ignore[no-untyped-def]
@@ -14165,15 +14114,18 @@ class PartnerRuntime(
             media=getattr(reply, "media", None))
 
     def _record_command_outcome(self, kind: str, success: bool,
-                                latency_s: float) -> None:
+                                latency_s: float,
+                                status: str = "") -> None:
         """Living-learning journal: one row per finished command.
 
+        ``status="denied"`` records the access-path slice (true
+        label: permission is never competence success/failure).
         Fail-open — learning telemetry never eats a reply."""
         try:
             from ...cognition.living_learning import record_action
             record_action(self.context, kind="command", name=kind,
                           success=success, latency_s=latency_s,
-                          surface="chat")
+                          surface="chat", status=status)
         except Exception:  # noqa: BLE001
             pass
 
@@ -14199,6 +14151,7 @@ class PartnerRuntime(
         # final render; a command that answered by sending during
         # dispatch settles the working message here instead.
         _command = _parse(text)
+        _control_denied.set(False)
         _ll_started = time.monotonic()
         _progress_armed = False
         if _command is not None and _command.kind != "error" \
@@ -14313,7 +14266,9 @@ class PartnerRuntime(
                 reply = self._help_next_step(
                     reply, command.kind, chat_key, message)
             self._record_command_outcome(
-                command.kind, True, time.monotonic() - _ll_started)
+                command.kind, not _control_denied.get(),
+                time.monotonic() - _ll_started,
+                status="denied" if _control_denied.get() else "")
             return reply
         if _control_deliveries.get() > delivered_before:
             # The handler answered by SENDING during this dispatch
@@ -14341,7 +14296,9 @@ class PartnerRuntime(
                 # the working message gets its terminal line.
                 self._finish_command_progress(chat_key, ok=True)
             self._record_command_outcome(
-                command.kind, True, time.monotonic() - _ll_started)
+                command.kind, not _control_denied.get(),
+                time.monotonic() - _ll_started,
+                status="denied" if _control_denied.get() else "")
             return reply
         from ...social.chat.expression import (
             MEDIA_DELIVERED_KINDS,
@@ -14773,12 +14730,15 @@ class PartnerRuntime(
         # 2026-11-07: the public surface refused the very /approve
         # its own gift proposal instructed). Group-admin commands
         # (/vcf) pass the same way, for the same reason: the
-        # handler's admin gate is the authority in the room, and
-        # on the gated public bot nobody is an operator — without
-        # this pass the handler's admin path is unreachable there
-        # and the command is dead for admins and owner alike
+        # handler's admin gate is the authority in the room —
+        # without this pass a non-owner admin's handler path is
+        # unreachable and the command is dead for admins
         # (owner report 2026-11-10).
-        from ...social.chat.control import GROUP_ADMIN_COMMANDS, GROUP_DECISION_COMMANDS
+        from ...social.chat.control import (
+            GROUP_ADMIN_COMMANDS,
+            GROUP_DECISION_COMMANDS,
+            private_reply_required,
+        )
 
         _group_decision = (
             kind in GROUP_DECISION_COMMANDS
@@ -14788,14 +14748,29 @@ class PartnerRuntime(
             kind in GROUP_ADMIN_COMMANDS
             and message is not None
             and self._group_key_or_none(message) is not None)
-        if not caller_may_run(kind, is_owner) and not _group_decision \
-                and not _group_admin:
-            # On the gated public surface the honest denial names the
-            # surface, not the person: the owner is denied there too
-            # (operator power is a surface property — see _is_operator).
-            if is_gated_surface(platform):
-                return _PUBLIC_BOT_NOT_AVAILABLE
+        if not caller_may_run(kind, is_owner, command.tail) \
+                and not _group_decision and not _group_admin:
+            # Stranger + personal scope: honest denial naming the
+            # real reason (the command is the owner's), on every
+            # surface alike. The owner never reaches here — identity
+            # authorizes her controls everywhere. True-label mark
+            # for the learning journal (access-path slice).
+            _control_denied.set(True)
             return "that one's just for the owner."
+
+        # Privacy without refusal: a personal reply asked for in a
+        # group still RUNS — its answer is delivered privately
+        # (ephemeral in-group → DM → pointer, the ladder in
+        # _send_control_reply) instead of landing in the room.
+        # Public commands and document continuations answer in
+        # place; their content already belongs to the room.
+        if message is not None \
+                and self._group_key_or_none(message) is not None \
+                and private_reply_required(kind, command.tail) \
+                and isinstance(getattr(message, "meta", None), dict) \
+                and str(getattr(message, "sender_id", "") or ""):
+            message.meta["ephemeral_reply"] = {
+                "user_id": str(message.sender_id)}
 
         # Per-chat feature gate: the shared choke point for every slash
         # command that reaches dispatch — owner DM, public bot, stack
@@ -14824,7 +14799,7 @@ class PartnerRuntime(
         # stored original tail; cancel/expired → honest message.
         if kind in CONFIRMABLE_COMMANDS:
             reply, proceed, effective = self._confirm_gate(
-                kind, command.tail, chat_key)
+                kind, command.tail, chat_key, message=message)
             if not proceed:
                 return reply or ""
             command = ControlCommand(
@@ -14940,10 +14915,10 @@ class PartnerRuntime(
         if kind in {"list", "commands", "menu"}:
             # wave 68: /list — every executable chat command, categorized
             # with a one-line "what it does"; /list <group> filters.
-            # On the gated public surface the catalog is the PUBLIC
-            # list only — the full catalog names owner-only commands
-            # (platform control, money, trial tooling) that must never
-            # be advertised there.
+            # The render is audience-filtered: a group/stranger sees
+            # the PUBLIC list only (the full catalog names owner-only
+            # commands that must never be advertised to a room); the
+            # owner's DM on any surface sees the full catalog.
             #
             # Surfaces with buttons + text edit get the LIVE menu
             # instead (2026-11-06 menufix; groups joined it under
@@ -14955,7 +14930,9 @@ class PartnerRuntime(
             if session_reply is not None:
                 return session_reply
             from ...social.chat.control import list_catalog
-            return list_catalog(arg, public_only=is_gated_surface(platform))
+            return list_catalog(
+                arg, public_only=self._audience_public_only(
+                    message, chat_key))
         if kind == "help":
             # wave 67: detailed help — /help for the catalog,
             # /help <command> for one command's full page, /help budget
@@ -14995,9 +14972,7 @@ class PartnerRuntime(
             # The FULL tail is the topic (arg is only its first
             # word — /help save a song used to search "save").
             topic = (command.tail or arg or "").strip()
-            public_only = is_gated_surface(platform) or \
-                (message is not None
-                 and not self._is_operator(message))
+            public_only = self._audience_public_only(message, chat_key)
             if topic.lower() == "gaps":
                 if public_only:
                     return detailed_help(
@@ -15217,28 +15192,10 @@ class PartnerRuntime(
             return self._control_gsettings(command.tail, message)
 
         if kind == "balance":
-            reply = self._control_balance(message)
-            # §16 ephemeral answers: a sensitive kind's group
-            # reply goes only to the asker when the group's p5
-            # settings say so (bot surface).  The stamp is read
-            # by _send_control_reply, which owns the fallback
-            # ladder (ephemeral → DM → pointer) — the reply is
-            # never silently public.
-            if platform == "telegram-bot":
-                try:
-                    _key = self._group_key_or_none(message)
-                    if _key is not None and (
-                            self._group_surface().store.settings(
-                                _key).get("p5") or {}).get(
-                                    "ephemeral") \
-                            and isinstance(
-                                getattr(message, "meta", None),
-                                dict):
-                        message.meta["ephemeral_reply"] = {
-                            "user_id": str(message.sender_id or "")}
-                except Exception:  # noqa: BLE001 - delivery detail
-                    pass            # never blocks the reply itself
-            return reply
+            # Sensitive public kind: the central private-reply stamp
+            # above (private_reply_required) already marked a group
+            # ask for ephemeral/DM delivery — never silently public.
+            return self._control_balance(message)
 
         if kind == "mine":
             return self._control_mine(message)
@@ -16988,7 +16945,8 @@ class PartnerRuntime(
                 tail = f"inbox {tail}" if tail else "inbox"
             return control_email(tail, context=self.context)
         if kind in {"book", "books"}:
-            return self._control_book(tail=command.tail or arg, chat_key=chat_key)
+            return self._control_book(tail=command.tail or arg, chat_key=chat_key,
+                                      message=message)
         if kind == "novel":
             return self._control_novel(tail=command.tail or arg, chat_key=chat_key)
         if kind in {"wisdom", "wis"}:
@@ -17764,7 +17722,8 @@ class PartnerRuntime(
             return self._control_api(command.tail or arg)
         if kind == "connectors":
             return self._control_connectors(command.tail or arg,
-                                            chat_key=chat_key)
+                                            chat_key=chat_key,
+                                            message=message)
         if kind == "integrations":
             return self._control_integrations(command.tail or arg,
                                               chat_key=chat_key)
@@ -17774,7 +17733,8 @@ class PartnerRuntime(
                 return ("usage: /connect <name> — connect a service from "
                         "chat, e.g. /connect github.")
             return self._control_connectors("connect " + tail,
-                                            chat_key=chat_key)
+                                            chat_key=chat_key,
+                                            message=message)
         if kind == "keys":
             return self._control_keys(command.tail or arg,
                                       chat_key=chat_key,
@@ -18026,7 +17986,8 @@ class PartnerRuntime(
         if kind == "glossary":
             return self._control_glossary(command.tail or arg)
         if kind == "read":
-            return self._control_read(command.tail or arg, chat_key=chat_key)
+            return self._control_read(command.tail or arg, chat_key=chat_key,
+                                      message=message)
         if kind == "mission":
             return self._control_mission(command.tail or arg, chat_key=chat_key)
         if kind == "image":

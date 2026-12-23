@@ -19,6 +19,10 @@ to /match.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_matching",
+]
+
 import sys
 from typing import Any
 

@@ -67,3 +67,14 @@ says which. Probing never raises (dotted module, missing parent).
 `refresh_caches` invalidates import-system caches so a mid-session
 install is seen. `feature_report` runs on the parallel census lanes.
 Registry mutation is lock-guarded against concurrent census probes.
+
+## Wave 14 completion
+Two specialists joined the corporation: `snapshot.py` (durable census
+history — schema-versioned store, atomic write, v0 migration, corrupt
+quarantine, gained/lost/changed diff, parallel `diff_many`; owner
+override `NM_COMPAT_SNAPSHOT`) and `environment.py` (interpreter/
+platform identity, env surface by name only, remediation plan with
+stdlib fallbacks, readiness verdict complete/degraded-complete/
+incomplete, parallel `report_many`). CLI: `python -m nomorals.compat
+snapshot|history|environment|plan`; standalone
+`python -m nomorals.compat.snapshot` / `.environment`.

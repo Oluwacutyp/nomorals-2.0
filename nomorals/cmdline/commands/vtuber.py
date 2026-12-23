@@ -9,6 +9,10 @@ the default rig and an idle cloudcam — and says so, by name.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_vtuber",
+]
+
 import argparse
 import json
 import sys

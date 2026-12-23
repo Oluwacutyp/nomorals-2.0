@@ -20,6 +20,15 @@ acts) — never moralizing filters, refusals, or artificial cripples.
 
 from __future__ import annotations
 
+__all__ = [
+    "FUNDAMENTALS",
+    "FirstPrinciples",
+    "question_requirement",
+    "decompose",
+    "worked_example_car",
+    "worked_example_software",
+]
+
 import re
 from dataclasses import dataclass, field
 
@@ -51,6 +60,7 @@ _REQUIREMENT_KIND = [
 
 @dataclass
 class FirstPrinciples:
+    """Goal decomposed into fundamentals, assumptions, and constraints."""
     goal: str
     fundamentals: dict[str, str] = field(default_factory=dict)
     assumptions: list[str] = field(default_factory=list)

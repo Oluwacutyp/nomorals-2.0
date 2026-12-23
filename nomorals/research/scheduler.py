@@ -8,6 +8,11 @@ being rare and good, not frequent and noisy.
 
 from __future__ import annotations
 
+__all__ = [
+    "default_jobs",
+    "ResearchScheduler",
+]
+
 import os
 import threading
 import time

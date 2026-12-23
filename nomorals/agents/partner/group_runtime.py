@@ -247,13 +247,13 @@ def canonical_chat_key(chat: Any) -> str:
 
 def context_scope(message: Any, *, is_owner_chat: bool = False) -> dict[str, Any]:
     """What context a turn may read.  Owner-private and cross-chat
-    context enter ONLY an owner DM on an ungated surface; every group,
-    channel, stranger DM, and gated-surface turn reads its own room."""
+    context enter an owner DM on ANY surface (identity + private
+    audience, 2026-12-22); every group, channel, and stranger DM
+    reads its own room only."""
     chat = getattr(message, "chat", None)
     platform = str(getattr(chat, "platform", "") or "")
     kind = str(getattr(chat, "kind", "") or "")
-    owner_room = bool(is_owner_chat and kind == "dm"
-                      and platform not in _GATED_SURFACES)
+    owner_room = bool(is_owner_chat and kind == "dm")
     return {
         "chat_key": canonical_chat_key(chat),
         "platform": platform,

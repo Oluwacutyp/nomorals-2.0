@@ -8,6 +8,10 @@ the operator is the owner.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_immune",
+]
+
 import sys
 from typing import Any
 

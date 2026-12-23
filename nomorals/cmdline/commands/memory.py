@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_memory",
+    "_cmd_memory_action",
+]
+
 import argparse
 import json
 import sys

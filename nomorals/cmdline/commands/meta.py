@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_commands",
+    "_cmd_deliver",
+    "_cmd_zip",
+    "_cmd_connectors",
+    "_cmd_integrations",
+    "_cmd_connector_call",
+    "_cmd_connector_health",
+    "_cmd_connector_checkpoint",
+    "_cmd_help",
+]
+
 import argparse
 import json
 from typing import Any

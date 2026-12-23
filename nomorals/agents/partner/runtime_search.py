@@ -500,7 +500,8 @@ class RuntimeSearchMixin:
              _novel_btn("🏠 Home", "menu")])
         return actionable(text, rows)
 
-    def _control_book(self, tail: str, chat_key: str) -> str:
+    def _control_book(self, tail: str, chat_key: str,
+                      message=None) -> str:
         """/book <topic> [chapters] — writes a real book in the background and
         sends the finished PDF to this chat when done.  Also: list / status /
         build / send for books already on disk."""
@@ -808,7 +809,11 @@ class RuntimeSearchMixin:
                     reader = StoryReader(self.context)
                     result = self._live_reader().read(
                         parts[1], parts[2], surface="books",
-                        story_resolver=story_content_resolver(reader))
+                        story_resolver=story_content_resolver(reader),
+                        reader_key=f"chat:{chat_key}",
+                        allow_foreign=bool(
+                            message is not None
+                            and self._is_operator(message)))
                 except Exception as exc:  # noqa: BLE001 - chat surface
                     return f"read failed: {exc}"
                 if result.status != "ok":
@@ -1372,15 +1377,19 @@ class RuntimeSearchMixin:
         except Exception as exc:  # noqa: BLE001 - the reply still goes out
             record_failure("runtime_search._ensure_read_renditions", exc)
 
-    def _control_read(self, tail: str, chat_key: str) -> str:
+    def _control_read(self, tail: str, chat_key: str,
+                      message=None) -> str:
         """``/read`` — the routed long outputs' desk (Doc 16 P4).
 
         Long outputs the router sent to the reader (or offered as
         files) live here: the list reopens them, ``go`` actuates a
         reading token (the reader's own grammar), ``get`` delivers
         the branded HTML, PDF or EPUB edition or the raw original
-        as a file.  Owner-only by absence from PUBLIC_COMMANDS,
-        exactly like /cases.  The desk itself is thin: the shared
+        as a file.  Scope by verb (command_scope): the desk forms
+        (bare/list/open) are personal; ``go``/``get`` are chat-bound
+        continuations — anyone in the chat the document landed in
+        may page/fetch it in place, the owner from anywhere.  The
+        desk itself is thin: the shared
         live reader (``social.chat.live_reader``) owns the token
         actuation, the file actions and the reopen/list renders.
         """
@@ -1402,7 +1411,11 @@ class RuntimeSearchMixin:
                 # controls answer in reverse there.
                 if len(parts) < 3:
                     return "usage: /read go <token> <n|p|c|jN|u>"
-                return live.read(parts[1], parts[2]).text
+                return live.read(
+                    parts[1], parts[2], reader_key=reader_key,
+                    allow_foreign=bool(
+                        message is not None
+                        and self._is_operator(message))).text
             if verb == "get":
                 # /read get <token> <html|pdf|epub|txt> — the file
                 # actions: the branded editions (HTML from the
@@ -1416,7 +1429,11 @@ class RuntimeSearchMixin:
                             "<html|pdf|epub|txt>")
                 fmt = parts[2].lower()
                 try:
-                    result = live.file_for(parts[1], fmt)
+                    result = live.file_for(
+                        parts[1], fmt, reader_key=reader_key,
+                        allow_foreign=bool(
+                            message is not None
+                            and self._is_operator(message)))
                 except Exception as exc:  # noqa: BLE001 - chat surface
                     record_failure(
                         "runtime_search._control_read.rendition", exc)

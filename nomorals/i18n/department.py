@@ -17,7 +17,10 @@ around them:
   never waits behind one slow lane. Lane width is profile-aware
   with an unlimited owner override; capability is invariant —
   every profile loads/checks/translates everything.
-- **State** — catalogs are pinned data; the loaded set is cached
+- **State** — catalogs are pinned data, and the durable store
+  (``store.py``) holds per-scope locale preferences + owner
+  translation overrides (schema/migration, atomic save, backup
+  recovery, audit); the loaded catalog set is cached
   with mtime-fingerprint invalidation, so repeat status/translate
   calls never re-parse the tree, and a changed catalog file is
   picked up without a restart (recovery from stale state).
@@ -100,6 +103,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                  "responsibility": "craft-i18n upstream sets + parity"},
     "bridge": {"module": "nomorals.i18n.bridge",
                "responsibility": "family region packs + MT ladder seam"},
+    "store": {"module": "nomorals.i18n.store",
+                "responsibility": "durable state: per-scope locale "
+                                  "preferences + owner translation "
+                                  "overrides, schema/migration, "
+                                  "atomic save, backup recovery, audit"},
     "control": {"module": "nomorals.i18n.control",
                 "responsibility": "one control: /i18n, nm i18n, tool"},
     "corporation": {"module": "nomorals.i18n.department",
@@ -301,6 +309,9 @@ def i18n_health() -> dict[str, Any]:
         report["checker"] = {"ok": check.ok,
                              "issues": len(check.issues)}
         report["translator"] = default_translator().stats()
+        from .store import default_store
+
+        report["store"] = default_store().stats()
         if not check.ok:
             report["status"] = "degraded"
     except Exception as exc:  # noqa: BLE001 — health never raises
@@ -341,6 +352,20 @@ def qa_self_check() -> dict[str, Any]:
     tr = default_translator().translate_detailed(
         "Welcome to **{group}**!", "yo", group="Lagos")
     check("translate-served", bool(tr.text) and tr.served_locale == "yo")
+    import tempfile
+    from pathlib import Path
+
+    from .store import LocaleStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store_path = Path(tmp) / "i18n-store.json"
+        store = LocaleStore(store_path)
+        store.set_preference("chat:qa", "yo")
+        store.set_override("yo", "Welcome", "Kaabo")
+        reloaded = LocaleStore(store_path)
+        check("store-durable",
+              reloaded.preference("chat:qa") == "yo"
+              and reloaded.override("yo", "Welcome") == "Kaabo")
     ordered = parallel_map(lambda n: n * n, range(50), workers=8)
     check("lanes-ordered", ordered == [n * n for n in range(50)])
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)

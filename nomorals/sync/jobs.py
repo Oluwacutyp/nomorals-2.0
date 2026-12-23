@@ -145,7 +145,14 @@ def start_autosync(context: Any,
     session = build_session(context, cfg)
     peer, peer_id, error = resolve_peer(session)
     if peer is None:
-        return {"ok": False, "error": error}
+        # Explicit owner request: honest failure, exact remedy —
+        # a known configuration state, never an unknown error.
+        from .surface import NOT_CONFIGURED_REMEDY
+
+        return {"ok": False, "error": error,
+                "status": "not_configured", "config_missing": True,
+                "remedy_env_var": "NM_HUB_URL",
+                "remedy": NOT_CONFIGURED_REMEDY}
 
     def _on_result(_result: Any) -> None:
         producers.apply_to_context(context, session.store,

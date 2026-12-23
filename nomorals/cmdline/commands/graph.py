@@ -8,6 +8,10 @@ calls. See nomorals/tools/code_graph.py.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_graph",
+]
+
 import argparse
 import json
 import sys

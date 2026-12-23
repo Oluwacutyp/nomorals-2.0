@@ -33,7 +33,9 @@ ACTIONS = (
     "board", "list", "add", "add_many", "move", "move_many", "note",
     "next_action", "attach_cv", "remove", "resolve", "search",
     "funnel", "analytics", "attention", "duplicates", "export",
-    "import", "stages", "doctor",
+    "import", "import_csv", "merge", "reopen", "cohorts",
+    "reminders", "prep", "offers",
+    "stages", "doctor",
     "health", "qa", "speed", "parallel", "demo", "learning",
     "status", "capabilities", "backends", "metrics",
 )
@@ -178,6 +180,40 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "stages": list(STAGES),
                 "terminal": list(TERMINAL_STAGES),
                 "progress": STAGE_PROGRESS, "text": render_stages()}
+    if action == "import_csv":
+        from .analytics import import_csv
+
+        return import_csv(store, str(kw.get("csv") or kw.get("text") or ""),
+                          dedupe=bool(kw.get("dedupe", True)))
+    if action == "merge":
+        keep = _resolve(store, str(kw.get("keep") or kw.get("keep_id") or ""))
+        other = _resolve(store, str(kw.get("merge") or kw.get("merge_id") or ""))
+        return store.merge_duplicates(keep.id, other.id)
+    if action == "reopen":
+        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        reopened = store.reopen(
+            app.id, stage=str(kw.get("stage") or "applied"),
+            note=str(kw.get("note") or ""))
+        return {"ok": True, "application": reopened.to_dict(),
+                "reopened_from": app.id}
+    if action == "cohorts":
+        from .analytics import cohort_analytics
+
+        return {"ok": True, **cohort_analytics(store.list())}
+    if action == "reminders":
+        from .reminders import reminder_plan
+
+        return {"ok": True, "plan": reminder_plan(
+            store.list(), limit=kw.get("limit"))}
+    if action == "prep":
+        from .reminders import interview_prep
+
+        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        return {"ok": True, **interview_prep(app)}
+    if action == "offers":
+        from .reminders import offer_decisions
+
+        return {"ok": True, "offers": offer_decisions(store.list())}
     if action == "doctor":
         return store.doctor()
     return {"ok": False, "department": "careers",
@@ -212,6 +248,7 @@ def run_careers_tool(action: str = "board",
 
 
 def register(registry: Any) -> dict[str, Any]:
+    """Register both tools with the shared registry (coordinator)."""
     tools: dict[str, Any] = {}
     for spec in TOOL_SPECS:
         name = spec["name"]

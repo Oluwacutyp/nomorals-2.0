@@ -19,6 +19,15 @@ keys in ``context.extras`` — the test/coordinator seam), then an
 explicit ``--peer-db PATH``, then the hub (``--hub-url`` or the
 ``NM_HUB_URL`` setting). No peer configured is an honest answer
 with the command that fixes it, never a fabricated sync.
+
+Not-configured contract (wave-14G live log): an explicit owner
+sync/preview/peer request with no peer answers ``ok: False`` with
+``status="not_configured"`` and the exact remedy (``NM_HUB_URL``) —
+the owner asked and it cannot run. The background scheduler tick
+instead degrades to a labelled skip (``ok: True, skipped: True,
+status="not_configured"``): a known configuration state must never
+record as a job failure, raise through the scheduler as a
+RuntimeError, or escalate as an unknown error every 15 minutes.
 """
 from __future__ import annotations
 
@@ -184,6 +193,41 @@ def resolve_peer(session: SyncSession, **opts: Any
     return build_peer(session.context, session.cfg, **opts)
 
 
+#: Exact owner remedy for the not-configured state.
+NOT_CONFIGURED_REMEDY = (
+    "set NM_HUB_URL to the device hub URL, or pass "
+    "--peer-db <path> / --hub-url <url> for a one-off sync; "
+    "set NM_SYNC_MODE=off to disable the background tick. "
+    "Devon/the owner can provision a peer herself at any time — "
+    "the tick job stays registered and sync resumes automatically "
+    "on the next tick once a peer is configured; nothing here "
+    "restricts self-provisioning")
+
+
+def _not_configured(error: str) -> dict[str, Any]:
+    """Structured not-configured fields for explicit requests."""
+    return {"status": "not_configured", "config_missing": True,
+            "remedy_env_var": "NM_HUB_URL",
+            "remedy": NOT_CONFIGURED_REMEDY, "error": error}
+
+
+def _learn_tick_skip() -> None:
+    """Sync department learning for a not-configured tick skip.
+
+    True label ``pending`` (awaiting owner configuration): never
+    success, never failure. Fail-open; detail carries no peer data.
+    """
+    try:
+        from .department import record_outcome
+
+        record_outcome("sync", "sync_tick", False, status="pending",
+                       detail="not_configured: NM_HUB_URL unset; "
+                              "tick skipped")
+    except Exception:  # noqa: BLE001 - learning never breaks the tick
+        _log.debug("sync tick learning record unavailable",
+                   exc_info=True)
+
+
 # ── operations (dicts; surfaces render) ──────────────────────────────
 
 def _open_conflicts_summary(session: SyncSession) -> dict[str, Any]:
@@ -264,7 +308,8 @@ def run_sync(session: SyncSession, direction: str = "both", *,
     peer, peer_id, error = resolve_peer(
         session, peer_db=peer_db, hub_url=hub_url, hub=hub)
     if peer is None:
-        return {"ok": False, "error": error, "direction": direction}
+        return {"ok": False, "direction": direction,
+                **_not_configured(error)}
     out: dict[str, Any] = {"ok": True, "direction": direction,
                            "peer_id": peer_id}
     if publish and direction in ("push", "both"):
@@ -294,11 +339,22 @@ def run_sync_tick(context: Any,
                   cfg: SyncConfig | None = None) -> dict[str, Any]:
     """One scheduler tick: publish → two-way sync → apply.
 
-    Never raises; no peer configured is an honest ``ok: False``
-    the job records, not a crash loop.
+    Never raises. No peer configured degrades honestly to a
+    labelled skip (``ok: True, skipped: True,
+    status="not_configured"`` with the exact ``NM_HUB_URL``
+    remedy): it is a known configuration state, so the job records
+    a quiet skip — not a failure, not a RuntimeError for error
+    intelligence to escalate as unknown every interval. A real
+    sync failure still answers ``ok: False``.
     """
     try:
         session = build_session(context, cfg)
+        peer, _peer_id, error = resolve_peer(session)
+        if peer is None:
+            _learn_tick_skip()
+            _log.info("sync tick skipped: %s", error)
+            return {"ok": True, "skipped": True,
+                    "direction": "both", **_not_configured(error)}
         return run_sync(session, "both")
     except Exception as exc:  # noqa: BLE001 - a tick never kills the job
         _log.warning("sync tick failed: %s", exc)
@@ -311,7 +367,7 @@ def preview_op(session: SyncSession, direction: str = "both", *,
     peer, peer_id, error = resolve_peer(
         session, peer_db=peer_db, hub_url=hub_url, hub=hub)
     if peer is None:
-        return {"ok": False, "error": error}
+        return {"ok": False, **_not_configured(error)}
     try:
         pv = session.engine.preview(
             peer, peer_id, direction=direction,
@@ -381,7 +437,7 @@ def peer_info_op(session: SyncSession, *, peer_db: str = "",
     peer, peer_id, error = resolve_peer(
         session, peer_db=peer_db, hub_url=hub_url, hub=hub)
     if peer is None:
-        return {"ok": False, "error": error}
+        return {"ok": False, **_not_configured(error)}
     out: dict[str, Any] = {"ok": True, "peer_id": peer_id,
                            "kind": type(peer).__name__}
     if hasattr(peer, "describe"):
@@ -447,7 +503,7 @@ def ns_op(session: SyncSession, sub: str, *, name: str = "",
         peer, peer_id, error = resolve_peer(
             session, peer_db=peer_db, hub_url=hub_url, hub=hub)
         if peer is None:
-            return {"ok": False, "error": error}
+            return {"ok": False, **_not_configured(error)}
         try:
             peer_store = getattr(peer, "store", None)
             peer_set = (load_set(peer_store, "peer")

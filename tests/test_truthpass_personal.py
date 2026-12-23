@@ -46,9 +46,8 @@ Fixed here, pinned below:
       /pair toggle usage named only five of the nine toggles,
       /pair's list never named the command, and on the public
       bot the owner himself got the stranger redirect ("try
-      /game list") — the gated-surface rule stands (owner
-      ruling 2026-10-20), but a verifiably-owner caller is now
-      told where the command lives.
+      /game list") — fixed 2026-12-22: identity authorizes on
+      every surface, so the owner runs it on the public bot too.
   Node bridge: 'append' upserts (history sync / reconnect
   catch-up) were dropped whole at whatsapp-bridge.mjs:787, so
   statuses posted while the bridge was down never reached the
@@ -565,7 +564,7 @@ def test_statusreact_answers_on_personal_bot_dm(rig):
         for _chat, text in rig["personal_rec"].sent))
 
 
-def test_statusreact_main_bot_owner_told_where_it_lives(rig):
+def test_statusreact_main_bot_owner_runs_it(rig):
     rig["bot_rec"].sent.clear()
     rig["runtime"].on_message(ChatMessage(
         chat=ChatRef(platform="telegram-bot", chat_id=TG_OWNER,
@@ -575,10 +574,10 @@ def test_statusreact_main_bot_owner_told_where_it_lives(rig):
         ts=MIDDAY_TS))
     assert wait_for(lambda: len(rig["bot_rec"].sent) >= 1)
     text = rig["bot_rec"].sent[0][1]
-    # the gate stands (no operator power on the public bot) but
-    # the owner is told where the command answers.
-    assert "public bot" in text and "/statusreact" in text
-    assert "WhatsApp" in text
+    # Identity authorizes on every surface: the command answers
+    # on the public bot, no redirect.
+    assert "/statusreact is" in text
+    assert "doesn't run here" not in text
 
 
 def test_statusreact_main_bot_stranger_gets_generic_redirect(rig):
@@ -591,7 +590,7 @@ def test_statusreact_main_bot_stranger_gets_generic_redirect(rig):
         ts=MIDDAY_TS))
     assert wait_for(lambda: len(rig["bot_rec"].sent) >= 1)
     text = rig["bot_rec"].sent[0][1]
-    assert "public chat" in text and "game list" in text
+    assert "just for the owner" in text and "/help" in text
 
 
 # ── corpse (c): /pair discoverability ──────────────────────────

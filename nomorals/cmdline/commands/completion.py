@@ -12,6 +12,10 @@ shell's completion dir); install hints ship as comments inside the script.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_completion",
+]
+
 import argparse
 import sys
 from typing import Any

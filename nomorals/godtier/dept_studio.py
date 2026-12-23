@@ -27,6 +27,9 @@ from .contract import (
     SKIP_DIRS as _SKIP_DIRS,
 )
 from .evidence import (
+    EntryEvidence as _EntryEvidence,
+)
+from .evidence import (
     Evidence as _Evidence,
 )
 from .evidence import (
@@ -361,6 +364,12 @@ def _build_departments(root: Optional[Path | str],
             paths = [path for path in sorted(dept_dir.rglob("*.py"))
                      if not any(part in _SKIP_DIRS
                                 for part in path.parts)]
+        elif dept == base.name and (base / "__init__.py").is_file():
+            # The root package itself (module ``nomorals``, i.e.
+            # nomorals/__init__.py): its evidence lives in the
+            # package __init__, not a sibling nomorals.py — scan it
+            # instead of grading the entry corporation on no files.
+            paths = [base / "__init__.py"]
         elif (base / f"{dept}.py").is_file():
             # Flat single-module department (bench.py, organs.py, ...):
             # scan the module itself so a full corporation in one file
@@ -376,6 +385,14 @@ def _build_departments(root: Optional[Path | str],
     for dept in sorted(by_dept):
         modules = by_dept[dept]
         evidence, wiring = scanned[dept]
+        # Entry posture is claimed only by single-module departments;
+        # scan that one file's AST directly instead of AST-parsing
+        # every file in the tree on the evidence lanes.
+        entry = None
+        if len(modules) == 1 and len(dept_files.get(dept) or []) == 1:
+            entry = _EntryEvidence()
+            _path, _rel = dept_files[dept][0]
+            entry.scan(_rel, _read(_path))
         weakest = min(modules, key=lambda m: (m.score, m.module))
         departments.append(_grade_department(
             dept, "package", modules, evidence,
@@ -394,7 +411,8 @@ def _build_departments(root: Optional[Path | str],
             docs_mentions=docs_lower.count(dept.lower()),
             weakest_module=weakest.module,
             learning_wiring=wiring,
-            live_learning_stats=(learning_stats or {}).get(dept)))
+            live_learning_stats=(learning_stats or {}).get(dept),
+            entry_evidence=entry))
 
     # Synthetic profile/runtime department over its spanning modules.
     profile_modules = [m for m in card.modules

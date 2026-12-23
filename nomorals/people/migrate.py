@@ -20,6 +20,8 @@ from typing import Any
 
 from .store import PersonStore
 
+__all__ = ["migrate_from_relationships", "migration_preview"]
+
 _FIELDS = (
     "person_id",
     "display_name",
@@ -37,6 +39,7 @@ _FIELDS = (
 
 
 def _field(record: Any, name: str, default: Any = None) -> Any:
+    """One field from a dict- or attribute-shaped record."""
     if isinstance(record, dict):
         return record.get(name, default)
     return getattr(record, name, default)
@@ -86,3 +89,26 @@ def migrate_from_relationships(tracker: Any, store: PersonStore) -> int:
         if store.import_record(snapshot):
             inserted += 1
     return inserted
+
+
+def migration_preview(tracker: Any, store: PersonStore) -> dict[str, Any]:
+    """What a migration would insert/skip, without writing anything.
+
+    Recovery/QA surface: the owner (or a doctor verb) sees the
+    blast radius before a bulk copy touches the spine.
+    """
+    would_insert: list[str] = []
+    already_present: list[str] = []
+    skipped: int = 0
+    for record in _iter_records(tracker):
+        person_id = _field(record, "person_id")
+        if not person_id:
+            skipped += 1
+            continue
+        if store.get(str(person_id)) is None:
+            would_insert.append(str(person_id))
+        else:
+            already_present.append(str(person_id))
+    return {"would_insert": would_insert,
+            "already_present": already_present,
+            "skipped_no_id": skipped}

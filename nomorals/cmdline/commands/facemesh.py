@@ -12,6 +12,10 @@ as a face take in the shared take registry — so
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_facemesh",
+]
+
 import argparse
 import json
 import sys

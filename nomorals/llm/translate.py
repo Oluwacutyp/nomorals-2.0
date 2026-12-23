@@ -138,7 +138,15 @@ class TranslationOutcome:
 
 @dataclass
 class ItemTranslation:
-    """A headline + gist pair after the ladder."""
+    """A headline + gist (+ body) after the ladder.
+
+    ``note`` is the honest-failure label: when ``translated`` is
+    False because every rung declined/failed (not same-language),
+    it names that plainly so renderers label the original instead
+    of silently passing it off.  Originals always ride along so
+    the original/translated toggle is a render choice, not a
+    re-translation.
+    """
 
     title: str
     summary: str
@@ -147,6 +155,10 @@ class ItemTranslation:
     source_lang: str = ""
     translated: bool = False
     rung: str = "identity"
+    body: str = ""
+    original_body: str = ""
+    target_lang: str = ""
+    note: str = ""
 
 
 # ── text helpers ─────────────────────────────────────────────────────
@@ -426,6 +438,17 @@ class BrainRung:
         if self._brain is not None:
             return True, ""
         if getattr(self._context, "router", None) is not None:
+            # A mock router must never "translate": mock text passed
+            # off as a translation is exactly the silent failure
+            # this organ exists to prevent.
+            try:
+                from .brain import model_is_mock
+
+                if model_is_mock(self._context):
+                    return False, ("no model is up (mock/no provider) "
+                                   "— brain rung unavailable")
+            except Exception:  # noqa: BLE001 — probe is advisory
+                pass
             return True, ""
         return False, "no brain is answering on this context"
 
@@ -1040,64 +1063,150 @@ class Translator:
 
     # ── items + rows (the delivery shapes) ───────────────────────────
 
+    # ── per-scope target (user/group), via the i18n durable store ──
+
+    def target_for_scope(self, scope: str = "",
+                         store: Any = None) -> str:
+        """Target language for a user/group scope.
+
+        Resolution: i18n LocaleStore preference for the scope
+        (scope -> owner -> default, the store's own walk) -> the
+        owner's language.  This is what makes a group's news
+        arrive in the group's language, not the owner's.
+        """
+        try:
+            if store is None:
+                from ..i18n.store import default_store
+
+                store = default_store()
+            pref = store.preference(scope or "owner", default="")
+            code = normalize_code(str(pref or ""))
+            if code:
+                return code
+        except Exception:  # noqa: BLE001 — fall through to owner lang
+            _log.debug("translate: scope target lookup failed",
+                       exc_info=True)
+        return self.owner_language()
+
+    def set_target_for_scope(self, scope: str, raw: str,
+                             store: Any = None) -> str:
+        """Persist a scope's target language; returns the ISO code."""
+        code = normalize_code(raw)
+        if not code:
+            raise ValueError(
+                f"unknown language {raw!r} — name one I know "
+                "(e.g. en, fr, es, de, yo) or its English name")
+        if store is None:
+            from ..i18n.store import default_store
+
+            store = default_store()
+        store.set_preference(scope or "owner", code)
+        return code
+
     def translate_item(self, title: str, summary: str = "", *,
+                       body: str = "",
                        target: str = "") -> ItemTranslation:
-        """Translate one headline + gist pair (news-shaped)."""
+        """Translate one headline + gist (+ body) — news-shaped.
+
+        Failure is labelled, never silent: when no rung can
+        translate, ``note`` says so with the language pair and the
+        reason, and the original text rides along untouched.
+        """
         title = title or ""
         summary = summary or ""
+        body = body or ""
         probe = f"{title} {summary}".strip()
         dst = normalize_code(target) or self.owner_language()
         src, _conf = detect_language(probe) if probe else ("und", 0.0)
         if src != "und" and src == dst:
-            return ItemTranslation(title=title, summary=summary,
-                                   source_lang=src,
-                                   rung="same-language")
-        t_out = self.translate(title, target=dst,
-                               source="" if src == "und" else src,
+            return ItemTranslation(
+                title=title, summary=summary, body=body,
+                original_title=title, original_summary=summary,
+                original_body=body, source_lang=src,
+                target_lang=dst, rung="same-language")
+        source = "" if src == "und" else src
+        t_out = self.translate(title, target=dst, source=source,
                                requester="news")
         s_out = (self.translate(summary, target=dst,
-                                source=t_out.source_lang or "",
+                                source=t_out.source_lang or source,
                                 requester="news")
                  if summary.strip() else None)
-        translated = t_out.translated or bool(s_out and s_out.translated)
+        b_out = (self.translate(body, target=dst,
+                                source=t_out.source_lang or source,
+                                requester="news")
+                 if body.strip() else None)
+        translated = (t_out.translated
+                      or bool(s_out and s_out.translated)
+                      or bool(b_out and b_out.translated))
+        src_lang = t_out.source_lang or src
         if not translated:
+            reason = t_out.note or (
+                "every translation rung declined or failed")
+            note = (f"untranslated ({src_lang or 'unknown'}→{dst}): "
+                    f"{reason}")
             return ItemTranslation(
-                title=title, summary=summary,
-                source_lang=t_out.source_lang or src, rung=t_out.rung)
+                title=title, summary=summary, body=body,
+                original_title=title, original_summary=summary,
+                original_body=body, source_lang=src_lang,
+                target_lang=dst, rung=t_out.rung, note=note)
+        # Partial label only when the HEADLINE stayed original —
+        # a summary span the summarizer reworks anyway must not
+        # cry wolf on every digest line.
+        partial = not t_out.translated
         return ItemTranslation(
             title=t_out.text if t_out.translated else title,
             summary=(s_out.text if (s_out and s_out.translated)
                      else summary),
-            original_title=title if t_out.translated else "",
-            original_summary=summary if (s_out and s_out.translated)
-            else "",
-            source_lang=t_out.source_lang or src,
+            body=(b_out.text if (b_out and b_out.translated) else body),
+            original_title=title,
+            original_summary=summary,
+            original_body=body,
+            source_lang=src_lang, target_lang=dst,
             translated=True,
             rung=t_out.rung if t_out.translated else
-            (s_out.rung if s_out else t_out.rung))
+            (s_out.rung if (s_out and s_out.translated)
+             else (b_out.rung if b_out else t_out.rung)),
+            note=(f"partially translated ({src_lang}→{dst}): some "
+                  "parts stayed in the original" if partial else ""))
 
     def localize_rows(self, rows: list[dict[str, Any]], *,
-                      target: str = "") -> list[dict[str, Any]]:
-        """Copies of news rows with title/summary in the owner's
-        language; translated rows carry ``title_original`` /
-        ``summary_original`` / ``lang`` so renderers can keep the
-        original headline as the small secondary line.  Input rows
-        are never mutated (they are ledger rows)."""
+                      target: str = "", scope: str = "",
+                      store: Any = None) -> list[dict[str, Any]]:
+        """Copies of news rows in the target language.
+
+        ``target`` wins; else the scope's i18n-store preference;
+        else the owner's language.  Every copy carries the truth:
+        ``translated``, ``lang``, ``target_lang``,
+        ``translation_note`` (the honest label when untranslated —
+        never silent), and the originals (``title_original`` …)
+        so renderers can toggle original/translated without
+        re-translating.  Input rows are never mutated.
+        """
+        dst = (normalize_code(target)
+               or (self.target_for_scope(scope, store=store)
+                   if scope else self.owner_language()))
         out: list[dict[str, Any]] = []
         for row in rows:
             copy = dict(row)
             item = self.translate_item(
                 str(row.get("title", "") or ""),
-                str(row.get("summary", "") or ""), target=target)
-            if item.translated:
-                copy["title"] = item.title
-                copy["summary"] = item.summary
-                if item.original_title:
-                    copy["title_original"] = item.original_title
-                if item.original_summary:
-                    copy["summary_original"] = item.original_summary
-                if item.source_lang:
-                    copy["lang"] = item.source_lang
+                str(row.get("summary", "") or ""),
+                body=str(row.get("body") or row.get("content")
+                         or ""),
+                target=dst)
+            copy["title"] = item.title
+            copy["summary"] = item.summary
+            if item.body or row.get("body") or row.get("content"):
+                copy["body"] = item.body
+            copy["title_original"] = item.original_title
+            copy["summary_original"] = item.original_summary
+            if item.original_body:
+                copy["body_original"] = item.original_body
+            copy["lang"] = item.source_lang
+            copy["target_lang"] = item.target_lang or dst
+            copy["translated"] = item.translated
+            copy["translation_rung"] = item.rung
+            copy["translation_note"] = item.note
             out.append(copy)
         return out
 
@@ -1198,17 +1307,30 @@ def owner_language(context: Any) -> str:
 
 
 def localize_news_rows(context: Any,
-                       rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Delivery-path helper: rows localized for the owner.
+                       rows: list[dict[str, Any]], *,
+                       target: str = "",
+                       scope: str = "") -> list[dict[str, Any]]:
+    """Delivery-path helper: rows localized for owner/scope.
 
-    A failure inside the organ degrades to the identity rung (the
-    original rows, visibly untranslated) — a delivery never dies
-    because translation broke, and the failure is logged, not hidden.
+    A failure inside the organ degrades to labelled originals —
+    a delivery never dies because translation broke, and the
+    failure is labelled on every row, never silent.
     """
     if not rows:
         return rows
     try:
-        return translator_for(context).localize_rows(rows)
+        return translator_for(context).localize_rows(
+            rows, target=target, scope=scope)
     except Exception as exc:  # noqa: BLE001
         _log.warning("translate: localize_news_rows failed: %s", exc)
-        return rows
+        labelled = []
+        for row in rows:
+            copy = dict(row)
+            copy.setdefault("translated", False)
+            copy["translation_note"] = (
+                f"untranslated: translation organ failed "
+                f"({type(exc).__name__}: {exc})")
+            copy.setdefault("title_original",
+                            str(row.get("title", "") or ""))
+            labelled.append(copy)
+        return labelled

@@ -278,6 +278,58 @@ def register(registry: Any) -> None:
         return report.to_dict() if hasattr(report, "to_dict") else {
             "result": str(report)}
 
+    @registry.register(
+        "finance_journal",
+        description=(
+            "Trading-journal integrity verbs (wave-14G): action "
+            "inspect|quarantine|repair|restore|equity. Inspect is a "
+            "read-only audit naming every corrupt line; quarantine/"
+            "repair move corrupt lines to a sidecar (nothing is ever "
+            "deleted, owner data preserved byte-exact); restore "
+            "appends a quarantine sidecar back (needs "
+            "quarantine_path); equity returns the desk equity curve. "
+            "limit=0 means unbounded (owner override)."
+        ),
+        capability="fs.write",
+        parameters={
+            "action": "str — inspect|quarantine|repair|restore|equity",
+            "quarantine_path": "str — sidecar path for restore",
+            "limit": "int — corrupt entries / equity points bound (0=all)",
+            "include_repaired": "bool — restore repaired entries too",
+        },
+    )
+    def finance_journal(context: Any, action: str = "inspect",
+                        quarantine_path: str = "",
+                        limit: int | None = None,
+                        include_repaired: bool = False) -> dict[str, Any]:
+        from ..finance import trading_journal as tj
+
+        settings = getattr(context, "settings", None)
+        verb = (action or "inspect").strip().lower()
+        if verb == "inspect":
+            return tj.inspect_journal(
+                settings=settings,
+                limit=100 if limit is None else limit)
+        if verb == "quarantine":
+            return tj.quarantine_corrupt(settings=settings)
+        if verb == "repair":
+            return tj.repair_journal(settings=settings)
+        if verb == "restore":
+            if not quarantine_path:
+                return {"ok": False, "verb": "restore",
+                        "error": "quarantine_path is required"}
+            return tj.restore_quarantine(
+                quarantine_path, settings=settings,
+                include_repaired=include_repaired)
+        if verb == "equity":
+            return {"ok": True, "verb": "equity",
+                    **tj.equity_curve(
+                        settings=settings,
+                        limit=500 if limit is None else limit)}
+        return {"ok": False, "error": f"unknown action {action!r}",
+                "actions": ["inspect", "quarantine", "repair",
+                            "restore", "equity"]}
+
     # Expense tracking + conversational budgeting (Naira-first). Lives in
     # nomorals/finance/; registered here alongside the market tools.
     from ..finance.tools import register as _register_finance_tools

@@ -11,6 +11,10 @@ can be traced to the exact token that caused it.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_sentence",
+]
+
 import argparse
 import json
 from typing import Any

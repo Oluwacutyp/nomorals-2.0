@@ -99,6 +99,8 @@ class ExportStats:
 
 @dataclass
 class ExportResult:
+    """Outcome of one export: stats, dataset path and registered id."""
+
     stats: ExportStats
     path: str = ""
     dataset_id: str = ""
@@ -443,6 +445,37 @@ def register(registry: Any) -> None:
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    @registry.register(
+        "exporter_corpus",
+        description=(
+            "Corpus department: preview-import a local chat export "
+            "(whatsapp/discord/jsonl/csv text) into dialogs with "
+            "honest parse accounting, without persisting anything. "
+            "Imported dialogs feed the same windowing/PII/dedup/"
+            "exclusion pipeline as Telegram harvest."
+        ),
+        capability="training.export",
+        parameters={
+            "source": "str — whatsapp|discord|jsonl|csv",
+            "text": "str — export file contents",
+            "owner_names": "str — comma-separated owner sender names",
+        },
+    )
+    def _exporter_corpus(source: str = "jsonl", text: str = "",
+                         owner_names: str = "") -> dict[str, Any]:
+        from .corpus import SOURCES
+        from .corpus.sources import _IMPORTERS
+
+        importer = _IMPORTERS.get(source)
+        if importer is None:
+            return {"ok": False,
+                    "error": f"unknown source {source!r}",
+                    "sources": list(SOURCES)}
+        names = [n.strip() for n in owner_names.split(",")
+                 if n.strip()]
+        result = importer(text, owner_names=names)
+        return {"ok": bool(result.dialogs), **result.to_dict()}
 
 
 # ── Tier 3: hard exclusions + consent namespaces + contribution report ───

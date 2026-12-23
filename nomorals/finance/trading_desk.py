@@ -36,6 +36,7 @@ from ..core.logging_setup import get_logger
 from ..ta.analyst import executor_check
 from .budgets import finance_paths
 from .limits import effective_limit, truncate_detail
+from .trading_journal import _append_record
 
 _log = get_logger("nomorals.finance.trading")
 
@@ -243,11 +244,16 @@ class TradingDesk:
         tmp.replace(self.state_path)
 
     def _journal(self, event: str, **fields: Any) -> None:
-        self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+        # Wave-14L root-cause writer, shared with the system
+        # journal: strict-JSON validation/repair before touching
+        # the file (no bare NaN/Infinity, unrepairable raises
+        # JournalWriteError), one atomic O_APPEND write under the
+        # in-process + cross-process lock, torn tail isolated,
+        # fdatasynced. The old buffered text append interleaved
+        # across processes and merged into crash-partial lines.
         rec = {"ts": self._now(), "event": event, "mode": self.mode,
                **fields}
-        with self.journal_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_record(self.journal_path, rec)
 
     def journal(self, *, limit: int | None = 50) -> list[dict[str, Any]]:
         """Last N journal records, newest first.

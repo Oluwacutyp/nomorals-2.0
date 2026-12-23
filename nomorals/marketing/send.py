@@ -823,7 +823,6 @@ class SendEngine:
                                            timeout=30.0)
                 self._db.row_factory = sqlite3.Row
                 for _pragma in ("PRAGMA journal_mode=WAL",
-                                "PRAGMA synchronous=NORMAL",
                                 "PRAGMA busy_timeout=30000"):
                     with contextlib.suppress(Exception):
                         self._db.execute(_pragma)

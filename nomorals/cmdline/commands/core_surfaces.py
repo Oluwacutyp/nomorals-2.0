@@ -9,6 +9,11 @@ so — the live truth including stored overrides is ``/core`` in chat.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_core",
+    "_cmd_context",
+]
+
 import json
 from typing import Any
 

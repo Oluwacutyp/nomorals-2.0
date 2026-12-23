@@ -9,6 +9,10 @@ organ (a desktop session is opened on demand for a launch).
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_installed",
+]
+
 import argparse
 import json
 import sys

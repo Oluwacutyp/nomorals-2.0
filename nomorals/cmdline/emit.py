@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__all__ = ["_emit"]
+
 import argparse
 import json
 from typing import Any

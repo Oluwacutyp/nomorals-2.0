@@ -3,7 +3,7 @@
 Status as of the current commit. Verified means covered by a test that runs
 offline in CI, or executed by hand with the result recorded here.
 
-## Verified live counts (2026-12-12, HEAD 95452d6)
+## Verified live counts (2026-12-22, wave-14M final reconciler)
 
 Derived from the code, not hand-edited (M-20): the pinned census
 lives in `tests/registry_census.py`, `tests/test_audit_fix_docs.py`
@@ -15,19 +15,19 @@ when running `scripts/count_claims.py` and the script prints the manual
 numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
-packages: 119
+packages: 121
 schema version: 97
 migrations: 97
-packages: 119
-schema version: 96
-migrations: 96
 tables: 128 real (156 total incl. FTS shadow tables)
+tools: 1178 (83 needs-brain, 0 failed modules)
+cli commands: 253 (131 aliases)
+chat commands: 786 (338 public, all listed)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
-`__pycache__` (107) plus 16 top-level `.py` modules = 123 entries total;
+`__pycache__` (121) plus 6 top-level `.py` modules = 127 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
-(`MIGRATIONS`, 96 entries) and a freshly migrated database's
-`schema_migrations` table (96 rows, `integrity_check()` = ok);
+(`MIGRATIONS`, 97 entries) and a freshly migrated database's
+`schema_migrations` table (97 rows, `integrity_check()` = ok);
 `tables` = tables of a database migrated from empty through the
 production migration path, excluding FTS5 shadow tables
 (`*_fts`, `*_fts_config`, `*_fts_content`, `*_fts_data`, `*_fts_docsize`,

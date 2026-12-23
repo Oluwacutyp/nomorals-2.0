@@ -7,6 +7,10 @@ fingerprint recognition memory.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_audio",
+]
+
 import argparse
 import json
 import sys

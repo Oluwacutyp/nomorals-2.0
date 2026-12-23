@@ -20,6 +20,17 @@ quote; the pipeline strips sentences whose citations don't verify.
 
 from __future__ import annotations
 
+__all__ = [
+    "Claim",
+    "extract_claims",
+    "verify_claims",
+    "sentence_supported",
+    "CitationManager",
+    "Conflict",
+    "corroboration_map",
+    "find_conflicts",
+]
+
 import hashlib
 import re
 import time

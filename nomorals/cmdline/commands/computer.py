@@ -9,6 +9,10 @@ owner's sticky stop/resume.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_computer",
+]
+
 import argparse
 import json
 import sys

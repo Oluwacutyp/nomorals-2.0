@@ -181,6 +181,13 @@ def ensure_self_signed_cert(cert_path: str, key_path: str,
 
 
 class ReverseProxyHandler(BaseHTTPRequestHandler):
+    """Per-connection reverse-proxy handler (threaded server).
+
+    Forwards to the configured backend with prefix stripping,
+    Host/Location rewriting, hop-by-hop header removal and
+    idempotent retry with backoff; records every outcome.
+    """
+
     protocol_version = "HTTP/1.1"
     server_version = "NoMoralsProxy/1.0"
 
@@ -265,6 +272,7 @@ class ReverseProxyHandler(BaseHTTPRequestHandler):
                              headers=headers)
                 resp = conn.getresponse()
                 payload = resp.read()  # http.client decodes chunked for us
+                self._proxy_status = resp.status
                 self.send_response(resp.status, resp.reason)
                 public_base = ""
                 if self.domain:
@@ -293,6 +301,7 @@ class ReverseProxyHandler(BaseHTTPRequestHandler):
                                    f"errored: {exc}")
                     time.sleep(self.retry_backoff_s * (2 ** attempt))
                     continue
+                self._proxy_status = 502
                 _record("proxy_request", False,
                         detail=f"{method} {target_path} "
                                f"backend unavailable: {exc}",
@@ -408,6 +417,7 @@ def run(listen_host: str, listen_port: int, backend_host: str,
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Proxy-launch CLI: --listen/--backend [--prefix --domain --tls]."""
     ap = argparse.ArgumentParser(prog="nomorals.builders_proxy")
     ap.add_argument("--listen", required=True,
                     help="host:port to bind (e.g. 0.0.0.0:9000)")

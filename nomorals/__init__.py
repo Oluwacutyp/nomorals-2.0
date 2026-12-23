@@ -42,13 +42,25 @@ complete but *weightless* corporation:
   binary that wants everything resident).  :func:`preload` does the
   same programmatically, optionally for named attributes only.
   Nothing here gates, caps, or filters anything.
-* **Learning hook.**  With ``NM_ENTRY_LEARNING=1`` each lazy-load
-  outcome is forwarded to the department-learning contract under
-  department ``entry`` (true labels: success vs errored) — but
-  only if that stack is already resident: the front door never
-  imports the learning stack (or anything) just to open, which
-  also keeps this module layer-clean.  In-process stats are
-  always kept either way.
+* **Learning hook.**  Each lazy-load outcome is forwarded to the
+  department-learning contract under department ``entry`` (true
+  labels: success vs errored; ``NM_ENTRY_LEARNING=0`` is the
+  owner's off switch) — but only if that stack is already
+  resident: the front door never imports the learning stack (or
+  anything) just to open, which also keeps this module
+  layer-clean.  In-process stats are always kept either way, and
+  :func:`health` consumes the shared stats/targets when resident.
+* **Parallel lanes, no boot queue.**  First-touch loads are
+  double-checked under a re-entrant lock (parallel group/command
+  lanes racing one attribute get one identical object, one load,
+  one stats row), and :func:`preload` can fan the surface out
+  over worker lanes instead of serialising eager boot.
+* **Standalone proof.**  :func:`qa_self_check` proves the entry
+  contract in-process (weightless surface, failure-not-cached,
+  identity, env parsing) without importing any heavy organ;
+  ``python -m nomorals`` is the dispatch proof.  Direction,
+  surface, QA, metrics, recovery, learning, docs
+  (``docs/ROOT_ENTRY.md``) — the entry corporation, weightless.
 """
 
 from __future__ import annotations
@@ -76,10 +88,18 @@ __all__ = [
     "location",
     "offline",
     # Entry-corporation introspection / control.
+    "DEPARTMENT",
+    "SCHEMA",
     "entry_status",
+    "health",
     "lazy_load_stats",
+    "metrics",
     "preload",
+    "qa_self_check",
 ]
+
+DEPARTMENT = "entry"
+SCHEMA = "nomorals.entry/v2"
 
 #: Lazy attribute -> (submodule, attribute-in-submodule or None for
 #: the submodule itself).  Single source of truth for the surface.
@@ -95,12 +115,26 @@ _LAZY: dict[str, tuple[str, str | None]] = {
     "offline": ("offline", None),
 }
 
-_LOCK = _threading.Lock()
+# RLock, not Lock: a lazy submodule that touches this surface
+# during its own import (same thread) must not deadlock the door.
+_LOCK = _threading.RLock()
 _STATS: dict[str, dict[str, _Any]] = {}
+_METRICS: dict[str, _Any] = {
+    "lazy_loads": 0, "lazy_failures": 0, "preloads": 0,
+    "preload_failures": 0, "qa_runs": 0, "qa_failures": 0,
+    "last_load_ms": None, "last_qa_ok": None,
+}
+
+
+def _env_flag(name: str) -> bool:
+    """One env-flag grammar everywhere: 1/true/yes/on is on."""
+    return _os.environ.get(name, "").strip().lower() in (
+        "1", "true", "yes", "on")
 
 
 def _record(name: str, ok: bool, elapsed_ms: float,
             error: str = "") -> None:
+    """Stats + department learning (true labels, resident-only)."""
     with _LOCK:
         entry = _STATS.setdefault(
             name, {"loads": 0, "failures": 0, "last_ms": None,
@@ -112,26 +146,36 @@ def _record(name: str, ok: bool, elapsed_ms: float,
             entry["last_error"] = error[:500]
         entry["last_ms"] = round(elapsed_ms, 3)
         entry["total_ms"] = round(entry["total_ms"] + elapsed_ms, 3)
-    if _os.environ.get("NM_ENTRY_LEARNING", "").strip() in (
-            "1", "true", "yes"):
-        try:  # learning never breaks the front door
-            learning = _sys.modules.get(
-                "nomorals.core.department_learning")
-            if learning is None:
-                return
-            learning.record_outcome(
-                "entry", f"lazy_load:{name}", ok,
-                detail=error, latency_ms=elapsed_ms,
-                status=None if ok else "errored")
-        except Exception:  # noqa: BLE001 - fail-open by design
-            pass
+        _METRICS["lazy_loads" if ok else "lazy_failures"] += 1
+        _METRICS["last_load_ms"] = round(elapsed_ms, 3)
+    if _os.environ.get("NM_ENTRY_LEARNING", "").strip() == "0":
+        return  # owner off switch; default is record-when-resident
+    try:  # learning never breaks the front door (fail-open)
+        learning = _sys.modules.get(
+            "nomorals.core.department_learning")
+        if learning is None:
+            return
+        learning.record_outcome(
+            DEPARTMENT, f"lazy_load:{name}", ok,
+            detail=error, latency_ms=elapsed_ms,
+            status=None if ok else "errored")
+    except Exception:  # noqa: BLE001 - fail-open by design
+        pass
 
 
 def __getattr__(name: str) -> _Any:
+    """PEP 562 lazy surface: one load, identical object, retryable."""
     spec = _LAZY.get(name)
     if spec is None:
         raise AttributeError(
             f"module {__name__!r} has no attribute {name!r}")
+    with _LOCK:  # double-checked: racing lanes share one load
+        if name in globals():
+            return globals()[name]
+        return _load_lazy(name, spec)
+
+
+def _load_lazy(name: str, spec: tuple[str, str | None]) -> _Any:
     submodule, attr = spec
     started = _time.perf_counter()
     try:
@@ -183,6 +227,7 @@ def __getattr__(name: str) -> _Any:
 
 
 def __dir__() -> list[str]:
+    """Public surface plus lazy names, without loading any of them."""
     return sorted(set(globals()) | set(_LAZY))
 
 
@@ -192,26 +237,125 @@ def lazy_load_stats() -> dict[str, dict[str, _Any]]:
         return {name: dict(entry) for name, entry in _STATS.items()}
 
 
-def preload(*names: str) -> dict[str, bool]:
+def preload(*names: str, parallel: bool = False,
+            workers: int = 0) -> dict[str, bool]:
     """Eagerly load lazy attributes (all of them by default).
 
     Owner override: residency is the owner's call, never a cap.
     Returns ``{name: loaded_ok}``; a failure is reported, not
     raised, so one broken organ cannot block the rest of the
-    surface from coming up.
+    surface from coming up.  ``parallel=True`` fans first-touch
+    loads over worker lanes (per-name keys, no serial boot queue);
+    capability is identical either way, only wall-time adapts.
     """
     wanted = list(names) if names else sorted(_LAZY)
-    result: dict[str, bool] = {}
-    for name in wanted:
+
+    def load_one(name: str) -> bool:
         try:
             if name in _LAZY and name not in globals():
                 __getattr__(name)
             else:
                 globals()[name]
-            result[name] = True
+            return True
         except Exception:  # noqa: BLE001 - reported in the dict
-            result[name] = False
+            return False
+
+    if parallel and len(wanted) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        lanes = workers or min(8, len(wanted))
+        with ThreadPoolExecutor(max_workers=lanes) as pool:
+            outcomes = list(pool.map(load_one, wanted))
+        result = dict(zip(wanted, outcomes))
+    else:
+        result = {name: load_one(name) for name in wanted}
+    with _LOCK:
+        _METRICS["preloads"] += 1
+        _METRICS["preload_failures"] += sum(
+            1 for ok in result.values() if not ok)
     return result
+
+
+def metrics() -> dict[str, _Any]:
+    """Entry metrics: lazy loads/failures, preloads, QA verdicts."""
+    with _LOCK:
+        return {**_METRICS, "department": DEPARTMENT,
+                "schema": SCHEMA, "version": __version__,
+                "lazy_names": len(_LAZY),
+                "loaded": sum(1 for n in _LAZY if n in globals())}
+
+
+def health() -> dict[str, _Any]:
+    """Department health: status + learning consumption if resident.
+
+    Never imports the learning stack just to report: when it is
+    not resident the absence is stated honestly, not papered over.
+    """
+    report = entry_status()
+    learning: dict[str, _Any] = {"department": DEPARTMENT,
+                                 "resident": False}
+    module = _sys.modules.get("nomorals.core.department_learning")
+    if module is not None:
+        learning["resident"] = True
+        try:
+            learning["stats"] = module.department_learning_stats(
+                DEPARTMENT)
+            learning["evolution_targets"] = \
+                module.evolution_targets(5)
+        except Exception as exc:  # noqa: BLE001 - honest absence
+            learning["error"] = f"{type(exc).__name__}: {exc}"
+    report["learning"] = learning
+    report["metrics"] = metrics()
+    return report
+
+
+def qa_self_check() -> dict[str, _Any]:
+    """Standalone proof of the entry contract; imports nothing heavy.
+
+    Checks the declared surface, lazy registry, env grammar,
+    failure-not-cached recovery, and stats shape.  Records the
+    verdict into department learning when resident (true label:
+    a failed check is a failure, never dressed as success).
+    """
+    checks: dict[str, bool] = {}
+    checks["surface_declared"] = all(
+        name in __all__ for name in _LAZY)
+    checks["version_present"] = bool(__version__) and \
+        version_info.major >= 0
+    checks["dir_covers_lazy"] = set(_LAZY) <= set(__dir__())
+    checks["env_grammar"] = _env_flag("NM_ENTRY_QA_ABSENT") is False
+    probe = "_qa_probe_missing"
+    _LAZY[probe] = ("no_such_module_entry_qa", None)
+    try:
+        try:
+            __getattr__(probe)
+            checks["failure_raises_named"] = False
+        except ImportError as exc:
+            checks["failure_raises_named"] = probe in str(exc)
+        checks["failure_not_cached"] = probe not in globals()
+    finally:
+        del _LAZY[probe]
+        with _LOCK:
+            _STATS.pop(probe, None)
+    ok = all(checks.values())
+    with _LOCK:
+        _METRICS["qa_runs"] += 1
+        _METRICS["qa_failures"] += 0 if ok else 1
+        _METRICS["last_qa_ok"] = ok
+    if _os.environ.get("NM_ENTRY_LEARNING", "").strip() != "0":
+        try:  # fail-open; resident-only, like every entry record
+            learning = _sys.modules.get(
+                "nomorals.core.department_learning")
+            if learning is not None:
+                learning.record_outcome(
+                    DEPARTMENT, "qa_self_check", ok,
+                    detail=str(checks),
+                    status=None if ok else "errored")
+        except Exception:  # noqa: BLE001
+            pass
+    return {"department": DEPARTMENT, "schema": SCHEMA, "ok": ok,
+            "checks": checks, "metrics": metrics(),
+            "standalone": "python -m nomorals --help"}
 
 
 def entry_status() -> dict[str, _Any]:
@@ -219,20 +363,19 @@ def entry_status() -> dict[str, _Any]:
     loaded = sorted(name for name in _LAZY if name in globals())
     stats = lazy_load_stats()
     return {
-        "department": "entry",
+        "department": DEPARTMENT,
+        "schema": SCHEMA,
         "version": __version__,
         "surface": list(__all__),
         "lazy": sorted(_LAZY),
         "loaded": loaded,
         "not_loaded": sorted(set(_LAZY) - set(loaded)),
         "lazy_load_stats": stats,
-        "eager_env": bool(_os.environ.get(
-            "NM_EAGER_ENTRY", "").strip()),
+        "eager_env": _env_flag("NM_EAGER_ENTRY"),
         "ok": all(entry["failures"] == 0
                   for entry in stats.values()),
     }
 
 
-if _os.environ.get("NM_EAGER_ENTRY", "").strip() in (
-        "1", "true", "yes"):
-    preload()
+if _env_flag("NM_EAGER_ENTRY"):
+    preload(parallel=_env_flag("NM_EAGER_ENTRY_PARALLEL"))

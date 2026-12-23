@@ -19,6 +19,10 @@ deny-closed by a missing grant and never ungated.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_skill_pkg",
+]
+
 import argparse
 import json
 import sys

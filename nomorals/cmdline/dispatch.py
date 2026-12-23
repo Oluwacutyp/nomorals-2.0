@@ -12,6 +12,17 @@ imports on first dispatch, in full.
 
 from __future__ import annotations
 
+__all__ = [
+    "main",
+    "TERMINAL_COMMANDS",
+    "run_command_string",
+    "cli_command_lane",
+    "dispatch_many",
+    "reset_shared_dispatcher",
+    "_cmd_config",
+    "register_command",
+]
+
 import argparse
 import contextlib
 import io
@@ -288,6 +299,15 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_tui": ("commands.tui", "_cmd_tui"),
     "_cmd_update": ("commands.update", "_cmd_update"),
     "_cmd_verify_matrix": ("commands.studios", "_cmd_verify_matrix"),
+    "_cmd_tier0_rollback": ("commands.studios", "_cmd_tier0_rollback"),
+    "_cmd_museum_failures": ("commands.studios", "_cmd_museum_failures"),
+    "_cmd_archives": ("commands.studios", "_cmd_archives"),
+    "_cmd_verification": ("commands.studios", "_cmd_verification"),
+    "_cmd_console": ("commands.studios", "_cmd_console"),
+    "_cmd_careers": ("commands.studios", "_cmd_careers"),
+    "_cmd_assets": ("commands.studios", "_cmd_assets"),
+    "_cmd_retrieval": ("commands.studios", "_cmd_retrieval"),
+    "_cmd_hijack_guard": ("commands.studios", "_cmd_hijack_guard"),
     "_cmd_vision": ("commands.vision", "_cmd_vision"),
     "_cmd_visuals": ("commands.visuals", "_cmd_visuals"),
     "_cmd_voice": ("commands.voice", "_cmd_voice"),
@@ -586,7 +606,15 @@ def run_command_string(cmd: str) -> str:
 # state-conflict shape — stay serial while different commands fly.
 
 _capture_local = threading.local()
-_dispatch_many_lock = threading.Lock()
+# Routed streams are refcounted, not batch-locked: capture buffers
+# are thread-local, so concurrent batches (two consoles, a console
+# plus a chat bridge) run truly in parallel and an owner batch never
+# queues behind a whole background batch.  The first batch installs
+# the routed streams; the last one out restores the real ones.
+_routed_lock = threading.Lock()
+_routed_refs = 0
+_routed_saved: tuple[Any, Any] | None = None
+_routed_streams: tuple[Any, Any] | None = None
 
 
 class _CaptureBuffer:
@@ -734,7 +762,9 @@ def dispatch_many(commands: Sequence[str], *, owner: bool = True,
     the fast department and never wait behind brain-needing ones;
     owner commands ride the reserve in either department; the same
     command name serialises (state conflicts), different commands
-    run concurrently.  Full command surface, full depth — only the
+    run concurrently, and concurrent batches run concurrently too
+    (refcounted routed streams; capture is thread-local).  Full
+    command surface, full depth — only the
     queue changes.  Never raises: per-command failures come back
     as text, exactly like :func:`run_command_string`.
     """
@@ -747,18 +777,61 @@ def dispatch_many(commands: Sequence[str], *, owner: bool = True,
         # routed streams; run inline serially instead (still full
         # surface, no starvation of the outer batch).
         return [run_command_string(c) for c in cmds]
-    # One batch at a time owns the process-global routed streams;
-    # parallelism is within the batch.  Concurrent batches queue
-    # here rather than interleaving into each other's buffers.
-    with _dispatch_many_lock:
-        return _dispatch_many_locked(cmds, owner=owner,
+    _install_routed_streams()
+    try:
+        return _dispatch_many_batch(cmds, owner=owner,
                                      dispatcher=dispatcher)
+    finally:
+        _uninstall_routed_streams()
 
 
-def _dispatch_many_locked(cmds: list[str], *, owner: bool,
-                          dispatcher: Any) -> list[str]:
-    own_dispatcher = dispatcher is None
-    if own_dispatcher:
+def _install_routed_streams() -> None:
+    global _routed_refs, _routed_saved, _routed_streams
+    with _routed_lock:
+        if _routed_refs == 0:
+            _routed_saved = (sys.stdout, sys.stderr)
+            _routed_streams = (
+                _ThreadRoutedStream(sys.stdout, "out"),
+                _ThreadRoutedStream(sys.stderr, "err"))
+            sys.stdout, sys.stderr = _routed_streams  # type: ignore[assignment]
+        _routed_refs += 1
+
+
+def _uninstall_routed_streams() -> None:
+    global _routed_refs, _routed_saved, _routed_streams
+    with _routed_lock:
+        _routed_refs = max(0, _routed_refs - 1)
+        if _routed_refs == 0 and _routed_saved is not None:
+            # Restore only if our routed streams are still installed
+            # (a host that swapped streams mid-batch keeps its own).
+            if _routed_streams is not None \
+                    and sys.stdout is _routed_streams[0]:
+                sys.stdout = _routed_saved[0]
+            if _routed_streams is not None \
+                    and sys.stderr is _routed_streams[1]:
+                sys.stderr = _routed_saved[1]
+            _routed_saved = None
+            _routed_streams = None
+
+
+_shared_dispatcher: Any = None
+_shared_dispatcher_lock = threading.Lock()
+
+
+def _get_shared_dispatcher() -> Any:
+    """Process-wide lane dispatcher, built once.
+
+    Constructing a dispatcher per batch re-imported the agents
+    command-lanes package and reloaded settings every time — the
+    first batch paid seconds and every later batch paid again.
+    The console/chat-bridge shape is repeated batches in one
+    process, so the lanes are shared; sizing is read at first
+    build (``reset_shared_dispatcher`` re-reads it).
+    """
+    global _shared_dispatcher
+    with _shared_dispatcher_lock:
+        if _shared_dispatcher is not None:
+            return _shared_dispatcher
         from ..core.config import load_settings
         try:
             settings = load_settings(None)
@@ -767,7 +840,8 @@ def _dispatch_many_locked(cmds: list[str], *, owner: bool,
         try:
             from ..agents.partner.command_lanes import (
                 CommandLaneDispatcher)
-            dispatcher = CommandLaneDispatcher(settings=settings)
+            _shared_dispatcher = CommandLaneDispatcher(
+                settings=settings)
         except Exception:  # noqa: BLE001 - light fallback below
             # The partner command-lanes module drags the agents
             # package (and optional deps like PIL) into what should
@@ -775,12 +849,27 @@ def _dispatch_many_locked(cmds: list[str], *, owner: bool,
             # two-department shape directly on core.lanes: fast
             # department for deterministic, brain department for
             # the rest, owner reserve in both, per-command FIFO.
-            dispatcher = _CoreLaneDispatcher(settings=settings)
-    real_out, real_err = sys.stdout, sys.stderr
-    routed_out = _ThreadRoutedStream(real_out, "out")
-    routed_err = _ThreadRoutedStream(real_err, "err")
-    sys.stdout, sys.stderr = routed_out, routed_err  # type: ignore[assignment]
+            _shared_dispatcher = _CoreLaneDispatcher(
+                settings=settings)
+        return _shared_dispatcher
 
+
+def reset_shared_dispatcher() -> None:
+    """Drop the shared dispatcher (settings/profile changed)."""
+    global _shared_dispatcher
+    with _shared_dispatcher_lock:
+        dispatcher, _shared_dispatcher = _shared_dispatcher, None
+    if dispatcher is not None:
+        try:
+            dispatcher.shutdown(wait=False)
+        except Exception:  # noqa: BLE001 - reset never raises
+            pass
+
+
+def _dispatch_many_batch(cmds: list[str], *, owner: bool,
+                          dispatcher: Any) -> list[str]:
+    if dispatcher is None:
+        dispatcher = _get_shared_dispatcher()
     def _run(cmd: str) -> str:
         _capture_local.active = True
         try:
@@ -806,16 +895,16 @@ def _dispatch_many_locked(cmds: list[str], *, owner: bool,
                 owner=owner, resource=f"cli:{canonical}"))
         return [f.result() for f in futures]
     finally:
-        # Drain before restoring streams: a submit failure mid-batch
-        # must not leave workers writing into restored real stdout.
+        # Drain before releasing the routed streams: a submit
+        # failure mid-batch must not leave workers writing into
+        # restored real stdout.
         for future in futures:
             try:
                 future.result()
             except Exception:  # noqa: BLE001 - already surfaced
                 pass
-        sys.stdout, sys.stderr = real_out, real_err
-        if own_dispatcher:
-            dispatcher.shutdown(wait=False)
+        # Shared dispatcher stays warm for the next batch; an
+        # injected dispatcher is the caller's to shut down.
 
 
 def _attach_cli_session(context: Any) -> None:
@@ -1243,6 +1332,16 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "deep-eval": _CommandSpec("_cmd_deep_eval", needs_context=False),
     "wiki": _CommandSpec("_cmd_wiki", needs_context=False),
     "recruit": _CommandSpec("_cmd_recruit", needs_context=False),
+    # Wave-14 department commands run standalone like the studios.
+    "tier0-rollback": _CommandSpec("_cmd_tier0_rollback", needs_context=False),
+    "museum-failures": _CommandSpec("_cmd_museum_failures", needs_context=False),
+    "archives": _CommandSpec("_cmd_archives", needs_context=False),
+    "verification": _CommandSpec("_cmd_verification", needs_context=False),
+    "console": _CommandSpec("_cmd_console", needs_context=False),
+    "careers": _CommandSpec("_cmd_careers", needs_context=False),
+    "assets": _CommandSpec("_cmd_assets", needs_context=False),
+    "retrieval": _CommandSpec("_cmd_retrieval", needs_context=False),
+    "hijack-guard": _CommandSpec("_cmd_hijack_guard", needs_context=False),
     "sandbox": _CommandSpec("_cmd_sandbox", needs_context=False),
     "apk": _CommandSpec("_cmd_apk"),
     "re": _CommandSpec("_cmd_re"),

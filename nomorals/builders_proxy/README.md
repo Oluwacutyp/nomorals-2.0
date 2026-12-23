@@ -17,7 +17,7 @@ CLI turn exits, plus the complete corporation around it.
   `parallel_probes`, `builders_proxy_health`, `builders_proxy_self_proof`, …).
 - Tool hook: `register(registry)` in `department.py`
   (`builders_proxy_health` / `builders_proxy_route` /
-  `builders_proxy_probe`).
+  `builders_proxy_traffic` / `builders_proxy_probe`).
 
 ## Corporation
 
@@ -32,6 +32,9 @@ CLI turn exits, plus the complete corporation around it.
 | pipeline | parallel probe/TLS lanes, profile-aware sizing, per-key ordering, backpressure |
 | metrics | per-action counters/latency/failures, health/status |
 | learning | shared `core.department_learning.record_outcome`, success **and** failure, true labels |
+| balancing | `traffic.BackendPool` round-robin/weighted/least-connections/sticky/random, drain, health, canary weights |
+| policy | `traffic.TrafficPolicy` owner-set rate limit, IP lists, auth, CORS, header/redirect rules |
+| journal | `traffic.AccessJournal` durable JSONL access log, rotation, corrupt-line recovery, aggregates |
 | qa | `qa_self_check` gate + standalone proof (real localhost backend + proxy) |
 
 ## Speed / owner sovereignty

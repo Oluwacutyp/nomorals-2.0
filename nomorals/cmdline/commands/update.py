@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_update",
+]
+
 import argparse
 import os
 from pathlib import Path

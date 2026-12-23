@@ -16,6 +16,12 @@ nothing.
 
 from __future__ import annotations
 
+__all__ = [
+    "PHYSICS_SEED_TOPICS",
+    "physics_sources",
+    "ask_physics",
+]
+
 from typing import Any
 
 from .sources import SOURCES

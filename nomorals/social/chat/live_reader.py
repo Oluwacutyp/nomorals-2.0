@@ -228,7 +228,9 @@ class LiveReader:
 
     def read(self, token: str, verb: str, *,
              surface: str = SURFACE_READ,
-             story_resolver: Any = None) -> LiveReadResult:
+             story_resolver: Any = None,
+             reader_key: str = "",
+             allow_foreign: bool = False) -> LiveReadResult:
         """Actuate one reading token on its desk: ``n`` next,
         ``p`` prev, ``c`` contents, ``j<row>`` jump to a contents
         row, ``u`` switch to the newer revision.  The token's
@@ -245,6 +247,19 @@ class LiveReader:
             return LiveReadResult(
                 status=READ_UNKNOWN, kind=READ_NOTE,
                 text=gate.expired_note)
+        if reader_key and not allow_foreign \
+                and session.reader_key != reader_key:
+            # The token is a continuation control for the chat the
+            # document was delivered to — anyone IN that chat may
+            # page it in place, but the token does not carry the
+            # document into a different room. The owner
+            # (allow_foreign, identity-proven by the caller) may
+            # page her own document from anywhere.
+            return LiveReadResult(
+                status=READ_NOTE, kind=READ_NOTE,
+                text=("that reading control belongs to a different "
+                      "chat — page it where the document landed"),
+                session=session)
         if not session.document_id.startswith(gate.prefix):
             return LiveReadResult(
                 status=READ_NOTE, kind=READ_NOTE,
@@ -352,7 +367,9 @@ class LiveReader:
 
     # ── file actions ─────────────────────────────────────────────
 
-    def file_for(self, token: str, fmt: str) -> LiveReadResult:
+    def file_for(self, token: str, fmt: str, *,
+                 reader_key: str = "",
+                 allow_foreign: bool = False) -> LiveReadResult:
         """The file action for a reading token: the branded HTML,
         PDF or EPUB edition, or the raw original — ``(path, name,
         caption)`` in ``file`` when the edition builds, else a
@@ -365,6 +382,13 @@ class LiveReader:
                 status=READ_UNKNOWN, kind=READ_NOTE,
                 text=("that file control has expired — /read "
                       "lists what this chat has open"))
+        if reader_key and not allow_foreign \
+                and session.reader_key != reader_key:
+            return LiveReadResult(
+                status=READ_NOTE, kind=READ_NOTE,
+                text=("that file control belongs to a different "
+                      "chat — fetch it where the document landed"),
+                session=session)
         if not session.document_id.startswith("text:"):
             return LiveReadResult(
                 status=READ_NOTE, kind=READ_NOTE,

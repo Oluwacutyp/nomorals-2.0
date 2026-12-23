@@ -159,12 +159,14 @@ def test_context_scope_owner_dm_vs_public_surfaces():
     assert scope["allow_owner_private"] and scope["allow_cross_chat"]
     assert not scope["restricted"]
 
-    # Owner on the gated public bot: restricted like everyone.
+    # Owner DM on the public bot: private audience, owner room
+    # (identity + audience, 2026-12-22 — no surface veto).
     gated = _msg("telegram-bot", 42, 0, kind="dm")
     gated.chat.chat_id = "42"
     gated.chat.key = "telegram-bot:42"
     scope = context_scope(gated, is_owner_chat=True)
-    assert scope["restricted"] and not scope["allow_owner_private"]
+    assert scope["allow_owner_private"] and scope["allow_cross_chat"]
+    assert not scope["restricted"]
 
     # A group is restricted even if flagged owner chat.
     group = _msg("whatsapp", 9, 0)

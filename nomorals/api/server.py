@@ -1171,6 +1171,18 @@ class APIServer:
             _log.warning("api department routes not registered",
                          exc_info=True)
 
+        # Department health routes (nomorals/api/department_routes):
+        # GET /<department>/health|metrics|learning for the wave-14
+        # corporations + GET /departments/health parallel sweep.
+        # Same guarded shape as above.
+        try:
+            from .department_routes import register_department_routes
+
+            register_department_routes(self, context)
+        except Exception:  # noqa: BLE001 - department routes additive
+            _log.warning("department health routes not registered",
+                         exc_info=True)
+
         @self.route(
             "POST", "/tools/call",
             description="Call a tool as the principal, with exactly its capability grant",

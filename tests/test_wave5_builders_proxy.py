@@ -389,6 +389,7 @@ def test_register_tool_surface():
     dept.register(FakeRegistry())
     assert set(registered) == {"builders_proxy_health",
                                "builders_proxy_route",
+                               "builders_proxy_traffic",
                                "builders_proxy_probe"}
     assert registered["builders_proxy_route"](
         path="/app/x", prefix="/app")["target_path"] == "/x"

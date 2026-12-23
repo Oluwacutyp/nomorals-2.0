@@ -16,13 +16,13 @@ def _ctx(**kw):
 
 
 class PulsePrefsTests(unittest.TestCase):
-    def test_default_time_is_2300(self):
+    def test_default_time_is_0600_owner_local(self):
         from nomorals.agents.morning_pulse import pulse_time
-        self.assertEqual(pulse_time(_ctx()), "23:00")
+        self.assertEqual(pulse_time(_ctx()), "06:00")
 
-    def test_default_timezone_is_denver(self):
+    def test_default_timezone_is_owner_lagos(self):
         from nomorals.agents.morning_pulse import pulse_timezone
-        self.assertEqual(pulse_timezone(_ctx()), "America/Denver")
+        self.assertEqual(pulse_timezone(_ctx()), "Africa/Lagos")
 
     def test_job_name(self):
         from nomorals.agents.morning_pulse import PULSE_JOB_NAME
@@ -30,47 +30,51 @@ class PulsePrefsTests(unittest.TestCase):
 
 
 class EnsurePulseJobTests(unittest.TestCase):
-    def test_registers_daily_2300_denver(self):
+    """ensure_pulse_job rides the canonical ensure_job upsert seam:
+    the scheduler's native ensure_job receives name/spec/payload/
+    timezone/policies and returns a status dict."""
+
+    def test_registers_daily_0600_lagos(self):
         from nomorals.agents.morning_pulse import ensure_pulse_job
         sched = MagicMock()
-        sched.list_jobs.return_value = []
-        sched.add.return_value = {"id": "job-1"}
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "created"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             res = ensure_pulse_job(_ctx())
         self.assertTrue(res.get("scheduled"))
-        # check the add call: name, spec, kind, payload, timezone kwarg
-        args, kwargs = sched.add.call_args
+        args, kwargs = sched.ensure_job.call_args
         self.assertEqual(args[0], "morning-pulse")
-        self.assertEqual(args[1], "daily 23:00")
-        self.assertEqual(kwargs.get("timezone"), "America/Denver")
+        self.assertEqual(args[1], "daily 06:00")
+        self.assertEqual(kwargs.get("timezone"), "Africa/Lagos")
         payload = args[3]
         self.assertEqual(payload["tool"], "pulse")
         self.assertEqual(payload["args"], {"action": "run"})
 
     def test_idempotent_when_already_scheduled(self):
-        from nomorals.agents.morning_pulse import PULSE_POLICIES, ensure_pulse_job
+        from nomorals.agents.morning_pulse import ensure_pulse_job
         sched = MagicMock()
-        sched.list_jobs.return_value = [
-            {"id": "job-1", "name": "morning-pulse", "spec": "23:00",
-             **PULSE_POLICIES}]
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "unchanged"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             res = ensure_pulse_job(_ctx())
         self.assertTrue(res.get("already_scheduled"))
-        sched.add.assert_not_called()
 
     def test_replaces_stale_time(self):
+        # The upsert reconciles a stale spec in place (status
+        # "updated") — no remove+add churn destroying owner state.
         from nomorals.agents.morning_pulse import ensure_pulse_job
         sched = MagicMock()
-        sched.list_jobs.return_value = [
-            {"id": "old-1", "name": "morning-pulse", "spec": "07:00"}]
-        sched.add.return_value = {"id": "new-1"}
+        sched.ensure_job.return_value = {"id": "old-1",
+                                         "status": "updated"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
-            ensure_pulse_job(_ctx())
-        sched.remove.assert_called_once_with("old-1")
-        sched.add.assert_called_once()
+            res = ensure_pulse_job(_ctx())
+        sched.ensure_job.assert_called_once()
+        self.assertEqual(sched.ensure_job.call_args[0][1],
+                         "daily 06:00")
+        self.assertTrue(res.get("already_scheduled"))
 
 
 class ScriptTests(unittest.TestCase):
@@ -176,8 +180,8 @@ class PulseToolTests(unittest.TestCase):
         morning_pulse.register(registry)
         self.assertIn("pulse", captured)
         res = captured["pulse"](action="config")
-        self.assertEqual(res["time"], "23:00")
-        self.assertEqual(res["timezone"], "America/Denver")
+        self.assertEqual(res["time"], "06:00")
+        self.assertEqual(res["timezone"], "Africa/Lagos")
         self.assertIn("hosts", res)
 
 

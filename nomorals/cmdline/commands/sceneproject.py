@@ -10,6 +10,10 @@ Assets/`` — no hub, no shared queue.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_sceneproject",
+]
+
 import argparse
 import json
 import sys

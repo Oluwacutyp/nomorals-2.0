@@ -37,6 +37,18 @@ library wired — never fake cross-system results.
 
 from __future__ import annotations
 
+__all__ = [
+    "WISDOM_KEYWORDS",
+    "NARRATIVE_KEYWORDS",
+    "touches_wisdom_domains",
+    "touches_narrative",
+    "query_wisdom",
+    "query_books",
+    "ground_claim_with_science",
+    "narrative_frame",
+    "cross_query",
+]
+
 # Keyword gates for "does this problem touch the other system's turf?"
 WISDOM_KEYWORDS = (
     "meaning", "purpose", "ethics", "ethical", "moral", "consciousness",
@@ -54,11 +66,13 @@ NARRATIVE_KEYWORDS = (
 
 
 def touches_wisdom_domains(problem: str) -> bool:
+    """True when the problem text touches wisdom-domain keywords."""
     text = (problem or "").lower()
     return any(k in text for k in WISDOM_KEYWORDS)
 
 
 def touches_narrative(problem: str) -> bool:
+    """True when the problem text touches narrative keywords."""
     text = (problem or "").lower()
     return any(k in text for k in NARRATIVE_KEYWORDS)
 

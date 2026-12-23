@@ -9,6 +9,10 @@ traceback and never a fake reading.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_kinect",
+]
+
 import argparse
 import json
 import sys

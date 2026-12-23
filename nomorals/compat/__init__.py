@@ -96,6 +96,13 @@ __all__ = [
     "resolve_workers",
     "self_proof",
     "suppress_learning",
+    # snapshot + environment specialists (lazy, see __getattr__)
+    "capture_snapshot",
+    "diff_snapshots",
+    "snapshot_history",
+    "environment_report",
+    "remediation_plan",
+    "readiness",
 ]
 
 
@@ -1066,3 +1073,22 @@ from .department import (  # noqa: E402
     resolve_workers,
     self_proof,
 )
+
+
+
+# Snapshot/environment specialists are lazy: importing compat stays
+# cheap and cycle-free; the names resolve on first use.
+def __getattr__(name: str) -> Any:
+    """Resolve lazy specialist exports (PEP 562)."""
+    if name in ("capture_snapshot", "diff_snapshots",
+                "snapshot_history"):
+        from . import snapshot
+
+        return getattr(snapshot, name)
+    if name in ("environment_report", "remediation_plan",
+                "readiness"):
+        from . import environment
+
+        return getattr(environment, name)
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

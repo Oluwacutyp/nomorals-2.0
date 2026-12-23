@@ -65,6 +65,7 @@ from .palette import (
     visible_width,
     wrap_visible,
 )
+from .transcript import export_transcript, plain_summary, transcript_stats
 from .themes import (
     ROLES,
     describe_theme,
@@ -176,6 +177,9 @@ __all__ = [
     "braille_chart",
     "columns_chart",
     "complete",
+    "export_transcript",
+    "plain_summary",
+    "transcript_stats",
     "describe_theme",
     "format_feed_line",
     "format_message_card",

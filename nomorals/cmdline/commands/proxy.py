@@ -23,6 +23,10 @@ when, who, where and why, not by its row id.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_proxy",
+]
+
 import argparse
 import os
 import sys

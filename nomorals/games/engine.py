@@ -886,7 +886,36 @@ class GameEngine:
         except Exception:  # noqa: BLE001
             _log.debug("match sweep failed", exc_info=True)
         self._maybe_recover_settlements()
+        self._maybe_backfill_stat_points(now)
         self._maybe_prune_history(now)
+
+    def _maybe_backfill_stat_points(self, now: float) -> None:
+        """Startup + hourly owed-stat-points sweep (wave-14M).
+
+        The ticker's first sweep after engine start reconciles
+        every player (pending keyed XP first, then owed points
+        from persisted XP), so levels gained while an award path
+        was broken land without waiting for each player's next
+        battle; hourly after that. Exactly-once and idempotent
+        (``backfill_owed_stat_points``), never claws back, and
+        fail-open: a sweep error is logged and retried next hour,
+        never a ticker death. The last summary stays on
+        ``self._stat_points_backfill`` for owner surfaces.
+        """
+        if self.db is None:
+            return
+        last = getattr(self, "_last_stat_points_backfill", None)
+        if last is not None and now - last < 3600:
+            return
+        self._last_stat_points_backfill = now
+        try:
+            from .stats import backfill_owed_stat_points
+
+            self._stat_points_backfill = backfill_owed_stat_points(
+                self.db, source="startup-sweep")
+        except Exception:  # noqa: BLE001 - sweep must never kill ticker
+            _log.debug("stat-points backfill sweep failed",
+                       exc_info=True)
 
     def _maybe_recover_settlements(self) -> None:
         """Throttled: re-finish rooms whose game is decided but
@@ -917,7 +946,18 @@ class GameEngine:
                            exc_info=True)
         for room in due:
             try:
-                self._finish(room)
+                # A finish that aborted in-process already told the
+                # chat "nothing was paid; will retry" — when the
+                # recovery settle lands, its LEVEL UP / points lines
+                # must reach the chat too. Discarding them here was
+                # half the live bug: XP and points landed silently,
+                # so the level rose with no points ever shown.
+                was_aborted = bool(
+                    getattr(room, "_settle_aborted", False))
+                msgs = self._finish(room)
+                if was_aborted and msgs and not getattr(
+                        room, "_settle_aborted", False):
+                    self._emit(room, "\n".join(msgs))
             except Exception:  # noqa: BLE001
                 _log.exception("settlement recovery finish failed: %s",
                                room.game)
@@ -2756,32 +2796,44 @@ class GameEngine:
         never double-grant), and the XP itself is re-awarded only
         when the persisted XP still sits below the level the
         receipt claims, i.e. the award demonstrably never landed.
-        Residual race, named honestly: a background retry of the
-        original deferred award that is still queued could land
-        after this re-award and double that one award. The check
-        above (persisted XP below the claimed level) means the
-        retry has not landed by replay time; replays run in the
-        recovery sweep, well after the retry's 1s cadence would
-        have landed a freed writer.
+        Keyed awards (wave-14K) close the old residual race: the
+        original award's ledger row is applied through the same
+        exactly-once flip the background retry uses, so replay +
+        retry can never both move the XP. Legacy receipts with no
+        ledger row keep the persisted-below-claimed check, and their
+        re-award is now keyed too, so it can only ever land once.
         """
         from .progression import (
-            award_xp, describe_level_up, level_for_xp, xp_for_level)
+            apply_pending_xp_award, award_xp, describe_level_up,
+            level_for_xp, xp_award_state, xp_for_level)
         from .stats import StatStore
         levels = [int(x) for x in (rec.get("levels_gained") or [])]
         amount = int(rec.get("xp") or 0)
+        award_key = f"settle:{room.id}:{player.key}"
         try:
             cur_xp = int(self.store.get_for(player).xp)
         except Exception:  # noqa: BLE001
             cur_xp = 0
         persisted = level_for_xp(cur_xp)
         if rec.get("xp_applied") is False and amount > 0 and levels:
-            lowest = min(levels)
-            if cur_xp < xp_for_level(lowest):
-                _nl, gained = award_xp(
-                    self.store, player, amount,
-                    reason=f"{room.game}:replay")
-                levels = sorted(set(levels) | set(gained))
-                persisted = max(persisted, int(_nl))
+            if xp_award_state(self.db, award_key) is not None:
+                # The durable claim exists: apply it (exactly once)
+                # instead of inventing a second award.
+                apply_pending_xp_award(self.store, award_key)
+                try:
+                    cur_xp = int(self.store.get_for(player).xp)
+                except Exception:  # noqa: BLE001
+                    pass
+                persisted = max(persisted, level_for_xp(cur_xp))
+            else:
+                lowest = min(levels)
+                if cur_xp < xp_for_level(lowest):
+                    _nl, gained = award_xp(
+                        self.store, player, amount,
+                        reason=f"{room.game}:replay",
+                        award_key=award_key)
+                    levels = sorted(set(levels) | set(gained))
+                    persisted = max(persisted, int(_nl))
         target = max([persisted, *levels]) if levels else persisted
         if target <= 1 and not levels:
             return
@@ -3053,6 +3105,12 @@ class GameEngine:
                 room.id, room.game, room.chat_key)
         settle_receipts: dict[str, Any] = {"players": {}}
         sink_due: list[tuple[Player, int]] = []
+        # Keyed XP awards that could not land inside the settle
+        # (wave-14K): their ledger rows commit WITH the settle, and
+        # the exactly-once retry is queued only after that commit —
+        # an aborted settle rolls the claim back and queues nothing,
+        # so the retry finish re-claims instead of double-awarding.
+        xp_pending: list[str] = []
         settle_cm: Any = None
         settle_aborted = False
         if extra:
@@ -3657,18 +3715,22 @@ class GameEngine:
                             pct = 0.0
                         if pct:
                             amount = int(round(amount * (1.0 + pct)))
+                        # Keyed exactly-once award (wave-14K root
+                        # cause): slice 190 aborted the WHOLE settle
+                        # when this write could not land, so the
+                        # level-up and its stat points never fired
+                        # in the reply and recovery settled silently.
+                        # The ledger claim gives the relative
+                        # increment a durable identity instead: a
+                        # held writer leaves a pending row, the
+                        # crossing + point grant fire now from the
+                        # expected total, and the post-commit retry
+                        # applies the XP exactly once.
+                        xp_award_key = f"settle:{room.id}:{p.key}"
                         new_level, gained = award_xp(
                             self.store, p, amount,
                             reason=f"{room.game}:{'win' if won else 'loss' if won is False else 'draw'}",
-                            # Exactly-once-or-loud (slice 190): inside
-                            # the atomic settle a failed XP award must
-                            # abort the attempt, not queue a background
-                            # replay — the increment is relative, so
-                            # the replay PLUS the retry's own award
-                            # applies the XP twice (24, not 12).
-                            # Without a transaction in force the
-                            # replay stays the recovery.
-                            defer=(settle_cm is None))
+                            award_key=xp_award_key)
                         # Did the XP actually apply? A deferred
                         # add_xp lands later via retry; the persisted
                         # total tells us. (CR-1: award_xp already
@@ -3680,6 +3742,8 @@ class GameEngine:
                             post_xp = pre_xp
                         xp_applied = bool(post_xp >= pre_xp + amount) \
                             if amount > 0 else True
+                        if amount > 0 and not xp_applied:
+                            xp_pending.append(xp_award_key)
                         if amount > 0:
                             prof = self.store.get_for(p)
                             msgs.append(
@@ -3743,6 +3807,7 @@ class GameEngine:
                         settle_receipts["players"][p.key].update({
                             "xp": int(amount),
                             "xp_applied": bool(xp_applied),
+                            "xp_award_key": xp_award_key,
                             "levels_gained": [int(l) for l in gained],
                             "points_granted": int(pts)})
                     except Exception as e:  # noqa: BLE001
@@ -3849,6 +3914,28 @@ class GameEngine:
                 raise
             settle_cm.__exit__(None, None, None)
             settle_cm = None
+        # Deferred keyed XP awards (wave-14K): the claim rows are
+        # committed with the settle above (or, db-less/legacy, there
+        # is nothing to retry), so queue the exactly-once apply now.
+        # The retry flips ``applied`` and increments in one
+        # transaction — it can never double the award, and a crash
+        # before it runs leaves a pending row the backfill sweep
+        # reconciles. Learning records the deferral under its true
+        # label: a recovery path, never a silent success.
+        for _award_key in xp_pending if self.db is not None else []:
+            try:
+                from .progression import apply_pending_xp_award
+                _record_outcome(
+                    "xp_award_deferred", False, status="pending",
+                    detail=f"award={_award_key} settle={room.id}")
+                self.store._retry_write_later(
+                    f"xp award {_award_key}",
+                    lambda k=_award_key: apply_pending_xp_award(
+                        self.store, k))
+            except Exception:  # noqa: BLE001 - pending row remains
+                record_failure(
+                    "_finish_inner:xp_retry_queue",
+                    RuntimeError(f"could not queue {_award_key}"))
         # post-commit group-purse mirrors: fire each due sink once
         # and mark it in the receipts. On a replay, fire only what
         # the receipts say is still owed. A db-less settle fires

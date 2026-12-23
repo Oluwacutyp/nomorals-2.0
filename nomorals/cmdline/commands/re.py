@@ -27,6 +27,10 @@ the run into Evidence with the rung named.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_re",
+]
+
 from typing import Any
 
 

@@ -7,6 +7,10 @@ capability.
 
 from __future__ import annotations
 
+__all__ = [
+    "ImpossibleMadePossible",
+]
+
 from . import classify as _classify
 from . import first_principles as _fp
 from . import formulate as _formulate

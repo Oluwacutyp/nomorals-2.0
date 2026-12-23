@@ -31,6 +31,21 @@ motion studio. Nothing here raises a traceback — failures print cleanly.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_generate",
+    "_cmd_code",
+    "_cmd_explain",
+    "_cmd_qc",
+    "_cmd_brief",
+    "_cmd_capability",
+    "_cmd_list",
+    "_cmd_chain",
+    "_cmd_formats",
+    "_cmd_download",
+    "cmd_download",
+    "cmd_video",
+]
+
 import argparse
 import json
 import sys

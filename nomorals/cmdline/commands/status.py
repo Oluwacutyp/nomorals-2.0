@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_status",
+]
+
 import argparse
 from typing import Any
 from ...version import __version__

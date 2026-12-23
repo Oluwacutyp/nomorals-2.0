@@ -2,6 +2,17 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_crack",
+    "_cmd_decode",
+    "_cmd_osint",
+    "_cmd_cipher",
+    "_cmd_monitor",
+    "_cmd_watch",
+    "_cmd_sec",
+    "_cmd_security",
+]
+
 from ..emit import _emit
 
 

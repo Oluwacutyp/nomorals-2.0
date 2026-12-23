@@ -18,6 +18,21 @@ Verified endpoints (no key needed unless noted):
 
 from __future__ import annotations
 
+__all__ = [
+    "UA",
+    "TIMEOUT",
+    "search_openalex",
+    "search_arxiv",
+    "search_semantic_scholar",
+    "search_pubmed",
+    "search_crossref",
+    "search_pubchem",
+    "search_patentsview",
+    "key_gated_sources",
+    "FREE_SEARCHERS",
+    "prior_art",
+]
+
 import json
 import urllib.error
 import urllib.parse
@@ -47,6 +62,7 @@ def _get_text(url: str) -> str | None:
 
 
 def search_openalex(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art works from OpenAlex, most-cited first; honest unavailable row on failure."""
     url = "https://api.openalex.org/works?" + urllib.parse.urlencode(
         {"search": query, "per_page": max(1, min(limit, 25)), "sort": "cited_by_count:desc"})
     data = _get_json(url)
@@ -62,6 +78,7 @@ def search_openalex(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_arxiv(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art preprints from arXiv; honest unavailable row on failure."""
     url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
         {"search_query": f"all:{query}", "start": 0, "max_results": max(1, min(limit, 25))})
     text = _get_text(url)
@@ -86,6 +103,7 @@ def search_arxiv(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_semantic_scholar(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art papers from Semantic Scholar; honest unavailable row on failure."""
     url = "https://api.semanticscholar.org/graph/v1/paper/search?" + urllib.parse.urlencode(
         {"query": query, "limit": max(1, min(limit, 25)),
          "fields": "title,abstract,year,citationCount,externalIds,url"})
@@ -102,6 +120,7 @@ def search_semantic_scholar(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_pubmed(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art biomedical records from PubMed; honest unavailable row on failure."""
     search_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urllib.parse.urlencode(
         {"db": "pubmed", "term": query, "retmax": max(1, min(limit, 25)), "retmode": "json"})
     data = _get_json(search_url)
@@ -123,6 +142,7 @@ def search_pubmed(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_crossref(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art works from Crossref; honest unavailable row on failure."""
     url = "https://api.crossref.org/works?" + urllib.parse.urlencode(
         {"query": query, "rows": max(1, min(limit, 25))})
     data = _get_json(url)
@@ -139,6 +159,7 @@ def search_crossref(query: str, limit: int = 5) -> list[dict]:
 
 
 def search_pubchem(name: str) -> list[dict]:
+    """Compound record from PubChem by name; honest unavailable row on failure."""
     url = ("https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/"
            + urllib.parse.quote(name)
            + "/property/MolecularFormula,MolecularWeight,CanonicalSMILES,IUPACName/JSON")
@@ -157,6 +178,7 @@ def search_pubchem(name: str) -> list[dict]:
 
 
 def search_patentsview(query: str, limit: int = 5) -> list[dict]:
+    """Prior-art patents from PatentsView; honest unavailable row on failure."""
     url = "https://api.patentsview.gov/patents/query?" + urllib.parse.urlencode(
         {"q": {"_text_any": {"patent_title": query}},
          "f": ["patent_number", "patent_title", "patent_date", "patent_abstract"],

@@ -9,6 +9,10 @@ Spawning is per-scene, direct — no central queue.
 
 from __future__ import annotations
 
+__all__ = [
+    "cmd_scene",
+]
+
 import argparse
 import json
 import sys

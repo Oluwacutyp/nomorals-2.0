@@ -305,8 +305,11 @@ class PulseCommandTests(unittest.TestCase):
         with patch("nomorals.agents.morning_pulse._fresh_news_items",
                    return_value=([], _EMPTY_PICK)):
             out = mixin._control_pulse("run midnight")
-        self.assertIn("midnight", out.lower())
-        self.assertIn("deliver", out.lower())
+        # wave-14: pulse replies carry edit/run buttons
+        # (ActionableMessage); the text is the same truth.
+        text = getattr(out, "text", out)
+        self.assertIn("midnight", text.lower())
+        self.assertIn("deliver", text.lower())
 
 
 if __name__ == "__main__":

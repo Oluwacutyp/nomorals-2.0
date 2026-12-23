@@ -1,6 +1,10 @@
 """``nm menu`` — Telegram "/" picker sync from the command registry."""
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_menu",
+]
+
 import json
 import sys
 from typing import Any

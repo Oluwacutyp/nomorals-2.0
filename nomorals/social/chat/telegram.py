@@ -7729,7 +7729,11 @@ class TelegramBotAdapter(ChatAdapter):
         """
         if str(sender_id or "").strip() in self.owner_sender_ids:
             return True
-        if f"{self.name}:{chat_id}" in self.owner_chat_keys:
+        # Chat-key proof only for a DM (positive chat id): a group
+        # key in owner_chats must never make every member owner.
+        if str(chat_id or "").lstrip("-").isdigit() \
+                and not str(chat_id).startswith("-") \
+                and f"{self.name}:{chat_id}" in self.owner_chat_keys:
             return True
         return False
 
@@ -8305,21 +8309,21 @@ class TelegramBotAdapter(ChatAdapter):
             self._answer_callback(query_id, text="Not authorized")
             return
         if self.chat_allow and chat_id not in self.chat_allow:
-            from .control import (
-                GAME_COMMANDS,
-                PUBLIC_COMMANDS,
-                callback_command_kind,
-            )
-            # Classify by the payload's real grammar, not a
-            # whitespace split: a colon stamp ("draft:discard:<id>")
-            # has no whitespace, so the split made the whole stamp —
-            # id included — the "kind", which matched nothing and
-            # bounced stamped taps (draft cards, living cards) as
-            # unauthorized-by-garbage even where their true kind
-            # would have classified cleanly.
+            from .control import callback_command_kind, callback_may_run
+
+            # Judge the payload by SCOPE, verb form included
+            # (callback_may_run): public commands, catalog
+            # navigation (list …), chat-bound document
+            # continuations (read go/get … — Next/Contents taps)
+            # and group-admin/decision payloads re-enter dispatch
+            # for anyone; personal payloads only for the owner
+            # (identity, any surface). Kind-only classification
+            # killed reader/menu taps here (2026-12-22).
             kind = callback_command_kind(data)
-            if (kind != "game" and kind not in GAME_COMMANDS
-                    and kind not in PUBLIC_COMMANDS and kind != "arena"):
+            _tap_is_owner = self._is_owner_sender(
+                sender.get("id", ""), chat_id)
+            if kind != "arena" and not callback_may_run(
+                    data, is_owner=_tap_is_owner):
                 _log.info("telegram-bot: ignoring callback from %s — not in allowlist",
                           chat_id)
                 self._answer_callback(query_id, text="Not authorized")
@@ -8881,7 +8885,7 @@ class TelegramBotAdapter(ChatAdapter):
                 from .content_buttons import content_buttons_for
 
                 resolved = (
-                    self._public_rich_buttons(text, origin)
+                    self._public_rich_buttons(text, origin, chat=chat)
                     or adaptive_buttons_for(
                         origin_command=origin, text=text)
                     or content_buttons_for(text, origin,
@@ -8988,7 +8992,7 @@ class TelegramBotAdapter(ChatAdapter):
             return None
 
     def _public_rich_buttons(self, text: str,
-                             fresh_origin: str) -> Any:
+                             fresh_origin: str, chat: Any = None) -> Any:
         """The rich personal keyboards, gated-bot edition.
 
         ``personal_buttons_for`` keys real keyboards off the origin
@@ -9019,7 +9023,20 @@ class TelegramBotAdapter(ChatAdapter):
                                     "commands", "start"):
                 return None
             from .control import caller_may_run
-            if not caller_may_run(kind, False):
+            # The owner's own DM on the public bot is a private
+            # audience: personal origins earn their keyboards there
+            # (identity rule). A group/stranger audience stays
+            # public-filtered — button labels must not advertise
+            # personal controls to a room.
+            _owner_dm = bool(
+                chat is not None
+                and str(getattr(chat, "kind", "") or "") == "dm"
+                and self._is_owner_sender(
+                    getattr(chat, "chat_id", ""),
+                    str(getattr(chat, "chat_id", "") or "")))
+            _tail = origin.split(None, 1)[1] if len(
+                origin.split(None, 1)) > 1 else ""
+            if not caller_may_run(kind, _owner_dm, _tail):
                 return None
             from .tgbot_buttons import personal_buttons_for
 
@@ -9172,7 +9189,7 @@ class TelegramBotAdapter(ChatAdapter):
                         from .content_buttons import content_buttons_for
 
                         resolved = (
-                            self._public_rich_buttons(text, fresh_origin)
+                            self._public_rich_buttons(text, fresh_origin, chat=chat)
                             or adaptive_buttons_for(
                                 output_kind=output_kind,
                                 payload=output_meta,
@@ -9454,7 +9471,7 @@ class TelegramBotAdapter(ChatAdapter):
                 from .content_buttons import content_buttons_for
 
                 resolved = (
-                    self._public_rich_buttons(caption, origin)
+                    self._public_rich_buttons(caption, origin, chat=chat)
                     or adaptive_buttons_for(
                         origin_command=origin, text=caption)
                     or content_buttons_for(caption, origin,
@@ -9890,7 +9907,7 @@ class TelegramBotAdapter(ChatAdapter):
                 from .content_buttons import content_buttons_for
 
                 buttons = (
-                    self._public_rich_buttons(caption, fresh_origin)
+                    self._public_rich_buttons(caption, fresh_origin, chat=chat)
                     or adaptive_buttons_for(
                         output_kind=output_kind,
                         payload=output_meta,

@@ -11,6 +11,10 @@ the same runner state:
 """
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_webgame",
+]
+
 import argparse
 from pathlib import Path
 from typing import Any

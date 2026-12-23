@@ -28,7 +28,7 @@ from .contract import (
 from .records import grade_for
 
 __all__ = [
-    "Evidence", "LearningWiring", "grade_department",
+    "EntryEvidence", "Evidence", "LearningWiring", "grade_department",
     "learning_ratio", "read_text", "saturate",
 ]
 
@@ -349,6 +349,133 @@ class _LearningWiring:
         }
 
 
+
+# ---------------------------------------------------------------------------
+# Entry / flat-module posture — AST evidence, not keywords.
+# ---------------------------------------------------------------------------
+
+_ENTRY_VERBS = ("main", "health", "qa", "metrics", "learning",
+                "department_schema", "declared_surface")
+
+
+class _EntryEvidence:
+    """Real entry-corporation evidence in one flat module, from AST.
+
+    A single-module department (``__main__``, ``version``, ``cli``,
+    the root ``__init__``, ``bench``, ``organs``) is structurally
+    capped by the package-shaped surface/pipeline formulas: it has
+    no ``tools/<dept>.py`` wrapper to find and one module where the
+    pipeline formula saturates at 25.  That cap is a grading defect,
+    not a department defect — *when* the module actually carries the
+    entry corporation in its own AST: a ``main`` entry (defined, or
+    declared in ``__all__`` behind a lazy ``__getattr__``), health,
+    QA, metrics and learning verbs, ``DEPARTMENT``/``SCHEMA``
+    constants, and a declared ``__all__`` surface.  Only verbs
+    actually present count; a flat module without them earns
+    nothing from this posture.  Target code is never imported.
+    """
+
+    def __init__(self) -> None:
+        self.verbs: set[str] = set()
+        self.public_defs = 0
+        self.classes = 0
+        self.specialists = 0
+        self.parse_errors = 0
+
+    def scan(self, rel_path: str, text: str) -> None:
+        """Collect entry verbs/breadth from one file's AST."""
+        import ast as _ast
+
+        try:
+            tree = _ast.parse(text)
+        except (SyntaxError, ValueError):
+            self.parse_errors += 1
+            return
+        all_names: set[str] = set()
+        constants: set[str] = set()
+        defs: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, (_ast.FunctionDef,
+                                 _ast.AsyncFunctionDef)):
+                defs.add(node.name)
+                if not node.name.startswith("_"):
+                    self.public_defs += 1
+            elif isinstance(node, _ast.ClassDef):
+                self.classes += 1
+            elif isinstance(node, (_ast.Assign, _ast.AnnAssign)):
+                targets = node.targets if isinstance(
+                    node, _ast.Assign) else [node.target]
+                for target in targets:
+                    if not isinstance(target, _ast.Name):
+                        continue
+                    constants.add(target.id)
+                    value = node.value
+                    if target.id == "__all__" and isinstance(
+                            value, (_ast.List, _ast.Tuple)):
+                        all_names.update(
+                            elt.value for elt in value.elts
+                            if isinstance(elt, _ast.Constant)
+                            and isinstance(elt.value, str))
+                    if target.id == "SPECIALISTS" and isinstance(
+                            value, (_ast.List, _ast.Tuple, _ast.Dict)):
+                        count = len(value.elts) if isinstance(
+                            value, (_ast.List, _ast.Tuple)) \
+                            else len(value.keys)
+                        self.specialists = max(self.specialists, count)
+        if "main" in defs or "main" in all_names:
+            self.verbs.add("main")
+        if any(name == "health" or name.endswith("_health")
+               for name in defs):
+            self.verbs.add("health")
+        if "qa_self_check" in defs:
+            self.verbs.add("qa")
+        if "metrics" in defs:
+            self.verbs.add("metrics")
+        if defs & {"learning_stats", "record_outcome",
+                   "_record_outcome", "_learn"}:
+            self.verbs.add("learning")
+        if {"DEPARTMENT", "SCHEMA"} <= constants:
+            self.verbs.add("department_schema")
+        if "__all__" in constants and all_names:
+            self.verbs.add("declared_surface")
+
+    def merge(self, other: "_EntryEvidence") -> None:
+        """Merge another scan (parallel lane / cache hit) in order."""
+        self.verbs |= other.verbs
+        self.public_defs += other.public_defs
+        self.classes += other.classes
+        self.specialists = max(self.specialists, other.specialists)
+        self.parse_errors += other.parse_errors
+
+    def to_state(self) -> dict[str, Any]:
+        """Picklable snapshot for parallel lanes / incremental cache."""
+        return {"verbs": sorted(self.verbs),
+                "public_defs": self.public_defs,
+                "classes": self.classes,
+                "specialists": self.specialists,
+                "parse_errors": self.parse_errors}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> "_EntryEvidence":
+        """Rebuild from :meth:`to_state`."""
+        entry = cls()
+        entry.verbs = set(state.get("verbs") or [])
+        entry.public_defs = int(state.get("public_defs") or 0)
+        entry.classes = int(state.get("classes") or 0)
+        entry.specialists = int(state.get("specialists") or 0)
+        entry.parse_errors = int(state.get("parse_errors") or 0)
+        return entry
+
+    def evidence(self) -> dict[str, Any]:
+        """JSON-serialisable entry-posture evidence."""
+        return {"verbs": [v for v in _ENTRY_VERBS if v in self.verbs],
+                "verbs_present": len(self.verbs),
+                "verbs_total": len(_ENTRY_VERBS),
+                "public_defs": self.public_defs,
+                "classes": self.classes,
+                "specialists": self.specialists}
+
+
 def _learning_ratio(wiring: _LearningWiring, keyword_hits: int,
                     size_scale: int,
                     live_stats: Optional[dict[str, Any]]
@@ -413,6 +540,7 @@ def _grade_department(name: str, kind: str, modules: list[Any],
                       weakest_module: str = "",
                       learning_wiring: Optional[_LearningWiring] = None,
                       live_learning_stats: Optional[dict[str, Any]] = None,
+                      entry_evidence: Optional[_EntryEvidence] = None,
                       ) -> DepartmentGrade:
     """Grade one department against the ten-dimension contract."""
     lines = sum(m.lines for m in modules)
@@ -434,8 +562,21 @@ def _grade_department(name: str, kind: str, modules: list[Any],
                      + 0.30 * surface_hits.get("cli", False)
                      + 0.15 * surface_hits.get("api", False)
                      + 0.20 * all_ratio)
+    # Entry/flat-module posture (see _EntryEvidence): a single-module
+    # department whose own AST carries the entry corporation verbs
+    # IS its surface — main/health/qa/metrics/learning/schema/__all__
+    # present in the module is surface evidence, credited in exact
+    # proportion to the verbs actually present, never assumed.
+    entry = entry_evidence if len(modules) == 1 else None
+    entry_surface_ratio = 0.0
+    if entry is not None and entry.verbs:
+        entry_surface_ratio = len(entry.verbs) / len(_ENTRY_VERBS)
+        surface_ratio = max(surface_ratio, entry_surface_ratio)
     put("surface", surface_ratio,
-        {**surface_hits, "all_ratio": round(all_ratio, 3)},
+        {**surface_hits, "all_ratio": round(all_ratio, 3),
+         **({"entry_posture": entry.evidence(),
+             "entry_surface_ratio": round(entry_surface_ratio, 3)}
+            if entry is not None and entry.verbs else {})},
         [] if surface_ratio >= 0.5 else ["thin-surface"])
 
     # Keyword-evidence dimensions, saturated by department size so a
@@ -482,10 +623,28 @@ def _grade_department(name: str, kind: str, modules: list[Any],
                   + 0.3 * _saturate(subpkgs, 6)
                   + 0.3 * _saturate(evidence.count("pipeline_departments"),
                                     size_scale * 3))
+    # Entry posture, pipeline leg: for a flat entry module the
+    # internal departments are its public verbs/classes/specialists,
+    # not sibling files.  Breadth saturates on the same scales the
+    # package formula uses (25 units, 6 sections); a module with no
+    # entry verbs earns nothing here.
+    entry_pipe_ratio = 0.0
+    if entry is not None and entry.verbs:
+        breadth = entry.public_defs + entry.classes + entry.specialists
+        sections = len(entry.verbs) + (1 if entry.specialists else 0)
+        entry_pipe_ratio = (
+            0.4 * _saturate(breadth, 25)
+            + 0.3 * _saturate(sections, 6)
+            + 0.3 * _saturate(evidence.count("pipeline_departments"),
+                              size_scale * 3))
+        pipe_ratio = max(pipe_ratio, entry_pipe_ratio)
     put("pipeline_departments", pipe_ratio,
         {"modules": len(modules), "subpackages": subpkgs,
          "classes": classes,
-         "hits": evidence.count("pipeline_departments")},
+         "hits": evidence.count("pipeline_departments"),
+         **({"entry_posture": entry.evidence(),
+             "entry_pipeline_ratio": round(entry_pipe_ratio, 3)}
+            if entry is not None and entry.verbs else {})},
         [] if pipe_ratio >= 0.5 else ["flat-structure"])
 
     # qa/tests: tested ratio dominates; test-file breadth supports.
@@ -558,6 +717,7 @@ def _grade_department(name: str, kind: str, modules: list[Any],
 
 
 # Public spellings for sibling departments.
+EntryEvidence = _EntryEvidence
 Evidence = _Evidence
 LearningWiring = _LearningWiring
 grade_department = _grade_department

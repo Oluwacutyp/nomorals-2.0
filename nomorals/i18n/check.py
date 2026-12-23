@@ -40,6 +40,7 @@ __all__ = ["CheckReport", "check_catalogs", "render_parity",
 
 @dataclass
 class CheckReport:
+    """Checker verdict: ok flag, issues, per-locale completeness."""
     ok: bool
     issues: list[dict[str, Any]] = field(default_factory=list)
     completeness: dict[str, dict[str, Any]] = field(default_factory=dict)

@@ -1,6 +1,10 @@
 """``nm wisdom`` — WisdomKeeper: esoteric corpus, history, practice."""
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_wisdom",
+]
+
 import json
 import sys
 from typing import Any

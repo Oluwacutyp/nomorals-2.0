@@ -20,6 +20,13 @@ queue — otherwise a fresh box reads nothing, ever.
 
 from __future__ import annotations
 
+__all__ = [
+    "STANDING_TOPICS",
+    "digest_tick",
+    "ensure_impossible_digest_job",
+    "register_with_coordinator",
+]
+
 import inspect
 import logging
 import time

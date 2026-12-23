@@ -47,6 +47,18 @@ __all__ = [
 _CUSTOM_RE = re.compile(r"^custom:[a-z0-9][a-z0-9._-]{0,62}$")
 
 
+def _learn(action: str, success: bool, *, detail: str = "",
+           status: str | None = None) -> None:
+    """True-label department learning, fail-open (never breaks a turn)."""
+    try:
+        from .department import record_outcome
+
+        record_outcome(action, success, detail=detail[:200],
+                       status=status)
+    except Exception:  # noqa: BLE001 — learning is fail-open
+        pass
+
+
 def _home_of(context: Any = None, home: Any = None) -> Path | None:
     if home:
         return Path(os.path.expanduser(str(home)))
@@ -62,6 +74,7 @@ def _home_of(context: Any = None, home: Any = None) -> Path | None:
 
 
 def default_db_path(context: Any = None, home: Any = None) -> Path:
+    """``<home>/data/devon.db`` — where active-profile switches live."""
     base = _home_of(context, home) or Path.cwd()
     return base / "data" / "devon.db"
 
@@ -161,9 +174,17 @@ class ProfileService:
         return self._member_profile(pid)
 
     def resolve(self, profile_id: str = "") -> Profile:
-        """The profile for an id, or the owner default when unknown."""
+        """The profile for an id, or the owner default when unknown.
+
+        Fail-open: a malformed stored id (corrupt chat_profiles row,
+        a deleted member) resolves to owner instead of raising into
+        the turn — per-turn resolution must never crash the chat.
+        """
         pid = (profile_id or "").strip() or DEFAULT_OWNER_PROFILE_ID
-        found = self.get_profile(pid)
+        try:
+            found = self.get_profile(pid)
+        except ValueError:
+            found = None
         if found is not None:
             return found
         return self.store.get(DEFAULT_OWNER_PROFILE_ID) or Profile(
@@ -196,9 +217,12 @@ class ProfileService:
                 f"no profile {profile_id!r} — known: "
                 f"{', '.join(known) or '(none)'}")
         if self.db is None:
+            _learn("switch", False, detail="no database",
+                   status="errored")
             raise RuntimeError("no database — cannot store the switch")
         from ..partner.chat_profile import set_active_profile_id
         set_active_profile_id(self.db, chat_key, profile.id)
+        _learn("switch", True, detail=f"kind={profile.kind}")
         return profile
 
     # ── creation ─────────────────────────────────────────────────
@@ -264,9 +288,19 @@ class ProfileService:
             if view is None:  # pragma: no cover - roster just checked
                 raise RuntimeError(f"member {pid!r} vanished mid-create")
             return view
-        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+        import unicodedata
+
+        folded = unicodedata.normalize("NFKD", name).encode(
+            "ascii", "ignore").decode("ascii")
+        slug = re.sub(r"[^a-z0-9]+", "_", folded.lower()).strip("_")
         if not slug:
-            raise ValueError("give a name with letters in it")
+            # A name with no ASCII-foldable letters still gets a
+            # stable id (hash slug) instead of a refusal — the
+            # owner's name is the owner's, in any script.
+            import hashlib
+
+            slug = "p" + hashlib.sha256(
+                name.encode("utf-8")).hexdigest()[:12]
         pid = f"custom:{slug}"
         if self.store.get(pid) is not None:
             suffix = 2
@@ -288,9 +322,145 @@ class ProfileService:
         """Delete a custom profile (built-ins and member views refuse)."""
         pid = validate_profile_id(profile_id)
         if not pid.startswith("custom:"):
+            _learn("delete", False, detail="not custom",
+                   status="denied")
             raise ValueError(
                 f"only custom profiles can be deleted ({pid!r} is not one)")
-        return self.store.delete(pid)
+        deleted = self.store.delete(pid)
+        _learn("delete", deleted,
+               detail="" if deleted else "unknown profile",
+               status=None if deleted else "errored")
+        return deleted
+
+    # ── update / search / bulk ───────────────────────────────────
+    def update_profile(self, profile_id: str, *,
+                       name: str | None = None,
+                       locale: str | None = None,
+                       timezone: str | None = None,
+                       provider: str | None = None,
+                       fallback_chain: list[str] | None = None,
+                       verbosity: str | None = None) -> Profile:
+        """Edit a profile's settings (the missing verb: create had
+        no counterpart, so changing the owner's model/locale meant
+        delete-and-recreate).  ``None`` = leave unchanged; ``""``
+        clears a setting back to the global default.  Member
+        profiles write through to their family ``profile.json``;
+        owner/devon/custom update the stored record.  Capability
+        invariants hold: settings are preferences, never a
+        capability cut — every profile keeps the full system.
+        """
+        profile = self.get_profile(profile_id)
+        if profile is None:
+            _learn("update", False, detail="unknown profile",
+                   status="errored")
+            raise KeyError(f"no profile {profile_id!r}")
+        if profile.kind == "member":
+            household = self._household()
+            if household is None:
+                raise KeyError(f"no household — no member {profile_id!r}")
+            try:
+                existing = household.store.get_profile(
+                    profile.person_id, requester_id="owner",
+                    requester_role="owner") or {}
+            except (PermissionError, KeyError, ValueError):
+                existing = {}
+            merged = dict(existing)
+            for key, value in (("locale", locale),
+                               ("timezone", timezone),
+                               ("provider", provider),
+                               ("verbosity", verbosity)):
+                if value is not None:
+                    merged[key] = str(value).strip()
+            if fallback_chain is not None:
+                merged["fallback_chain"] = [
+                    str(c).strip().lower() for c in fallback_chain
+                    if str(c).strip()]
+            household.store.put_profile(
+                profile.person_id, merged, requester_id="owner",
+                requester_role="owner")
+            view = self._member_profile(profile.person_id)
+            if view is None:
+                raise RuntimeError(
+                    f"member {profile_id!r} vanished mid-update")
+            _learn("update", True, detail="kind=member")
+            return view
+        updated = Profile(
+            id=profile.id,
+            name=profile.name if name is None else str(name).strip(),
+            kind=profile.kind,
+            locale=profile.locale if locale is None else locale,
+            timezone=(profile.timezone if timezone is None
+                      else timezone),
+            provider=(profile.provider if provider is None
+                      else provider),
+            fallback_chain=(list(profile.fallback_chain)
+                            if fallback_chain is None
+                            else list(fallback_chain)),
+            verbosity=(profile.verbosity if verbosity is None
+                       else verbosity),
+            person_id=profile.person_id,
+            created_ts=profile.created_ts,
+            updated_ts=time.time())
+        try:
+            saved = self.store.put(updated)
+        except ValueError:
+            _learn("update", False, detail="validation refused",
+                   status="errored")
+            raise
+        _learn("update", True, detail=f"kind={saved.kind}")
+        return saved
+
+    def search(self, query: str = "") -> list[Profile]:
+        """Profiles matching free text across stored + member views."""
+        needle = (query or "").casefold()
+        rows = self.list_profiles()
+        if not needle:
+            return rows
+        return [p for p in rows if needle in " ".join(
+            [p.id, p.name, p.kind, p.provider, p.locale,
+             p.timezone, p.person_id]).casefold()]
+
+    def switch_many(self, switches: list[dict[str, Any]]) -> dict[str, Any]:
+        """Switch many chats in parallel lanes, per-chat isolation.
+
+        Each row ``{chat_key, profile_id}``; a bad row is named in
+        ``errors`` and never sinks the batch.  Different chats are
+        independent keys — no chat waits behind another's switch.
+        """
+        from .department import parallel_map
+
+        def one(row: dict[str, Any]) -> dict[str, Any]:
+            if not isinstance(row, dict):
+                raise ValueError("row must be a mapping")
+            chat_key = str(row.get("chat_key") or "")
+            profile = self.switch(
+                chat_key, str(row.get("profile_id") or ""))
+            return {"chat_key": chat_key, "profile_id": profile.id}
+
+        results = parallel_map(
+            one, list(switches or []), capture_errors=True,
+            key=lambda r: str(r.get("chat_key") or "")
+            if isinstance(r, dict) else None)
+        switched = [r for r in results
+                    if isinstance(r, dict) and r.get("ok") is not False]
+        errors = [{"index": i, "error": r.get("error")}
+                  for i, r in enumerate(results)
+                  if isinstance(r, dict) and r.get("ok") is False]
+        _learn("switch_many", not errors,
+               detail=f"{len(switched)}/{len(results)} switched",
+               status=None if not errors else "errored")
+        return {"ok": not errors, "switched": switched,
+                "errors": errors}
+
+    def status(self) -> dict[str, Any]:
+        """Service status: counts by kind, store doctor, surface."""
+        rows = self.list_profiles()
+        by_kind: dict[str, int] = {}
+        for prof in rows:
+            by_kind[prof.kind] = by_kind.get(prof.kind, 0) + 1
+        return {"ok": True, "profiles": len(rows), "by_kind": by_kind,
+                "store": self.store.doctor(),
+                "has_db": self.db is not None}
 
     # ── per-turn resolution ──────────────────────────────────────
     def profile_for_turn(self, chat_key: str = "") -> Profile:

@@ -73,6 +73,14 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": "Pulse-schedule adoption: the owner's durable confirmation"},
     "timezone": {"module": "nomorals.pulses.timezone",
               "responsibility": 'Pulse timezone anchor (GROUPS Tier 0)'},
+    "slots": {"module": "nomorals.pulses.slots",
+              "responsibility": "Owner-editable slots: validation, "
+                                "durable store, next-run/stale math, "
+                                "catch-up policy, status!=config renders"},
+    "command_truth": {"module": "nomorals.pulses.command_truth",
+                      "responsibility": "QA audit: distinct commands/"
+                                        "buttons must not answer "
+                                        "identically"},
     "pipeline_lanes": {"module": "nomorals.pulses.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -293,8 +301,11 @@ def health() -> dict[str, Any]:
 
 
 def _domain_checks(check):
-    """Domain QA: fire time in owner tz, adoption round-trip."""
+    """Domain QA: fire time, adoption, slot edits, command truth."""
     from . import AdoptionStore, PulseAnchor, fire_at_local
+    from .command_truth import audit_surfaces
+    from .slots import (apply_edit, parse_time, render_config,
+                        render_status, validate_timezone)
     anchor = PulseAnchor(owner_tz="Africa/Lagos")
     moment = fire_at_local(7, "Africa/Lagos", 30,
                            on_date="2026-12-22")
@@ -303,6 +314,27 @@ def _domain_checks(check):
     with tempfile.TemporaryDirectory() as tmp:
         store = AdoptionStore(Path(tmp) / "pulses.json")
         check("adoption-store", store is not None)
+    check("parse-time", parse_time("7:30pm") == "19:30"
+          and parse_time("+15m", current="06:00") == "06:15")
+    check("validate-tz", validate_timezone("lagos") == "Africa/Lagos")
+    rows = [{"id": "morning", "title": "Morning", "time": "06:00",
+             "timezone": "Africa/Lagos", "enabled": True,
+             "voice": True, "last_ts": 0, "last_delivered": False}]
+    audit = audit_surfaces({
+        "pulse status": lambda: render_status(
+            rows, owner_tz="Africa/Lagos", model_state="up"),
+        "pulse config": lambda: render_config(
+            rows, owner_tz="Africa/Lagos"),
+    })
+    check("status-is-not-config", audit["ok"],
+          str(audit["findings"]))
+    doc: dict = {}
+    _msg, changed = apply_edit(
+        doc, builtin_ids={"morning"},
+        current={"morning": rows[0]}, verb="set",
+        args=["morning", "time", "07:00", "Africa/Lagos"])
+    check("slot-edit", changed == ["morning"]
+          and doc["slots"]["morning"]["time"] == "07:00")
 
 def _domain_demo():
     """Compute a week of fire times on parallel lanes."""

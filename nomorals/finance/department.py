@@ -105,6 +105,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                       "responsibility": "subscription audit, usage channels, cancellation tracking"},
     "trading": {"module": "nomorals.finance.trading_desk",
                 "responsibility": "paper trading desk, risk policy, position sizing, journal"},
+    "feed_validation": {"module": "nomorals.finance.feed_validation",
+                "responsibility": "MT5/signal feed data validation: absurd spread/stale/inverted/NaN/jump quarantine per symbol, degraded-honest engine start, hysteresis auto-recovery, recorded owner force-include, retry/self-provision hints"},
     "overview": {"module": "nomorals.finance.overview",
                  "responsibility": "balances across rails, net-worth snapshots and trend, asset mix"},
     "commands": {"module": "nomorals.finance.commands",
@@ -706,11 +708,20 @@ def health(settings: Any = None) -> dict[str, Any]:
                                 include_backends=False)
     except Exception as exc:  # noqa: BLE001 - honest absence
         status = {"known": False, "error": f"{type(exc).__name__}: {exc}"}
+    feed: dict[str, Any] = {}
+    try:
+        from .feed_validation import default_engine
+
+        engine = default_engine()
+        feed = {**engine.status(), "rendered": engine.render_status()}
+    except Exception as exc:  # noqa: BLE001 - honest absence
+        feed = {"known": False, "error": f"{type(exc).__name__}: {exc}"}
     return {
         "department": DEPARTMENT,
         "schema": DEPARTMENT_SCHEMA,
         "specialists": sorted(SPECIALISTS),
         "status": status,
+        "feed": feed,
         "lanes": lane_stats(),
         "workers_env": WORKERS_ENV,
         "learning": learning_stats(),

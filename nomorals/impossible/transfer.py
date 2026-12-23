@@ -20,6 +20,19 @@ move that fails the gate is recorded as failed, not presented as a solution.
 
 from __future__ import annotations
 
+__all__ = [
+    "TRIZ_40",
+    "CONTRADICTION_MATRIX",
+    "detect_contradiction",
+    "triz_moves",
+    "SCAMPER",
+    "scamper_moves",
+    "morphological_search",
+    "relax_constraints",
+    "inversion_moves",
+    "transfer_all",
+]
+
 import itertools
 import re
 
@@ -173,6 +186,7 @@ SCAMPER = {
 
 
 def scamper_moves(formulation) -> list[dict]:
+    """SCAMPER transfer moves applied to a formulation's goal."""
     goal = getattr(formulation, "goal_function", "") or getattr(formulation, "raw", "")
     return [{"method": "SCAMPER", "move": k,
              "apply": f"{v} Applied to: {goal}"} for k, v in SCAMPER.items()]
@@ -224,6 +238,7 @@ def relax_constraints(constraints: list[str]) -> list[dict]:
 
 
 def inversion_moves(formulation) -> list[dict]:
+    """Inversion moves: guarantee failure, then invert each cause."""
     goal = getattr(formulation, "goal_function", "") or getattr(formulation, "raw", "")
     return [
         {"method": "inversion", "move": "guarantee failure",

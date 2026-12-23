@@ -11,6 +11,10 @@ This is Devon's *own* OS layer. The host machine's services are
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_os",
+]
+
 import argparse
 import json
 import sys

@@ -2,6 +2,42 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_voice",
+    "_cmd_voice_service",
+    "_cmd_voice_model",
+    "_cmd_voice_call",
+    "_cmd_voice_live",
+    "_cmd_voice_live_video",
+    "_cmd_voice_live_video_start",
+    "_cmd_voice_live_video_status",
+    "_cmd_voice_live_video_end",
+    "_cmd_voice_live_video_snapshot",
+    "_cmd_voice_live_start",
+    "_cmd_voice_live_provision",
+    "_cmd_voice_live_status",
+    "_cmd_voice_say",
+    "_cmd_voice_fetch",
+    "_cmd_voice_clone",
+    "_cmd_voice_catalogue_list",
+    "_cmd_voice_use",
+    "_cmd_voice_current",
+    "_cmd_voice_rm",
+    "_cmd_voice_describe",
+    "_cmd_voice_transcript",
+    "_cmd_voice_match",
+    "_cmd_voice_probe",
+    "_cmd_voice_convert",
+    "_cmd_voice_cache",
+    "_cmd_voice_convert_live",
+    "_cmd_voice_listen",
+    "_cmd_voice_transcribe",
+    "_cmd_voice_stats",
+    "_cmd_voice_consent",
+    "_cmd_voice_purge",
+    "_cmd_voice_decrypt",
+]
+
 import argparse
 import json
 import sys

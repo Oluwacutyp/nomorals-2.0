@@ -6,6 +6,10 @@ control the chat /learn command uses — so CLI and chat stay in sync.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_learn",
+]
+
 import sys
 from typing import Any
 

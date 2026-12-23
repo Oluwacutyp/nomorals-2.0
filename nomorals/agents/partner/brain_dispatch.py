@@ -59,6 +59,7 @@ import json
 import os
 import pathlib
 import textwrap
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -432,21 +433,17 @@ def resolve_handler(handler_name: str) -> Any | None:
 # ── brain availability ───────────────────────────────────────────────
 
 def model_is_mock(context: Any) -> bool:
-    """True when the router serves only mock providers (or none at all).
+    """True when the router serves only mock providers (or none).
 
-    Mock is a stand-in, never a brain: a mock-only router must never
-    satisfy a needs-brain consult.
+    Delegates to the llm-layer canonical check
+    (:func:`nomorals.llm.brain.model_is_mock`, wave-14M): the
+    copy that lived here read ``router.providers`` as a list
+    while the real router exposes a method, so a live router
+    read as mock. One check, every layer.
     """
-    router = getattr(context, "router", None) if context is not None else None
-    if router is None:
-        return True
-    try:
-        names = list(router.providers)
-    except Exception:  # noqa: BLE001 - an unreadable router is no brain
-        return True
-    if not names:
-        return True
-    return all(str(n).lower() in _MOCK_PROVIDER_NAMES for n in names)
+    from ...llm.brain import model_is_mock as _canonical
+
+    return _canonical(context)
 
 
 def probe_brain_liveness(context: Any) -> bool | None:
@@ -556,7 +553,8 @@ def classify_handler(handler: Any | None, *,
     # Rule 3: the handler invokes a needs-brain tool by literal name.
     try:
         tree = ast.parse(_dedent_source(inspect.getsource(handler)))
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError,
+            tokenize.TokenError):
         # Fail-closed (H-3): unparseable handler source is needs_brain,
         # never standalone.
         return BrainGateDecision(
@@ -916,7 +914,7 @@ def _survey_fingerprint(chain: dict[str, str]) -> str:
             continue
         try:
             src = inspect.getsource(handler)
-        except (OSError, TypeError):
+        except (OSError, TypeError, tokenize.TokenError):
             src = "<source-unavailable>"
         digest.update(f"{handler_name}:{hashlib.sha256(src.encode('utf-8', 'replace')).hexdigest()}\n".encode())
     for name, kinds in (
@@ -1061,7 +1059,7 @@ def rule4_candidates() -> list[str]:
             continue
         try:
             src = inspect.getsource(handler)
-        except (OSError, TypeError):
+        except (OSError, TypeError, tokenize.TokenError):
             continue
         lowered = src.lower()
         if any(m in lowered for m in markers):

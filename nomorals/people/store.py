@@ -46,11 +46,17 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
 
 GiftDirection = Literal["given", "received"]
+
+__all__ = ["PersonStore", "GiftDirection", "SCHEMA_VERSION"]
+
+#: SQLite user_version for the spine schema (migration marker).
+SCHEMA_VERSION = 1
 
 _PERSON_COLUMNS = (
     "person_id",
@@ -164,6 +170,18 @@ def _child_dict(doc: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in doc.items() if k not in ("_id", "expires_at")}
 
 
+def _locked(fn):
+    """Serialize one whole store operation on the per-store lock."""
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class PersonStore:
     """Per-person identity spine.
 
@@ -180,6 +198,11 @@ class PersonStore:
     def __init__(self, path: str | Path | None = ":memory:", *,
                  port: Any = None) -> None:
         self.path = ":memory:" if path is None else str(path)
+        #: One lock per store: parallel lanes recording inbound/
+        #: outbound/notes at once must lose nothing and never trip
+        #: sqlite's same-thread guard.  Per-store, never global —
+        #: unrelated stores never queue behind each other.
+        self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
         self._port: Any = None
         self._imported_max: dict[str, int] = {t: 0 for t in _CHILD_TABLES}
@@ -190,10 +213,21 @@ class PersonStore:
             self._import_into(port)
             self._port = port
             return
-        self._conn = sqlite3.connect(self.path)
+        self._conn = sqlite3.connect(
+            self.path, check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA busy_timeout = 30000")
+        if self.path != ":memory:":
+            # WAL: readers never block the writer lane and vice
+            # versa — the spine serves parallel groups fast.
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                self._conn.execute("PRAGMA synchronous = NORMAL")
+            except sqlite3.Error:
+                pass  # journal mode is an optimisation, not truth
         self._conn.executescript(_SCHEMA)
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._conn.commit()
 
     def _import_into(self, port: Any) -> None:
@@ -234,6 +268,7 @@ class PersonStore:
 
     # ── lifecycle ────────────────────────────────────────────────────
 
+    @_locked
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
@@ -272,6 +307,36 @@ class PersonStore:
         person["notes"] = self._notes_for(row["person_id"])
         return person
 
+    def _to_persons(self, rows: list[Any]) -> list[dict[str, Any]]:
+        """Many persons with notes in ONE notes query (no N+1).
+
+        List/search/top-contacts used to run a notes query per
+        person; at circle scale that serialised the read path.
+        """
+        if not rows:
+            return []
+        ids = [row["person_id"] for row in rows]
+        notes: dict[str, list[str]] = {pid: [] for pid in ids}
+        if self._port is not None:
+            wanted = set(ids)
+            docs = [d for d in self._port.find_raw("notes")
+                    if d["person_id"] in wanted]
+            docs.sort(key=lambda d: int(d["_id"]))
+            for doc in docs:
+                notes[doc["person_id"]].append(doc["note"])
+        else:
+            marks = ",".join("?" for _ in ids)
+            for row in self._conn.execute(
+                    f"SELECT person_id, note FROM notes "
+                    f"WHERE person_id IN ({marks}) ORDER BY id", ids):
+                notes[row["person_id"]].append(row["note"])
+        out = []
+        for row in rows:
+            person = {col: row[col] for col in _PERSON_COLUMNS}
+            person["notes"] = notes.get(row["person_id"], [])
+            out.append(person)
+        return out
+
     def _insert_person(self, person_id: str, display_name: str, now: float) -> None:
         if self._port is not None:
             # The RowTable fills the remaining columns from the DDL
@@ -289,6 +354,7 @@ class PersonStore:
 
     # ── persons ──────────────────────────────────────────────────────
 
+    @_locked
     def ensure(
         self, person_id: str, display_name: str = "", *, at: float | None = None
     ) -> dict[str, Any]:
@@ -316,6 +382,7 @@ class PersonStore:
                 self._conn.commit()
         return self.get(person_id)  # type: ignore[return-value]
 
+    @_locked
     def get(self, person_id: str) -> dict[str, Any] | None:
         """One person with their notes, or ``None`` if unknown."""
         row = self._row(person_id)
@@ -323,6 +390,7 @@ class PersonStore:
             return None
         return self._to_person(row)
 
+    @_locked
     def import_record(self, record: dict[str, Any]) -> bool:
         """Insert a full migrated record verbatim; skip if the person
         already exists (appending only notes not already present).
@@ -338,17 +406,21 @@ class PersonStore:
         if existing is None:
             full = {
                 "person_id": person_id,
-                "display_name": record.get("display_name", ""),
-                "closeness": float(record.get("closeness", 0.0)),
-                "warmth": float(record.get("warmth", 0.5)),
-                "inbound_count": int(record.get("inbound_count", 0)),
-                "outbound_count": int(record.get("outbound_count", 0)),
+                "display_name": str(record.get("display_name") or ""),
+                # None-safe: migration snapshots carry explicit
+                # None for absent fields; float(None) crashed import.
+                "closeness": float(record.get("closeness") or 0.0),
+                "warmth": float(record.get("warmth")
+                                if record.get("warmth") is not None
+                                else 0.5),
+                "inbound_count": int(record.get("inbound_count") or 0),
+                "outbound_count": int(record.get("outbound_count") or 0),
                 "owner_initiated_count": int(
-                    record.get("owner_initiated_count", 0)),
-                "first_seen": float(record.get("first_seen", now)),
-                "last_inbound": float(record.get("last_inbound", 0.0)),
-                "last_outbound": float(record.get("last_outbound", 0.0)),
-                "last_topic": record.get("last_topic", ""),
+                    record.get("owner_initiated_count") or 0),
+                "first_seen": float(record.get("first_seen") or now),
+                "last_inbound": float(record.get("last_inbound") or 0.0),
+                "last_outbound": float(record.get("last_outbound") or 0.0),
+                "last_topic": str(record.get("last_topic") or ""),
                 "created_at": now,
                 "updated_at": now,
             }
@@ -374,6 +446,7 @@ class PersonStore:
 
     # ── interaction ──────────────────────────────────────────────────
 
+    @_locked
     def record_inbound(
         self,
         person_id: str,
@@ -420,6 +493,7 @@ class PersonStore:
         self._conn.commit()
         return self.get(person_id)  # type: ignore[return-value]
 
+    @_locked
     def record_outbound(
         self,
         person_id: str,
@@ -491,6 +565,7 @@ class PersonStore:
         )
         return int(cur.lastrowid)
 
+    @_locked
     def add_note(self, person_id: str, note: str) -> int | None:
         """Append a mined fact. Exact duplicates are suppressed (same
         note already recorded); corrections append as new notes. Returns
@@ -503,6 +578,7 @@ class PersonStore:
 
     # ── links ────────────────────────────────────────────────────────
 
+    @_locked
     def add_link(
         self, from_person: str, to_person: str, kind: str = ""
     ) -> int:
@@ -538,6 +614,7 @@ class PersonStore:
         self._conn.commit()
         return int(cur.lastrowid)
 
+    @_locked
     def links_for(self, person_id: str) -> list[dict[str, Any]]:
         """All links touching this person, either direction."""
         if self._port is not None:
@@ -559,6 +636,7 @@ class PersonStore:
 
     # ── gifts ────────────────────────────────────────────────────────
 
+    @_locked
     def add_gift(
         self,
         person_id: str,
@@ -602,6 +680,7 @@ class PersonStore:
         self._conn.commit()
         return int(cur.lastrowid)
 
+    @_locked
     def gifts_for(self, person_id: str) -> list[dict[str, Any]]:
         if self._port is not None:
             docs = self._port.find_raw("gifts", {"person_id": person_id})
@@ -617,6 +696,7 @@ class PersonStore:
 
     # ── obligations ──────────────────────────────────────────────────
 
+    @_locked
     def link_obligation(
         self,
         person_id: str,
@@ -661,6 +741,7 @@ class PersonStore:
         self._conn.commit()
         return int(cur.lastrowid)
 
+    @_locked
     def obligations_for(self, person_id: str) -> list[dict[str, Any]]:
         if self._port is not None:
             docs = self._port.find_raw(
@@ -677,18 +758,20 @@ class PersonStore:
 
     # ── queries ──────────────────────────────────────────────────────
 
+    @_locked
     def top_contacts(self, limit: int = 10) -> list[dict[str, Any]]:
         if self._port is not None:
             rows = self._port.tables["persons"].all()
             rows.sort(key=lambda r: (-r["closeness"], r["person_id"]))
-            return [self._to_person(r) for r in rows[:limit]]
+            return self._to_persons(rows[:limit])
         rows = self._conn.execute(
             "SELECT * FROM persons ORDER BY closeness DESC, person_id"
             " LIMIT ?",
             (limit,),
         ).fetchall()
-        return [self._to_person(r) for r in rows]
+        return self._to_persons(rows)
 
+    @_locked
     def needs_reconnect(
         self, days: int = 30, *, now: float | None = None
     ) -> list[dict[str, Any]]:
@@ -704,16 +787,18 @@ class PersonStore:
                 and max(r["last_inbound"], r["last_outbound"]) < cutoff
             ]
             rows.sort(key=lambda r: -r["closeness"])
-            return [self._to_person(r) for r in rows]
+            return self._to_persons(rows)
         rows = self._conn.execute(
             "SELECT * FROM persons WHERE closeness >= 0.4"
             " AND MAX(last_inbound, last_outbound) < ?"
             " ORDER BY closeness DESC",
             (cutoff,),
         ).fetchall()
-        return [self._to_person(r) for r in rows]
+        return self._to_persons(rows)
 
-    def search(self, query: str) -> list[dict[str, Any]]:
+    @_locked
+    def search(self, query: str, *, limit: int | None = None,
+               ) -> list[dict[str, Any]]:
         """Case-insensitive substring match over id, display name, last
         topic, and notes. Closest contacts first."""
         if self._port is not None:
@@ -742,7 +827,9 @@ class PersonStore:
                 ):
                     rows.append(row)
             rows.sort(key=lambda r: (-r["closeness"], r["person_id"]))
-            return [self._to_person(r) for r in rows]
+            if limit is not None and limit > 0:
+                rows = rows[:limit]
+            return self._to_persons(rows)
         like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace(
             "_", "\\_"
         ) + "%"
@@ -756,4 +843,228 @@ class PersonStore:
             " ORDER BY p.closeness DESC, p.person_id",
             (like, like, like, like),
         ).fetchall()
-        return [self._to_person(r) for r in rows]
+        if limit is not None and limit > 0:
+            rows = rows[:limit]
+        return self._to_persons(rows)
+
+    # ── obligations lifecycle / merge / export / doctor ───────────
+    @_locked
+    def set_obligation_status(self, obligation_id: int,
+                              status: str) -> dict[str, Any] | None:
+        """Transition an obligation (open → done/dropped/...).
+
+        History is append-only for facts, but an obligation's
+        status is a lifecycle, not a fact: without this verb a
+        fulfilled commitment stayed ``open`` forever.
+        """
+        status = str(status or "").strip()
+        if not status:
+            raise ValueError("an obligation status needs a name")
+        if self._port is not None:
+            for doc in self._port.find_raw("obligations"):
+                if int(doc["_id"]) == int(obligation_id):
+                    updated = {**_child_dict(doc), "status": status}
+                    self._port.put_raw(
+                        "obligations", str(obligation_id), updated)
+                    return updated
+            return None
+        cur = self._conn.execute(
+            "UPDATE obligations SET status = ? WHERE id = ?",
+            (status, int(obligation_id)))
+        self._conn.commit()
+        if not cur.rowcount:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM obligations WHERE id = ?",
+            (int(obligation_id),)).fetchone()
+        return dict(row) if row is not None else None
+
+    @_locked
+    def all_people(self) -> list[dict[str, Any]]:
+        """Every person with notes (export/insights read path)."""
+        if self._port is not None:
+            rows = self._port.tables["persons"].all()
+            rows.sort(key=lambda r: (-r["closeness"], r["person_id"]))
+            return self._to_persons(rows)
+        rows = self._conn.execute(
+            "SELECT * FROM persons ORDER BY closeness DESC, person_id"
+        ).fetchall()
+        return self._to_persons(rows)
+
+    @_locked
+    def export_rows(self) -> list[dict[str, Any]]:
+        """Full spine export: persons + notes/links/gifts/obligations."""
+        out = []
+        for person in self.all_people():
+            pid = person["person_id"]
+            out.append({**person,
+                        "links": self.links_for(pid),
+                        "gifts": self.gifts_for(pid),
+                        "obligations": self.obligations_for(pid)})
+        return out
+
+    @_locked
+    def import_rows(self, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """Import exported rows; existing persons keep their record.
+
+        Notes/links/gifts/obligations re-attach with the store's
+        exact-duplicate suppression, so export→import is idempotent
+        and a restore never duplicates history.
+        """
+        before = {p["person_id"] for p in self.all_people()}
+        errors: list[dict[str, Any]] = []
+        for i, row in enumerate(rows or []):
+            try:
+                if not isinstance(row, dict) or not row.get("person_id"):
+                    raise ValueError("row needs a person_id")
+                pid = str(row["person_id"])
+                self.import_record(row)
+                for link in row.get("links") or []:
+                    if isinstance(link, dict):
+                        self.add_link(str(link.get("from_person") or pid),
+                                      str(link.get("to_person") or ""),
+                                      str(link.get("kind") or ""))
+                for gift in row.get("gifts") or []:
+                    if isinstance(gift, dict) and gift.get("direction") \
+                            in ("given", "received"):
+                        existing = {(g["description"], g["direction"],
+                                     g["date"])
+                                    for g in self.gifts_for(pid)}
+                        key = (gift.get("description", ""),
+                               gift["direction"], gift.get("date", ""))
+                        if key not in existing:
+                            self.add_gift(
+                                pid, str(gift.get("description") or ""),
+                                gift["direction"],
+                                value_minor=gift.get("value_minor"),
+                                currency=str(gift.get("currency") or ""),
+                                date=str(gift.get("date") or ""))
+                for obligation in row.get("obligations") or []:
+                    if isinstance(obligation, dict):
+                        self.link_obligation(
+                            pid, obligation.get("commitment_id"),
+                            str(obligation.get("what") or ""),
+                            deadline=str(obligation.get("deadline") or ""),
+                            status=str(obligation.get("status") or "open"))
+            except Exception as exc:  # noqa: BLE001 — isolate row
+                errors.append({"index": i,
+                               "error": f"{type(exc).__name__}: {exc}"})
+        after = {p["person_id"] for p in self.all_people()}
+        return {"ok": not errors,
+                "inserted": len(after - before),
+                "total": len(rows or []), "errors": errors}
+
+    @_locked
+    def merge_people(self, keep_id: str, merge_id: str) -> dict[str, Any]:
+        """Merge a duplicate person into the keeper (owner decision).
+
+        Counters sum, notes/links/gifts/obligations re-attach to
+        the keeper with dedupe, closeness recomputes from the
+        merged counters, and a note records the merge — history is
+        never silently deleted: the merged row stays, marked, so
+        old references still resolve and the audit trail is whole.
+        """
+        if keep_id == merge_id:
+            raise ValueError("cannot merge a person into themselves")
+        keep = self.get(keep_id)
+        other = self.get(merge_id)
+        if keep is None:
+            raise KeyError(f"no person {keep_id!r}")
+        if other is None:
+            raise KeyError(f"no person {merge_id!r}")
+        now = time.time()
+        for note in other.get("notes") or []:
+            self._append_note(keep_id, note, now)
+        for link in self.links_for(merge_id):
+            frm = keep_id if link["from_person"] == merge_id \
+                else link["from_person"]
+            to = keep_id if link["to_person"] == merge_id \
+                else link["to_person"]
+            if frm != to:
+                self.add_link(frm, to, link.get("kind") or "")
+        for gift in self.gifts_for(merge_id):
+            existing = {(g["description"], g["direction"], g["date"])
+                        for g in self.gifts_for(keep_id)}
+            if (gift["description"], gift["direction"],
+                    gift["date"]) not in existing:
+                self.add_gift(keep_id, gift["description"],
+                              gift["direction"],
+                              value_minor=gift.get("value_minor"),
+                              currency=gift.get("currency") or "",
+                              date=gift.get("date") or "")
+        for obligation in self.obligations_for(merge_id):
+            self.link_obligation(
+                keep_id, obligation.get("commitment_id"),
+                obligation.get("what") or "",
+                deadline=obligation.get("deadline") or "",
+                status=obligation.get("status") or "open")
+        inbound = int(keep["inbound_count"]) + int(other["inbound_count"])
+        outbound = int(keep["outbound_count"]) + int(other["outbound_count"])
+        initiated = int(keep["owner_initiated_count"]) \
+            + int(other["owner_initiated_count"])
+        first_seen = min(float(keep["first_seen"] or now),
+                         float(other["first_seen"] or now))
+        last_in = max(float(keep["last_inbound"] or 0),
+                      float(other["last_inbound"] or 0))
+        last_out = max(float(keep["last_outbound"] or 0),
+                       float(other["last_outbound"] or 0))
+        closeness = _recompute_closeness(
+            inbound_count=inbound, outbound_count=outbound,
+            owner_initiated_count=initiated, first_seen=first_seen,
+            last_inbound=last_in, last_outbound=last_out, now=now)
+        fields = {
+            "inbound_count": inbound, "outbound_count": outbound,
+            "owner_initiated_count": initiated,
+            "first_seen": first_seen, "last_inbound": last_in,
+            "last_outbound": last_out, "closeness": closeness,
+            "warmth": max(float(keep["warmth"] or 0.5),
+                          float(other["warmth"] or 0.5)),
+            "updated_at": now,
+        }
+        if self._port is not None:
+            self._port.tables["persons"].update(keep_id, fields)
+        else:
+            assignments = ", ".join(f"{k} = ?" for k in fields)
+            self._conn.execute(
+                f"UPDATE persons SET {assignments} WHERE person_id = ?",
+                (*fields.values(), keep_id))
+            self._conn.commit()
+        self._append_note(
+            keep_id, f"merged duplicate record {merge_id}", now)
+        self._append_note(
+            merge_id, f"merged into {keep_id}", now)
+        if self._port is None:
+            self._conn.commit()
+        return {"ok": True, "kept": self.get(keep_id),
+                "merged_id": merge_id}
+
+    @_locked
+    def doctor(self) -> dict[str, Any]:
+        """Spine health: counts, integrity, schema, orphans."""
+        people = self.all_people()
+        result: dict[str, Any] = {
+            "ok": True, "path": self.path,
+            "schema_version": SCHEMA_VERSION,
+            "people": len(people),
+            "with_notes": sum(1 for p in people if p.get("notes")),
+            "backend": "port" if self._port is not None else "sqlite",
+        }
+        if self._port is None and self._conn is not None:
+            try:
+                integrity = self._conn.execute(
+                    "PRAGMA integrity_check").fetchone()[0]
+                result["integrity"] = integrity
+                result["ok"] = integrity == "ok"
+                result["counts"] = {
+                    table: self._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    for table in ("persons", "notes", "links",
+                                  "gifts", "obligations")}
+                result["orphan_notes"] = self._conn.execute(
+                    "SELECT COUNT(*) FROM notes n LEFT JOIN persons p "
+                    "ON p.person_id = n.person_id "
+                    "WHERE p.person_id IS NULL").fetchone()[0]
+            except Exception as exc:  # noqa: BLE001 — honest absence
+                result["ok"] = False
+                result["error"] = f"{type(exc).__name__}: {exc}"
+        return result

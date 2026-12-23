@@ -145,6 +145,18 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                    "success AND failure, evolution targets"},
     "tool": {"module": "nomorals.exporter",
              "responsibility": "brain tool surface (register hook)"},
+    "sources": {"module": "nomorals.exporter.corpus.sources",
+                "responsibility": "WhatsApp/Discord/JSONL/CSV chat "
+                                  "export importers into the one "
+                                  "dialog shape, parse accounting"},
+    "splits": {"module": "nomorals.exporter.corpus.splits",
+               "responsibility": "deterministic stratified "
+                                 "train/val/test splits, simhash "
+                                 "leakage check, k-fold"},
+    "dataset_card": {"module": "nomorals.exporter.corpus.card",
+                     "responsibility": "auditable dataset card: "
+                                       "sources, hygiene, lineage, "
+                                       "limitations, checksum"},
     "corporation": {"module": "nomorals.exporter.department",
                     "responsibility": "lanes, metrics, health, learning, "
                                       "QA, standalone proof"},
@@ -248,7 +260,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline lanes: profile-aware sizing, owner override, no serial queue
+# Pipeline lanes: profile-aware sizing, owner override, no head-of-line wait
 # ---------------------------------------------------------------------------
 
 def resolve_workers(workers: int | None = None, *,
@@ -767,6 +779,10 @@ def exporter_health(ledger: ExportLedger | None = None
         "status": "ok",
         "specialists": SPECIALISTS,
         "formats": list(FORMATS),
+        "corpus": {"specialists": ["sources", "splits",
+                                   "dataset_card"],
+                   "import_sources": ["whatsapp", "discord",
+                                      "jsonl", "csv"]},
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {"workers": resolve_workers(),
@@ -866,6 +882,61 @@ def qa_self_check() -> dict[str, Any]:
           captured[0] == 1 and captured[1].get("ok") is False
           and captured[2] == 0)
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
+    try:
+        from .corpus import (build_dataset_card, import_jsonl,
+                             import_whatsapp, leakage_report,
+                             stratified_split)
+
+        imported = import_whatsapp(
+            "[12/03/2024, 09:41:22] Friend: hey there\n"
+            "[12/03/2024, 09:42:01] Owner: hello friend\n"
+            "[12/03/2024, 09:43:10] Friend: lunch tomorrow?\n"
+            "[12/03/2024, 09:44:00] Owner: yes at noon",
+            owner_names=["Owner"])
+        check("corpus-whatsapp-import",
+              imported.messages == 4
+              and imported.dialogs[0][1][1][0] is True)
+        jsonl = import_jsonl(
+            '{"sender": "friend", "text": "hi", "dialog": "a"}\n'
+            '{"role": "assistant", "text": "hello", "dialog": "a"}')
+        check("corpus-jsonl-import", jsonl.messages == 2)
+        many = []
+        for source in ("alpha", "beta"):
+            for i in range(20):
+                many.append(type(kept[0])(
+                    turns=[type(kept[0].turns[0])(
+                        role="user",
+                        content=f"{source} question {i} unique"),
+                        type(kept[0].turns[0])(
+                            role="assistant",
+                            content=f"{source} answer {i} distinct")],
+                    source=source))
+        split = stratified_split(many, seed=7)
+        summary = split.to_dict()
+        check("corpus-stratified-split",
+              summary["total"] == 40
+              and summary["train"] >= 28
+              and summary["test"] >= 2
+              and set(summary["sources"]["test"])
+              == {"alpha", "beta"})
+        check("corpus-split-deterministic",
+              [e.to_dict() for e in
+               stratified_split(many, seed=7).train]
+              == [e.to_dict() for e in split.train])
+        leak = leakage_report(split)
+        check("corpus-leakage-checked", leak["verified"])
+        card = build_dataset_card(
+            split.train, name="qa-corpus",
+            split=summary,
+            hygiene={"pii_scrubbed": pii, "duplicates": dupes},
+            lineage={"seed": 7})
+        check("corpus-dataset-card",
+              card["examples"] == len(split.train)
+              and card["checksum"]
+              and set(card["sources"]) == {"alpha", "beta"})
+    except Exception as exc:  # noqa: BLE001 — QA reports, never hides
+        check("corpus-department", False,
+              f"{type(exc).__name__}: {exc}")
     outcome = record_outcome("qa_self_check", True,
                              detail="qa gate completed")
     check("learning-wired", isinstance(outcome, dict))

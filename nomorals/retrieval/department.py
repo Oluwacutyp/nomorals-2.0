@@ -78,6 +78,10 @@ _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
 SPECIALISTS: dict[str, dict[str, str]] = {
+    "chunking": {"module": "nomorals.retrieval.chunking",
+              "responsibility": 'Ingestion chunking: structure-aware '
+                                'passages, exact offsets, overlap, '
+                                'parent provenance, parallel batch'},
     "caps": {"module": "nomorals.retrieval.caps",
               "responsibility": 'Registered caps for the retrieval spine — no hard caps'},
     "spine": {"module": "nomorals.retrieval.spine",
@@ -325,6 +329,16 @@ def _domain_checks(check):
     check("hybrid-top", bool(hits) and hits[0].key == "quantum")
     fused = rrf_fuse([["a", "b"], ["b", "c"]])
     check("rrf-fuse", bool(fused) and max(fused, key=fused.get) == "b")
+    from .chunking import chunk_document, parent_id_of
+    long_doc = {"id": "manual", "kind": "doc",
+                "text": ("Passages keep exact offsets. " * 40).strip()}
+    chunks = chunk_document(long_doc, max_chars=200, overlap_chars=40)
+    check("chunking-provenance",
+          len(chunks) > 1
+          and all(parent_id_of(c["id"]) == "manual" for c in chunks)
+          and all(long_doc["text"][c["chunk_start"]:c["chunk_end"]]
+                  == c["text"] for c in chunks)
+          and all(c["kind"] == "doc" for c in chunks))
 
 def _domain_demo():
     """Parallel hybrid searches over the demo corpus."""
@@ -451,7 +465,8 @@ if __name__ == "__main__":
 SCHEMA = "retrieval-department/1"
 CAPABILITIES = (
     "tokenize", "embed", "keyword_search", "semantic_search",
-    "hybrid_fusion", "mmr_rerank", "durable_index", "batch_search",
+    "hybrid_fusion", "mmr_rerank", "chunking", "durable_index",
+    "batch_search",
     "evaluation", "recovery", "parallel_lanes", "learning",
     "health_qa", "speed_proof", "tool_surface", "cli_surface",
 )
@@ -459,6 +474,7 @@ _CAPABILITY_OWNERS = {
     "tokenize": "spine", "embed": "spine",
     "keyword_search": "spine", "semantic_search": "spine",
     "hybrid_fusion": "spine", "mmr_rerank": "spine",
+    "chunking": "chunking",
     "durable_index": "index", "batch_search": "index",
     "evaluation": "index", "recovery": "index",
     "parallel_lanes": "pipeline_lanes",
@@ -479,6 +495,7 @@ __all__ += ["run_retrieval_department"]
 
 
 def capability_matrix() -> dict[str, Any]:
+    """Every declared capability and the specialist owning it."""
     covered = {c for c, owner in _CAPABILITY_OWNERS.items()
                if owner in SPECIALISTS}
     return {"department": DEPARTMENT, "schema": SCHEMA,
@@ -511,6 +528,7 @@ def backend_status() -> dict[str, Any]:
 
 
 def department_status() -> dict[str, Any]:
+    """Full status: capabilities, backends, metrics, learning, lanes."""
     return {"department": DEPARTMENT, "schema": SCHEMA, "ok": True,
             "capability_matrix": capability_matrix(),
             "backends": backend_status(), "metrics": metrics(),
@@ -521,6 +539,7 @@ def department_status() -> dict[str, Any]:
 
 
 def demo() -> dict[str, Any]:
+    """Standalone demo: parallel hybrid searches, hermetic corpus."""
     return _domain_demo()
 
 

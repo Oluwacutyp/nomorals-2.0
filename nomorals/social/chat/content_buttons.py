@@ -79,9 +79,19 @@ def _registry() -> tuple[dict[str, Any], frozenset[str],
     derivation degrades to None, never a crash, never a guessed
     registry."""
     try:
-        from .control import COMMAND_DETAILS, CONTROL_COMMANDS, PUBLIC_COMMANDS
+        from .control import (
+            CATALOG_COMMANDS,
+            COMMAND_DETAILS,
+            CONTROL_COMMANDS,
+            PUBLIC_COMMANDS,
+        )
 
-        public = frozenset(str(k).lower() for k in PUBLIC_COMMANDS)
+        # Catalog navigation is public scope (audience-filtered
+        # render); document continuations are admitted by exact
+        # payload scope in _mentioned_commands.
+        public = frozenset(
+            {str(k).lower() for k in PUBLIC_COMMANDS}
+            | {str(k).lower() for k in CATALOG_COMMANDS})
         known = frozenset(
             {str(k).lower() for k in CONTROL_COMMANDS} | public)
         return COMMAND_DETAILS, known, public
@@ -119,8 +129,19 @@ def _mentioned_commands(text: str, known: frozenset[str],
     def _take(raw: str) -> None:
         cmd = " ".join(str(raw or "").strip().split())
         m = _CMD_HEAD.match(cmd)
-        if not m or m.group(1).lower() not in known:
+        if not m:
             return
+        if m.group(1).lower() not in known:
+            # Chat-bound continuation payloads (read go/get <token>
+            # …) are public scope by verb form, though the /read
+            # desk itself is personal.
+            try:
+                from .control import command_scope
+                if command_scope(m.group(1).lower(),
+                                 m.group(2) or "") != "continuation":
+                    return
+            except Exception:  # noqa: BLE001
+                return
         if _PLACEHOLDER.search(cmd):
             return
         data = cmd[1:]
@@ -221,10 +242,11 @@ def content_buttons_for(text: str = "",
     no named command and no known origin — a chat reply never
     inherits filler.
 
-    ``public_only`` is the gated-surface form (the public bot,
-    Discord): only PUBLIC_COMMANDS may ride — an owner command's
-    verbs/related never leak onto a public reply, and the closing
-    button is Help (``menu`` is not public)."""
+    ``public_only`` is the public-audience form (a group room, a
+    stranger): only public-scope commands may ride — a personal
+    command's verbs/related never leak onto a room reply, and the
+    closing button is Help. The owner's DM gets the full form on
+    every surface."""
     try:
         details_by_cmd, known, public = _registry()
         if not known:

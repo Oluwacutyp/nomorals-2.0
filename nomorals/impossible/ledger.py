@@ -44,6 +44,13 @@ silently.
 
 from __future__ import annotations
 
+__all__ = [
+    "DEFAULT_PATH",
+    "LedgerStatusError",
+    "earned_status_of",
+    "HonestyLedger",
+]
+
 import contextlib
 import hashlib
 import json
@@ -195,6 +202,7 @@ def _check_status(status: Any) -> str:
 
 
 class HonestyLedger:
+    """Append-only ledger of claims, verdicts, and falsifiers."""
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else _default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)

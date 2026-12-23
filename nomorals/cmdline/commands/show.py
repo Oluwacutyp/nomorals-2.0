@@ -9,6 +9,10 @@ and says so, by name.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_show",
+]
+
 import argparse
 import json
 import sys

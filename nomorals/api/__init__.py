@@ -40,11 +40,16 @@ __all__ = [
     "public_route_audit",
     "render_markdown_docs",
     "docs_drift",
+    "department_health",
+    "health_many",
+    "register_department_routes",
 ]
 
 _SURFACE_EXPORTS = frozenset(
     {"docs_qa", "public_route_audit", "render_markdown_docs",
      "docs_drift"})
+_DEPARTMENT_ROUTE_EXPORTS = frozenset(
+    {"department_health", "health_many", "register_department_routes"})
 
 _DEPARTMENT_EXPORTS = frozenset(__all__)
 
@@ -54,6 +59,10 @@ def __getattr__(name: str) -> Any:
         from . import surface
 
         return getattr(surface, name)
+    if name in _DEPARTMENT_ROUTE_EXPORTS:
+        from . import department_routes
+
+        return getattr(department_routes, name)
     if name in _DEPARTMENT_EXPORTS:
         from . import department
 

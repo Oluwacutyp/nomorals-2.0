@@ -10,6 +10,10 @@ never confused with a model prediction or a rule guess.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_g2p",
+]
+
 import argparse
 import json
 import sys

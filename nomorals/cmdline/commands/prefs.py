@@ -22,6 +22,11 @@ with a plain token list, so it is testable without the parser.
 
 from __future__ import annotations
 
+__all__ = [
+    "run_prefs",
+    "_cmd_prefs",
+]
+
 import argparse
 from typing import Any
 

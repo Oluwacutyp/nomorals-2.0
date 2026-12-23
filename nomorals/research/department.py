@@ -74,6 +74,7 @@ _PROFILE_WORKERS = {"embedded": 2, "termux": 4, "mobile": 4,
 
 @dataclass(frozen=True)
 class Specialist:
+    """One sub-department: name, owning unit, capabilities it covers."""
     name: str
     unit: str
     capabilities: tuple[str, ...]
@@ -139,6 +140,7 @@ TOOL_SPEC = {
 
 
 def specialist_registry() -> dict[str, Any]:
+    """Specialists with capability owners and covered units."""
     owners: dict[str, list[str]] = {}
     units: set[str] = set()
     for spec in SPECIALISTS:
@@ -182,6 +184,7 @@ def research_sizing(profile_kind: str = "") -> dict[str, Any]:
 
 
 def capability_matrix() -> dict[str, Any]:
+    """Capabilities per profile, proving the capability invariant."""
     per_profile = {k: research_sizing(k)["capabilities"]
                    for k in PROFILE_KINDS}
     invariant = all(v == list(CAPABILITIES) for v in per_profile.values())
@@ -246,6 +249,7 @@ _METRICS = _Metrics()
 
 
 def metrics() -> dict[str, Any]:
+    """Local per-action counters snapshot (observability)."""
     return _METRICS.snapshot()
 
 
@@ -277,6 +281,7 @@ def record_research_outcome(action: str, success: bool, *,
 
 
 def learning_stats() -> dict[str, Any]:
+    """Shared department-learning stats, targets, and local metrics."""
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
@@ -358,6 +363,7 @@ def run_parallel(items: Sequence[Any],
 
 
 def department_status() -> dict[str, Any]:
+    """Department status: specialists, capabilities, lanes, learning."""
     reg = specialist_registry()
     return {"department": DEPARTMENT, "schema": SCHEMA,
             "specialists": len(reg["specialists"]),
@@ -368,6 +374,7 @@ def department_status() -> dict[str, Any]:
 
 
 def health() -> dict[str, Any]:
+    """Health checks over registry, capability invariant, and lanes."""
     checks: list[dict[str, Any]] = []
 
     def check(name, ok, detail=""):
@@ -386,6 +393,7 @@ def health() -> dict[str, Any]:
 
 
 def doctor() -> dict[str, Any]:
+    """Health plus learning and full status, for diagnosis."""
     out = health()
     out["learning"] = learning_stats()
     out["status"] = department_status()
@@ -393,6 +401,7 @@ def doctor() -> dict[str, Any]:
 
 
 def qa_self_check() -> dict[str, Any]:
+    """QA gate: registry coverage, invariant, lanes, domain checks."""
     checks: list[dict[str, Any]] = []
 
     def check(name, ok, detail=""):
@@ -501,6 +510,7 @@ def fairness_proof(rounds: int = 24) -> dict[str, Any]:
 
 
 def demo() -> dict[str, Any]:
+    """Standalone demo: status plus hermetic self-test."""
     return {"department": DEPARTMENT, "status": department_status(),
             "self_test": self_test()}
 
@@ -537,6 +547,7 @@ def run_research_department(action: str, args: str = "",
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI: python -m nomorals.research.department <action>."""
     args = list(sys.argv[1:] if argv is None else argv)
     action = args[0] if args else "self-test"
     out = run_research_department(action)

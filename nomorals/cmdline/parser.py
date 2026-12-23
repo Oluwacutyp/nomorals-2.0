@@ -275,11 +275,22 @@ CLI_ALIASES: dict[str, list[str]] = {
 
     # Shell completion scripts generated from the live parser.
     "completion": ["complete"],
+
+    # Wave-14 department commands (delegate to each corporation main).
+    "tier0-rollback": [],
+    "museum-failures": [],
+    "archives": [],
+    "verification": [],
+    "console": [],
+    "careers": [],
+    "assets": [],
+    "retrieval": [],
+    "hijack-guard": [],
 }
 
 
 # ── Wave 5: lazy parser tree ──────────────────────────────────────────
-# The argparse tree used to build all ~244 command subparsers (and
+# The argparse tree used to build all ~253 command subparsers (and
 # import three command modules: engage -> security, media, health)
 # before parsing anything, so even ``nm --version`` paid for the whole
 # estate.  Now each top-level command's builder is its own function
@@ -316,7 +327,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('doctor', ('dr',), 'show environment capabilities and health'),
     ('consent', (), 'record/inspect LLM provider-consent grants (which hosted providers may receive which data kinds)'),
     ('bench', (), 'run the system benchmark (native vs pure-Python kernels) — not `nm benchmark` (the K3 scoreboard)'),
-    ('organs', (), 'the dormant-organ catalogue and source-tree inventory (AA-48/49)'),
+    ('organs', ('organs_bus', 'organs-bus'), 'the dormant-organ catalogue and source-tree inventory (AA-48/49)'),
     ('config', ('cfg',), 'print the effective configuration'),
     ('core', (), 'config truth: what is in effect and why (provenance), env classification, audit'),
     ('context', ('ctx',), 'context assembly inspection: budget profiles, preview, waste, cache, compact'),
@@ -329,7 +340,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('memory', ('mem',), 'inspect and query memory'),
     ('owner', ('own',), 'owner identity seal (ingrained in code)'),
     ('power', ('pw',), 'power mode'),
-    ('pulse', (), 'morning-pulse pipeline: run it now, or inspect its schedule'),
+    ('pulse', (), 'briefing slots: status=health, config=editable settings, set/add/remove/rename/voice/on/off/policy edits, run/catchup/ensure'),
     ('benchmark', ('bm',), 'K3 scoreboard: benchmark the agent system'),
     ('run', ('r',), 'run a goal through the orchestrator'),
     ('agent', (), 'agent modes: adaptive | autonomous | planning (combinable)'),
@@ -353,7 +364,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('sent', (), 'show chat delivery receipts from the durable outbox'),
     ('commands', ('cmd',), 'list available commands'),
     ('status', ('st',), 'system health snapshot — real numbers, fast, honest gaps'),
-    ('sysprofile', (), 'live system profile — what Devon sees on this machine'),
+    ('sysprofile', ('system_profile', 'system-profile'), 'live system profile — what Devon sees on this machine'),
     ('session', ('sess',), 'OS sessions: one session per chat, across all surfaces'),
     ('chat', ('ch',), 'Conversation surfaces: capabilities, setup checks, outbox'),
     ('mind', ('m',), 'the core mind: pending clarifications, recent jobs, router calls'),
@@ -528,7 +539,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('fx', ('currency',), 'Convert currencies: nm fx 100 USD to NGN | nm fx USD NGN | nm fx list'),
     ('native', ('nat',), 'native kernels: status and build'),
     ('cards', ('cd',), 'Virtual card management'),
-    ('doc', ('docs',), 'document engine: parse, convert, search documents'),
+    ('doc', ('docs', 'documents'), 'document engine: parse, convert, search documents'),
     ('browse', ('brw',), 'browser service: sessions, tabs, forms, uploads, downloads, screenshots, proxies'),
     ('repo', ('rp',), 'code workspace: branches, worktrees, patches, test/build'),
     ('wisdom', ('wis',), 'wisdom keeper: corpus, history, practice sessions'),
@@ -557,6 +568,15 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('immune', (), 'defensive immune system (revoke-only, never acquire)'),
     ('repair', (), 'repair pipeline: sandbox-tested, canaried, gated patch promotion'),
     ('impossible', (), 'Impossible Made Possible — always-on conceive-and-solve'),
+    ('tier0-rollback', (), 'Tier0 rollback department: demo, doctor, health, metrics, learning, journal'),
+    ('museum-failures', (), 'Museum failures department: demo, doctor, health, metrics, learning, trend'),
+    ('archives', (), 'Archives department: demo, doctor, health, metrics, learning, specialists'),
+    ('verification', (), 'Verification department: demo, doctor, health, metrics, learning, gaps, ledger'),
+    ('console', (), 'Console department: demo, doctor, health, json, tool-spec'),
+    ('careers', (), 'Careers department: demo, doctor, health, pipeline verbs'),
+    ('assets', (), 'Assets department: demo, doctor, health, list, due, costs, metrics'),
+    ('retrieval', (), 'Retrieval department: demo, doctor, health, spine verbs'),
+    ('hijack-guard', (), 'Hijack guard: demo, check, health, metrics, learning, qa'),
 )
 
 
@@ -746,7 +766,7 @@ def _build_cmd_bench_2(sub: Any, _shared: dict[str, Any]) -> None:
 
 def _build_cmd_organs_3(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: organs."""
-    organs = sub.add_parser("organs",
+    organs = sub.add_parser("organs", aliases=CLI_ALIASES["organs"],
                             help="the dormant-organ catalogue and "
                                  "source-tree inventory (AA-48/49)")
     organs.add_argument("action", nargs="?", default="list",
@@ -1079,15 +1099,27 @@ def _build_cmd_pulse_16(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: pulse."""
     power_sub = _shared['power_sub']
     pulse = sub.add_parser("pulse", aliases=CLI_ALIASES["pulse"],
-                           help="morning-pulse pipeline: run it now, or inspect its schedule",
-                           description="nm pulse run — run the pipeline now (news -> briefing -> voice -> deliver)\n"
-                                       "nm pulse status — scheduler job + prefs\n"
-                                       "nm pulse config — time/timezone/hosts\n"
-                                       "nm pulse ensure — (re)register the daily scheduler job",
+                           help="briefing slots: status=health, config=editable settings, set/add/remove/rename/voice/on/off/policy edits, run/catchup/ensure",
+                           description="nm pulse status [slot] — HEALTH: last/next runs, stale flags, scheduler job + model state\n"
+                                       "nm pulse config [slot] — EDITABLE settings (time/timezone/voice/policy) + the commands that change them\n"
+                                       "nm pulse set <slot> time 07:00 tz Africa/Lagos — retime a slot (tz/timezone keyword optional)\n"
+                                       "nm pulse set <slot> timezone Africa/Lagos · nm pulse set owner timezone Africa/Lagos\n"
+                                       "nm pulse add <name> <time> [tz <timezone>] [voice] · nm pulse remove <slot> · nm pulse rename <slot> <name>\n"
+                                       "nm pulse voice <slot> on|off · nm pulse on|off <slot> · nm pulse policy [slot] skip|catchup|window:6\n"
+                                       "nm pulse run [slot|all] — run now (news -> briefing -> voice -> deliver)\n"
+                                       "nm pulse catchup [slot|all] — fire a missed slot now\n"
+                                       "nm pulse ensure — (re)register the daily scheduler jobs",
                            formatter_class=argparse.RawDescriptionHelpFormatter)
     pulse.add_argument("action", nargs="?", default="status",
-                       choices=["run", "status", "config", "ensure"],
-                       help="Action to perform")
+                       choices=["run", "status", "config", "ensure",
+                                "set", "add", "remove", "rename",
+                                "voice", "on", "off", "policy",
+                                "catchup"],
+                       help="status=health, config=editable settings, "
+                            "or an edit/run verb (see description)")
+    pulse.add_argument("rest", nargs="*", default=[],
+                       help="Verb arguments, e.g. morning time 07:00 "
+                            "tz Africa/Lagos")
     pulse.add_argument("--json", action="store_true", help="Output as JSON")
     power_sub.add_parser("status", help="power mode status")
     power_sub.add_parser("battery", help="battery/thermal status (power monitor)")
@@ -9530,11 +9562,19 @@ def _build_cmd_finance_211(sub: Any, _shared: dict[str, Any]) -> None:
     finance = sub.add_parser("finance", aliases=CLI_ALIASES["finance"],
                              help="Bank account linking and transactions")
     finance.add_argument("action", nargs="?", default="status",
-                        choices=["status", "link", "accounts", "transactions", "balance"],
+                        choices=["status", "link", "accounts", "transactions", "balance", "journal"],
                         help="Action to perform")
     finance.add_argument("--provider", default="auto", help="Provider (mono, plaid, auto)")
     finance.add_argument("--account-id", help="Account ID")
     finance.add_argument("--days", type=int, default=30, help="Transaction history days")
+    finance.add_argument("--journal-verb", default="inspect",
+                        choices=["inspect", "quarantine", "repair",
+                                 "restore", "equity"],
+                        help="Trading-journal verb for `nm finance journal`")
+    finance.add_argument("--quarantine-path", default="",
+                        help="Quarantine sidecar for journal restore")
+    finance.add_argument("--limit", type=int, default=None,
+                        help="Journal inspect/equity bound (0=all)")
 
 
 def _build_cmd_fx_212(sub: Any, _shared: dict[str, Any]) -> None:
@@ -10283,6 +10323,96 @@ def _build_cmd_impossible_240(sub: Any, _shared: dict[str, Any]) -> None:
     impossible.add_argument("--json", action="store_true", help="Output as JSON")
 
 
+def _build_cmd_tier0_rollback_241(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: tier0-rollback."""
+    p = sub.add_parser("tier0-rollback", aliases=CLI_ALIASES["tier0-rollback"],
+        help="Tier0 rollback department: demo, doctor, health, metrics, learning, journal",
+        description=("nm tier0-rollback [demo|doctor|health|json|list|recover|history|plan|audit|metrics|learning|specialists|verify-journal|compact-journal]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_museum_failures_242(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: museum-failures."""
+    p = sub.add_parser("museum-failures", aliases=CLI_ALIASES["museum-failures"],
+        help="Museum failures department: demo, doctor, health, metrics, learning, trend",
+        description=("nm museum-failures [demo|doctor|health|json|recent|groups|metrics|trend|alerts|learning|specialists]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_archives_243(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: archives."""
+    p = sub.add_parser("archives", aliases=CLI_ALIASES["archives"],
+        help="Archives department: demo, doctor, health, metrics, learning, specialists",
+        description=("nm archives [demo|doctor|health|json|metrics|learning|specialists]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_verification_244(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: verification."""
+    p = sub.add_parser("verification", aliases=CLI_ALIASES["verification"],
+        help="Verification department: demo, doctor, health, metrics, learning, gaps, ledger",
+        description=("nm verification [demo|doctor|health|json|metrics|learning|specialists|gaps|ledger]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_console_245(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: console."""
+    p = sub.add_parser("console", aliases=CLI_ALIASES["console"],
+        help="Console department: demo, doctor, health, json, tool-spec",
+        description=("nm console [demo|doctor|health|json|tool-spec]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_careers_246(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: careers."""
+    p = sub.add_parser("careers", aliases=CLI_ALIASES["careers"],
+        help="Careers department: demo, doctor, health, pipeline verbs",
+        description=("nm careers [demo|doctor|health|json|board|list|add|move|funnel|reminders|...]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_assets_247(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: assets."""
+    p = sub.add_parser("assets", aliases=CLI_ALIASES["assets"],
+        help="Assets department: demo, doctor, health, list, due, costs, metrics",
+        description=("nm assets [demo|doctor|health|json|list|due|costs|summary|integrity|metrics|learning] [--path PATH]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_retrieval_248(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: retrieval."""
+    p = sub.add_parser("retrieval", aliases=CLI_ALIASES["retrieval"],
+        help="Retrieval department: demo, doctor, health, spine verbs",
+        description=("nm retrieval [demo|doctor|health|json|search|chunk|index_stats|...]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="department action and flags, passed through")
+
+
+def _build_cmd_hijack_guard_249(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: hijack-guard."""
+    p = sub.add_parser("hijack-guard", aliases=CLI_ALIASES["hijack-guard"],
+        help="Hijack guard: demo, check, health, metrics, learning, qa",
+        description=("nm hijack-guard [demo|check|health|metrics|learning|qa]"),
+    )
+    p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                   help="guard action and flags, passed through")
+
+
 _CHUNK_BUILDERS: tuple[tuple[tuple[str, ...], Any], ...] = (
     (('doctor',), _build_cmd_doctor_0),
     (('consent',), _build_cmd_consent_1),
@@ -10525,9 +10655,18 @@ _CHUNK_BUILDERS: tuple[tuple[tuple[str, ...], Any], ...] = (
     (('immune',), _build_cmd_immune_238),
     (('repair',), _build_cmd_repair_239),
     (('impossible',), _build_cmd_impossible_240),
+    (('tier0-rollback',), _build_cmd_tier0_rollback_241),
+    (('museum-failures',), _build_cmd_museum_failures_242),
+    (('archives',), _build_cmd_archives_243),
+    (('verification',), _build_cmd_verification_244),
+    (('console',), _build_cmd_console_245),
+    (('careers',), _build_cmd_careers_246),
+    (('assets',), _build_cmd_assets_247),
+    (('retrieval',), _build_cmd_retrieval_248),
+    (('hijack-guard',), _build_cmd_hijack_guard_249),
 )
 
-_COMMAND_COMPONENT: dict[str, tuple[int, ...]] = {'doctor': [0], 'consent': [1], 'bench': [2], 'organs': [3], 'config': [4], 'core': [5], 'context': [6], 'setup': [7], 'brain': [8], 'models': [9], 'data': [10], 'tools': [11], 'ci': [12], 'memory': [13], 'owner': [14], 'power': [15, 16], 'pulse': [15, 16], 'benchmark': [17], 'run': [18], 'agent': [19], 'ask': [20], 'backup': [21], 'snapshot': [22], 'recover': [23], 'update': [24], 'golden': [25], 'missions': [26], 'serve': [27], 'tui': [28], 'stream': [29], 'anime': [30], 'characters': [31], 'shows': [32], 'extensions': [33], 'publicface': [34], 'pulses': [35], 'queue': [36], 'sent': [37], 'commands': [38], 'status': [39], 'sysprofile': [40], 'session': [41], 'chat': [42], 'mind': [43], 'zip': [44], 'file': [45], 'deliver': [46], 'autonomy': [47], 'cognition': [48], 'why': [49], 'agency': [50], 'goal': [51], 'idea': [52], 'goals': [53], 'mission': [54], 'skill': [55], 'control': [56], 'mcp': [57], 'project': [58], 'kg': [59], 'simulate': [60], 'research-loop': [61], 'arena-research': [62], 'code': [63], 'graph': [64], 'fleet': [65], 'trace': [66], 'prompt': [67], 'media': [68], 'artist': [69], 'trendops': [70], 'studio': [71, 72], 'account': [71, 72], 'captcha': [73], 'fonts': [74], 'bet': [75], 'apk': [76, 84], 're': [76, 84], 'braineval': [77, 78], 'sandbox': [77, 78], 'godtier': [79], 'verify-matrix': [80], 'deep-eval': [81], 'wiki': [82], 'recruit': [83], 'desk': [85], 'health': [86], 'household': [87], 'family': [88], 'iddocs': [89], 'life': [90], 'people': [91], 'prefs': [92], 'profile': [93], 'decisions': [94], 'commitments': [95], 'markets': [96], 'pattern': [97], 'pump': [98], 'weather': [99], 'scene': [100], 'voice': [101], 'mocap': [102, 103], 'cloudcam': [102, 103], 'show': [104], 'vtuber': [105], 'sceneproject': [106], 'facemcap': [107], 'facemesh': [108], 'g2p': [109], 'sentence': [110], 'smarthome': [111], 'installed': [112], 'host': [113], 'os': [114], 'computer': [115], 'game': [116], 'camwall': [117], 'env': [118], 'robot': [119], 'inbox': [120], 'vision': [121], 'imggen': [122], 'shorts': [123], 'animato': [124], 'download': [125], 'video': [126], 'board': [127], 'director': [128], 'audio': [129], 'room': [130, 174], 'timeline': [130, 174], 'briefing': [131], 'outcomes': [132], 'notify': [133], 'offline': [134], 'kinect': [135], 'hardware': [136], 'hubserver': [137], 'av': [138], 'errors': [139], 'heal': [140], 'redteam': [141], 'airports': [142], 'compute': [143], 'soundtrack': [144], 'evidence': [145], 'devask': [146], 'explain': [147], 'regex': [148], 'fmt': [149], 'consensus': [150], 'papergraph': [151], 'visuals': [152], 'scholar': [153], 'readpaper': [154], 'soundscape': [155], 'flight': [156], 'i18n': [157], 'location': [158], 'travel': [159], 'breach': [160], 'scam': [161], 'engage': [162], 'burn': [163], 'focus': [164], 'planning': [165], 'workflow': [166], 'plan': [167], 'museum': [168], 'community': [169], 'groups': [170], 'fed': [171], 'fedban': [172], 'digest': [173], 'improve': [175], 'trade': [176], 'proxy': [177], 'sources': [178], 'maps': [179], 'swarm': [180], 'book': [181], 'books': [182], 'hub': [183], 'cipher': [184], 'osint': [185], 'sec': [186], 'security': [187], 'structure': [188, 189], 'money': [188, 189], 'arena': [190], 'trial': [191], 'train': [192], 'render': [193], 'help': [194], 'cookies': [195], 'workspace': [196], 'reason': [197], 'partner': [198], 'monitor': [199], 'watch': [200], 'crack': [201], 'decode': [202], 'music': [203], 'exec': [204], 'apps': [205], 'build': [206], 'webgame': [207], 'craft': [208], 'connectors': [209], 'integrations': [210], 'finance': [211], 'fx': [212], 'native': [213], 'cards': [214], 'doc': [215], 'browse': [216], 'repo': [217], 'wisdom': [218], 'datasci': [219], 'plugin': [220], 'mesh': [221], 'sync': [222], 'ticket': [223], 'failures': [224], 'menu': [225], 'search': [226], 'trigger': [227], 'schedule': [228], 'db': [229], 'storage': [230], 'analytics': [231], 'completion': [232], 'learn': [233], 'legal': [234], 'legacy': [235], 'matching': [236], 'ledger': [237], 'commerce': [237], 'marketing': [237], 'property': [237], 'immune': [238], 'repair': [239], 'impossible': [240]}
+_COMMAND_COMPONENT: dict[str, tuple[int, ...]] = {'doctor': [0], 'consent': [1], 'bench': [2], 'organs': [3], 'config': [4], 'core': [5], 'context': [6], 'setup': [7], 'brain': [8], 'models': [9], 'data': [10], 'tools': [11], 'ci': [12], 'memory': [13], 'owner': [14], 'power': [15, 16], 'pulse': [15, 16], 'benchmark': [17], 'run': [18], 'agent': [19], 'ask': [20], 'backup': [21], 'snapshot': [22], 'recover': [23], 'update': [24], 'golden': [25], 'missions': [26], 'serve': [27], 'tui': [28], 'stream': [29], 'anime': [30], 'characters': [31], 'shows': [32], 'extensions': [33], 'publicface': [34], 'pulses': [35], 'queue': [36], 'sent': [37], 'commands': [38], 'status': [39], 'sysprofile': [40], 'session': [41], 'chat': [42], 'mind': [43], 'zip': [44], 'file': [45], 'deliver': [46], 'autonomy': [47], 'cognition': [48], 'why': [49], 'agency': [50], 'goal': [51], 'idea': [52], 'goals': [53], 'mission': [54], 'skill': [55], 'control': [56], 'mcp': [57], 'project': [58], 'kg': [59], 'simulate': [60], 'research-loop': [61], 'arena-research': [62], 'code': [63], 'graph': [64], 'fleet': [65], 'trace': [66], 'prompt': [67], 'media': [68], 'artist': [69], 'trendops': [70], 'studio': [71, 72], 'account': [71, 72], 'captcha': [73], 'fonts': [74], 'bet': [75], 'apk': [76, 84], 're': [76, 84], 'braineval': [77, 78], 'sandbox': [77, 78], 'godtier': [79], 'verify-matrix': [80], 'deep-eval': [81], 'wiki': [82], 'recruit': [83], 'desk': [85], 'health': [86], 'household': [87], 'family': [88], 'iddocs': [89], 'life': [90], 'people': [91], 'prefs': [92], 'profile': [93], 'decisions': [94], 'commitments': [95], 'markets': [96], 'pattern': [97], 'pump': [98], 'weather': [99], 'scene': [100], 'voice': [101], 'mocap': [102, 103], 'cloudcam': [102, 103], 'show': [104], 'vtuber': [105], 'sceneproject': [106], 'facemcap': [107], 'facemesh': [108], 'g2p': [109], 'sentence': [110], 'smarthome': [111], 'installed': [112], 'host': [113], 'os': [114], 'computer': [115], 'game': [116], 'camwall': [117], 'env': [118], 'robot': [119], 'inbox': [120], 'vision': [121], 'imggen': [122], 'shorts': [123], 'animato': [124], 'download': [125], 'video': [126], 'board': [127], 'director': [128], 'audio': [129], 'room': [130, 174], 'timeline': [130, 174], 'briefing': [131], 'outcomes': [132], 'notify': [133], 'offline': [134], 'kinect': [135], 'hardware': [136], 'hubserver': [137], 'av': [138], 'errors': [139], 'heal': [140], 'redteam': [141], 'airports': [142], 'compute': [143], 'soundtrack': [144], 'evidence': [145], 'devask': [146], 'explain': [147], 'regex': [148], 'fmt': [149], 'consensus': [150], 'papergraph': [151], 'visuals': [152], 'scholar': [153], 'readpaper': [154], 'soundscape': [155], 'flight': [156], 'i18n': [157], 'location': [158], 'travel': [159], 'breach': [160], 'scam': [161], 'engage': [162], 'burn': [163], 'focus': [164], 'planning': [165], 'workflow': [166], 'plan': [167], 'museum': [168], 'community': [169], 'groups': [170], 'fed': [171], 'fedban': [172], 'digest': [173], 'improve': [175], 'trade': [176], 'proxy': [177], 'sources': [178], 'maps': [179], 'swarm': [180], 'book': [181], 'books': [182], 'hub': [183], 'cipher': [184], 'osint': [185], 'sec': [186], 'security': [187], 'structure': [188, 189], 'money': [188, 189], 'arena': [190], 'trial': [191], 'train': [192], 'render': [193], 'help': [194], 'cookies': [195], 'workspace': [196], 'reason': [197], 'partner': [198], 'monitor': [199], 'watch': [200], 'crack': [201], 'decode': [202], 'music': [203], 'exec': [204], 'apps': [205], 'build': [206], 'webgame': [207], 'craft': [208], 'connectors': [209], 'integrations': [210], 'finance': [211], 'fx': [212], 'native': [213], 'cards': [214], 'doc': [215], 'browse': [216], 'repo': [217], 'wisdom': [218], 'datasci': [219], 'plugin': [220], 'mesh': [221], 'sync': [222], 'ticket': [223], 'failures': [224], 'menu': [225], 'search': [226], 'trigger': [227], 'schedule': [228], 'db': [229], 'storage': [230], 'analytics': [231], 'completion': [232], 'learn': [233], 'legal': [234], 'legacy': [235], 'matching': [236], 'ledger': [237], 'commerce': [237], 'marketing': [237], 'property': [237], 'immune': [238], 'repair': [239], 'impossible': [240], 'tier0-rollback': [241], 'museum-failures': [242], 'archives': [243], 'verification': [244], 'console': [245], 'careers': [246], 'assets': [247], 'retrieval': [248], 'hijack-guard': [249]}
 
 
 # ── lazy-tree infrastructure ──────────────────────────────────────────
@@ -10679,7 +10818,7 @@ def _scan_command(argv: Sequence[str]) -> str | None:
 
 
 # ── parser cache (console / dispatch_many boot speed) ───────────────
-# Building 244 placeholder subparsers costs ~20-30ms; parsing with a
+# Building 252 placeholder subparsers costs ~20-30ms; parsing with a
 # built parser costs ~0.04ms.  A one-shot `nm` process parses once
 # (cache is neutral there), but the GodConsole / dispatch_many /
 # chat bridge parse repeatedly in one process — rebuilding the tree

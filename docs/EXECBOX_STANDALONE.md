@@ -51,3 +51,6 @@ Owner caps (0 = unlimited on each): `NM_EXECBOX_WORKERS` lane width,
 `NM_EXECBOX_MAX_ROUNDS`, `NM_EXECBOX_MAX_FILES` harvest scan bound.
 Explicit `env=` passes deny-only (PATH/HOME/TMPDIR and LD_/DYLD_/
 PYTHON* injection keys stay scrubbed); ambient env is never inherited.
+
+
+Evidence department (`nomorals/execbox/evidence/`): `RunJournal` durable JSONL run history (code hash by default, replay specs, per-language aggregates), test-report parsers (pytest/unittest/JUnit/go/cargo/coverage; unparseable is unverified, never green), and `ArtifactCache` content-addressed compile cache (LRU/TTL, hit-rate metrics, fail-open miss). Wire journaling with `CodeRunner.attach_journal(...)`; parse suite output via `run_code action=report`.

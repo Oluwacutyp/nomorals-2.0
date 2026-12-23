@@ -100,7 +100,19 @@ from __future__ import annotations
 #: measured live 2026-12-22: 1159 tools, 0 failed modules).
 #: 1170 after wave-13 department surfaces (books, assets, meta, hub;
 #: measured live 2026-12-22: 1170 tools, 0 failed modules).
-TOOL_CENSUS = 1170
+#: 1175 after wave-14 (tier0_rollback_department,
+#: museum_failures_department, tui_department, builders_proxy_traffic,
+#: exporter_corpus; measured live 2026-12-22: 1175 tools,
+#: 0 failed modules; C dept tools.py surfaces already rode existing
+#: wrappers and were not double-registered).
+#: 1177 after wave-14G/H (finance_journal journal-integrity verbs,
+#: hijack_guard owner-sovereignty tool; measured live 2026-12-22:
+#: 1177 tools, 0 failed modules; neither derives needs-brain).
+#: 1178 after wave-14M final reconciler (games_stat_points owner
+#: stat-point backfill/ledger tool; measured live 2026-12-22:
+#: 1178 tools, 0 failed modules, derives needs-brain=False;
+#: finance feed verbs rode existing finance_trade/trading tools).
+TOOL_CENSUS = 1178
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -118,7 +130,13 @@ TOOL_CENSUS = 1170
 #: 82 measured live 2026-12-22 after wave-2 studios (1090 tools,
 #: 0 failed modules; none of the four new studio tools derives
 #: needs-brain, and the full derivation counts 82 in this cell).
-NEEDS_BRAIN_CENSUS = 82
+#: 83 measured live 2026-12-22 after wave-14 (1175 tools,
+#: 0 failed modules; one of the five new tools derives needs-brain).
+#: Still 83 after wave-14G/H (1177 tools; finance_journal and
+#: hijack_guard both derive needs-brain=False, checked live).
+#: Still 83 after wave-14M (1178 tools; games_stat_points derives
+#: needs-brain=False, full derivation measured live 2026-12-22).
+NEEDS_BRAIN_CENSUS = 83
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
@@ -129,7 +147,11 @@ CONTROL_COMMAND_CENSUS = 786
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
-PUBLIC_COMMAND_CENSUS = 340
+#: 338 after wave-14 scope audit (flyer/fedauto were labelled
+#: owner-only yet sat in the public grant; personal scope now,
+#: measured live 2026-12-22 wave-14M: 786 control, 338 public,
+#: all 786 listed, none unlisted).
+PUBLIC_COMMAND_CENSUS = 338
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

@@ -23,6 +23,13 @@ same token from its cancel key; see the worker report.
 
 from __future__ import annotations
 
+__all__ = [
+    "TUI_MODES",
+    "tui_mode_for",
+    "tui_cancel_event",
+    "_cmd_tui",
+]
+
 import argparse
 import os
 import sys

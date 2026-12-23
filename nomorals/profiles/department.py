@@ -46,15 +46,17 @@ import os
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT",
+    "WORKERS_ENV",
     "SPECIALISTS",
     "health",
+    "lane_stats",
     "learning_stats",
+    "make_lanes",
     "main",
     "metrics",
     "parallel_map",
@@ -62,9 +64,11 @@ __all__ = [
     "record_outcome",
     "resolve_workers",
     "self_proof",
+    "tool_spec",
 ]
 
 DEPARTMENT = "profiles"
+WORKERS_ENV = "NM_PROFILES_WORKERS"
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -73,6 +77,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": 'Profile service — the one front door chat / CLI / brain share'},
     "store": {"module": "nomorals.profiles.store",
               "responsibility": 'Switchable per-person profiles — the runtime\'s "who is speaking" view'},
+    "tools": {"module": "nomorals.profiles.tools",
+              "responsibility": "registry tool + CLI surface: profile verbs, true-label learning"},
     "pipeline_lanes": {"module": "nomorals.profiles.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -221,23 +227,67 @@ def _tune_workers() -> int | None:
     return width
 
 
+def make_lanes(workers: int | None = None, *, owner: bool = False,
+               items: int | None = None, aging_s: float | None = None,
+               max_pending: dict[int, int] | None = None):
+    """A ``PriorityLaneExecutor`` sized for this department.
+
+    Per-key FIFO (same key serial in submission order, different
+    keys parallel), a reserved owner-interactive lane background
+    work can never occupy, aging so no background job starves, and
+    bounded pending queues (backpressure).  Lane width is
+    profile-aware with an unlimited owner override; capability is
+    invariant across profiles — only width adapts, never depth.
+    """
+    from ..core.lanes import PriorityLaneExecutor
+
+    width = (max(1, items or 1) if owner and workers is None
+             and not (os.environ.get(WORKERS_ENV) or "").strip()
+             else resolve_workers(workers, items=items))
+    return PriorityLaneExecutor(
+        workers=width, aging_s=aging_s, max_pending=max_pending,
+        thread_name_prefix=f"{DEPARTMENT}-lane")
+
+
+def lane_stats(workers: int | None = None) -> dict[str, Any]:
+    """Lane posture for health/status: width, reserve, backpressure."""
+    lanes = make_lanes(workers)
+    try:
+        return lanes.stats()
+    finally:
+        lanes.shutdown(wait=True)
+
+
 def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                  workers: int | None = None,
-                 capture_errors: bool = False) -> list[Any]:
+                 capture_errors: bool = False,
+                 owner: bool = False,
+                 background: bool = False,
+                 key: Callable[[Any], str | None] | None = None,
+                 aging_s: float | None = None) -> list[Any]:
     """Run ``fn`` over ``items`` on parallel lanes, order preserved.
 
-    Per-key ordering: result *i* answers item *i* however the lanes
-    finish (backpressure by bounded width, aging unnecessary at
-    batch scale, owner lane = the caller's own thread never queues
-    behind the batch).  With ``capture_errors`` a failing item
-    yields ``{"ok": False, "error": ...}`` in its slot instead of
-    sinking the batch (recovery); without it the first failure in
-    input order raises, deterministically.
+    Real lanes (``core.lanes.PriorityLaneExecutor``), not a bare
+    thread pool: per-key FIFO when ``key`` is given (one entity's
+    work serial in submission order, different entities parallel
+    and never starving each other), ``owner=True`` rides the
+    reserved owner-interactive lane with a lane per item
+    immediately, ``background=True`` rides the background lane
+    (aging lifts it; the owner reserve is never taken).  Each call
+    owns its lanes, so no batch queues behind another batch.
+    With ``capture_errors`` a failing item yields
+    ``{"ok": False, "error": ...}`` in its slot (error isolation /
+    recovery); without it the first failure in input order raises.
     """
+    from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
+
     seq = list(items)
     if not seq:
         return []
-    width = resolve_workers(workers, items=len(seq))
+    priority = INTERACTIVE if owner else \
+        BACKGROUND if background else STANDARD
+    width = len(seq) if owner and workers is None else \
+        resolve_workers(workers, items=len(seq))
     if width == 1 or len(seq) == 1:
         out = []
         for item in seq:
@@ -249,9 +299,11 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                 out.append({"ok": False,
                             "error": f"{type(exc).__name__}: {exc}"})
         return out
-    with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="profiles-lane") as pool:
-        futures = [pool.submit(fn, item) for item in seq]
+    lanes = make_lanes(width, aging_s=aging_s)
+    try:
+        futures = [lanes.submit(fn, item, priority=priority,
+                                key=key(item) if key else None)
+                   for item in seq]
         out = []
         failures = 0
         for fut in futures:  # input order, never completion order
@@ -269,6 +321,8 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                                   "errored (isolated)",
                            status="errored")
         return out
+    finally:
+        lanes.shutdown(wait=True)
 
 
 # ---------------------------------------------------------------------------
@@ -286,8 +340,8 @@ def health() -> dict[str, Any]:
                     "[demo|doctor|health|json]"],
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
-        "lanes": {"workers": resolve_workers(),
-                  "owner_override_env": "NM_PROFILES_WORKERS",
+        "lanes": {**lane_stats(),
+                  "owner_override_env": WORKERS_ENV,
                   "capability_invariant": True},
     }
 
@@ -311,6 +365,21 @@ def _domain_checks(check):
         check("other-chat-unaffected",
               service.active_profile_id("chat-2") != created.id)
         check("delete", service.delete_profile(created.id))
+        # Update verb + fail-open resolve + search + bulk switch.
+        edited = service.update_profile(
+            "owner", provider="test-provider", verbosity="terse")
+        check("update-owner", edited.provider == "test-provider"
+              and service.get_profile("owner").verbosity == "terse")
+        check("resolve-fail-open",
+              service.resolve("bad id!").id == "owner")
+        check("search", bool(service.search("test-provider")))
+        many = service.switch_many(
+            [{"chat_key": f"c{i}", "profile_id": "devon"}
+             for i in range(4)]
+            + [{"chat_key": "bad", "profile_id": "nope"}])
+        check("switch-many-isolated",
+              len(many["switched"]) == 4 and len(many["errors"]) == 1)
+        check("status", service.status()["ok"])
 
 def _domain_demo():
     """Create + switch profiles for many chats in parallel."""
@@ -395,15 +464,38 @@ def self_proof() -> dict[str, Any]:
     return result
 
 
+def tool_spec() -> dict[str, Any]:
+    """Registry tool spec for the coordinator to wire (no registry edit)."""
+    return {
+        "name": f"{DEPARTMENT}_department",
+        "module": f"nomorals.{DEPARTMENT}.department",
+        "description": f"{DEPARTMENT} corporation: specialists, "
+                       "parallel per-key lanes with reserved owner "
+                       "lane, health/QA/metrics/learning, standalone "
+                       "proof. True-label department learning.",
+        "actions": {
+            "health": {"args": {}}, "qa": {"args": {}},
+            "proof": {"args": {}}, "learning": {"args": {}},
+            "metrics": {"args": {}}, "lanes": {"args": {}},
+        },
+        "standalone": f"python -m nomorals.{DEPARTMENT} "
+                      "[demo|doctor|health|json|tool-spec]",
+        "workers_env": WORKERS_ENV,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI: ``python -m nomorals.profiles [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.profiles",
         description="Per-person profiles department standalone proof / doctor.")
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=["demo", "doctor", "health", "json"])
+                        choices=["demo", "doctor", "health", "json", "tool-spec"])
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        if args.action == "tool-spec":
+            print(json.dumps(tool_spec(), indent=2, default=str))
+            return 0
         if args.action == "health":
             print(json.dumps(health(), indent=2, default=str))
             return 0

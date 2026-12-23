@@ -200,6 +200,13 @@ def noop_reason(tool: str, value: Any) -> str | None:
                 return "quiet shift — nothing ran, nothing fired" \
                     if quiet else None
             # unparseable shift → the generic rule below
+        if value.get("skipped") is True and value.get("status") in (
+                "not_configured", "disabled"):
+            # A labelled configuration skip (e.g. sync tick with no
+            # NM_HUB_URL): the run honestly did nothing because the
+            # owner has not configured it — quiet bookkeeping, not
+            # a finding to post every interval.
+            return f"skipped — {value.get('status')}"
         if value.get("delivered_text") is True:
             # A tool run that delivered its own message (the pulse
             # slots publish their briefing directly) has nothing

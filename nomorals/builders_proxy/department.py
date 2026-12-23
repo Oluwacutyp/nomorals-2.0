@@ -29,7 +29,7 @@ the one system, never a parallel truth:
   shrinks with the profile, only lane width adapts.  Results keep
   input order (per-key ordering), one bad target never sinks the
   batch, backpressure is the bounded lane width, and no caller
-  waits behind a serial queue.  The proxy itself is already
+  waits behind background work.  The proxy itself is already
   per-connection threaded (``ThreadingHTTPServer`` daemon
   threads): one slow backend never starves other connections.
 - **Metrics / observability** — per-action counters, latencies
@@ -149,6 +149,19 @@ SPECIALISTS: dict[str, dict[str, str]] = {
     "qa": {"module": "nomorals.builders_proxy.department",
            "responsibility": "qa_self_check gate + standalone proof "
                              "(demo/doctor/health/json)"},
+    "balancing": {"module": "nomorals.builders_proxy.traffic.balancing",
+                  "responsibility": "BackendPool load balancing "
+                                    "(round-robin/weighted/least-"
+                                    "connections/sticky/random), "
+                                    "drain, health, canary weights"},
+    "policy": {"module": "nomorals.builders_proxy.traffic.policy",
+               "responsibility": "owner-set traffic policy: rate "
+                                 "limit, IP lists, auth, CORS, "
+                                 "header/redirect rules"},
+    "journal": {"module": "nomorals.builders_proxy.traffic.journal",
+                "responsibility": "durable access journal JSONL, "
+                                  "rotation, corrupt-line recovery, "
+                                  "aggregate latency/error truth"},
     "tool": {"module": "nomorals.builders_proxy.department",
              "responsibility": "brain tool surface (register hook)"},
     "corporation": {"module": "nomorals.builders_proxy.department",
@@ -274,7 +287,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline lanes: profile-aware sizing, owner override, no serial queue
+# Pipeline lanes: profile-aware sizing, owner override, no head-of-line wait
 # ---------------------------------------------------------------------------
 
 def resolve_workers(workers: int | None = None, *,
@@ -464,7 +477,10 @@ class RouteTable:
 
 
 def make_routed_handler(table: RouteTable,
-                        breakers: dict[str, "CircuitBreaker"] | None = None):
+                        breakers: dict[str, "CircuitBreaker"] | None = None,
+                        pools: dict[str, Any] | None = None,
+                        policies: dict[str, Any] | None = None,
+                        journal: Any = None):
     """Handler class dispatching through ``table`` per request.
 
     Per-connection handler instances carry their route's backend/
@@ -472,37 +488,117 @@ def make_routed_handler(table: RouteTable,
     breaker for the matched backend answers 503 immediately
     (fail-fast recovery) instead of queueing behind a dead
     backend; no route answers an honest 404.
+
+    Traffic department wiring (all optional, keyed by route
+    prefix): ``pools`` maps prefix -> ``traffic.BackendPool``
+    (load-balanced backend choice, connection accounting),
+    ``policies`` maps prefix -> ``traffic.TrafficPolicy``
+    (owner-set rate/IP/auth/CORS/redirect verdict before
+    dispatch), and ``journal`` is a ``traffic.AccessJournal``
+    receiving one durable record per request.
     """
     from . import ReverseProxyHandler
+    from .traffic.balancing import NoBackendAvailable
 
     class _RoutedHandler(ReverseProxyHandler):
         route_table = table
         circuit_breakers = breakers or {}
+        backend_pools = pools or {}
+        traffic_policies = policies or {}
+        access_journal = journal
+
+        def _journal(self, route: Any, status: int,
+                     started: float, backend_key: str,
+                     error: str = "") -> None:
+            if self.access_journal is None:
+                return
+            try:
+                self.access_journal.append(
+                    method=self.command, path=self.path,
+                    route=(route.normalized_prefix() if route
+                           else self.path),
+                    status=status, backend=backend_key,
+                    client_key=str(self.client_address[0]),
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                    error=error)
+            except Exception:  # noqa: BLE001 — journal never breaks proxying
+                pass
 
         def _do(self) -> None:  # noqa: N802 — core dispatch name
+            started = time.perf_counter()
             route = self.route_table.resolve(self.path)
             if route is None:
                 record_outcome("proxy_route", False,
                                detail=f"no route for {self.path}",
                                status="denied")
+                self._journal(None, 404, started, "",
+                              error="no route")
                 self.send_error(404, f"no route for {self.path}")
                 return
-            key = f"{route.backend_host}:{route.backend_port}"
+            prefix = route.normalized_prefix()
+            policy = self.traffic_policies.get(prefix)
+            if policy is not None:
+                verdict = policy.evaluate(
+                    path=self.path, method=self.command,
+                    client_ip=str(self.client_address[0]),
+                    headers=dict(self.headers.items()))
+                if not verdict.allowed:
+                    self._journal(route, verdict.status, started,
+                                  "", error=verdict.reason)
+                    body = verdict.reason.encode("utf-8")
+                    self.send_response(verdict.status)
+                    for name, value in verdict.headers.items():
+                        self.send_header(name, value)
+                    self.send_header("Content-Length",
+                                     str(len(body)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                    return
+            pool = self.backend_pools.get(prefix)
+            chosen = None
+            if pool is not None:
+                try:
+                    chosen = pool.select(
+                        sticky_key=str(self.client_address[0]))
+                except NoBackendAvailable as exc:
+                    self._journal(route, 503, started, "",
+                                  error=str(exc))
+                    self.send_error(503, str(exc))
+                    return
+                self.backend_host = chosen.host
+                self.backend_port = chosen.port
+            else:
+                self.backend_host = route.backend_host
+                self.backend_port = route.backend_port
+            key = f"{self.backend_host}:{self.backend_port}"
             breaker = self.circuit_breakers.get(key)
             if breaker is not None and not breaker.allow():
                 record_outcome("proxy_circuit_open", False,
                                detail=f"circuit open for {key}")
+                if chosen is not None:
+                    pool.release(chosen, ok=False,
+                                 error="circuit open")
+                self._journal(route, 503, started, key,
+                              error="circuit open")
                 self.send_error(503, f"backend circuit open: {key}")
                 return
-            self.backend_host = route.backend_host
-            self.backend_port = route.backend_port
-            self.prefix = route.normalized_prefix()
+            self.prefix = prefix
             self.domain = route.domain
             self.backend_timeout = route.backend_timeout
             self.retries = route.retries
             self.retry_backoff_s = route.retry_backoff_s
             self._proxy_ok = None
+            self._proxy_status = 0
             super()._do()
+            if chosen is not None:
+                pool.release(chosen, ok=bool(self._proxy_ok),
+                             error="" if self._proxy_ok
+                             else "proxy failed")
+            self._journal(route, int(self._proxy_status or 502),
+                          started, key,
+                          error="" if self._proxy_ok
+                          else "proxy failed")
             if breaker is not None:
                 if self._proxy_ok:
                     breaker.record_success()
@@ -929,6 +1025,16 @@ def builders_proxy_health(store: DeploymentStore | None = None,
         "lanes": {"workers": resolve_workers(),
                   "owner_override_env": "NM_BUILDERS_PROXY_WORKERS"},
     }
+    try:
+        from .traffic import STRATEGIES
+
+        report["traffic"] = {
+            "strategies": list(STRATEGIES),
+            "specialists": ["balancing", "policy", "journal"],
+        }
+    except Exception as exc:  # noqa: BLE001 — honest absence
+        report["traffic"] = {"error": f"{type(exc).__name__}: {exc}"}
+        report["status"] = "degraded"
     if table is not None:
         report["routes"] = table.to_dict()
     if store is not None:
@@ -1008,6 +1114,58 @@ def qa_self_check() -> dict[str, Any]:
           captured[0] == 1 and captured[1].get("ok") is False
           and captured[2] == 0)
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
+    try:
+        from .traffic import (AccessJournal, Backend, BackendPool,
+                              NoBackendAvailable, RateLimiter,
+                              TrafficPolicy)
+
+        pool = BackendPool(
+            [Backend("127.0.0.1", 8001, weight=3),
+             Backend("127.0.0.1", 8002, weight=1)],
+            strategy="weighted")
+        picks = [pool.select().port for _ in range(4)]
+        for backend in pool.backends():
+            backend.active = 0
+        check("traffic-weighted-canary",
+              picks.count(8001) == 3 and picks.count(8002) == 1)
+        pool.drain("127.0.0.1:8001")
+        check("traffic-drain", pool.select().port == 8002)
+        pool.set_health("127.0.0.1:8002", False, error="probe")
+        try:
+            pool.select()
+            check("traffic-no-backend-honest", False)
+        except NoBackendAvailable:
+            check("traffic-no-backend-honest", True)
+        policy = TrafficPolicy(
+            rate_limiter=RateLimiter(1.0, burst=1.0),
+            deny_ips=("10.0.0.0/8",))
+        check("traffic-policy-allow",
+              policy.evaluate(client_ip="192.0.2.1").allowed)
+        check("traffic-policy-rate-denied",
+              policy.evaluate(client_ip="192.0.2.1").status == 429)
+        check("traffic-policy-ip-denied",
+              policy.evaluate(client_ip="10.1.2.3").status == 403)
+        check("traffic-policy-owner-override",
+              TrafficPolicy(deny_ips=("0.0.0.0/0",),
+                            owner_override=True).evaluate(
+                                client_ip="10.1.2.3").allowed)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = AccessJournal(Path(tmp) / "access.jsonl",
+                                    max_bytes=400, keep=2)
+            for n in range(12):
+                journal.append(path=f"/a/{n}", route="/a",
+                               status=200 if n % 4 else 502,
+                               latency_ms=float(n),
+                               backend="127.0.0.1:8001")
+            agg = journal.aggregate()
+            check("traffic-journal-aggregate",
+                  agg["total"] >= 1 and agg["errors"] >= 1
+                  and agg["latency_ms"]["p95"] >= 0)
+            check("traffic-journal-rotation",
+                  journal.rotations >= 1)
+    except Exception as exc:  # noqa: BLE001 — QA reports, never hides
+        check("traffic-department", False,
+              f"{type(exc).__name__}: {exc}")
     outcome = record_outcome("qa_self_check", True,
                              detail="qa gate completed",
                              force_shared=True)
@@ -1053,6 +1211,27 @@ def register(registry: Any) -> None:
         return route_request(path, prefix=prefix, domain=domain,
                              backend_host=host or "127.0.0.1",
                              backend_port=int(port or 8000))
+
+    @registry.register(
+        "builders_proxy_traffic",
+        description=("Traffic department: balancing strategies, "
+                     "policy verdict for a request description, "
+                     "journal aggregate shape (pure, no network)."),
+        capability="builders.proxy",
+        parameters={"path": "str", "client_ip": "str",
+                    "deny_ips": "comma-separated CIDRs (optional)"},
+    )
+    def _traffic(path: str = "/", client_ip: str = "",
+                 deny_ips: str = "") -> dict[str, Any]:
+        from .traffic import STRATEGIES, TrafficPolicy
+
+        policy = TrafficPolicy(deny_ips=tuple(
+            part.strip() for part in deny_ips.split(",")
+            if part.strip()))
+        return {"strategies": list(STRATEGIES),
+                "policy": policy.describe(),
+                "verdict": policy.evaluate(
+                    path=path, client_ip=client_ip).to_dict()}
 
     @registry.register(
         "builders_proxy_probe",

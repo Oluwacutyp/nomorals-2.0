@@ -1038,11 +1038,16 @@ class ChatGateway:
         # commands were dropped at the cap exactly like a stranger's.
         # The sender id is the same number on every Telegram surface,
         # so one set covers typed commands, taps, DMs and groups.
-        is_owner = is_owner_chat(
+        # Chat-key proof counts only in a DM: a group key in
+        # owner_chats must never make every member the owner —
+        # in a room, identity is the SENDER (2026-12-22).
+        _chat_proof = is_owner_chat(
             message.chat,
             owner_chats=self.owner_chats,
             db_is_owner=bool(row.get("is_owner")),
-        ) or (message.meta or {}).get("self_chat") is True \
+        ) and str(getattr(message.chat, "kind", "") or "") == "dm"
+        is_owner = _chat_proof \
+            or (message.meta or {}).get("self_chat") is True \
             or (message.meta or {}).get("owner_command") is True \
             or str(message.sender_id or "").strip() in self.owner_sender_ids \
             or str(message.sender_id or "").strip() \

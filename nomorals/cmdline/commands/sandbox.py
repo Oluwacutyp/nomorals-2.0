@@ -13,6 +13,10 @@ command, and the chat catalog is not its surface.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_sandbox",
+]
+
 from typing import Any
 
 

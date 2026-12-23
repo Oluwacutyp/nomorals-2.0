@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_exec",
+    "_cmd_apps",
+]
+
 import argparse
 import json
 import sys

@@ -18,6 +18,10 @@ diverge.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_errors",
+]
+
 import sys
 from typing import Any
 

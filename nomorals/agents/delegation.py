@@ -33,6 +33,20 @@ The rules that make delegation *accountable*, enforced here in code:
 * **Mission gate.** ``MissionRunner`` consults :func:`open_contracts`
   at its terminal point: a mission with non-terminal contracts cannot
   finish DONE.
+* **Hijack guard.** :meth:`DelegationStore.guard_write` traces a
+  delegated write to Devon's scoped instruction (the contract's
+  declared write scope) before it lands: planted/third-party document
+  text is never authorization, and an out-of-scope write is refused
+  (:class:`HijackGuardError`) with the decision on the claim ledger.
+  The guard protects Devon's autonomy and never cages Devon: Devon
+  direct (``source="owner"``) and Devon override always win, and
+  Devon's self-provisioning inside her stated scope is allowed with
+  no content judgement. ``claim_artifact``/``write_artifact`` enforce
+  it when the caller names the actual write target (``guard_path``);
+  legacy calls without one keep their exact behaviour (an artifact
+  key is a ledger key, not a filesystem target, and legacy contract
+  scope is overloaded — domain/change-set — so it is never silently
+  reinterpreted as write authorization).
 """
 
 from __future__ import annotations
@@ -57,6 +71,7 @@ __all__ = [
     "StaleRevisionError",
     "StaleGenerationError",
     "OwnershipError",
+    "HijackGuardError",
     "contract_for_step",
 ]
 
@@ -147,6 +162,17 @@ class StaleGenerationError(DelegationError):
 
 class OwnershipError(DelegationError):
     """An artifact write by a contract that does not own the artifact."""
+
+
+class HijackGuardError(DelegationError):
+    """A delegated write the hijack guard refused before landing:
+    outside Devon's scoped instruction (blocked), or untraceable to
+    it (undecidable). Carries the ``GuardDecision``; Devon direct and
+    Devon override never raise this."""
+
+    def __init__(self, decision: Any) -> None:
+        super().__init__(decision.reason)
+        self.decision = decision
 
 
 @dataclass
@@ -521,9 +547,84 @@ class DelegationStore:
                      producer=supervisor, verdict="supported")
         return contract
 
+    # -- hijack guard -----------------------------------------------------
+
+    def guard_write(self, contract_id: str, path: str, *,
+                    action: str = "write", source: str = "agent",
+                    document_text: str | None = None,
+                    owner_override: bool = False,
+                    allowed_actions: Sequence[str] = ("write",),
+                    generation: int | None = None) -> Any:
+        """Trace one delegated write to Devon's scoped instruction
+        before it lands; return the ``GuardDecision`` either way.
+
+        The contract's ``scope`` (declared step writes) is the owner
+        anchor; ``document_text`` is never consulted as authorization.
+        Devon direct (``source="owner"`` — channel provenance, never
+        parsed from content) and Devon ``owner_override`` always win;
+        Devon's self-provisioning inside her stated scope is allowed.
+        Only planted/third-party out-of-scope writes are blocked.
+        Every decision lands on the claim ledger (kind
+        ``hijack_guard``; document text is never stored) and in
+        department learning under its true label (blocked/undecidable
+        = denied access-path, allowed = permission, never success).
+        """
+        from ..core.hijack_guard import DelegatedWrite, guard_contract_write
+
+        contract = self._contract_or_raise(contract_id)
+        self._check_generation(contract, generation)
+        decision = guard_contract_write(
+            contract,
+            DelegatedWrite(path, action=action, source=source),
+            document_text=document_text,
+            allowed_actions=allowed_actions,
+            owner_override=owner_override)
+        self._record(
+            contract, kind="hijack_guard",
+            claim=(f"hijack guard {decision.verdict}: {action} to "
+                   f"{path} (source={decision.source}, "
+                   f"anchor={decision.anchor}) — {decision.reason}"),
+            producer=f"hijack_guard:{decision.source}",
+            scope=path,
+            verdict=("uncertain" if decision.verdict == "undecidable"
+                     else "supported"))
+        return decision
+
+    def _guard_or_raise(self, contract_id: str,
+                        guard_path: str | None, *,
+                        action: str, source: str,
+                        document_text: str | None,
+                        owner_override: bool,
+                        allowed_actions: Sequence[str],
+                        generation: int | None) -> None:
+        if guard_path is None:
+            return
+        decision = self.guard_write(
+            contract_id, guard_path, action=action, source=source,
+            document_text=document_text,
+            owner_override=owner_override,
+            allowed_actions=allowed_actions, generation=generation)
+        if not decision.allowed:
+            raise HijackGuardError(decision)
+
     # -- fenced artifact ownership ----------------------------------------
 
-    def claim_artifact(self, contract_id: str, artifact_key: str) -> dict:
+    def claim_artifact(self, contract_id: str, artifact_key: str, *,
+                       guard_path: str | None = None,
+                       guard_action: str = "write",
+                       source: str = "agent",
+                       document_text: str | None = None,
+                       owner_override: bool = False,
+                       allowed_actions: Sequence[str] = ("write",),
+                       generation: int | None = None) -> dict:
+        # Hijack guard first, before any ownership state moves: when
+        # the caller names the actual write target, an out-of-scope
+        # (planted/third-party) claim is refused before landing.
+        # Devon direct / Devon override always pass.
+        self._guard_or_raise(
+            contract_id, guard_path, action=guard_action, source=source,
+            document_text=document_text, owner_override=owner_override,
+            allowed_actions=allowed_actions, generation=generation)
         contract = self._contract_or_raise(contract_id)
         row = self.db.query_one(
             "SELECT * FROM artifact_ownership WHERE artifact_key = ?",
@@ -565,9 +666,27 @@ class DelegationStore:
 
     def write_artifact(self, contract_id: str, artifact_key: str, *,
                        base_revision: int, payload_ref: str,
-                       generation: int | None = None) -> dict:
+                       generation: int | None = None,
+                       guard_path: str | None = None,
+                       guard_action: str = "write",
+                       source: str = "agent",
+                       document_text: str | None = None,
+                       owner_override: bool = False,
+                       allowed_actions: Sequence[str] = ("write",)
+                       ) -> dict:
         """The fenced write: owner + current generation + exact base
-        revision, or refusal.  Success bumps the revision by one."""
+        revision, or refusal.  Success bumps the revision by one.
+
+        With ``guard_path`` naming the actual write target, the
+        hijack guard runs first: a planted/third-party write outside
+        Devon's scoped instruction is refused before landing
+        (:class:`HijackGuardError`, revision untouched); Devon
+        direct, Devon override, and in-scope self-provisioning pass.
+        Without ``guard_path`` the legacy behaviour is exact."""
+        self._guard_or_raise(
+            contract_id, guard_path, action=guard_action, source=source,
+            document_text=document_text, owner_override=owner_override,
+            allowed_actions=allowed_actions, generation=generation)
         contract = self._contract_or_raise(contract_id)
         self._check_generation(contract, generation)
         row = self.db.query_one(

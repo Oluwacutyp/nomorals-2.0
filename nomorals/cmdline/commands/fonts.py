@@ -8,6 +8,10 @@ commit); everything after it renders offline from the stock.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_fonts",
+]
+
 import argparse
 import json
 import sys

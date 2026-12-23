@@ -5,10 +5,11 @@
 * The menu text lists the public commands (grouped names, no
   descriptions) and never owner-only ones.
 * handle_control: bare /start and bare /menu return the menu text
-  (before the grant check — the menu is public). /menu <group> and
-  /start <platform> are NOT bare: they go through the normal path
-  (grant deny for strangers; the telegram-bot gate redirects
-  /menu <group> so list_catalog can't leak the owner catalog).
+  (before the grant check — the menu is public). /menu <group> is
+  catalog navigation: public scope, audience-filtered render (a
+  stranger sees the public catalog only — no owner leak, no dead
+  menu buttons). /start <platform> is the owner's hot-start:
+  grant deny for strangers.
 """
 
 from __future__ import annotations
@@ -102,13 +103,17 @@ class HandleControlMenuTests(unittest.TestCase):
             message=_msg(OWNER_CHAT, "/start"))
         self.assertEqual(out, public_menu_text())
 
-    def test_menu_with_group_is_not_the_public_menu(self):
-        # /menu <group> goes to the normal path: a stranger is denied
-        # (menu is not public), so list_catalog never leaks.
+    def test_menu_with_group_is_public_catalog_navigation(self):
+        # /menu <group> is catalog navigation (the menu's own
+        # section buttons): a stranger runs it and sees the PUBLIC
+        # catalog only — owner commands never leak, buttons work.
         out = self.rt.handle_control(
             "/menu games", "telegram:999",
             message=_msg(STRANGER_CHAT, "/menu games"))
-        self.assertEqual(out, OWNER_DENY)
+        text = str(getattr(out, "text", out) or "")
+        self.assertNotEqual(text, OWNER_DENY)
+        self.assertTrue(text.strip())
+        self.assertNotIn("/status", text)
 
     def test_start_with_platform_is_not_the_menu(self):
         # /start <platform> is the owner-only hot-start.

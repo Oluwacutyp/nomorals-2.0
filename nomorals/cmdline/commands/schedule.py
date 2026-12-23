@@ -40,6 +40,10 @@ after ``<name>`` up to the first ``message|tool|command`` keyword is the
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_schedule",
+]
+
 import contextlib
 import json
 import sys

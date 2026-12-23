@@ -880,7 +880,7 @@ class SelfImprovementJob:
         # it on its own lane concurrently instead of serially after
         # the golden battery (no starving evaluate behind either).
         deep_pool = ThreadPoolExecutor(
-            max_workers=1,
+            max_workers=max(2, resolve_workers(items=2)),
             thread_name_prefix="self-improvement-deep-eval")
         deep_future = deep_pool.submit(
             deep_eval_evidence, self.deep_eval_responder,

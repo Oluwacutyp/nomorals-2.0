@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_code",
+    "_cmd_code_approve",
+    "_cmd_code_run",
+    "_cmd_code_review",
+    "_cmd_code_test",
+]
+
 import argparse
 import json
 import sys

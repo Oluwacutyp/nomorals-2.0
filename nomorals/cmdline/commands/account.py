@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_account",
+]
+
 import argparse
 import asyncio
 import json as _json

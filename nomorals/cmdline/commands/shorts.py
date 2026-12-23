@@ -17,6 +17,22 @@ resumable. Nothing here raises a traceback — failures print cleanly.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_make",
+    "_cmd_queue",
+    "_cmd_status",
+    "_cmd_resume",
+    "_cmd_post",
+    "_cmd_niches",
+    "_cmd_niche_add",
+    "_cmd_calendar",
+    "_cmd_ledger",
+    "_cmd_estimate",
+    "_cmd_hero",
+    "HANDLERS",
+    "cmd_shorts",
+]
+
 import argparse
 import json
 import sys

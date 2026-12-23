@@ -28,6 +28,25 @@ checkpoint exists — the error says what to do, never a traceback.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_imggen_generate",
+    "_cmd_imggen_img2img",
+    "_cmd_imggen_inpaint",
+    "_cmd_imggen_outpaint",
+    "_cmd_imggen_upscale",
+    "_cmd_imggen_train",
+    "_cmd_imggen_lora_train",
+    "_cmd_imggen_checkpoints",
+    "_cmd_imggen_masks",
+    "_cmd_imggen_dashboard",
+    "_cmd_imggen_merge",
+    "_cmd_imggen_character",
+    "_cmd_imggen_defer",
+    "_cmd_imggen_deferred",
+    "HANDLERS",
+    "cmd_imggen",
+]
+
 import argparse
 import json
 import sys

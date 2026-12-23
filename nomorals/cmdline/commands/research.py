@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_research_loop",
+    "_cmd_arena_research",
+    "_cmd_kg",
+    "_cmd_cookies",
+    "_cmd_structure",
+]
+
 import argparse
 import sys
 import time

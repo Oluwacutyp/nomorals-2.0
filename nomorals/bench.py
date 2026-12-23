@@ -54,6 +54,7 @@ def _time(fn: Callable[[], Any], reps: int = 3) -> float:
 
 
 def _corpus_words() -> list[str]:
+    """Deterministic BPE corpus (fixed seed: comparable runs)."""
     import random as _random
 
     rng = _random.Random(31337)
@@ -266,6 +267,7 @@ class mock_off:
 
 
 def baseline_path() -> Path:
+    """``$NM_HOME/bench.json`` — the saved-baseline store."""
     from .core.config import get_settings
 
     return Path(get_settings().home_path) / "bench.json"
@@ -674,6 +676,7 @@ def capability_matrix() -> dict[str, Any]:
 
 
 def _benchmark_names() -> list[str]:
+    """Every benchmark name: builtins plus owner-registered."""
     return ["vector_topk", "bpe_train", "bpe_encode", "train_batch",
             "mem_extract", "ulid", "json",
             *sorted(_CUSTOM_BENCHMARKS)]
@@ -718,6 +721,7 @@ def bench_dir() -> Path:
 
 
 def history_path() -> Path:
+    """``$NM_HOME/bench/history.jsonl`` — append-only run history."""
     return bench_dir() / "history.jsonl"
 
 
@@ -871,6 +875,7 @@ def _builtin_units(quick: bool) -> list[dict[str, Any]]:
 
 
 def _custom_units(quick: bool) -> list[dict[str, Any]]:
+    """Owner-registered benchmarks as pipeline units."""
     with _REGISTRY_LOCK:
         customs = list(_CUSTOM_BENCHMARKS.values())
     units = []
@@ -1270,6 +1275,7 @@ def speed_proof(units: int = 12, *, workers: int = 6,
 
 
 def _proof_core(unit_s: float) -> dict[str, Any]:
+    """Core lanes proof: per-key FIFO + owner lane under saturation."""
     from .core.lanes import STANDARD, PriorityLaneExecutor
 
     base = speed_proof(units=12, workers=6, unit_s=unit_s)
@@ -1307,6 +1313,7 @@ def _proof_core(unit_s: float) -> dict[str, Any]:
 
 
 def _proof_tools(unit_s: float) -> dict[str, Any]:
+    """Tools proof: parallel batches + owner lane under saturation."""
     from .core.policy import CapabilitySet
     from .tools.registry import ToolRegistry
 
@@ -1356,6 +1363,7 @@ def _proof_tools(unit_s: float) -> dict[str, Any]:
 
 
 def _proof_agents(unit_s: float) -> dict[str, Any]:
+    """Agents proof: parallel suite, order preserved."""
     from .agents.redteam import AttackScenario, RedTeam
 
     def make(i: int) -> AttackScenario:
@@ -1396,6 +1404,7 @@ def _proof_agents(unit_s: float) -> dict[str, Any]:
 
 
 def _proof_media(unit_s: float) -> dict[str, Any]:
+    """Media proof: parallel swarm download, bytes verified."""
     import tempfile
 
     from .media.download_swarm import (SwarmDownloader, SwarmPool,

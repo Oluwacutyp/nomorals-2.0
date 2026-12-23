@@ -271,6 +271,24 @@ class ErrorKnowledgeBase:
 
     # Pattern matchers for error messages
     PATTERNS = {
+        # Known configuration state, NOT an unknown failure (wave-14G
+        # live log: '__sync_tick__ failed: no sync peer configured'
+        # classified [unknown] with escalation recommended). The
+        # remedy is exact and owner-held; severity is low because
+        # nothing broke — a peer was never configured. Placed FIRST:
+        # the message names its own remedy and must not be captured
+        # by a generic pattern.
+        "sync_peer_not_configured": {
+            "patterns": [r"no sync peer configured",
+                         r"no hub url.*nm_hub_url"],
+            "category": ErrorCategory.CONFIGURATION,
+            "severity": ErrorSeverity.LOW,
+            "root_cause": "No sync peer is configured on this device — a known configuration state, not a failure",
+            "fix": "Set NM_HUB_URL to the device hub URL (or pass --peer-db <path> / --hub-url <url> for a one-off sync). To stop the background tick entirely, set NM_SYNC_MODE=off. Until then the tick skips, labelled not_configured.",
+            "retryable": False,
+            "config_missing": True,
+            "env_var": "NM_HUB_URL",
+        },
         # Network errors
         "connection_refused": {
             "patterns": [r"connection refused", r"connection reset", r"ECONNREFUSED"],
@@ -369,6 +387,25 @@ class ErrorKnowledgeBase:
             "fix": "Check that the account has the required permissions/scopes. Re-authorize if needed.",
         },
 
+        # Generic known configuration state: the message itself names
+        # the missing NM_* setting. Exact remedy, no escalation —
+        # retrying cannot fix an unset setting, and paging the owner
+        # for a state they chose (or have not chosen yet) is spam.
+        # Placed after auth/permission so "permission denied setting
+        # NM_X" stays a permission error.
+        "config_missing_env": {
+            "patterns": [r"not configured[^\n]*\bnm_[a-z0-9_]+\b",
+                         r"missing (?:required )?(?:config|setting|environment)[^\n]*\bnm_[a-z0-9_]+\b",
+                         r"\bnm_[a-z0-9_]+\b[^\n]*\bnot (?:set|configured)\b",
+                         r"set nm_[a-z0-9_]+\b"],
+            "category": ErrorCategory.CONFIGURATION,
+            "severity": ErrorSeverity.LOW,
+            "root_cause": "A required setting is not configured ({env_var} is unset) — a known configuration state, not a failure",
+            "fix": "Set {env_var} to enable this; until then the operation skips or answers not_configured. Retrying without configuring it cannot succeed.",
+            "retryable": False,
+            "config_missing": True,
+        },
+
         # Rate limiting
         "rate_limit": {
             "patterns": [r"rate.*limit", r"too many requests", r"429", r"quota.*exceeded"],
@@ -463,10 +500,25 @@ class ErrorKnowledgeBase:
         for pattern_name, pattern_info in cls.PATTERNS.items():
             for pattern in pattern_info["patterns"]:
                 if re.search(pattern, error_lower, re.IGNORECASE):
-                    return {
-                        "pattern_name": pattern_name,
-                        **pattern_info,
-                    }
+                    matched = {"pattern_name": pattern_name,
+                               **pattern_info}
+                    if matched.get("config_missing"):
+                        # The exact remedy names the exact setting:
+                        # the pattern's declared env var, else the
+                        # first NM_* var the message itself names.
+                        env_var = matched.get("env_var") or ""
+                        if not env_var:
+                            found = re.search(
+                                r"\b(NM_[A-Z0-9_]+)\b", error_message)
+                            env_var = found.group(1) if found else ""
+                        matched["env_var"] = env_var
+                        for field_name in ("root_cause", "fix"):
+                            text = str(matched.get(field_name) or "")
+                            if "{env_var}" in text:
+                                matched[field_name] = text.replace(
+                                    "{env_var}",
+                                    env_var or "the named NM_* setting")
+                    return matched
 
         return None
 
@@ -907,6 +959,11 @@ class ErrorAnalysis:
     chained: list[dict[str, str]] = field(default_factory=list)
     breadcrumbs: list[dict[str, Any]] = field(default_factory=list)
     needs_escalation: bool = False
+    # Known configuration state (wave-14G): the setting is missing,
+    # the remedy is exact, and escalation is never recommended for
+    # a state the owner can resolve by configuring (or disabling).
+    config_missing: bool = False
+    remedy_env_var: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -937,6 +994,8 @@ class ErrorAnalysis:
             "chained": self.chained,
             "breadcrumbs": self.breadcrumbs,
             "needs_escalation": self.needs_escalation,
+            "config_missing": self.config_missing,
+            "remedy_env_var": self.remedy_env_var,
         }
 
     def to_user_message(self) -> str:
@@ -954,6 +1013,10 @@ class ErrorAnalysis:
         if self.retryable:
             retry_text = "in a moment" if not self.retry_after else f"in {int(self.retry_after)} seconds"
             msg += f"🔄 This is temporary - I'll retry {retry_text}."
+        if self.config_missing:
+            msg += ("\n⚙️ This is a configuration state, not a "
+                    "failure — configure it or disable the feature; "
+                    "no escalation needed.")
         if self.needs_escalation:
             msg += "\n🚨 I don't have a known fix for this — escalating."
         return msg.strip()
@@ -1085,6 +1148,8 @@ class ErrorIntelligence:
             retryable = match.get("retryable", False)
             error_code = match["pattern_name"]
             fix_source = "pattern"
+            config_missing = bool(match.get("config_missing"))
+            remedy_env_var = str(match.get("env_var") or "")
         else:
             # Unknown error - classify by exception type
             category = self._classify_by_type(exception)
@@ -1095,6 +1160,8 @@ class ErrorIntelligence:
             retryable = self._is_retryable(exception)
             error_code = f"unknown_{exc_type.lower()}"
             fix_source = "none"
+            config_missing = False
+            remedy_env_var = ""
 
         # Learned fixes override static ones when the track record is good.
         learned = self.learning.suggest_fix(fingerprint)
@@ -1113,7 +1180,9 @@ class ErrorIntelligence:
             category, severity,
         )
         spike = self.learning.check_spike(fingerprint)
-        if spike:
+        if spike and not config_missing:
+            # A config state repeating on a schedule is a reminder,
+            # not a surge: never bump it toward alarm severity.
             severity = _bump_severity(severity)
 
         # Retryable-ness from the shared error hierarchy when the pattern
@@ -1129,6 +1198,7 @@ class ErrorIntelligence:
         needs_escalation = (
             match is None and learned is None
             and category == ErrorCategory.UNKNOWN
+            and not config_missing
         )
 
         with self._lock:
@@ -1161,7 +1231,26 @@ class ErrorIntelligence:
             chained=chained,
             breadcrumbs=breadcrumbs,
             needs_escalation=needs_escalation,
+            config_missing=config_missing,
+            remedy_env_var=remedy_env_var,
         )
+
+        if config_missing and is_new:
+            # Department learning, true label: awaiting owner
+            # configuration is pending — never success, never a
+            # failure of competence, and recorded once per
+            # fingerprint, not once per scheduled tick.
+            try:
+                from .department_learning import record_outcome
+
+                record_outcome(
+                    "core", "error_config_missing", False,
+                    status="pending",
+                    detail=(f"not_configured pattern={error_code} "
+                            f"env={remedy_env_var or 'unknown'}"))
+            except Exception:  # noqa: BLE001 - learning never breaks analysis
+                _log.debug("config-missing learning record unavailable",
+                           exc_info=True)
 
         # Log the analysis
         self._log_analysis(analysis)

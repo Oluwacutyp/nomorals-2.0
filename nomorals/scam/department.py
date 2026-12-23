@@ -14,7 +14,11 @@ composed into the one system, never a parallel truth:
   adapts.  Results keep input order (per-key ordering), one bad
   item never sinks the batch (error isolation / recovery), and a
   single owner call never waits behind a batch.
-- **State / persistence** — stateless scoring (descriptors are data); outcomes land in the shared department-learning ledger.
+- **State / persistence** — descriptors are data; the intel
+  store (`intel.store.VerdictStore`) persists verdicts (text
+  hash, not body), owner feedback labels with precision/recall
+  truth, and allow/block lists; outcomes also land in the
+  shared department-learning ledger.
 - **Metrics / observability** — per-action counters with latency
   and failure counts, plus a health/status surface
   (:func:`health`).
@@ -83,6 +87,18 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                            "department_learning "
                                            "record_outcome wiring, "
                                            "evolution targets"},
+    "verdict_store": {"module": "nomorals.scam.intel.store",
+                      "responsibility": "durable verdict journal, "
+                                        "owner feedback precision/"
+                                        "recall, allow/block lists"},
+    "identity": {"module": "nomorals.scam.intel.identity",
+                 "responsibility": "homoglyph/typosquat domains, "
+                                   "email-header authentication, "
+                                   "indicator extraction"},
+    "campaign": {"module": "nomorals.scam.intel.campaign",
+                 "responsibility": "parallel batch assessment, "
+                                   "shared-indicator campaign "
+                                   "clustering, auditable explain"},
     "corporation": {"module": "nomorals.scam.department",
                     "responsibility": "specialists registry, lane "
                                       "sizing, QA gate, standalone "
@@ -166,7 +182,7 @@ def learning_stats() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline lanes: profile-aware sizing, owner override, no serial queue
+# Pipeline lanes: profile-aware sizing, owner override, no head-of-line wait
 # ---------------------------------------------------------------------------
 
 def resolve_workers(workers: int | None = None, *,
@@ -281,7 +297,11 @@ def health() -> dict[str, Any]:
         "department": DEPARTMENT,
         "status": "ok",
         "specialists": SPECIALISTS,
-        "state": 'stateless scoring (descriptors are data); outcomes land in the shared department-learning ledger',
+        "state": "descriptors are data; intel VerdictStore persists "
+                 "verdicts/feedback/lists; outcomes land in the "
+                 "shared department-learning ledger",
+        "intel": {"specialists": ["verdict_store", "identity",
+                                  "campaign"]},
         "surface": ["python -m nomorals.scam "
                     "[demo|doctor|health|json]"],
         "metrics": metrics(),
@@ -348,6 +368,67 @@ def qa_self_check() -> dict[str, Any]:
         _domain_checks(check)
     except Exception as exc:  # noqa: BLE001 — QA reports, never hides
         check("domain-checks", False,
+              f"{type(exc).__name__}: {exc}")
+    try:
+        from .intel import (VerdictStore, assess_batch,
+                            assess_domain, assess_email_headers,
+                            cluster_campaigns, explain,
+                            extract_indicators, text_hash)
+
+        check("intel-homoglyph-domain",
+              "homoglyph_brand" in assess_domain(
+                  "paypa1.com")["flags"]
+              or "typosquat_brand" in assess_domain(
+                  "paypa1.com")["flags"])
+        check("intel-official-domain-clean",
+              assess_domain("paypal.com")["flags"] == [])
+        headers = assess_email_headers({
+            "From": "PayPal Support <alerts@paypa1-secure.example>",
+            "Reply-To": "help@other.example",
+            "Authentication-Results":
+                "mx; spf=fail dkim=fail dmarc=fail"})
+        check("intel-email-headers",
+              "dmarc_fail" in headers["flags"]
+              and "reply-to_mismatch" in headers["flags"]
+              and "display_name_impersonation" in headers["flags"])
+        indicators = extract_indicators(
+            "mail me at a@b.example or send to "
+            "0x" + "ab" * 20)
+        check("intel-indicators",
+              indicators["emails"] == ["a@b.example"]
+              and len(indicators["eth_wallets"]) == 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VerdictStore(Path(tmp) / "intel")
+            texts = [
+                "URGENT verify your password at "
+                "http://secure-verify.example.xyz/login "
+                "wallet 0x" + "cd" * 20,
+                "claim your prize, send gift card code, "
+                "wallet 0x" + "cd" * 20,
+                "Team lunch at noon tomorrow",
+            ]
+            results = assess_batch(texts, workers=3, store=store)
+            campaigns = cluster_campaigns(results)
+            check("intel-campaign-clustering",
+                  campaigns[0]["size"] == 2
+                  and campaigns[0]["shared_indicators"])
+            store.record_feedback(text_hash(texts[0]), "scam")
+            store.record_feedback(text_hash(texts[2]), "legit")
+            stats = store.stats()
+            check("intel-feedback-truth",
+                  stats["labelled_verdicts"] == 2
+                  and stats["precision"] is not None)
+            store.allow("secure-verify.example.xyz",
+                        reason="owner known")
+            overridden = store.apply_lists(
+                results[0], ["secure-verify.example.xyz"])
+            check("intel-owner-allow-wins",
+                  overridden["verdict"] == "ok"
+                  and overridden["owner_override"] == "allow")
+            check("intel-explain-auditable",
+                  bool(explain(results[0])["not_checked"]))
+    except Exception as exc:  # noqa: BLE001 — QA reports, never hides
+        check("intel-department", False,
               f"{type(exc).__name__}: {exc}")
     outcome = record_outcome("qa_self_check", True,
                              detail="qa gate completed")

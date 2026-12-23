@@ -44,6 +44,8 @@ ACTIONS = (
     "list", "show", "add", "update", "retire", "remove", "service",
     "history", "due", "forecast", "costs", "summary", "integrity",
     "repair", "export", "import", "register_kind",
+    "valuation", "replacement", "warranties",
+    "export_csv", "import_csv",
     "health", "metrics", "learning", "qa",
 )
 
@@ -64,6 +66,10 @@ API_ROUTES = (
     ("GET", "/assets/integrity", "integrity"),
     ("POST", "/assets/repair", "repair"),
     ("GET", "/assets/export", "export"),
+    ("GET", "/assets/valuation", "valuation"),
+    ("GET", "/assets/warranties", "warranties"),
+    ("GET", "/assets/export.csv", "export_csv"),
+    ("POST", "/assets/import.csv", "import_csv"),
     ("POST", "/assets/import", "import"),
     ("GET", "/assets/health", "health"),
     ("GET", "/assets/metrics", "metrics"),
@@ -263,6 +269,56 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
     if action == "repair":
         return {"repair": ledger.repair(),
                 "integrity": ledger.integrity()}
+    if action == "valuation":
+        from .valuation import value_asset, value_portfolio
+
+        if kw.get("asset_id"):
+            asset = _resolve(ledger, str(kw["asset_id"]))
+            return {"valuation": value_asset(
+                asset, as_of=_date_or_none(kw.get("as_of")),
+                method=str(kw.get("method") or "straight_line"))}
+        return {"portfolio": value_portfolio(
+            ledger.list_assets(),
+            as_of=_date_or_none(kw.get("as_of")),
+            method=str(kw.get("method") or "straight_line"),
+            workers=kw.get("workers"))}
+    if action == "replacement":
+        from .valuation import replacement_horizon
+
+        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        return {"replacement": replacement_horizon(
+            asset, as_of=_date_or_none(kw.get("as_of")),
+            annual_service_cost_minor=kw.get(
+                "annual_service_cost_minor"))}
+    if action == "warranties":
+        from .warranty import expiring_warranties
+
+        return {"warranties": expiring_warranties(
+            ledger.list_assets(),
+            as_of=_date_or_none(kw.get("as_of")),
+            horizon_days=int(kw.get("horizon_days", 90)),
+            include_expired=bool(kw.get("include_expired", False)),
+            workers=kw.get("workers"))}
+    if action == "export_csv":
+        from .interchange import export_assets_csv, export_service_csv
+
+        return {"assets_csv": export_assets_csv(ledger),
+                "service_csv": export_service_csv(ledger)}
+    if action == "import_csv":
+        from .interchange import import_assets_csv, import_service_csv
+
+        out: dict[str, Any] = {}
+        if kw.get("assets_csv"):
+            out["assets"] = import_assets_csv(
+                ledger, str(kw["assets_csv"]),
+                replace_existing=bool(kw.get("replace_existing", False)))
+        if kw.get("service_csv"):
+            out["service"] = import_service_csv(
+                ledger, str(kw["service_csv"]))
+        if not out:
+            raise ValueError(
+                "import_csv needs assets_csv and/or service_csv")
+        return out
     if action == "export":
         return {"snapshot": ledger.export_dict()}
     if action == "import":

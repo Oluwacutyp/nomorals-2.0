@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_mind",
+]
+
 import argparse
 import json
 import time

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_autonomy",
+    "_cmd_autonomy_ledger",
+]
+
 import argparse
 import sys
 from typing import Any

@@ -38,7 +38,7 @@ composed into the one system, never a parallel truth:
   are fail-open and never break training.
 - **Speed / no starvation** — evolution sources are consumed on
   parallel lanes (failure digest, department learning, deep-eval
-  status concurrently, never serially queued); lane width is
+  status concurrently, never behind one another); lane width is
   profile-aware via the runtime tune with an unlimited owner
   override (``NM_SELF_IMPROVEMENT_WORKERS``, ``0`` = unlimited);
   capability is invariant across profiles, only width adapts.
@@ -134,6 +134,20 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "module": "nomorals.agents.deep_eval",
         "responsibility": "deeper offline capability/freedom gate, "
                           "honest verified/unverified evidence"},
+    "experiments": {
+        "module": "nomorals.self_improvement.experiments.registry",
+        "responsibility": "durable experiment/run lineage, "
+                          "champion/challenger, honest unverified"},
+    "search": {
+        "module": "nomorals.self_improvement.experiments.search",
+        "responsibility": "hyperparameter grid/random/refine/"
+                          "successive-halving on parallel lanes, "
+                          "explicit budget, seeded reproducibility"},
+    "regression": {
+        "module": "nomorals.self_improvement.experiments.regression",
+        "responsibility": "golden-case forgetting guard, canary "
+                          "promote/hold/rollback, owner force "
+                          "recorded as force"},
     "corporation": {
         "module": "nomorals.self_improvement.department",
         "responsibility": "specialists registry, evolution brief, "
@@ -171,7 +185,7 @@ TOOL_SPEC = {
                    "QA. Honest verified/unverified promotion "
                    "evidence; owner force preserved.",
     "actions": ("health", "metrics", "learning", "brief",
-                "targets", "qa", "proof"),
+                "targets", "experiments", "qa", "proof"),
 }
 
 # ---------------------------------------------------------------------------
@@ -544,20 +558,29 @@ def _run_source(fn: Callable[[], dict[str, Any]],
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "targets": [],
                     "error": f"{type(exc).__name__}: {exc}"}
-    pool = ThreadPoolExecutor(max_workers=1,
-                              thread_name_prefix="self-improvement"
-                                                 "-brief1")
-    try:
-        return pool.submit(fn).result(timeout=timeout)
-    except TimeoutError:
+    # Dedicated lane thread: the timeout contract needs the source
+    # off the caller's thread so a hung source can be abandoned;
+    # it is not a queue — nothing waits behind it.
+    outcome: dict[str, Any] = {}
+
+    def _lane() -> None:
+        try:
+            outcome["value"] = fn()
+        except Exception as exc:  # noqa: BLE001
+            outcome["error"] = f"{type(exc).__name__}: {exc}"
+
+    lane = threading.Thread(target=_lane, daemon=True,
+                            name="self-improvement-brief-lane")
+    lane.start()
+    lane.join(timeout=timeout)
+    if lane.is_alive():
         return {"ok": False, "targets": [],
                 "error": f"timeout after {timeout}s; source "
                          f"abandoned, not invented"}
-    except Exception as exc:  # noqa: BLE001
+    if "error" in outcome:
         return {"ok": False, "targets": [],
-                "error": f"{type(exc).__name__}: {exc}"}
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+                "error": outcome["error"]}
+    return outcome["value"]
 
 
 def _brief_timeout(timeout_s: float | None) -> float | None:
@@ -591,8 +614,8 @@ def evolution_brief(context_or_db: Any = None, *,
     """Merged evolution brief from all learning organs, in parallel.
 
     Failure digest, department learning and deep-eval status are
-    consumed concurrently on lanes (never serially queued behind
-    each other); targets merge on one priority ruler, sources
+    consumed concurrently on lanes (never waiting behind
+    one another); targets merge on one priority ruler, sources
     tagged, duplicates by kind/name collapsed to the strongest
     evidence.  A missing source is reported, never invented.
     """
@@ -609,7 +632,7 @@ def evolution_brief(context_or_db: Any = None, *,
     results: dict[str, dict[str, Any]] = {}
     if width == 1:
         # Owner pinned one lane: still bounded per source by the
-        # timeout contract via a single worker thread per source.
+        # timeout contract via a dedicated lane thread per source.
         for name, fn in sources.items():
             results[name] = _run_source(fn, timeout)
     else:
@@ -722,9 +745,22 @@ def health(job: Any = None) -> dict[str, Any]:
                     values[name] = fut.result()
                 except Exception as exc:  # noqa: BLE001
                     errors[name] = f"{type(exc).__name__}: {exc}"
+    experiments: dict[str, Any]
+    try:
+        from .experiments import (REGISTRY_SCHEMA, SUITE_SCHEMA)
+
+        experiments = {
+            "specialists": ["experiments", "search", "regression"],
+            "registry_schema": REGISTRY_SCHEMA,
+            "suite_schema": SUITE_SCHEMA,
+        }
+    except Exception as exc:  # noqa: BLE001 — honest absence
+        experiments = {"error": f"{type(exc).__name__}: {exc}"}
+        errors["experiments"] = experiments["error"]
     report: dict[str, Any] = {
         "department": DEPARTMENT,
         "status": "degraded" if errors else "ok",
+        "experiments": experiments,
         "specialists": SPECIALISTS,
         "pipeline": [dict(stage) for stage in PIPELINE],
         "metrics": values.get("metrics", {}),
@@ -794,6 +830,74 @@ def qa_self_check() -> dict[str, Any]:
           "force" in run_params
           and "owner_force_promote" in run_params
           and "approver" in run_params)
+    try:
+        from .experiments import (ExperimentRegistry, GoldenCase,
+                                  ParameterSpace, RegressionSuite,
+                                  canary_decision, run_search,
+                                  successive_halving)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = ExperimentRegistry(Path(tmp) / "exp.json")
+            registry.create_experiment("qa", metric="score")
+            run_a = registry.start_run("qa", params={"lr": 0.01},
+                                       dataset_id="d1", seed=7)
+            registry.finish_run(run_a.run_id,
+                                metrics={"score": 0.80})
+            run_b = registry.start_run(
+                "qa", params={"lr": 0.005}, dataset_id="d1",
+                seed=7, parent_run_id=run_a.run_id)
+            registry.finish_run(run_b.run_id,
+                                metrics={"score": 0.85})
+            check("experiments-champion",
+                  registry.crown_champion(
+                      "qa", run_b.run_id)["crowned"]
+                  and registry.best_run("qa").run_id == run_b.run_id
+                  and [r.run_id for r in registry.lineage(
+                      run_b.run_id)] == [run_a.run_id, run_b.run_id])
+            run_c = registry.start_run("qa")
+            registry.finish_run(run_c.run_id)  # unmeasured
+            check("experiments-unverified-never-champion",
+                  registry.compare("qa", run_c.run_id)["verdict"]
+                  == "unverified"
+                  and not registry.crown_champion(
+                      "qa", run_c.run_id)["crowned"])
+        space = ParameterSpace(
+            {"x": {"uniform": [0.0, 1.0]},
+             "n": {"int": [1, 4]}})
+        found = run_search(space,
+                       lambda p, b: -(p["x"] - 0.5) ** 2,
+                       strategy="random", max_trials=24, seed=3)
+        check("search-finds-optimum",
+              found.best is not None
+              and abs(found.best.params["x"] - 0.5) < 0.25)
+        halved = successive_halving(
+            space, lambda p, b: -(p["x"] - 0.5) ** 2 + b * 0.0,
+            initial_trials=8, seed=3)
+        check("search-successive-halving",
+              halved.best is not None
+              and len(halved.trials) > 8)
+        suite = RegressionSuite([
+            GoldenCase("a", baseline=0.9),
+            GoldenCase("b", baseline=0.8, category="freedom")])
+        check("regression-pass",
+              suite.evaluate({"a": 0.91, "b": 0.80}).verdict
+              == "pass")
+        regressed = suite.evaluate({"a": 0.70, "b": 0.80})
+        check("regression-forgetting-visible",
+              regressed.verdict == "regress"
+              and regressed.forgetting_index > 0
+              and canary_decision(
+                  regressed, candidate_score=0.9,
+                  champion_score=0.8).decision == "rollback")
+        check("regression-missing-unverified",
+              suite.evaluate({"a": 0.95}).verdict == "unverified"
+              and canary_decision(
+                  suite.evaluate({"a": 0.95}),
+                  candidate_score=0.99,
+                  champion_score=0.8).decision == "hold")
+    except Exception as exc:  # noqa: BLE001 — QA reports, never hides
+        check("experiments-department", False,
+              f"{type(exc).__name__}: {exc}")
     outcome = record_outcome("self_improvement", "qa_self_check", True,
                              detail="qa gate completed")
     check("learning-wired", isinstance(outcome, dict))
@@ -850,6 +954,7 @@ def _full_pipeline_proof(home: Path) -> dict[str, Any]:
 
 
 def self_proof(*, full: bool = True) -> dict[str, Any]:
+    """Standalone proof (serialized; see ``_self_proof_locked``)."""
     # The proof swaps NM_HOME process-wide; serialize proofs so two
     # concurrent callers cannot restore each other's home.
     with _proof_lock:
@@ -926,6 +1031,23 @@ def register_tool(registry: Any) -> Any:
             return {"ok": True,
                     "targets": evolution_targets(
                         int(kwargs.get("limit", 10)))}
+        if action == "experiments":
+            from .experiments import (GoldenCase, ParameterSpace,
+                                      RegressionSuite, run_search)
+            space = ParameterSpace(
+                {"lr": {"loguniform": [1e-4, 1e-1]},
+                 "epochs": {"int": [1, 8]}})
+            result = run_search(
+                space,
+                lambda params, budget: -abs(
+                    params["lr"] - 0.01) + params["epochs"] * 0.001,
+                strategy="random", max_trials=8, seed=7)
+            suite = RegressionSuite(
+                [GoldenCase("golden", baseline=0.9)])
+            return {"ok": True,
+                    "search": result.to_dict(),
+                    "regression": suite.evaluate(
+                        {"golden": 0.91}).to_dict()}
         if action == "qa":
             qa = qa_self_check()
             return {"ok": qa["ok"], "qa": qa}

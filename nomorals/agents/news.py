@@ -1708,6 +1708,9 @@ class NewsAgent:
                             str(row.get("title") or ""),
                             _short_summary(row.get("summary") or ""))
                         body = disp.summary or ""
+                        if getattr(disp, "note", ""):
+                            body = (body + "\n" if body else "") \
+                                + f"⚠ {disp.note}"
                         if disp.translated and disp.original_title:
                             body = (body + "\n" if body else "") \
                                 + f"original: {disp.original_title}"
@@ -1951,14 +1954,40 @@ class NewsAgent:
         except Exception as exc:  # noqa: BLE001
             record_failure("news.kv_set", exc)
 
-    def news_translation(self) -> dict[str, Any]:
-        """The effective news-translation posture: the stored runtime
-        pref (set by ``/news target``) wins over the settings seed;
-        an unset target falls back to the translation organ's owner
-        language.  ``effective_target`` resolves only when enabled,
-        so an OFF digest never touches the translator."""
-        stored_on = self._interest_kv_get("translation_enabled")
-        stored_target = self._interest_kv_get("translation_target")
+    def news_translation(self, scope: str = "") -> dict[str, Any]:
+        """The effective news-translation posture for a scope.
+
+        Scope = a user/group key ("" = owner).  Per-scope stored
+        prefs (``/news target <code> for <scope>``) win, then the
+        i18n durable store's locale preference for that scope,
+        then the owner posture/settings seed; an unset target
+        falls back to the translation organ's owner language.
+        ``show_original`` is the original/translated toggle.
+        ``effective_target`` resolves only when enabled, so an OFF
+        digest never touches the translator."""
+        suffix = f":{scope}" if scope else ""
+        stored_on = self._interest_kv_get(
+            f"translation_enabled{suffix}")
+        if stored_on is None and scope:
+            stored_on = self._interest_kv_get("translation_enabled")
+        stored_target = self._interest_kv_get(
+            f"translation_target{suffix}")
+        if not stored_target and scope:
+            try:
+                from ..i18n.store import default_store
+
+                stored_target = default_store().preference(
+                    scope, default="") or None
+            except Exception:  # noqa: BLE001 — kv/settings still apply
+                stored_target = None
+        if not stored_target and scope:
+            stored_target = self._interest_kv_get("translation_target")
+        show_original_raw = self._interest_kv_get(
+            f"translation_show_original{suffix}")
+        if show_original_raw is None:
+            show_original_raw = self._interest_kv_get(
+                "translation_show_original")
+        show_original = show_original_raw != "0"
         news_cfg = getattr(self.settings, "news", None)
         if stored_on is not None:
             enabled = stored_on == "1"
@@ -1982,24 +2011,45 @@ class NewsAgent:
                 except Exception:  # noqa: BLE001
                     effective = "en"
         return {"enabled": enabled, "target": target,
-                "effective_target": effective, "source": origin}
+                "effective_target": effective, "source": origin,
+                "scope": scope or "owner",
+                "show_original": show_original}
 
     def set_news_translation(self, *, enabled: bool | None = None,
-                             target: str | None = None
+                             target: str | None = None,
+                             scope: str = "",
+                             show_original: bool | None = None
                              ) -> dict[str, Any]:
-        """Persist the owner's news-translation posture (the runtime
-        pref /news target writes); returns the effective posture."""
+        """Persist a scope's news-translation posture; returns it.
+
+        Writes the news kv AND the i18n durable store preference
+        (one truth for "this group reads French" across surfaces).
+        """
+        suffix = f":{scope}" if scope else ""
         if enabled is not None:
             self._interest_kv_set(
-                "translation_enabled", "1" if enabled else "0")
+                f"translation_enabled{suffix}",
+                "1" if enabled else "0")
         if target is not None:
-            self._interest_kv_set("translation_target", target)
-        return self.news_translation()
+            self._interest_kv_set(
+                f"translation_target{suffix}", target)
+            try:
+                from ..i18n.store import default_store
 
-    def _translation_target(self) -> str:
+                default_store().set_preference(
+                    scope or "owner", target)
+            except Exception as exc:  # noqa: BLE001 — kv already saved
+                record_failure("news.i18n_store_write", exc)
+        if show_original is not None:
+            self._interest_kv_set(
+                f"translation_show_original{suffix}",
+                "1" if show_original else "0")
+        return self.news_translation(scope)
+
+    def _translation_target(self, scope: str = "") -> str:
         """The digest's target language, or "" when translation is
         OFF (the byte-identical legacy pipeline)."""
-        posture = self.news_translation()
+        posture = self.news_translation(scope)
         return posture["effective_target"] if posture["enabled"] else ""
 
     def _translation_record(self, item_ref: str,
@@ -2178,13 +2228,16 @@ class NewsAgent:
         return badge
 
     def _compose_digest(
-            self, rows: list[dict[str, Any]], tail: str = "") -> str:
+            self, rows: list[dict[str, Any]], tail: str = "",
+            scope: str = "") -> str:
         # Docs 19+21 (N1): with news translation ON, items are
         # translated FIRST (into news_translations records) and the
         # summarizer reads the translated text; OFF, this method is
         # the pre-N1 pipeline unchanged — summarize the source,
         # localize at render.
-        target = self._translation_target()
+        target = self._translation_target(scope)
+        show_original = self.news_translation(
+            scope)["show_original"]
         records: dict[str, dict[str, Any]] = {}
         if target:
             for it in rows:
@@ -2233,27 +2286,43 @@ class NewsAgent:
                     if summary:
                         line += f" — {_short_summary(summary)}"
                     lines.append(line)
-                    if it["title"]:
+                    if show_original and it["title"]:
                         lines.append(f"    ◦ original: {it['title']}")
                     continue
                 summary = summaries.get(it["url"]) or it.get("summary") or ""
                 if rec is not None:
-                    # Translation ON but this item was not translated
-                    # (already in the target language, undetected, or
-                    # every rung failed): it renders in its source
-                    # text, plainly — no badge, no dressing.
-                    lines.append(f"  • {it['title']}" + (
+                    # Translation ON but this item was not translated.
+                    # Same-language renders plainly; a FAILED
+                    # translation is labelled with the pair + reason
+                    # — never silent, never dressed as translated.
+                    line = f"  • {it['title']}" + (
                         f" — {_short_summary(summary)}"
-                        if summary else ""))
+                        if summary else "")
+                    src = str(rec.get("source_lang") or "")
+                    if (rec.get("quality_mark") != "same-language"
+                            and src and src != target):
+                        line += (f" ⚠ untranslated ({src}→{target}): "
+                                 "every translation rung declined "
+                                 "or failed — original text")
+                    elif (rec.get("quality_mark") != "same-language"
+                          and not src):
+                        line += (" ⚠ untranslated: source language "
+                                 "undetected and no rung could "
+                                 "translate it — original text")
+                    lines.append(line)
                     continue
                 # Owner-language delivery (translation organ): the
                 # headline + gist arrive in the owner's language; the
                 # original headline rides as a small secondary line.
                 disp = self._localized_item(it["title"], summary)
-                lines.append(f"  • {disp.title}" + (
+                line = f"  • {disp.title}" + (
                     f" — {_short_summary(disp.summary)}"
-                    if disp.summary else ""))
-                if disp.translated and disp.original_title:
+                    if disp.summary else "")
+                if getattr(disp, "note", ""):
+                    line += f" ⚠ {disp.note}"
+                lines.append(line)
+                if (show_original and disp.translated
+                        and disp.original_title):
                     lines.append(f"    ◦ original: {disp.original_title}")
         if tail:
             lines.append("")
@@ -2274,8 +2343,10 @@ class NewsAgent:
             record_failure("news.localized_item", exc)
             from ..llm.translate import ItemTranslation
 
-            return ItemTranslation(title=str(title or ""),
-                                   summary=str(summary or ""))
+            return ItemTranslation(
+                title=str(title or ""), summary=str(summary or ""),
+                note=f"untranslated: translation organ failed "
+                     f"({type(exc).__name__}: {exc})")
 
     def brief(self, rows: list[dict[str, Any]] | None = None,
               limit: int | None = None) -> dict[str, Any]:

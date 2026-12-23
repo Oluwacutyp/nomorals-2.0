@@ -1,8 +1,12 @@
 """Morning pulse — the autonomous daily briefing with voice.
 
 The user's priority demonstration of system autonomy: news → briefing →
-voice → delivery, all automatic, no manual commands.  Fires daily at
-23:00 America/Denver (the phone's timezone, user's explicit choice).
+voice → delivery, all automatic, no manual commands.  Fires daily at the owner-set slot time (default 06:00 in the
+owner's timezone, Africa/Lagos).  The legacy anchor was 23:00
+America/Denver — arithmetic that lands at 06:00 Lagos but reads as
+"morning at 11pm"; wave-14 made every slot owner-editable by
+command and button (``nomorals.pulses.slots``) and anchored the
+defaults to the owner.
 
 Pipeline (``run_pulse``):
 1. **News radar** — ``NewsAgent.run()`` fetches fresh items so the pulse
@@ -21,7 +25,7 @@ the briefing; voice failure → text still delivers; total failure → a short
 fallback message, never silence.  Never raises.
 
 Scheduler: ``ensure_pulse_job`` registers one durable ``morning-pulse``
-job (idempotent by name), ``daily 23:00`` in America/Denver.  Safe to call
+job (idempotent by name) at the configured slot time/timezone.  Safe to call
 on every boot.  Wired into ``PartnerRuntime`` alongside
 ``ensure_briefing_job``.
 """
@@ -44,9 +48,16 @@ from .failures import record_failure
 _log = logging.getLogger(__name__)
 
 PULSE_JOB_NAME = "morning-pulse"
-DEFAULT_PULSE_TIME = "23:00"
-#: The phone's timezone — user's explicit choice (2026-10-09).
-PULSE_TIMEZONE = "America/Denver"
+#: Owner-anchored defaults (wave-14): morning means morning where
+#: the owner lives.  The legacy 23:00 America/Denver anchor landed
+#: at 06:00 Africa/Lagos; the default now says so directly.  Any
+#: explicit owner setting (settings seed, sidecar, command edit)
+#: still wins over these defaults.
+DEFAULT_PULSE_TIME = "06:00"
+PULSE_TIMEZONE = "Africa/Lagos"
+#: The retired anchor, kept for migration/reporting only.
+LEGACY_PULSE_TIME = "23:00"
+LEGACY_PULSE_TIMEZONE = "America/Denver"
 
 #: Two hosts for the conversational format (cf. the Setorch reference's
 #: "Brian & Emma").  espeak voice variants: plain + female variant.
@@ -58,40 +69,48 @@ HOST_2_VOICE = "en+f3"    # espeak female variant
 
 # ── prefs ────────────────────────────────────────────────────────────────
 
+def _workspace_dir(context: Any) -> str:
+    return str(getattr(getattr(context, "settings", None),
+                       "workspace_dir", "") or "")
+
+
+def _store(context: Any) -> dict[str, Any]:
+    """The durable owner-edit document (pulse_prefs.json)."""
+    from ..pulses.slots import load_store
+
+    return load_store(_workspace_dir(context) or None)
+
+
+def owner_timezone(context: Any) -> str:
+    """The owner's timezone: command edit > settings > env > Lagos."""
+    store = _store(context)
+    if store.get("owner_timezone"):
+        return str(store["owner_timezone"])
+    settings = getattr(context, "settings", None)
+    for key in ("owner_timezone", "timezone", "pulse_timezone"):
+        value = getattr(settings, key, None) if settings else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    from ..pulses.timezone import resolve_owner_tz
+
+    name, _tz, _src = resolve_owner_tz(None)
+    return name
+
+
 def _prefs(context: Any) -> dict[str, Any]:
-    """Pulse prefs: settings.pulse namespace, else JSON sidecar."""
-    out: dict[str, Any] = {"time": DEFAULT_PULSE_TIME,
-                           "timezone": PULSE_TIMEZONE,
-                           "enabled": True}
-    bs = getattr(getattr(context, "settings", None), "pulse", None)
-    if bs is not None and hasattr(bs, "__dict__"):
-        for k in out:
-            v = getattr(bs, k, None)
-            if k == "enabled":
-                # a falsy switch is a real setting, not a missing one
-                if v is not None:
-                    out[k] = bool(v)
-            elif v:
-                out[k] = v
-        return out
-    try:
-        sidecar = (Path(context.settings.workspace_dir)
-                   / "pulse_prefs.json")
-        if sidecar.is_file():
-            out.update(json.loads(sidecar.read_text(encoding="utf-8")))
-    except Exception as exc:  # noqa: BLE001
-        record_failure("morning_pulse._prefs.sidecar", exc)
-        pass
-    return out
+    """Morning prefs — a view over :func:`_slot_prefs` (one truth)."""
+    prefs = _slot_prefs(context, "morning")
+    return {"time": prefs["time"], "timezone": prefs["timezone"],
+            "enabled": prefs["enabled"]}
 
 
 def pulse_time(context: Any) -> str:
-    """Daily pulse time HH:MM (default 23:00)."""
+    """Daily pulse time HH:MM (default 06:00 owner-local)."""
     return str(_prefs(context).get("time") or DEFAULT_PULSE_TIME)
 
 
 def pulse_timezone(context: Any) -> str:
-    """Pulse timezone (default America/Denver — the phone)."""
+    """Pulse timezone (default: the owner's timezone)."""
     return str(_prefs(context).get("timezone") or PULSE_TIMEZONE)
 
 
@@ -148,19 +167,8 @@ def last_pulse_run(context: Any) -> dict[str, Any]:
 
 
 def _pulse_due_today(context: Any) -> float:
-    """Epoch of today's pulse time in the pulse timezone (0 if the
-    timezone math is unavailable).  Never raises."""
-    try:
-        from datetime import datetime
-
-        from ..core.tz import safe_zoneinfo
-        tz = safe_zoneinfo(pulse_timezone(context))
-        hh, mm = (pulse_time(context).split(":") + ["0"])[:2]
-        return datetime.now(tz).replace(hour=int(hh), minute=int(mm),
-                                        second=0, microsecond=0).timestamp()
-    except Exception as exc:  # noqa: BLE001
-        record_failure("morning_pulse._pulse_due_today", exc)
-        return 0.0
+    """Epoch of today's pulse time in the pulse timezone (DST-safe)."""
+    return _slot_due_today(context, "morning")
 
 
 def check_pulse_catchup(context: Any, *, explicit: bool = False) -> dict[str, Any]:
@@ -185,9 +193,11 @@ def check_pulse_catchup(context: Any, *, explicit: bool = False) -> dict[str, An
         if last_ts >= due and (marker.get("delivered_text")
                                or marker.get("delivered_audio")):
             return {"catchup": False, "reason": "already delivered"}
-        if not explicit:
-            reason = _journal_missed_skip(context, "morning",
-                                          PULSE_JOB_NAME, due, now)
+        run_late, reason = _catchup_gate(context, "morning", due, now,
+                                         explicit=explicit)
+        if not run_late:
+            _journal_missed_skip(context, "morning",
+                                 PULSE_JOB_NAME, due, now, reason=reason)
             return {"catchup": False, "reason": reason}
         _log.info("morning-pulse: explicit catch-up firing (last delivered "
                   "run before today's %s)", pulse_time(context))
@@ -226,10 +236,9 @@ def _pulse_spec_matches(job_spec: str, want: str) -> bool:
 def ensure_pulse_job(context: Any) -> dict[str, Any]:
     """Register the single durable ``morning-pulse`` job (idempotent).
 
-    Runs ``daily HH:MM`` at the configured pulse time (default 23:00) in
-    America/Denver, with ``missed_fire_policy=skip`` (a missed pulse is
-    skipped, never fired late — the next firing stays on the clock),
-    ``overlap_policy=skip`` (pulses never stack), and a 30-minute
+    Runs ``daily HH:MM`` at the configured pulse time/timezone, with
+    the owner's catch-up policy as ``missed_fire_policy`` (default
+    ``skip``), ``overlap_policy=skip`` (pulses never stack), and a 30-minute
     run cap for TTS.  Safe to call on every boot.  If the owner changed
     the time — or the policies drifted — the job is replaced.
     """
@@ -240,7 +249,7 @@ def ensure_pulse_job(context: Any) -> dict[str, Any]:
     tz = pulse_timezone(context)
     job = ensure_job(sched, PULSE_JOB_NAME, f"daily {want}", "tool",
                     {"tool": "pulse", "args": {"action": "run"}},
-                    timezone=tz, **PULSE_POLICIES)
+                    timezone=tz, **_slot_policies(context, "morning"))
     _log.info("scheduled morning-pulse job: %s (daily %s %s)",
               PULSE_JOB_NAME, want, tz)
     return {"name": PULSE_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
@@ -289,8 +298,39 @@ def _ledger(context: Any, kind: str, summary: str, *,
         _log.debug("morning-pulse ledger write failed", exc_info=True)
 
 
+def _slot_policy(context: Any, slot: str) -> str:
+    """Effective catch-up policy: per-slot edit > global > skip."""
+    prefs = _slot_prefs(context, slot)
+    if prefs.get("catchup"):
+        return str(prefs["catchup"])
+    return str(_store(context).get("catchup_policy") or "skip")
+
+
+def _slot_policies(context: Any, slot: str) -> dict[str, Any]:
+    """Scheduler policies for a slot, honouring the owner's policy.
+
+    ``skip`` keeps the historical never-fire-late behaviour;
+    ``catchup``/``window:<h>`` map to the scheduler's fire-late
+    handling where it exists, and the boot catch-up gate
+    (:func:`_catchup_gate`) enforces the window either way.
+    """
+    policies = dict(PULSE_POLICIES)
+    if _slot_policy(context, slot) != "skip":
+        policies["missed_fire_policy"] = "fire_now"
+    return policies
+
+
+def _catchup_gate(context: Any, slot: str, due: float, now: float,
+                  *, explicit: bool) -> tuple[bool, str]:
+    from ..pulses.slots import catchup_decision
+
+    return catchup_decision(_slot_policy(context, slot),
+                            due_ts=due, now_ts=now, explicit=explicit)
+
+
 def _journal_missed_skip(context: Any, slot: str, job_name: str,
-                         due: float, now: float) -> str:
+                         due: float, now: float,
+                         reason: str = "") -> str:
     """Journal a missed slot as skipped, never fired late.
 
     Returns the reason string.  The miss is visible in the autonomy
@@ -298,13 +338,15 @@ def _journal_missed_skip(context: Any, slot: str, job_name: str,
     in the log — never silent.
     """
     lateness = int(now - due)
-    reason = (f"missed: skipped — {slot} slot was {lateness}s late, "
-              f"not fired (missed_fire_policy=skip); next firing stays "
-              f"on the clock")
+    if not reason:
+        reason = (f"missed: skipped — {slot} slot was {lateness}s late, "
+                  f"not fired (missed_fire_policy=skip); next firing "
+                  f"stays on the clock")
     _log.info("pulse/%s: %s", slot, reason)
-    _ledger(context, "skipped", reason, ok=True, metadata={
+    _ledger(context, "skipped", reason, ok=False, metadata={
         "slot": slot, "job": job_name, "lateness_s": lateness,
-        "missed_fire_policy": "skip"})
+        "missed_fire_policy": _slot_policy(context, slot),
+        "stale": True})
     return reason
 
 
@@ -458,6 +500,13 @@ def run_pulse(context: Any) -> dict[str, Any]:
     if audio_path:
         stages.append("voice")
 
+    # Model-down honesty (root-cause fix is the note + the path to
+    # bring a model up, never silence): the solid briefing still
+    # delivers; what's missing is named in the delivered text.
+    model_note = _model_down_note(context, "morning")
+    if model_note:
+        briefing_text = briefing_text.rstrip() + "\n\n" + model_note
+
     # ── 5. deliver ───────────────────────────────────────────────────
     text_ok = _deliver_text(context, briefing_text)
     audio_ok = _deliver_audio(context, audio_path) if audio_path else False
@@ -535,6 +584,38 @@ def run_pulse(context: Any) -> dict[str, Any]:
                 "stories_archived": archived}
     _write_marker(context, result)
     return result
+
+
+def model_state(context: Any) -> str:
+    """One-line model health for pulse status — probed, not guessed."""
+    try:
+        from .partner.brain_dispatch import brain_available
+
+        if brain_available(context):
+            return "up — a real model is answering"
+    except Exception as exc:  # noqa: BLE001
+        record_failure("morning_pulse.model_state", exc)
+    return ("DOWN — no model is up (mock/no provider); briefings "
+            "still deliver from the solid parts, the conversational "
+            "script/summaries are what's missing. Bring one up: "
+            "/models status · /model <provider>, then /pulse run")
+
+
+def _model_down_note(context: Any, slot: str) -> str:
+    """The delivered-text note when no model is up ("" when up)."""
+    try:
+        from .partner.brain_dispatch import brain_available
+
+        if brain_available(context):
+            return ""
+    except Exception:  # noqa: BLE001 — unknown reads as down, labelled
+        pass
+    return ("⚠ No model is up right now, so the brain's part is "
+            "missing: this briefing is the solid part (news + "
+            "composed sections) without the conversational script/"
+            "model summaries. Nothing is blocked — bring a model up "
+            "with /models status or /model <provider>, then "
+            f"/pulse run {slot} retries the full briefing.")
 
 
 def _script_template_body(briefing_text: str) -> str:
@@ -739,7 +820,7 @@ def _deliver_text(context: Any, text: str) -> bool:
     full briefing text goes out (paginated), never sliced mid-sentence.
     """
     from .notifier import Notifier
-    title = "🌙 Morning pulse"
+    title = "🌅 Morning pulse"
     try:
         notifier = Notifier(context)
         res = notifier.publish("pulse", title, text, force=True)
@@ -897,7 +978,7 @@ def _delivery_diagnosis(context: Any) -> str:
 # ── tool registration ──────────────────────────────────────────────────
 
 def register(registry: Any) -> None:
-    """Register the ``pulse`` tool (briefing slots: morning/afternoon/evening/midnight)."""
+    """Register the ``pulse`` tool (owner-editable briefing slots)."""
     from ..core.policy import Capability
 
     context = registry.context
@@ -905,69 +986,78 @@ def register(registry: Any) -> None:
     @registry.register(
         "pulse",
         description=(
-            "Daily briefings: morning (news → briefing → voice), afternoon "
-            "(markets + fresh news), evening (day wrap + tomorrow), "
-            "midnight (overnight fresh news + still-open items). "
-            "action=run (deliver now) | status (schedules + last runs) | "
-            "config (show times) | catchup (run undelivered slots). "
-            "slot=morning|afternoon|evening|midnight (default morning)."
+            "Daily briefings, owner-editable slots (morning/afternoon/"
+            "evening/midnight + any the owner adds). "
+            "action=run (deliver now) | status (HEALTH: last/next runs, "
+            "stale flags, job + model state) | config (EDITABLE "
+            "settings: time/timezone/voice/on-off/policy per slot) | "
+            "set/add/remove/rename/voice/on/off/policy (edit slots; "
+            "args carries the rest, e.g. args='morning time 07:00 "
+            "Africa/Lagos') | catchup (run undelivered slots) | "
+            "ensure (re-register scheduler jobs). "
+            "slot=<slot id>|all (default morning)."
         ),
         capability=Capability.DB_READ,
         parameters={
-            "action": "str — run|status|config|catchup",
-            "slot": "str — morning|afternoon|evening|midnight (default morning)",
+            "action": "str — run|status|config|set|add|remove|rename|"
+                      "voice|on|off|policy|catchup|ensure",
+            "slot": "str — slot id or all (default morning)",
+            "args": "str — edit arguments for set/add/remove/rename/"
+                    "voice/policy",
         },
     )
-    def pulse(*, action: str = "", slot: str = "morning") -> dict[str, Any]:
+    def pulse(*, action: str = "", slot: str = "morning",
+              args: str = "") -> dict[str, Any]:
         slot = (slot or "morning").strip().lower()
-        if slot not in BRIEFING_SLOTS and slot != "all":
-            return {"error": f"unknown slot {slot!r}"}
         act = (action or "").strip().lower()
+        if act in ("set", "add", "remove", "rename", "voice", "on",
+                   "off", "policy"):
+            edit_args = args.split() if args else (
+                [slot] if slot not in ("morning", "all") else [])
+            return edit_pulse(context, act, edit_args)
+        if slot not in all_slots(context) and slot != "all":
+            return {"error": f"unknown slot {slot!r} — slots: "
+                             f"{', '.join(all_slots(context))}"}
         if act == "run":
             if slot == "all":
-                return {s: run_slot(context, s) for s in BRIEFING_SLOTS}
+                return {s: run_slot(context, s)
+                        for s in all_slots(context)}
             return run_slot(context, slot)
         if act == "status":
-            from .scheduler import Scheduler
-            sched = Scheduler(context)
-            try:
-                jobs = {j.get("name"): j for j in sched.list_jobs()}
-            except Exception as exc:  # noqa: BLE001
-                record_failure("morning_pulse.register.list_jobs", exc)
-                jobs = {}
-            out: dict[str, Any] = {}
-            for s, spec in BRIEFING_SLOTS.items():
-                out[s] = {
-                    "job": jobs.get(spec["job_name"]),
-                    "time": slot_time(context, s),
-                    "timezone": str(_slot_prefs(context, s).get("timezone")),
-                    "enabled": slot_enabled(context, s),
-                    "voice": slot_voice(context, s),
-                    "last_run": (_read_slot_marker(context, s)
-                                 if s != "morning"
-                                 else last_pulse_run(context)),
-                }
-            return out if slot == "all" else out.get(slot, {})
+            rows = slot_rows(context)
+            out = {r["id"]: {k: v for k, v in r.items() if k != "job"}
+                   for r in rows}
+            return {"health": out, "model": model_state(context),
+                    "owner_timezone": owner_timezone(context),
+                    "text": pulse_status_text(context, slot)} \
+                if slot == "all" else {
+                    **out.get(slot, {}), "model": model_state(context),
+                    "text": pulse_status_text(context, slot)}
         if act == "catchup":
-            # Explicit catch-up: the owner asked for it, so a missed
-            # slot runs on demand.  (Automatic boot catch-up never
-            # fires a missed slot late — see check_slot_catchup.)
             if slot == "all":
                 return check_all_catchup(context, explicit=True)
             return check_slot_catchup(context, slot, explicit=True)
+        if act == "ensure":
+            return ensure_pulse_jobs(context)
         if act == "config":
+            rows = slot_rows(context, with_jobs=False)
+            settings = {r["id"]: {
+                "time": r["time"], "timezone": r["timezone"],
+                "enabled": r["enabled"], "voice": r["voice"],
+                "title": r["title"], "catchup": r["catchup"],
+            } for r in rows}
             if slot == "all":
-                return {s: {
-                    "time": slot_time(context, s),
-                    "timezone": str(_slot_prefs(context, s).get("timezone")),
-                    "enabled": slot_enabled(context, s),
-                    "voice": slot_voice(context, s),
-                } for s in BRIEFING_SLOTS}
-            # flat morning format for backward compat
-            return {"time": pulse_time(context),
-                    "timezone": pulse_timezone(context),
-                    "enabled": pulse_enabled(context),
-                    "hosts": [HOST_1_NAME, HOST_2_NAME]}
+                return {"settings": settings,
+                        "owner_timezone": owner_timezone(context),
+                        "catchup_policy": str(
+                            _store(context).get("catchup_policy")
+                            or "skip"),
+                        "hosts": [HOST_1_NAME, HOST_2_NAME],
+                        "text": pulse_config_text(context, slot)}
+            # flat single-slot format (backward compat + settings)
+            one = settings.get(slot, {})
+            return {**one, "hosts": [HOST_1_NAME, HOST_2_NAME],
+                    "text": pulse_config_text(context, slot)}
         return {"error": f"unsupported pulse action {act!r}"}
 
 
@@ -984,8 +1074,8 @@ def register(registry: Any) -> None:
 BRIEFING_SLOTS: dict[str, dict[str, Any]] = {
     "morning": {
         "job_name": PULSE_JOB_NAME,          # "morning-pulse" (existing)
-        "default_time": DEFAULT_PULSE_TIME,  # "23:00"
-        "title": "🌙 Morning pulse",
+        "default_time": DEFAULT_PULSE_TIME,  # "06:00" owner-local
+        "title": "🌅 Morning pulse",
         "voice": True,
         "marker": "pulse_last_run.json",     # existing marker
     },
@@ -1016,71 +1106,108 @@ BRIEFING_SLOTS: dict[str, dict[str, Any]] = {
 AFTERNOON_SYMBOLS = ["XAUUSD", "BTC", "ETH", "EURUSD"]
 
 
-def _slot_prefs(context: Any, slot: str) -> dict[str, Any]:
-    """Per-slot prefs: settings.pulse.<slot>_time / <slot>_enabled.
+def all_slots(context: Any) -> dict[str, dict[str, Any]]:
+    """Effective slot registry: builtins + owner-added − owner-removed.
 
-    Falls back to the legacy flat keys for the morning slot
-    (``time``/``enabled``) so existing config keeps working.
+    Each spec carries job_name/title/voice/marker/default_time.
+    Custom slots get a generic briefing (fresh headlines + still
+    open) — adding a slot is a real schedule, not a label.
+    """
+    store = _store(context)
+    removed = {str(x) for x in (store.get("removed_slots") or [])}
+    out: dict[str, dict[str, Any]] = {}
+    for slot_id, spec in BRIEFING_SLOTS.items():
+        if slot_id not in removed:
+            out[slot_id] = dict(spec)
+    for slot_id, entry in (store.get("slots") or {}).items():
+        if slot_id in out or slot_id in removed:
+            continue
+        if not isinstance(entry, dict) or not entry.get("custom"):
+            continue
+        out[str(slot_id)] = {
+            "job_name": f"pulse-{slot_id}",
+            "default_time": str(entry.get("time") or "07:00"),
+            "title": str(entry.get("title")
+                         or str(slot_id).replace("-", " ").title()),
+            "voice": bool(entry.get("voice", False)),
+            "marker": f"pulse_last_run_{slot_id}.json",
+            "custom": True,
+        }
+    return out
+
+
+def _slot_prefs(context: Any, slot: str) -> dict[str, Any]:
+    """Per-slot prefs.  Precedence (highest first):
+
+    1. owner command/button edits (``pulse_prefs.json`` ``slots``) —
+       what the owner last set is the truth, never shadowed;
+    2. settings namespace seed (``settings.pulse.<slot>_time``…);
+    3. legacy flat sidecar keys (``time``/``<slot>_time``…);
+    4. owner-anchored defaults (slot default time, owner timezone).
+
+    The old reader returned early on a settings namespace, so
+    sidecar edits were silently invisible — one root cause of
+    "can't tune time/timezones".
     """
     slot = (slot or "morning").strip().lower()
-    spec = BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"])
-    out = {"time": spec["default_time"], "timezone": PULSE_TIMEZONE,
-           "enabled": True, "voice": spec["voice"]}
+    spec = all_slots(context).get(slot) or BRIEFING_SLOTS.get(
+        slot, BRIEFING_SLOTS["morning"])
+    store = _store(context)
+    out: dict[str, Any] = {
+        "time": spec["default_time"],
+        "timezone": owner_timezone(context),
+        "enabled": True, "voice": spec["voice"],
+        "title": spec.get("title", slot), "catchup": "",
+    }
+    # 3. legacy flat sidecar keys
+    t = store.get(f"{slot}_time") or (
+        store.get("time") if slot == "morning" else None)
+    if t:
+        out["time"] = str(t)
+    e = store.get(f"{slot}_enabled")
+    if e is None and slot == "morning":
+        e = store.get("enabled")
+    if e is not None:
+        out["enabled"] = bool(e)
+    if store.get("timezone"):
+        out["timezone"] = str(store["timezone"])
+    v = store.get(f"{slot}_voice")
+    if v is not None:
+        out["voice"] = bool(v)
+    # 2. settings namespace seed
     bs = getattr(getattr(context, "settings", None), "pulse", None)
     if bs is not None and hasattr(bs, "__dict__"):
         d = bs.__dict__
-        t = d.get(f"{slot}_time")
+        t = d.get(f"{slot}_time") or (
+            d.get("time") if slot == "morning" else None)
         if t:
             out["time"] = str(t)
-        elif slot == "morning":
-            t0 = d.get("time")
-            if t0:
-                out["time"] = str(t0)
         e = d.get(f"{slot}_enabled")
+        if e is None and slot == "morning":
+            e = d.get("enabled")
         if e is not None:
             out["enabled"] = bool(e)
-        elif slot == "morning":
-            e0 = d.get("enabled")
-            if e0 is not None:
-                out["enabled"] = bool(e0)
-        tz = d.get("timezone")
-        if tz:
-            out["timezone"] = str(tz)
+        if d.get("timezone"):
+            out["timezone"] = str(d["timezone"])
+        if d.get(f"{slot}_timezone"):
+            out["timezone"] = str(d[f"{slot}_timezone"])
         v = d.get(f"{slot}_voice")
         if v is not None:
             out["voice"] = bool(v)
-        return out
-    # JSON sidecar fallback
-    try:
-        ws = getattr(getattr(context, "settings", None),
-                     "workspace_dir", "")
-        sidecar = Path(ws) / "pulse_prefs.json" if ws else None
-        if sidecar is not None and sidecar.is_file():
-            data = json.loads(sidecar.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                t = data.get(f"{slot}_time") or (
-                    data.get("time") if slot == "morning" else None)
-                if t:
-                    out["time"] = str(t)
-                e = data.get(f"{slot}_enabled")
-                if e is None and slot == "morning":
-                    e = data.get("enabled")
-                if e is not None:
-                    out["enabled"] = bool(e)
-                if data.get("timezone"):
-                    out["timezone"] = str(data["timezone"])
-                v = data.get(f"{slot}_voice")
-                if v is not None:
-                    out["voice"] = bool(v)
-    except Exception as exc:  # noqa: BLE001
-        record_failure("morning_pulse._slot_prefs", exc)
-        pass
+    # 1. owner edits win
+    entry = (store.get("slots") or {}).get(slot)
+    if isinstance(entry, dict):
+        for key in ("time", "timezone", "title", "catchup"):
+            if entry.get(key):
+                out[key] = str(entry[key])
+        for key in ("enabled", "voice"):
+            if entry.get(key) is not None:
+                out[key] = bool(entry[key])
     return out
 
 
 def slot_time(context: Any, slot: str = "morning") -> str:
     return str(_slot_prefs(context, slot).get("time")
-               or BRIEFING_SLOTS.get(slot, {}).get("default_time")
                or DEFAULT_PULSE_TIME)
 
 
@@ -1092,6 +1219,145 @@ def slot_voice(context: Any, slot: str = "morning") -> bool:
     return bool(_slot_prefs(context, slot).get("voice", False))
 
 
+def slot_rows(context: Any, *, with_jobs: bool = True) -> list[dict[str, Any]]:
+    """One row per effective slot: prefs + last run + job + health."""
+    from ..pulses.slots import staleness
+
+    jobs: dict[str, Any] = {}
+    if with_jobs:
+        try:
+            from .scheduler import Scheduler
+
+            jobs = {str(j.get("name")): j
+                    for j in Scheduler(context).list_jobs()}
+        except Exception as exc:  # noqa: BLE001 — status never crashes
+            record_failure("morning_pulse.slot_rows.jobs", exc)
+    rows: list[dict[str, Any]] = []
+    for slot_id, spec in all_slots(context).items():
+        prefs = _slot_prefs(context, slot_id)
+        marker = (last_pulse_run(context) if slot_id == "morning"
+                  else _read_slot_marker(context, slot_id))
+        job = jobs.get(spec["job_name"])
+        if not with_jobs:
+            job_state = ""
+        elif job is None:
+            job_state = ("MISSING — no scheduler job (pulse ensure "
+                         "re-registers it)")
+        elif not job.get("enabled", True):
+            job_state = "registered but disabled in scheduler"
+        else:
+            job_state = f"registered, next {job.get('next_run_iso') or '—'}"
+        health = staleness(
+            hhmm=str(prefs["time"]), tz_name=str(prefs["timezone"]),
+            enabled=bool(prefs["enabled"]),
+            last_ts=float(marker.get("ts") or 0),
+            last_delivered=bool(marker.get("delivered_text")
+                                or marker.get("delivered_audio")))
+        rows.append({
+            "id": slot_id, "title": prefs.get("title") or spec["title"],
+            "time": prefs["time"], "timezone": prefs["timezone"],
+            "enabled": bool(prefs["enabled"]),
+            "voice": bool(prefs["voice"]),
+            "catchup": prefs.get("catchup") or "",
+            "last_ts": float(marker.get("ts") or 0),
+            "last_delivered": bool(marker.get("delivered_text")
+                                   or marker.get("delivered_audio")),
+            "job_state": job_state, "job": job,
+            "stale": health["stale"], "missed": health["missed"],
+            "next_run_utc": health["next_run_utc"],
+            "last_due_utc": health["last_due_utc"],
+        })
+    return rows
+
+
+def pulse_status_text(context: Any, slot: str = "all") -> str:
+    """HEALTH render (status): last/next/stale/job/model. ≠ config."""
+    from ..pulses.slots import render_status
+
+    rows = slot_rows(context)
+    if slot not in ("all", ""):
+        rows = [r for r in rows if r["id"] == slot]
+    return render_status(rows, owner_tz=owner_timezone(context),
+                         model_state=model_state(context))
+
+
+def pulse_config_text(context: Any, slot: str = "all") -> str:
+    """CONFIG render: editable settings + how to change them. ≠ status."""
+    from ..pulses.slots import render_config
+
+    rows = slot_rows(context, with_jobs=False)
+    if slot not in ("all", ""):
+        rows = [r for r in rows if r["id"] == slot]
+    return render_config(
+        rows, owner_tz=owner_timezone(context),
+        global_policy=str(_store(context).get("catchup_policy")
+                          or "skip"))
+
+
+def edit_pulse(context: Any, verb: str,
+               args: list[str]) -> dict[str, Any]:
+    """Apply one owner edit durably + re-register affected jobs.
+
+    Returns {ok, message, changed}.  Validation errors come back as
+    plain ``ok=False`` messages — never a traceback, never a
+    half-applied edit.
+    """
+    from ..pulses.slots import PulseConfigError, apply_edit, save_store
+
+    ws = _workspace_dir(context)
+    if not ws:
+        return {"ok": False, "changed": [],
+                "message": "no workspace dir on this context — "
+                           "pulse settings have nowhere durable to "
+                           "live; nothing was changed"}
+    store = _store(context)
+    current = {slot_id: _slot_prefs(context, slot_id)
+               for slot_id in all_slots(context)}
+    try:
+        message, changed = apply_edit(
+            store, builtin_ids=set(BRIEFING_SLOTS), current=current,
+            verb=verb, args=args)
+    except PulseConfigError as exc:
+        try:
+            from ..pulses.department import record_outcome
+
+            record_outcome(f"edit:{verb}", False,
+                           detail=str(exc)[:160], status="errored")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": False, "changed": [], "message": str(exc)}
+    save_store(ws, store)
+    # Re-register (or remove) the scheduler jobs so the edit is
+    # live immediately — an edit that waits for a reboot is the
+    # old bug wearing a new hat.
+    notes: list[str] = []
+    for slot_id in changed:
+        try:
+            if slot_id in all_slots(context):
+                ensure_slot_job(context, slot_id)
+            else:
+                from .scheduler import Scheduler
+
+                spec = BRIEFING_SLOTS.get(slot_id) or {
+                    "job_name": f"pulse-{slot_id}"}
+                remove_job_by_name(Scheduler(context), spec["job_name"])
+        except Exception as exc:  # noqa: BLE001 — edit saved; say so
+            record_failure("morning_pulse.edit_pulse.ensure", exc)
+            notes.append(f"(saved, but re-registering the {slot_id} "
+                         f"job failed: {exc} — /pulse ensure retries)")
+    if notes:
+        message += " " + " ".join(notes)
+    _ledger(context, "config", f"pulse edit {verb} {args}: {message}",
+            ok=True, metadata={"verb": verb, "changed": changed})
+    try:
+        from ..pulses.department import record_outcome
+
+        record_outcome(f"edit:{verb}", True, detail=message[:160])
+    except Exception:  # noqa: BLE001 — learning never breaks edits
+        pass
+    return {"ok": True, "changed": changed, "message": message}
+
+
 # ── per-slot markers ─────────────────────────────────────────────────
 
 def _slot_marker_path(context: Any, slot: str) -> Path | None:
@@ -1099,7 +1365,8 @@ def _slot_marker_path(context: Any, slot: str) -> Path | None:
         ws = getattr(getattr(context, "settings", None), "workspace_dir", "")
         if not ws:
             return None
-        spec = BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"])
+        spec = (all_slots(context).get(slot)
+                or BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"]))
         return Path(ws) / spec["marker"]
     except Exception as exc:  # noqa: BLE001
         record_failure("morning_pulse._slot_marker_path", exc)
@@ -1251,6 +1518,9 @@ def _story_block(item: dict[str, Any]) -> str:
     source = publisher_of(item)
     url = str(item.get("url", "") or "").strip()
     lines = [f"• **{title}**" + (f" — {source}" if source else "")]
+    note = str(item.get("translation_note", "") or "").strip()
+    if note:
+        lines.append(f"  ⚠ {note}")
     original = str(item.get("title_original", "") or "").strip()
     if original and original != title:
         # the original headline, kept as a small secondary line when
@@ -1876,7 +2146,8 @@ def _deliver_slot_text(context: Any, slot: str, text: str,
     the proposals the wrap lists — the scheduled alert never does
     (its payload holds only the job name).
     """
-    spec = BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"])
+    spec = (all_slots(context).get(slot)
+            or BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"]))
     from .notifier import Notifier
     try:
         notifier = Notifier(context)
@@ -1938,6 +2209,23 @@ def _mark_evening_digest_folded(context: Any, ids: list[str]) -> int:
         return 0
 
 
+def _compose_generic(context: Any, slot: str) -> tuple[
+        str, list[dict[str, Any]], dict[str, Any]]:
+    """Owner-added slot content: fresh headlines + still-open items."""
+    title = str(_slot_prefs(context, slot).get("title") or slot)
+    parts = [f"💓 *{title}*\n"]
+    items, pick = _fresh_news_items(context)
+    news = _fresh_headlines(items)
+    if news:
+        parts.append("*Fresh headlines*\n" + news + "\n")
+    pend = _pending_items(context)
+    if pend:
+        parts.append("*Still open*\n" + pend + "\n")
+    if len(parts) == 1:
+        parts.append("Quiet right now — nothing new to report.")
+    return "\n".join(parts).strip(), items, pick
+
+
 def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
     """Run one briefing slot end-to-end.  Never raises.
 
@@ -1948,8 +2236,10 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
     in.
     """
     slot = (slot or "morning").strip().lower()
-    if slot not in BRIEFING_SLOTS:
-        return {"ok": False, "error": f"unknown slot {slot!r}"}
+    if slot not in all_slots(context):
+        return {"ok": False,
+                "error": f"unknown slot {slot!r} — slots: "
+                         f"{', '.join(all_slots(context))}"}
     if slot == "morning":
         # The existing full pipeline; marker written by run_pulse.
         result = run_pulse(context)
@@ -1962,8 +2252,10 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
         text, story_items, story_pick = _compose_afternoon(context)
     elif slot == "midnight":
         text, story_items, story_pick = _compose_midnight(context)
-    else:
+    elif slot == "evening":
         text, story_items, story_pick = _compose_evening(context)
+    else:  # owner-added slot: generic fresh-headlines briefing
+        text, story_items, story_pick = _compose_generic(context, slot)
     stages.append("compose")
 
     # Evening only: fold the alert digest into the wrap (AA-44 — the
@@ -1979,12 +2271,15 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
             f"{slot}-voice",
             lambda: _synthesize(
                 context,
-                f"{BRIEFING_SLOTS[slot]['title']}: "
+                f"{all_slots(context)[slot]['title']}: "
                 + " ".join(text.split())[:800]))
         audio_path = audio_path or ""
         if audio_path:
             stages.append("voice")
 
+    model_note = _model_down_note(context, slot)
+    if model_note:
+        text = text.rstrip() + "\n\n" + model_note
     pending_ids = _pending_proposal_ids(context)
     text_ok = _deliver_slot_text(context, slot, text,
                                  proposals=pending_ids)
@@ -2042,15 +2337,32 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
 # ── per-slot scheduling + catch-up ───────────────────────────────────
 
 def _slot_due_today(context: Any, slot: str) -> float:
-    try:
-        from datetime import datetime
+    """Epoch of today's slot time in its timezone, DST-safe.
 
-        from ..core.tz import safe_zoneinfo
+    ``datetime.replace(tzinfo=ZoneInfo)`` silently invents an offset
+    for nonexistent (spring-forward) wall times; fire_at_local
+    shifts to the first real instant instead.
+    """
+    try:
+        from ..pulses.slots import last_due_utc, next_run_utc
+        from datetime import datetime, timezone
+
         prefs = _slot_prefs(context, slot)
-        tz = safe_zoneinfo(str(prefs.get("timezone") or PULSE_TIMEZONE))
-        hh, mm = (str(prefs.get("time") or "12:00").split(":") + ["0"])[:2]
-        return datetime.now(tz).replace(hour=int(hh), minute=int(mm),
-                                        second=0, microsecond=0).timestamp()
+        now = datetime.now(timezone.utc)
+        due = last_due_utc(str(prefs["time"]), str(prefs["timezone"]),
+                           now)
+        # last_due is yesterday's when today's hasn't arrived; the
+        # catch-up gate wants TODAY's due either way.
+        nxt = next_run_utc(str(prefs["time"]), str(prefs["timezone"]),
+                           now)
+        # today's due is the one on today's local date: if next run
+        # is later today, due is still ahead -> return next; else due.
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(str(prefs["timezone"]))
+        if nxt.astimezone(tz).date() == now.astimezone(tz).date():
+            return nxt.timestamp()
+        return due.timestamp()
     except Exception as exc:  # noqa: BLE001
         record_failure("morning_pulse._slot_due_today", exc)
         return 0.0
@@ -2061,7 +2373,7 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
     from .scheduler import Scheduler
 
     slot = (slot or "morning").strip().lower()
-    spec = BRIEFING_SLOTS.get(slot)
+    spec = all_slots(context).get(slot)
     if spec is None:
         return {"error": f"unknown slot {slot!r}"}
     if not slot_enabled(context, slot):
@@ -2082,7 +2394,7 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
     job = ensure_job(sched, spec["job_name"], f"daily {want}", "tool",
                     {"tool": "pulse",
                      "args": {"action": "run", "slot": slot}},
-                    timezone=tz, **PULSE_POLICIES)
+                    timezone=tz, **_slot_policies(context, slot))
     _log.info("scheduled %s job: %s (daily %s %s)",
               slot, spec["job_name"], want, tz)
     return {"name": spec["job_name"], "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
@@ -2092,7 +2404,7 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
 def ensure_pulse_jobs(context: Any) -> dict[str, Any]:
     """Register all enabled briefing slots.  Idempotent, boot-safe."""
     out: dict[str, Any] = {}
-    for slot in BRIEFING_SLOTS:
+    for slot in all_slots(context):
         try:
             out[slot] = ensure_slot_job(context, slot)
         except Exception as exc:  # noqa: BLE001
@@ -2110,6 +2422,8 @@ def check_slot_catchup(context: Any, slot: str = "morning", *,
     tool's ``catchup`` action) runs the missed slot on demand.
     """
     slot = (slot or "morning").strip().lower()
+    if slot not in all_slots(context):
+        return {"catchup": False, "reason": f"unknown slot {slot!r}"}
     if slot == "morning":
         return check_pulse_catchup(context, explicit=explicit)
     try:
@@ -2124,9 +2438,13 @@ def check_slot_catchup(context: Any, slot: str = "morning", *,
         if last_ts >= due and (marker.get("delivered_text")
                                or marker.get("delivered_audio")):
             return {"catchup": False, "reason": "already delivered"}
-        if not explicit:
-            reason = _journal_missed_skip(
-                context, slot, BRIEFING_SLOTS[slot]["job_name"], due, now)
+        run_late, reason = _catchup_gate(context, slot, due, now,
+                                         explicit=explicit)
+        if not run_late:
+            _journal_missed_skip(
+                context, slot,
+                all_slots(context)[slot]["job_name"], due, now,
+                reason=reason)
             return {"catchup": False, "reason": reason}
         _log.info("pulse/%s: explicit catch-up firing", slot)
         result = run_slot(context, slot)
@@ -2145,7 +2463,7 @@ def check_all_catchup(context: Any, *, explicit: bool = False) -> dict[str, Any]
     :func:`check_slot_catchup`.
     """
     out: dict[str, Any] = {}
-    for slot in BRIEFING_SLOTS:
+    for slot in all_slots(context):
         try:
             out[slot] = check_slot_catchup(context, slot, explicit=explicit)
         except Exception as exc:  # noqa: BLE001
@@ -2153,3 +2471,121 @@ def check_all_catchup(context: Any, *, explicit: bool = False) -> dict[str, Any]
                          "reason": f"{type(exc).__name__}: {exc}"}
     return out
 
+
+
+# ── the /pulse command surface (chat + CLI share this truth) ────────
+
+PULSE_USAGE = (
+    "usage: /pulse status [slot] (health: last/next/stale/model) · "
+    "/pulse config [slot] (editable settings) · "
+    "/pulse set <slot> time 07:00 [timezone] · "
+    "/pulse set <slot> timezone Africa/Lagos · "
+    "/pulse set owner timezone Africa/Lagos · "
+    "/pulse voice <slot> on|off · /pulse on|off <slot> · "
+    "/pulse add <name> <time> [timezone] [voice] · "
+    "/pulse remove <slot> · /pulse rename <slot> <name> · "
+    "/pulse policy skip|catchup|window:6 · "
+    "/pulse run [slot|all] · /pulse catchup [slot|all] · "
+    "/pulse ensure · /pulse stories [batch] [page] · "
+    "/pulse anchor|confirm|drift|adopt")
+
+
+def handle_pulse_command(context: Any, tail: str) -> dict[str, Any]:
+    """One /pulse command -> {text, buttons, session}.
+
+    Status and config are different renders with different buttons;
+    edit verbs (typed or button-tapped — buttons ARE these commands)
+    mutate the durable store, re-register jobs, and answer with the
+    fresh config so the change is visible in the same message.
+    Anchor verbs are handled by the caller (pulses tool).
+    """
+    from ..pulses.slots import config_buttons, status_buttons
+
+    parts = (tail or "").split()
+    verb = parts[0].lower() if parts else "status"
+    slots = all_slots(context)
+
+    def _slot_arg(index: int = 1) -> str:
+        return parts[index].lower() if len(parts) > index else "all"
+
+    if verb in ("set", "add", "remove", "rename", "voice", "on",
+                "off", "policy"):
+        result = edit_pulse(context, verb, parts[1:])
+        rows = slot_rows(context, with_jobs=False)
+        text = result["message"]
+        if result["ok"]:
+            text += "\n\n" + pulse_config_text(context)
+        return {"text": text, "buttons": config_buttons(rows),
+                "session": "pulse-config", "ok": result["ok"]}
+    if verb == "status":
+        slot = _slot_arg()
+        if slot not in slots and slot != "all":
+            return {"text": f"unknown slot {slot!r} — slots: "
+                            f"{', '.join(slots)}", "buttons": [],
+                    "session": "", "ok": False}
+        rows = slot_rows(context)
+        return {"text": pulse_status_text(context, slot),
+                "buttons": status_buttons(rows),
+                "session": "pulse-status", "ok": True}
+    if verb == "config":
+        slot = _slot_arg()
+        if slot not in slots and slot != "all":
+            return {"text": f"unknown slot {slot!r} — slots: "
+                            f"{', '.join(slots)}", "buttons": [],
+                    "session": "", "ok": False}
+        rows = slot_rows(context, with_jobs=False)
+        return {"text": pulse_config_text(context, slot),
+                "buttons": config_buttons(rows),
+                "session": "pulse-config", "ok": True}
+    if verb == "run":
+        slot = _slot_arg()
+        if slot == "all":
+            lines = []
+            for s in slots:
+                r = run_slot(context, s)
+                lines.append(
+                    f"• {s}: {'delivered' if r.get('delivered_text') else 'not delivered'}"
+                    + (" (text+audio)" if r.get("delivered_audio") else ""))
+            return {"text": "briefings run:\n" + "\n".join(lines),
+                    "buttons": status_buttons(slot_rows(context)),
+                    "session": "pulse-status", "ok": True}
+        if slot not in slots:
+            return {"text": f"unknown slot {slot!r} — slots: "
+                            f"{', '.join(slots)}", "buttons": [],
+                    "session": "", "ok": False}
+        r = run_slot(context, slot)
+        if r.get("ok"):
+            note = _model_down_note(context, slot)
+            text = (f"{slot} briefing: "
+                    f"{'delivered' if r.get('delivered_text') else 'not delivered'}"
+                    + (" (text+audio)" if r.get("delivered_audio") else "")
+                    + f" — {r.get('elapsed_s', 0)}s")
+            if note and not r.get("delivered_text"):
+                text += "\n" + note
+            return {"text": text,
+                    "buttons": status_buttons(slot_rows(context)),
+                    "session": "pulse-status", "ok": True}
+        return {"text": f"{slot} briefing failed: {r.get('error', '?')}",
+                "buttons": [], "session": "", "ok": False}
+    if verb == "catchup":
+        slot = _slot_arg()
+        if slot in slots:
+            r = check_slot_catchup(context, slot, explicit=True)
+            text = f"{slot} catch-up: {r}"
+        elif slot == "all":
+            text = f"catch-up: {check_all_catchup(context, explicit=True)}"
+        else:
+            return {"text": f"unknown slot {slot!r} — slots: "
+                            f"{', '.join(slots)}", "buttons": [],
+                    "session": "", "ok": False}
+        return {"text": text,
+                "buttons": status_buttons(slot_rows(context)),
+                "session": "pulse-status", "ok": True}
+    if verb == "ensure":
+        result = ensure_pulse_jobs(context)
+        return {"text": f"scheduler jobs re-registered: {result}\n\n"
+                        + pulse_status_text(context),
+                "buttons": status_buttons(slot_rows(context)),
+                "session": "pulse-status", "ok": True}
+    return {"text": PULSE_USAGE, "buttons": [], "session": "",
+            "ok": False}

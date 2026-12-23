@@ -1,6 +1,10 @@
 """``nm sync`` — multi-device state replication."""
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_sync",
+]
+
 import json
 import sys
 from typing import Any

@@ -9,6 +9,10 @@ clients connect, with the config snippet.
 
 from __future__ import annotations
 
+__all__ = [
+    "_cmd_mcp",
+]
+
 import argparse
 import json
 import sys
