@@ -40,6 +40,12 @@ def trigger_dispatch(context: Any, action: str = "list", *,
             return {"ok": True, "triggers": [
                 public_trigger(t)
                 for t in eng.list(source=source or None)]}
+        if act in ("department", "metrics", "learning", "qa", "proof"):
+            from .department import (run_triggers_department,
+                                     suppress_learning)
+            with suppress_learning():
+                return run_triggers_department(
+                    {"department": "health"}.get(act, act))
         if act == "templates":
             return {"ok": True, "templates": list_templates()}
         if act == "failures":

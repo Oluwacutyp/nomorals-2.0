@@ -98,6 +98,9 @@ def render_template(text: str, evidence: dict[str, Any] | None) -> str:
 def _evidence_of(engine: Any) -> dict[str, Any]:
     """The evidence of the fire currently being executed (set by the
     engine around each action call)."""
+    current = getattr(engine, "current_evidence", None)
+    if callable(current):
+        return dict(current() or {})
     return dict(getattr(engine, "_current_evidence", None) or {})
 
 

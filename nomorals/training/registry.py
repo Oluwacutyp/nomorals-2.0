@@ -28,6 +28,7 @@ until the old model is actually serving again.
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,6 +42,27 @@ from ..storage.repository import Repository
 __all__ = ["TrainingRun", "TrainingRegistry", "RunStatus", "PROMOTION_STAGES", "GATE_MODES"]
 
 _log = get_logger(__name__)
+
+
+def _record(action: str, success: bool, *, detail: str = "",
+            status: str | None = None) -> None:
+    """Department learning, true labels, fail-open: every gate verdict,
+    promotion, rejection and failure teaches the one system. A denied
+    force-promotion is an access-path outcome, never success and never
+    model incompetence; permission/approval alone is never success."""
+    try:
+        from ..core.department_learning import record_outcome
+        record_outcome("training", action, bool(success), detail=detail,
+                       status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks training
+        _log.debug("training learning record failed", exc_info=True)
+
+
+def _finite_score(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
 
 
 class RunStatus:
@@ -270,6 +292,10 @@ class TrainingRegistry:
         return run
 
     def complete(self, run: TrainingRun, *, metrics: dict[str, Any], output_path: str = "") -> TrainingRun:
+        if run.status in (RunStatus.PROMOTED, RunStatus.REJECTED):
+            raise ValidationError(
+                f"run {run.name} is {run.status}; a settled run cannot be "
+                "re-completed over its promotion record", field="status")
         run.status = RunStatus.DONE
         run.metrics = metrics
         run.steps = int(metrics.get("steps") or run.steps)
@@ -279,10 +305,16 @@ class TrainingRegistry:
         return self.save(run)
 
     def fail(self, run: TrainingRun, *, error: str) -> TrainingRun:
+        if run.status in (RunStatus.PROMOTED, RunStatus.REJECTED):
+            raise ValidationError(
+                f"run {run.name} is {run.status}; a settled run cannot be "
+                "retro-failed over its promotion record", field="status")
         run.status = RunStatus.FAILED
         run.error = error[:500]
         _log.warning("training run %s failed: %s", run.name, error[:200])
-        return self.save(run)
+        saved = self.save(run)
+        _record("run_failed", False, detail=f"{run.name}: {error[:200]}")
+        return saved
 
     def _model_score(self, model_name: str, metric: str) -> float | None:
         """The recorded ``metric`` for a registered model, or None."""
@@ -298,7 +330,7 @@ class TrainingRegistry:
             except (json.JSONDecodeError, TypeError):
                 scores = {}
         value = scores.get(metric) if isinstance(scores, dict) else None
-        return float(value) if isinstance(value, (int, float)) else None
+        return _finite_score(value)
 
     def evaluate(
         self,
@@ -315,12 +347,38 @@ class TrainingRegistry:
         never promotes.  The full comparison (scores, margin, champion
         name) is stored on ``run.metadata["gate"]`` for the audit trail.
         """
-        scores = {k: v for k, v in run.metrics.items() if isinstance(v, (int, float))}
+        if run.status in (RunStatus.FAILED, RunStatus.PROMOTED,
+                          RunStatus.REJECTED):
+            raise ValidationError(
+                f"run {run.name} is {run.status}; a settled/failed run "
+                "cannot be evaluated for promotion", field="status")
+        scores = {k: float(v) for k, v in run.metrics.items()
+                  if _finite_score(v) is not None}
         if not scores:
-            raise ValidationError("run has no numeric metrics to evaluate", field="metrics")
+            raise ValidationError("run has no finite numeric metrics to evaluate", field="metrics")
         champion = self.models.active()
         champion_name = champion.name if champion else ""
         champion_score = self._model_score(champion_name, metric)
+        # Self-challenge: challenger IS the live model. Registering and
+        # recording eval would overwrite the champion's own scores and
+        # then "compare" it against itself — margin theatre. Refuse
+        # honestly without touching the champion record.
+        if champion is not None and run.output_model == champion_name:
+            run.gate_passed = False
+            run.metadata = {**run.metadata, "gate": {
+                "metric": metric, "tolerance": tolerance,
+                "min_gain": min_gain, "challenger": run.output_model,
+                "challenger_score": scores.get(metric),
+                "champion": champion_name,
+                "champion_score": champion_score, "margin": None,
+                "beats_incumbent": False, "evaluated_at": time.time(),
+                "verified": run.metrics.get("verified"),
+                "reason": "challenger is the live champion; a model "
+                          "cannot promote over itself"}}
+            self.save(run)
+            _record("gate_evaluated", False,
+                    detail=f"{run.name}: self-challenge refused")
+            return False
         self.models.register(
             run.output_model,
             kind="finetune",
@@ -339,7 +397,15 @@ class TrainingRegistry:
         # margin is a fail — "no evidence it is better" is not a pass.
         # The one honest exception is no champion at all: with nothing
         # live, a scored challenger cannot regress anything.
-        if champion is None:
+        # Train-loss-only evidence (verified=False from
+        # build_gate_scores) never promotes: fitting the training set
+        # is not improvement. Absent flag = legacy run, judged as before.
+        unverified = run.metrics.get("verified") is False
+        if unverified:
+            passed = False
+            reason = ("unverified score: no held-out evidence "
+                      "(train-loss only) — promotion needs eval/golden/judge")
+        elif champion is None:
             passed = beats and challenger_score is not None
             reason = "" if passed else "challenger has no score to promote on"
         elif margin is None:
@@ -361,6 +427,9 @@ class TrainingRegistry:
                 "challenger": run.output_model, "challenger_score": challenger_score,
                 "champion": champion_name or None, "champion_score": champion_score,
                 "margin": margin, "beats_incumbent": beats,
+                "verified": run.metrics.get("verified"),
+                "evidence": run.metrics.get("evidence"),
+                "eval_fingerprint": run.metrics.get("eval_fingerprint"),
                 "evaluated_at": time.time(),
                 "reason": reason,
             },
@@ -370,6 +439,8 @@ class TrainingRegistry:
             "gate %s for run %s (margin=%s, min_gain=%s)",
             "PASSED" if passed else "FAILED", run.name, margin, min_gain,
         )
+        _record("gate_evaluated", passed,
+                detail=f"{run.name} margin={margin} {reason}"[:300])
         return passed
 
     def gate_report(self, run: TrainingRun) -> dict[str, Any]:
@@ -378,10 +449,12 @@ class TrainingRegistry:
         return {
             "challenger": gate.get("challenger") or run.output_model,
             "champion": gate.get("champion"),
-            "challenger_score": gate.get("challenger_score") or 0.0,
+            "challenger_score": gate.get("challenger_score"),
             "champion_score": gate.get("champion_score"),
-            "margin": gate.get("margin") or 0.0,
+            "margin": gate.get("margin"),
             "min_gain": gate.get("min_gain") or 0.0,
+            "verified": gate.get("verified"),
+            "reason": gate.get("reason", ""),
             "passed": bool(run.gate_passed),
             "reasons": [
                 f"metric={gate.get('metric', 'score')}",
@@ -453,6 +526,10 @@ class TrainingRegistry:
             raise ValidationError(
                 f"run {run.name} was never evaluated; call evaluate() first", field="gate_passed"
             )
+        if run.status in (RunStatus.FAILED, RunStatus.REJECTED):
+            raise ValidationError(
+                f"run {run.name} is {run.status}; it cannot be promoted",
+                field="status")
         if not run.gate_passed and not force:
             run.status = RunStatus.REJECTED
             self.save(run)
@@ -460,6 +537,8 @@ class TrainingRegistry:
                 "run %s rejected by the promotion gate (%s)",
                 run.name, run.metrics.get("score"),
             )
+            _record("promote_rejected", False,
+                    detail=f"{run.name} gate failed, not forced")
             return False
         if not run.gate_passed and force:
             if self.gate_mode == "strict":
@@ -534,7 +613,10 @@ class TrainingRegistry:
                 "(gate_mode='disabled') despite failing the gate",
                 run.name,
             )
-        return self.save(run).status in {RunStatus.PROMOTED, RunStatus.SHADOW, RunStatus.CANARY}
+        landed = self.save(run).status in {RunStatus.PROMOTED, RunStatus.SHADOW, RunStatus.CANARY}
+        _record("promote", landed,
+                detail=f"{run.name} stage={stage} forced={bool(force and not run.gate_passed)}")
+        return landed
 
     def demote(self, run: TrainingRun, *, reason: str = "") -> bool:
         """Roll back a promotion: reactivate the model this run displaced.
@@ -552,11 +634,17 @@ class TrainingRegistry:
         untouched — the caller must retry or intervene, not assume.
         """
         previous = run.metadata.get("promoted_over")
+        staged_only = run.status in {RunStatus.SHADOW, RunStatus.CANARY}
         if run.status not in {RunStatus.PROMOTED, RunStatus.SHADOW, RunStatus.CANARY}:
             raise ValidationError(
                 f"run {run.name} is not promoted (status={run.status}); nothing to demote",
                 field="status",
             )
+        if staged_only:
+            # Shadow/canary never displaced the champion; reactivating
+            # "previous" here could switch the live model to a stale
+            # one. Demoting a stage only un-stages it.
+            previous = None
         if previous:
             try:
                 # Restore, not promotion: the displaced model already
@@ -585,6 +673,21 @@ class TrainingRegistry:
                 }
                 self.save(run)
                 return False
+        if not previous and not staged_only:
+            # Full promotion with nothing displaced: the run's model IS
+            # live. Marking DONE without deactivating left the bad
+            # model serving while the record claimed rollback.
+            try:
+                self.models.deactivate(run.output_model)
+            except Exception as exc:  # noqa: BLE001
+                run.metadata = {**run.metadata, "demote_failed": True,
+                                "demote_error": str(exc)[:300],
+                                "demote_failed_at": time.time(),
+                                "demote_reason": reason,
+                                "restored_model": None}
+                self.save(run)
+                _record("demote", False, detail=f"{run.name}: {exc}"[:300])
+                return False
         run.status = RunStatus.DONE
         run.metadata = {
             **run.metadata,
@@ -592,7 +695,9 @@ class TrainingRegistry:
             "demote_reason": reason, "restored_model": previous,
         }
         _log.warning("run %s demoted%s", run.name, f": {reason}" if reason else "")
-        return self.save(run).status == RunStatus.DONE
+        done = self.save(run).status == RunStatus.DONE
+        _record("demote", done, detail=f"{run.name} restored={previous}")
+        return done
 
     # ── approval flow ─────────────────────────────────────────────────────
 
@@ -622,7 +727,11 @@ class TrainingRegistry:
         approval.update({"decision": "approved", "decided_at": time.time(),
                          "approver": approver or approval.get("approver", "")})
         run.metadata = {**run.metadata, "approval": approval}
-        return self.save(run)
+        saved = self.save(run)
+        _record("approval_granted", False,
+                detail=f"{run.name} approved by {approval.get('approver')}",
+                status="permission")
+        return saved
 
     def reject_approval(self, run: TrainingRun, *, reason: str = "") -> TrainingRun:
         """Human rejection: the run is dead, with the reason on record."""

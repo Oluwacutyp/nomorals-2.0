@@ -9,11 +9,13 @@ cached, so later accounts never need a browser for it.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import string
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -41,7 +43,7 @@ class Account:
     name: str = ""
     born: str = ""
     user_id: str = ""
-    cookies: dict[str, str] = field(default_factory=dict) if False else None
+    cookies: dict[str, str] = field(default_factory=dict)
     user_agent: str = _UA_FALLBACK
     state: str = "new"
     note: str = ""
@@ -75,10 +77,12 @@ def _random_account() -> Account:
 
 
 def register(account: Account, *, root: Path, slot: int,
-             proxy: str = "", headless: bool = True) -> Account:
+             proxy: str = "", headless: bool = True,
+             profile_key: str = "") -> Account:
     """Register through the browser so the wall and the client JS both run."""
     with with_page(f"{BASE}/", root=root, slot=slot, proxy=proxy or None,
-                   headless=headless) as (page, ctx):
+                   headless=headless,
+                   profile_key=profile_key) as (page, ctx):
         payload = {"username": account.username, "password": account.password,
                    "name": account.name, "adult": True, "born": account.born}
         result = page.evaluate(
@@ -89,31 +93,57 @@ def register(account: Account, *, root: Path, slot: int,
                 let j = null; try { j = await r.json(); } catch (e) {}
                 return {status: r.status, body: j};
             }""", payload)
+        if not isinstance(result, dict):
+            account.state = "register_failed"
+            account.note = "register evaluate returned no result"
+            return account
         if result.get("status") not in (200, 201):
             account.state = "register_failed"
             account.note = f"http {result.get('status')}"
             return account
-        body = result.get("body") or {}
-        account.user_id = str((body.get("user") or {}).get("id")
-                              or body.get("id") or "")
+        body = result.get("body") if isinstance(
+            result.get("body"), dict) else {}
+        user = body.get("user") if isinstance(body.get("user"), dict) \
+            else {}
+        raw_id = user.get("id") or body.get("id")
+        account.user_id = str(raw_id) if raw_id not in (None, "") else ""
+        if not account.user_id:
+            account.note = "register ok but no user id in response"
         account.cookies = {c["name"]: c["value"] for c in ctx.cookies()}
         account.user_agent = page.evaluate("navigator.userAgent")
         account.state = "registered" if account.user_id else "register_failed"
         return account
 
 
+_CACHE_LOCK = threading.Lock()
+
+
+def _read_payload_cache(cache: Path) -> Optional[dict[str, Any]]:
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data else None
+
+
 def capture_payload(account: Account, *, root: Path, slot: int,
                     cache: Path, proxy: str = "", headless: bool = True,
-                    timeout: float = 120.0) -> Optional[dict[str, Any]]:
-    """Watch the app's own /api/save and cache the first one."""
-    if cache.is_file():
-        try:
-            return json.loads(cache.read_text(encoding="utf-8"))
-        except ValueError:
-            pass
+                    timeout: float = 120.0,
+                    profile_key: str = "") -> Optional[dict[str, Any]]:
+    """Watch the app's own /api/save and cache the first one.
+
+    The cache write is atomic (unique tmp + replace) under a lock:
+    parallel slots capturing at once used to truncate-write the
+    same file and could leave torn JSON every later slot choked
+    on.  A corrupt/non-dict cache is recaptured, never trusted.
+    """
+    cached = _read_payload_cache(cache)
+    if cached is not None:
+        return cached
     hits: list[str] = []
     with with_page(f"{BASE}/", root=root, slot=slot, proxy=proxy or None,
-                   headless=headless) as (page, ctx):
+                   headless=headless,
+                   profile_key=profile_key) as (page, ctx):
         def on_request(req):
             if "/api/save" in req.url and req.method in ("POST", "PUT", "PATCH"):
                 if req.post_data:
@@ -132,8 +162,23 @@ def capture_payload(account: Account, *, root: Path, slot: int,
         body = json.loads(max(hits, key=len))
     except ValueError:
         return None
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(body, indent=1), encoding="utf-8")
+    if not isinstance(body, dict) or not body:
+        return None
+    with _CACHE_LOCK:
+        cached = _read_payload_cache(cache)
+        if cached is not None:
+            return cached
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_name(
+            f".{cache.name}.{os.getpid()}."
+            f"{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(body, indent=1),
+                           encoding="utf-8")
+            tmp.replace(cache)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
     return body
 
 
@@ -164,6 +209,10 @@ def _personalise(body: dict[str, Any], user_id: str, handle: str) -> dict:
 def qualify(account: Account, payload: dict[str, Any], *,
             proxy: str = "", timeout: float = 20.0) -> bool:
     """Send the save payload so the account is eligible to gift."""
+    if not isinstance(payload, dict) or not payload:
+        account.state = "unqualified"
+        account.note = "empty save payload"
+        return False
     client = account.client(timeout=timeout, proxy=proxy)
     body = _personalise(payload, account.user_id, account.username)
     for method in ("PUT", "POST", "PATCH"):
@@ -182,6 +231,11 @@ def qualify(account: Account, payload: dict[str, Any], *,
 
 def gift(account: Account, to_id: str, amount: int = GIFT_AMOUNT, *,
          proxy: str = "", timeout: float = 20.0) -> dict[str, Any]:
+    if not str(to_id or "").strip() or str(to_id) == "None":
+        return {"ok": False, "reason": "no target id"}
+    if isinstance(amount, bool) or int(amount) <= 0:
+        return {"ok": False, "reason": "amount must be positive"}
+    amount = int(amount)
     client = account.client(timeout=timeout, proxy=proxy)
     try:
         resp = client.post(f"{BASE}/api/send",
@@ -205,10 +259,14 @@ def fetch_balance(account: Account, *, proxy: str = "",
         data = json.loads(resp.text or "{}")
     except Exception:  # noqa: BLE001
         return None
-    user = data.get("user") or {}
+    user = data.get("user") if isinstance(data, dict) else None
+    if not isinstance(user, dict):
+        return None
     for key in ("money", "balance", "cash"):
-        if isinstance(user.get(key), (int, float)):
-            return int(user[key])
+        value = user.get(key)
+        if isinstance(value, (int, float)) \
+                and not isinstance(value, bool):
+            return int(value)
     return None
 
 
@@ -220,10 +278,20 @@ def resolve_target(handle: str, *, proxy: str = "",
                        ("POST", {"data": json.dumps({"q": handle})})):
         try:
             resp = client.request(method, f"{BASE}/api/players", **kw)
-            rows = (json.loads(resp.text or "{}") or {}).get("players") or []
+            data = json.loads(resp.text or "{}")
+            rows = data.get("players") if isinstance(data, dict) else []
         except Exception:  # noqa: BLE001
             continue
+        if not isinstance(rows, list):
+            continue
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             if str(row.get("username", "")).lower() == handle.lower():
-                return str(row.get("id"))
+                raw_id = row.get("id")
+                # A missing id is not the string "None": that used
+                # to be cached as a resolved target and every
+                # gift went to a nonexistent user.
+                if raw_id not in (None, ""):
+                    return str(raw_id)
     return None

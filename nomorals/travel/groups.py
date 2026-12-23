@@ -187,15 +187,28 @@ def compute_shares(amount_kobo: int, members: list[str], *,
     percentages (must total ~100). split="exact": shares are kobo amounts
     (must total exactly). Integer math throughout — no float dust.
     """
+    # Wave 9: zero amount returns one zero per member (the old []
+    # broke zip alignment with members); negative amounts/members
+    # are caller bugs and raise instead of silently vanishing money.
+    if isinstance(amount_kobo, bool):
+        raise ValueError("amount_kobo must be an integer")
     amount_kobo = int(amount_kobo or 0)
     n = len(members)
-    if n == 0 or amount_kobo <= 0:
+    if amount_kobo < 0:
+        raise ValueError("amount_kobo must be non-negative")
+    if n == 0:
+        if amount_kobo:
+            raise ValueError("cannot split an expense among no members")
         return []
     split = (split or SPLIT_EQUAL).lower()
+    if amount_kobo == 0 and split != SPLIT_EXACT:
+        return [0] * n
     if split == SPLIT_PERCENT:
         pcts = list(shares or [])
         # 1e-9 slack: 33.33×3 = 99.99 must pass the 0.01 tolerance —
         # in float it lands a hair OVER 0.01 away from 100.
+        if any(float(p) < 0 for p in pcts):
+            raise ValueError("percent shares must be non-negative")
         if len(pcts) != n or abs(sum(pcts) - 100) > 0.01 + 1e-9:
             raise ValueError("percent split needs one % per member "
                              "totalling 100")
@@ -210,6 +223,8 @@ def compute_shares(amount_kobo: int, members: list[str], *,
         raw = [amount_kobo * p / total_pct for p in pcts]
     elif split == SPLIT_EXACT:
         exact = [int(x) for x in (shares or [])]
+        if any(x < 0 for x in exact):
+            raise ValueError("exact shares must be non-negative")
         if len(exact) != n or sum(exact) != amount_kobo:
             raise ValueError("exact split needs one kobo amount per member "
                              "totalling the expense")
@@ -374,7 +389,11 @@ class GroupTripStore:
                 self._import_into(port)
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            # Wave 9: thread-local hardened connection (WAL +
+            # busy_timeout) — a bare raw connect crashed
+            # cross-thread and locked under parallel groups.
+            from ..storage.db import organ_connection
+            self._db = organ_connection(path)
             self._db.row_factory = sqlite3.Row
             self._init_schema()
         except Exception:  # noqa: BLE001 — a bad DB path is an empty store

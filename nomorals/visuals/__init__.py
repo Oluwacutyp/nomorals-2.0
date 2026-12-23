@@ -143,3 +143,18 @@ __all__ = [
     "write_interactive_page",
     "write_live_page",
 ]
+
+# Department corporation: learning/health/QA/speed.
+from .department import capability_matrix as visuals_capability_matrix
+from .department import health as visuals_health
+from .department import learning_stats as visuals_learning_stats
+from .department import qa_self_check as visuals_qa_self_check
+from .department import record_visuals_outcome
+
+__all__ += [
+    "record_visuals_outcome",
+    "visuals_capability_matrix",
+    "visuals_health",
+    "visuals_learning_stats",
+    "visuals_qa_self_check",
+]

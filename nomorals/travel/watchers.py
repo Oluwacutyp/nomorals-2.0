@@ -452,7 +452,11 @@ class PriceWatcher:
                 after_import=seed_counters)
             self._port = port
             return
-        self._db = sqlite3.connect(path)
+        # Wave 9: thread-local hardened connection (WAL +
+        # busy_timeout) — a bare raw connect crashed
+        # cross-thread and locked under parallel groups.
+        from ..storage.db import organ_connection
+        self._db = organ_connection(path)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_WATCHES_DDL)
         # additive migration for older DBs
@@ -867,17 +871,41 @@ class PriceWatcher:
             self._db.commit()
         return alert
 
-    def check_all(self) -> list[PriceAlert]:
-        alerts: list[PriceAlert] = []
-        for w in self.list_watches():
+    def check_all(self, *, workers: int = 8) -> list[PriceAlert]:
+        """Check every watch in parallel lanes (wave 9).
+
+        Fare fetches are network round-trips and the store now rides
+        a thread-local hardened connection, so watches no longer
+        queue behind the slowest route.  Alert order follows watch
+        order; one bad watch never kills the sweep; outcomes teach
+        the travel department under true labels."""
+        watches = self.list_watches()
+        if not watches:
+            return []
+
+        def one(w: PriceWatch) -> tuple[PriceAlert | None, bool]:
             try:
-                a = self.check(w)
+                return self.check(w), True
             except Exception:  # noqa: BLE001
                 _log.debug("watcher check failed", exc_info=True)
-                continue
-            if a is not None:
-                alerts.append(a)
-        return alerts
+                return None, False
+
+        if len(watches) == 1 or workers <= 1:
+            outcomes = [one(w) for w in watches]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(int(workers), len(watches)),
+                    thread_name_prefix="nm-travel-watch") as pool:
+                outcomes = list(pool.map(one, watches))
+        try:
+            from .department import record_travel_outcome
+            for _alert, ok in outcomes:
+                record_travel_outcome("price_watch_check", ok,
+                                      status=None if ok else "errored")
+        except Exception:  # noqa: BLE001
+            _log.debug("travel learning failed", exc_info=True)
+        return [a for a, _ok in outcomes if a is not None]
 
     # ── date grid ─────────────────────────────────────────────────────
 
@@ -888,14 +916,23 @@ class PriceWatcher:
         dates: list[str],
     ) -> list[PricePoint]:
         """Cheapest fare per date; the minimum is flagged cheapest."""
-        points: list[PricePoint] = []
-        for d in dates:
+        # Wave 9: dates fetch in parallel (network-bound); order kept.
+        def one(d: str) -> PricePoint | None:
             got = self._cheapest(origin.upper(), destination.upper(), d)
             if got is None:
-                continue
+                return None
             minor, currency, _offer = got
-            points.append(PricePoint(date=d, amount_kobo=minor,
-                                     currency=currency))
+            return PricePoint(date=d, amount_kobo=minor, currency=currency)
+
+        if len(dates) <= 1:
+            fetched = [one(d) for d in dates]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(8, len(dates)),
+                    thread_name_prefix="nm-price-grid") as pool:
+                fetched = list(pool.map(one, dates))
+        points = [pt for pt in fetched if pt is not None]
         if points:
             best = min(points, key=lambda p: p.amount_kobo)
             best.cheapest = True

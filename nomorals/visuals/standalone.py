@@ -59,6 +59,7 @@ _MODULES = (
     "annotations", "bridge", "chromium3d", "codegraph", "flight",
     "idle", "impossible", "interactive", "limits", "profile",
     "raster3d", "render", "spec", "standalone", "tags", "understand",
+    "department",
 )
 
 _DEMO_SPEC: dict[str, Any] = {
@@ -279,7 +280,7 @@ def render_probe(out_dir: str | Path | None = None) -> dict[str, Any]:
 # ── brain-tool dispatch ──────────────────────────────────────────────
 
 
-def visuals_action(action: str = "status", *,
+def _visuals_action_inner(action: str = "status", *,
                    home: str | Path | None = None,
                    spec: dict[str, Any] | None = None,
                    target: str = "auto",
@@ -386,9 +387,54 @@ def visuals_action(action: str = "status", *,
         return {"ok": True, "action": "profile", "target": picked,
                 "surface": surface, "profile_kind": profile_kind,
                 "kind": spec.get("kind", "")}
+    if verb_name in ("health", "qa", "speed", "demo", "learning",
+                     "capabilities"):
+        from . import department as _dept
+        verbs = {"health": _dept.health, "qa": _dept.qa_self_check,
+                 "speed": _dept.speed_proof, "demo": _dept.demo,
+                 "learning": _dept.learning_stats,
+                 "capabilities": _dept.capability_matrix}
+        return {"ok": True, **verbs[verb_name]()}
     raise ValueError(
         f"unknown visuals action {action!r} — status|probe|render|"
-        "understand|codegraph|bridge|profile")
+        "understand|codegraph|bridge|profile|health|qa|speed|demo|"
+        "learning|capabilities")
+
+
+
+def visuals_action(action: str = "status", **kwargs: Any) -> dict[str, Any]:
+    """Dispatch + true-label learning (see department.py).
+
+    Success records success; a ValueError refusal (unknown action,
+    missing spec/root) is a denied access path; anything else is
+    an errored failure.  The result/exception is unchanged.
+    """
+    from .department import record_visuals_outcome
+
+    started = time.perf_counter()
+    verb = (action or "status").strip().lower()
+    try:
+        result = _visuals_action_inner(action, **kwargs)
+    except ValueError as exc:
+        record_visuals_outcome(
+            f"action_{verb}", False, detail=str(exc),
+            latency_ms=(time.perf_counter() - started) * 1000,
+            status="denied")
+        raise
+    except Exception as exc:  # noqa: BLE001 - record, then re-raise
+        record_visuals_outcome(
+            f"action_{verb}", False,
+            detail=f"{type(exc).__name__}: {exc}",
+            latency_ms=(time.perf_counter() - started) * 1000,
+            status="errored")
+        raise
+    ok = result.get("ok", True) is not False \
+        if isinstance(result, dict) else True
+    record_visuals_outcome(
+        f"action_{verb}", bool(ok),
+        latency_ms=(time.perf_counter() - started) * 1000,
+        status=None if ok else "errored")
+    return result
 
 
 # ── CLI-ready command ────────────────────────────────────────────────

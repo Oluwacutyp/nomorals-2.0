@@ -126,3 +126,6 @@ __all__ += [
 from .community_impl import CommunityGroupTripBridge, GroupTripShare, RSVP
 
 __all__ += ["CommunityGroupTripBridge", "GroupTripShare", "RSVP"]
+
+# Wave 9 department corporation (registry/lanes/learning/QA/proofs).
+from . import department as department  # noqa: E402,F401

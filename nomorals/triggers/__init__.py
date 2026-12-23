@@ -162,3 +162,13 @@ __all__ = [
     "WEBHOOK_SCHEME_STRIPE",
     "WEBHOOK_SCHEMES",
 ]
+
+# corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
+from .department import (  # noqa: E402
+    department_status as triggers_department_status,
+    health as triggers_department_health,
+    qa_self_check as triggers_qa_self_check,
+    record_triggers_outcome,
+    run_triggers_department,
+    self_proof as triggers_self_proof,
+)

@@ -151,7 +151,11 @@ def _uproject_file(tmp: Path, name: str = "StreamTwo.uproject",
 
 
 def _registry(tmp: Path) -> ToolRegistry:
-    registry = ToolRegistry(SimpleNamespace(home=str(tmp)))
+    # Owner context carries the full grant (CR-7 context mode);
+    # a bare context is deny-closed by design.
+    from nomorals.core.policy import CapabilitySet
+    registry = ToolRegistry(SimpleNamespace(
+        home=str(tmp), capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 

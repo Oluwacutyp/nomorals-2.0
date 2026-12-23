@@ -76,6 +76,6 @@ def test_brain_group_history_attributes_speakers():
     from nomorals.agents.partner.brain import PartnerBrain
     src = inspect.getsource(PartnerBrain._history)
     assert "attribute_speakers" in src
-    gen = inspect.getsource(PartnerBrain._generate_and_persist)
+    gen = inspect.getsource(PartnerBrain._generate_and_persist_inner)
     assert "build_group_context" in gen
     assert "ChatKind.GROUP" in gen

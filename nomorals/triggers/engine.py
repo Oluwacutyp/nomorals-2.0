@@ -45,7 +45,9 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
+import os
 import hmac
 import threading
 import time
@@ -213,6 +215,7 @@ class TriggerEngine:
         start_mission: Callable[[str, int, Any], dict[str, Any]] | None = None,
         poll_interval: float = 30.0,
         clock: Callable[[], float] = time.time,
+        workers: int | None = None,
     ) -> None:
         self.db = db
         self.context = context
@@ -234,8 +237,18 @@ class TriggerEngine:
         #: per-trigger run locks for mode=single/queued
         self._run_locks: dict[str, threading.Lock] = {}
         #: evidence of the fire currently executing (read by actions for
-        #: {{evidence}} template rendering)
+        #: {{evidence}} template rendering). Context-local: parallel
+        #: fires must never render each other's evidence (the old
+        #: shared attribute raced the moment evaluation parallelised,
+        #: and nested fires clobbered the outer fire's evidence).
+        self._evidence_var: contextvars.ContextVar[dict[str, Any]] = (
+            contextvars.ContextVar("nm_trigger_evidence", default={}))
         self._current_evidence: dict[str, Any] = {}
+        #: evaluation lane width: explicit > NM_TRIGGERS_WORKERS env
+        #: (0 = unlimited, sized to the batch) > CPU-scaled default.
+        #: Capability is invariant; only width adapts.
+        self._workers = workers
+        self._run_locks_guard = threading.Lock()
         #: per-trigger last poll time (backs per-trigger poll_s overrides)
         self._last_poll: dict[str, float] = {}
         #: bus attachment (attach_bus): the bus object + subscription id
@@ -245,10 +258,66 @@ class TriggerEngine:
         #: the bus, which can legitimately chain into another bus trigger —
         #: cap the nesting so a cyclic chain degrades instead of recursing
         #: forever.
-        self._bus_depth = 0
+        self._bus_depth = 0  # legacy mirror; authoritative is context-local
+        self._bus_depth_var: contextvars.ContextVar[int] = (
+            contextvars.ContextVar("nm_trigger_bus_depth", default=0))
         self._running = False
         self._poll_thread: threading.Thread | None = None
         _log.info("TriggerEngine initialized")
+
+    # ── parallel evaluation lanes ──────────────────────────────────────
+
+    def resolve_workers(self, items: int) -> int:
+        """Lane width for a batch of ``items`` trigger evaluations.
+
+        Explicit constructor width > ``NM_TRIGGERS_WORKERS`` owner env
+        (``0`` = unlimited, sized to the batch) > CPU-scaled default.
+        Never 1-by-design: one slow price/url fetch or action must
+        not head-of-line block every other trigger (starvation)."""
+        chosen = self._workers
+        if chosen is None:
+            raw = (os.environ.get("NM_TRIGGERS_WORKERS") or "").strip()
+            if raw:
+                try:
+                    chosen = int(raw)
+                except ValueError:
+                    chosen = None
+        if chosen is None:
+            chosen = max(8, (os.cpu_count() or 4) * 4)
+        if chosen <= 0:
+            chosen = max(1, items)
+        return max(1, min(int(chosen), max(1, items)))
+
+    def _parallel(self, items: list, fn: Callable[[Any], Any]) -> list:
+        """Run ``fn`` over distinct triggers in parallel lanes,
+        results in input order. Per-trigger ordering/mode locks are
+        enforced inside ``_fire``; distinct triggers never wait
+        behind each other."""
+        if len(items) <= 1:
+            return [fn(item) for item in items]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(
+                max_workers=self.resolve_workers(len(items)),
+                thread_name_prefix="nm-trigger-eval") as pool:
+            return list(pool.map(fn, items))
+
+    def current_evidence(self) -> dict[str, Any]:
+        """Evidence of the fire executing in THIS context."""
+        return dict(self._evidence_var.get() or {})
+
+    def _learn(self, action: str, success: bool, *,
+               detail: str = "", status: str | None = None,
+               latency_ms: float | None = None) -> None:
+        """Department learning, true labels, fail-open: fired =
+        success, action error = errored/failure, gate/cooldown/
+        disabled skip = denied (access path, never incompetence,
+        never success)."""
+        try:
+            from .department import record_triggers_outcome
+            record_triggers_outcome(action, success, detail=detail,
+                                   status=status, latency_ms=latency_ms)
+        except Exception:  # noqa: BLE001 - learning never breaks firing
+            _log.debug("trigger learning record failed", exc_info=True)
 
     # ── event-bus source (cross-system triggering) ───────────────────────
 
@@ -292,40 +361,53 @@ class TriggerEngine:
 
         Mirrors :meth:`on_message`: per-trigger isolation, history for
         every outcome, never raises.  Chain depth is capped
-        (:attr:`_bus_depth`) so cyclic trigger chains degrade loudly
-        instead of recursing.
-        """
-        fired: list[str] = []
+        (context-local, so parallel chains don't falsely cap each
+        other) so cyclic trigger chains degrade loudly instead of
+        recursing. Distinct triggers evaluate in parallel lanes."""
         _max_depth = _cfg.bus_max_depth()  # 0 = unlimited
-        if _max_depth > 0 and self._bus_depth >= _max_depth:
+        depth = self._bus_depth_var.get()
+        if _max_depth > 0 and depth >= _max_depth:
             _log.warning("trigger bus chain depth exceeded — dropping event %s",
                          getattr(event, "topic", "?"))
-            return fired
-        self._bus_depth += 1
+            self._learn("bus_chain", False,
+                        detail="denied: bus chain depth cap",
+                        status="denied")
+            return []
+        token = self._bus_depth_var.set(depth + 1)
+        self._bus_depth = depth + 1
         try:
-            for trigger in self.store.list(enabled_only=True,
-                                           source=SOURCE_BUS):
+            triggers = self.store.list(enabled_only=True,
+                                       source=SOURCE_BUS)
+
+            def _one(trigger: Trigger) -> str | None:
                 try:
                     hit, evidence = match_bus(trigger, event)
-                except Exception as exc:  # noqa: BLE001 - per-trigger isolation
-                    _log.exception("trigger %s bus match failed", trigger.id)
+                except Exception as exc:  # noqa: BLE001 - isolation
+                    _record_failure(f"engine.bus.{trigger.id}", exc)
+                    _log.exception("trigger %s bus match failed",
+                                   trigger.id)
                     self.store.record(
                         trigger.id, OUTCOME_ERROR, {"source": "bus"},
                         error=f"{type(exc).__name__}: {exc}")
-                    continue
+                    self._learn("evaluate_bus", False,
+                                detail=f"errored: {exc}",
+                                status="errored")
+                    return None
                 if hit:
                     result = self._fire(
                         trigger, {"source": "bus", **evidence})
-                    if result["fired"]:
-                        fired.append(trigger.id)
-                else:
-                    self.store.record(
-                        trigger.id, OUTCOME_NO_MATCH,
-                        {"source": "bus",
-                         "topic": getattr(event, "topic", ""), **evidence})
+                    return trigger.id if result["fired"] else None
+                self.store.record(
+                    trigger.id, OUTCOME_NO_MATCH,
+                    {"source": "bus",
+                     "topic": getattr(event, "topic", ""), **evidence})
+                return None
+
+            return [tid for tid in self._parallel(triggers, _one)
+                    if tid]
         finally:
-            self._bus_depth -= 1
-        return fired
+            self._bus_depth_var.reset(token)
+            self._bus_depth = depth
 
     # ── scheduler ────────────────────────────────────────────────────────
 
@@ -726,9 +808,13 @@ class TriggerEngine:
         return True
 
     def tick(self) -> dict[str, int]:
-        """Evaluate every enabled file/price/url trigger once."""
+        """Evaluate every enabled file/price/url trigger once, in
+        parallel lanes: one slow fetch/action never starves the rest.
+        Per-trigger source state is pre-created serially; outcomes
+        are counted in input order."""
         summary = {"evaluated": 0, "fired": 0, "errors": 0, "not_due": 0}
         now = self._clock()
+        due: list[tuple[Trigger, Callable]] = []
         for trigger in self.store.list(enabled_only=True):
             if trigger.source == SOURCE_FILE:
                 fn = evaluate_file
@@ -741,39 +827,52 @@ class TriggerEngine:
             if not self._poll_due(trigger, now):
                 summary["not_due"] += 1
                 continue
-            summary["evaluated"] += 1
-            state = self._source_state.setdefault(trigger.id, {})
+            self._source_state.setdefault(trigger.id, {})
+            due.append((trigger, fn))
+        summary["evaluated"] = len(due)
+
+        def _one(pair: tuple[Trigger, Callable]) -> str:
+            trigger, fn = pair
+            state = self._source_state[trigger.id]
             try:
                 fired, evidence = fn(trigger, state)
-            except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+            except Exception as exc:  # noqa: BLE001 - isolation
                 _record_failure(
                     f"engine.evaluate.{trigger.source}.{trigger.id}", exc)
                 _log.exception("trigger %s evaluation failed", trigger.id)
                 self.store.record(
                     trigger.id, OUTCOME_ERROR, {"source": trigger.source},
                     error=f"{type(exc).__name__}: {exc}")
-                summary["errors"] += 1
-                continue
+                self._learn(f"evaluate_{trigger.source}", False,
+                            detail=f"errored: {exc}", status="errored")
+                return "error"
             if fired:
                 result = self._fire(
                     trigger, {"source": trigger.source, **evidence})
                 if result["fired"]:
-                    summary["fired"] += 1
-                elif result["outcome"] == OUTCOME_ERROR:
-                    summary["errors"] += 1
-            else:
-                self.store.record(
-                    trigger.id, OUTCOME_NO_MATCH,
-                    {"source": trigger.source, **evidence})
+                    return "fired"
+                if result["outcome"] == OUTCOME_ERROR:
+                    return "error"
+                return "skipped"
+            self.store.record(
+                trigger.id, OUTCOME_NO_MATCH,
+                {"source": trigger.source, **evidence})
+            return "no_match"
+
+        for outcome in self._parallel(due, _one):
+            if outcome == "fired":
+                summary["fired"] += 1
+            elif outcome == "error":
+                summary["errors"] += 1
         try:
             self.store.purge_old()
             self.store.digest_purge()
-        except Exception:  # noqa: BLE001 - purge is housekeeping, never fatal
+        except Exception:  # noqa: BLE001 - purge is housekeeping
             _log.exception("trigger history purge failed")
         try:
             flushed = self.flush_digests()
             summary["digests_flushed"] = flushed["sent"]
-        except Exception:  # noqa: BLE001 - flush is housekeeping, never fatal
+        except Exception:  # noqa: BLE001 - flush is housekeeping
             _log.exception("trigger digest flush failed")
         return summary
 
@@ -781,31 +880,37 @@ class TriggerEngine:
 
     def on_message(self, text: str, chat_key: str, *,
                    platform: str = "", sender: str = "") -> list[str]:
-        """Feed one inbound message to every enabled message trigger."""
-        fired: list[str] = []
-        for trigger in self.store.list(enabled_only=True,
-                                       source=SOURCE_MESSAGE):
+        """Feed one inbound message to every enabled message trigger,
+        in parallel lanes (one slow action never blocks the rest)."""
+        triggers = self.store.list(enabled_only=True,
+                                   source=SOURCE_MESSAGE)
+
+        def _one(trigger: Trigger) -> str | None:
             try:
-                hit, evidence = match_message(trigger, text, chat_key, sender)
-            except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+                hit, evidence = match_message(trigger, text, chat_key,
+                                              sender)
+            except Exception as exc:  # noqa: BLE001 - isolation
                 _record_failure(f"engine.message.{trigger.id}", exc)
-                _log.exception("trigger %s message match failed", trigger.id)
+                _log.exception("trigger %s message match failed",
+                               trigger.id)
                 self.store.record(
                     trigger.id, OUTCOME_ERROR, {"source": "message"},
                     error=f"{type(exc).__name__}: {exc}")
-                continue
+                self._learn("evaluate_message", False,
+                            detail=f"errored: {exc}", status="errored")
+                return None
             if hit:
                 result = self._fire(
                     trigger, {"source": "message", "chat": chat_key,
                               "platform": platform, "sender": sender,
                               **evidence})
-                if result["fired"]:
-                    fired.append(trigger.id)
-            else:
-                self.store.record(
-                    trigger.id, OUTCOME_NO_MATCH,
-                    {"source": "message", "chat": chat_key, **evidence})
-        return fired
+                return trigger.id if result["fired"] else None
+            self.store.record(
+                trigger.id, OUTCOME_NO_MATCH,
+                {"source": "message", "chat": chat_key, **evidence})
+            return None
+
+        return [tid for tid in self._parallel(triggers, _one) if tid]
 
     # ── evaluation: entity_state source ────────────────────────────────
 
@@ -814,38 +919,42 @@ class TriggerEngine:
                         attributes: dict[str, Any] | None = None
                         ) -> list[str]:
         """Feed one HA ``state_changed`` event to every enabled
-        entity_state trigger.  Mirrors :meth:`on_message`: per-trigger
-        isolation, history for every outcome, never raises."""
-        fired: list[str] = []
+        entity_state trigger, in parallel lanes. Mirrors
+        :meth:`on_message`: per-trigger isolation, history for every
+        outcome, never raises."""
         entity_id = str(entity_id or "").lower()
         attributes = dict(attributes or {})
-        for trigger in self.store.list(enabled_only=True,
-                                       source=SOURCE_ENTITY_STATE):
+        triggers = self.store.list(enabled_only=True,
+                                   source=SOURCE_ENTITY_STATE)
+
+        def _one(trigger: Trigger) -> str | None:
             try:
                 hit, evidence = match_entity_state(
                     trigger, entity_id, old_state, new_state, attributes)
-            except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+            except Exception as exc:  # noqa: BLE001 - isolation
                 _record_failure(f"engine.entity_state.{trigger.id}", exc)
                 _log.exception("trigger %s entity_state match failed",
                                trigger.id)
                 self.store.record(
-                    trigger.id, OUTCOME_ERROR, {"source": "entity_state"},
+                    trigger.id, OUTCOME_ERROR,
+                    {"source": "entity_state"},
                     error=f"{type(exc).__name__}: {exc}")
-                continue
+                self._learn("evaluate_entity_state", False,
+                            detail=f"errored: {exc}", status="errored")
+                return None
             if hit:
                 result = self._fire(
                     trigger, {"source": "entity_state",
                               "entity_id": entity_id,
-                              "attributes": attributes,
-                              **evidence})
-                if result["fired"]:
-                    fired.append(trigger.id)
-            else:
-                self.store.record(
-                    trigger.id, OUTCOME_NO_MATCH,
-                    {"source": "entity_state", "entity_id": entity_id,
-                     **evidence})
-        return fired
+                              "attributes": attributes, **evidence})
+                return trigger.id if result["fired"] else None
+            self.store.record(
+                trigger.id, OUTCOME_NO_MATCH,
+                {"source": "entity_state", "entity_id": entity_id,
+                 **evidence})
+            return None
+
+        return [tid for tid in self._parallel(triggers, _one) if tid]
 
     # ── evaluation: webhook source ─────────────────────────────────────────
 
@@ -1087,6 +1196,9 @@ class TriggerEngine:
             self.store.record(trigger.id, OUTCOME_SKIPPED,
                               {"reason": SKIP_DISABLED, **evidence})
             _log.info("trigger %s skipped (disabled)", trigger.id)
+            self._learn(f"fire_{trigger.action}", False,
+                        detail="denied: trigger disabled",
+                        status="denied")
             return {"fired": False, "outcome": OUTCOME_SKIPPED,
                     "reason": SKIP_DISABLED}
         if (trigger.cooldown_s > 0 and trigger.last_fired
@@ -1094,6 +1206,8 @@ class TriggerEngine:
             self.store.record(trigger.id, OUTCOME_SKIPPED,
                               {"reason": SKIP_COOLDOWN,
                                "cooldown_s": trigger.cooldown_s, **evidence})
+            self._learn(f"fire_{trigger.action}", False,
+                        detail="denied: cooldown", status="denied")
             return {"fired": False, "outcome": OUTCOME_SKIPPED,
                     "reason": SKIP_COOLDOWN}
         gate_ok, gate_reason = self.check_conditions(trigger, evidence, now)
@@ -1103,26 +1217,35 @@ class TriggerEngine:
                                "condition": gate_reason, **evidence})
             _log.info("trigger %s skipped (condition: %s)",
                       trigger.id, gate_reason)
+            self._learn(f"fire_{trigger.action}", False,
+                        detail=f"denied: condition {gate_reason}",
+                        status="denied")
             return {"fired": False, "outcome": OUTCOME_SKIPPED,
                     "reason": SKIP_CONDITION, "detail": gate_reason}
         handler = _actions.ACTION_HANDLERS.get(trigger.action)
         if handler is None:  # pragma: no cover - validated at add time
             raise TriggerError(f"unknown action {trigger.action!r}")
         # concurrency mode: single skips while in flight, queued serializes
-        lock = self._run_locks.setdefault(trigger.id, threading.Lock())
+        with self._run_locks_guard:
+            lock = self._run_locks.setdefault(trigger.id,
+                                              threading.Lock())
         holding = False
         if trigger.mode == MODE_SINGLE:
             if not lock.acquire(blocking=False):
                 self.store.record(
                     trigger.id, OUTCOME_SKIPPED,
                     {"reason": SKIP_ALREADY_RUNNING, **evidence})
+                self._learn(f"fire_{trigger.action}", False,
+                            detail="denied: already running (single)",
+                            status="denied")
                 return {"fired": False, "outcome": OUTCOME_SKIPPED,
                         "reason": SKIP_ALREADY_RUNNING}
             holding = True
         elif trigger.mode == MODE_QUEUED:
             lock.acquire()
             holding = True
-        prev_evidence = self._current_evidence
+        _started = time.perf_counter()
+        _evidence_token = self._evidence_var.set(dict(evidence))
         self._current_evidence = dict(evidence)
         try:
             try:
@@ -1138,10 +1261,15 @@ class TriggerEngine:
                              f"{trigger.name} action {trigger.action} failed",
                              ok=False,
                              learned=f"{type(exc).__name__}: {exc}"[:200])
+                self._learn(
+                    f"fire_{trigger.action}", False,
+                    detail=f"errored: {type(exc).__name__}: {exc}",
+                    status="errored",
+                    latency_ms=(time.perf_counter() - _started) * 1000)
                 return {"fired": False, "outcome": OUTCOME_ERROR,
                         "error": f"{type(exc).__name__}: {exc}"}
         finally:
-            self._current_evidence = prev_evidence
+            self._evidence_var.reset(_evidence_token)
             if holding:
                 lock.release()
         self.store.record(trigger.id, OUTCOME_FIRED,
@@ -1155,6 +1283,9 @@ class TriggerEngine:
                      metadata={"evidence": {k: v for k, v in evidence.items()
                                             if isinstance(v, (str, int, float,
                                                               bool))}})
+        self._learn(f"fire_{trigger.action}", True,
+                    detail=f"fired {trigger.source}->{trigger.action}",
+                    latency_ms=(time.perf_counter() - _started) * 1000)
         _emit("trigger.fired", {
             "trigger_id": trigger.id,
             "name": trigger.name,

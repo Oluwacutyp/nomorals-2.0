@@ -427,7 +427,11 @@ class ItineraryBuilder:
             port.ensure_imported({"trips": write_trips})
             self._port = port
             return
-        self._db = sqlite3.connect(self.db_path)
+        # Wave 9: thread-local hardened connection (WAL +
+        # busy_timeout) — a bare raw connect crashed
+        # cross-thread and locked under parallel groups.
+        from ..storage.db import organ_connection
+        self._db = organ_connection(self.db_path)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_DDL)
         self._db.commit()

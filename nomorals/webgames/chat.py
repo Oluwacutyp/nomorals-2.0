@@ -43,12 +43,14 @@ def handle_game(args: str, context: Any) -> str:
     if verb == "target":
         if not rest:
             return f"target is {runner.config.target}"
-        runner.config.target = rest[0].lstrip("@")
-        runner._stats["target_id"] = ""
+        handle = rest[0].lstrip("@").strip()
+        if not handle:
+            return "target needs a handle"
+        runner.configure(target=handle)
         return f"target set to @{runner.config.target}"
     if verb == "amount":
         try:
-            runner.config.amount = max(1, int(rest[0]))
+            runner.configure(amount=int(rest[0].replace(",", "")))
         except (IndexError, ValueError):
             return "amount needs a number"
         return f"amount set to {runner.config.amount:,}"
@@ -58,7 +60,7 @@ def handle_game(args: str, context: Any) -> str:
         except (IndexError, ValueError):
             return "slots needs a number 1+"
         allowed = runner.config.slots_allowed(wanted)
-        runner.config.slots = allowed
+        runner.configure(slots=allowed)
         if allowed != wanted:
             return (f"slots set to {allowed} (ceiling maxslots="
                     f"{runner.config.max_slots}; /webgame maxslots 0 "
@@ -69,14 +71,12 @@ def handle_game(args: str, context: Any) -> str:
             ceiling = max(0, int(rest[0]))
         except (IndexError, ValueError):
             return "maxslots needs a number, 0 = unlimited"
-        runner.config.max_slots = ceiling
-        if ceiling and runner.config.slots > ceiling:
-            runner.config.slots = ceiling
+        runner.configure(max_slots=ceiling)
         return ("slot ceiling set to "
                 f"{'unlimited' if not ceiling else ceiling}")
     if verb == "cap":
         try:
-            runner.config.daily_cap = max(0, int(rest[0]))
+            runner.configure(daily_cap=int(rest[0].replace(",", "")))
         except (IndexError, ValueError):
             return "cap needs a number, 0 = unlimited"
         return ("daily cap set to "
@@ -84,7 +84,10 @@ def handle_game(args: str, context: Any) -> str:
                    else f'{runner.config.daily_cap:,}'}")
     if verb == "provision":
         from .driver import ensure_browser
-        ensure_browser()
+        try:
+            ensure_browser()
+        except Exception as exc:  # noqa: BLE001 - report, never crash chat
+            return f"provision failed: {type(exc).__name__}: {exc}"
         return "browser provisioned"
     if verb == "start":
         result = runner.start()

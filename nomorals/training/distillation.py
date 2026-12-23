@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,14 +41,20 @@ __all__ = [
     "train_local_adapter",
     "periodic_distill",
     "maybe_liger_kwargs",
+    "provenance_report",
+    "split_pairs",
 ]
 
 # Kept = implicit approval; passed-on = explicit endorsement.
 SOURCE_WEIGHTS = {"kept": 1.0, "passed": 1.5, "judge": 1.25}
 
 
-def _pair_hash(prompt: str, answer: str) -> str:
-    return hashlib.sha256(f"{prompt}\n{answer}".encode()).hexdigest()[:16]
+def _pair_hash(prompt: str, answer: str, context: str = "") -> str:
+    # Context is part of the pair's identity: the same prompt+answer
+    # under different context is a different training example, and the
+    # old context-blind hash silently deduped it away.
+    return hashlib.sha256(
+        f"{context}\n{prompt}\n{answer}".encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -65,7 +72,7 @@ class DistillationPair:
 
     def __post_init__(self) -> None:
         if not self.pair_hash:
-            self.pair_hash = _pair_hash(self.prompt, self.answer)
+            self.pair_hash = _pair_hash(self.prompt, self.answer, self.context)
 
     @property
     def weight(self) -> float:
@@ -185,6 +192,73 @@ def to_examples(pairs: Sequence[DistillationPair]) -> list[Any]:
     return [p.to_example() for p in pairs]
 
 
+def provenance_report(pairs: Sequence[DistillationPair], *,
+                      student: str = "") -> dict[str, Any]:
+    """Who taught this corpus — the feedback-loop audit.
+
+    Self-distillation is legitimate (owner keeps/passes), but a corpus
+    that is mostly the student teaching itself, generation after
+    generation, collapses toward its own habits. This report makes
+    the mix visible: source shares, teacher shares, and the
+    self-taught share when the student identity is known. It reports;
+    it never blocks capture — the owner decides what to learn from."""
+    total = len(pairs)
+    by_source: dict[str, int] = {}
+    by_teacher: dict[str, int] = {}
+    for pair in pairs:
+        by_source[pair.source] = by_source.get(pair.source, 0) + 1
+        by_teacher[pair.teacher or "(unknown)"] = \
+            by_teacher.get(pair.teacher or "(unknown)", 0) + 1
+    self_taught = (by_teacher.get(student, 0) if student else 0)
+    return {
+        "pairs": total,
+        "by_source": by_source,
+        "by_teacher": by_teacher,
+        "student": student or None,
+        "self_taught": self_taught,
+        "self_taught_share": round(self_taught / total, 4) if total else None,
+        "judge_scored": sum(1 for p in pairs if p.judge_score is not None),
+    }
+
+
+def split_pairs(pairs: Sequence[DistillationPair], *,
+                held_out_fraction: float = 0.2,
+                seed: int = 1234) -> tuple[list[DistillationPair],
+                                            list[DistillationPair]]:
+    """Deterministic train/held-out split, prompt-grouped.
+
+    The same prompt never lands on both sides (memorisation is not
+    generalisation). Held-out is what the promotion gate measures;
+    training on every pair and gating on train loss — the old
+    periodic path — could never honestly promote."""
+    import hashlib as _hashlib
+    if not (0.0 <= held_out_fraction <= 1.0):
+        raise ValueError(
+            f"held_out_fraction must be in [0, 1], got {held_out_fraction!r}")
+    items = list(pairs)
+    if not items or held_out_fraction == 0.0:
+        return items, []
+    prompts = sorted({p.prompt for p in items},
+                     key=lambda pr: _hashlib.sha256(
+                         f"{seed}:{pr}".encode()).hexdigest())
+    target = max(1, int(len(items) * held_out_fraction))
+    held_prompts: set[str] = set()
+    held_count = 0
+    counts: dict[str, int] = {}
+    for pair in items:
+        counts[pair.prompt] = counts.get(pair.prompt, 0) + 1
+    for prompt in prompts:
+        if held_count >= target:
+            break
+        if held_count + counts[prompt] >= len(items) and held_prompts:
+            continue
+        held_prompts.add(prompt)
+        held_count += counts[prompt]
+    train = [p for p in items if p.prompt not in held_prompts]
+    held = [p for p in items if p.prompt in held_prompts]
+    return train, held
+
+
 def maybe_liger_kwargs() -> dict[str, Any]:
     """Liger fused-kernel kwargs when the optional dep is present, else {}.
 
@@ -220,6 +294,7 @@ class DistillationStore:
         self.path = Path(path) if path else None
         self.max_pairs = self._resolve_max_pairs(max_pairs)
         self._pairs: dict[str, DistillationPair] = {}
+        self._lock = threading.RLock()
         if self.path and self.path.exists():
             self._load()
             self.prune()
@@ -266,30 +341,36 @@ class DistillationStore:
         return len(evicted)
 
     def _rewrite(self) -> None:
-        """Rewrite the whole JSONL file from the in-memory pairs."""
+        """Rewrite the whole JSONL file atomically (tmp + rename), so a
+        crash mid-rewrite never truncates the only copy of the corpus."""
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(
             "".join(json.dumps(p.to_dict()) + "\n" for p in self.pairs()),
             encoding="utf-8")
+        tmp.replace(self.path)
 
     def add(self, pair: DistillationPair | None) -> bool:
         """Add a pair; False when None or an exact duplicate.
 
-        Over the cap, the oldest pair is evicted first so the store
-        never grows past ``max_pairs`` (unlimited when 0).
-        """
-        if pair is None or pair.pair_hash in self._pairs:
+        Thread-safe: concurrent capture lanes (multiple chats/groups)
+        serialise on the store lock for the append only, never on
+        each other's capture work. Over the cap, oldest evicted."""
+        if pair is None:
             return False
-        self._pairs[pair.pair_hash] = pair
-        if self.max_pairs > 0 and len(self._pairs) > self.max_pairs:
-            self.prune()
-        elif self.path:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(pair.to_dict()) + "\n")
-        return True
+        with self._lock:
+            if pair.pair_hash in self._pairs:
+                return False
+            self._pairs[pair.pair_hash] = pair
+            if self.max_pairs > 0 and len(self._pairs) > self.max_pairs:
+                self.prune()
+            elif self.path:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(pair.to_dict()) + "\n")
+            return True
 
     def __len__(self) -> int:
         return len(self._pairs)
@@ -303,9 +384,9 @@ class DistillationStore:
     def export_jsonl(self, path: str | Path) -> Path:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            "\n".join(json.dumps(p.to_dict()) for p in self.pairs()) + "\n",
-            encoding="utf-8")
+        rows = [json.dumps(p.to_dict()) for p in self.pairs()]
+        target.write_text("\n".join(rows) + ("\n" if rows else ""),
+                          encoding="utf-8")
         return target
 
 
@@ -315,6 +396,7 @@ def train_local_adapter(
     tokenizer: Any = None,
     config: Any = None,
     out_dir: str | Path | None = None,
+    held_out_pairs: Sequence[DistillationPair] = (),
 ) -> tuple[Any, Any, dict[str, Any]]:
     """Train a local adapter from distillation pairs via the real pipeline.
 
@@ -339,9 +421,11 @@ def train_local_adapter(
         learning_rate=0.05)
     cfg.validate()
     trainer = NativeTrainer(tokenizer, cfg)
-    model, metrics = trainer.fit(examples)
+    model, metrics = trainer.fit(examples, to_examples(held_out_pairs))
     info: dict[str, Any] = {
         "examples": len(examples),
+        "held_out_examples": len(held_out_pairs),
+        "provenance": provenance_report(list(pairs) + list(held_out_pairs)),
         "liger_kwargs": maybe_liger_kwargs(),
         "metrics": metrics.to_dict(),
     }
@@ -393,19 +477,33 @@ def periodic_distill(
                  "min_pairs": min_pairs,
                  "reason": "not enough distillation pairs yet"}
     pairs = store.pairs()
+    train_pairs, held_pairs = split_pairs(pairs)
     run = None
     if registry is not None:
         run = registry.start(run_name, base_model=base_model)
     try:
         _model, metrics, info = train_local_adapter(
-            pairs, out_dir=out_dir, **train_kw)
+            train_pairs, out_dir=out_dir, held_out_pairs=held_pairs,
+            **train_kw)
     except Exception as exc:  # noqa: BLE001
         if registry is not None and run is not None:
             registry.fail(run, error=str(exc))
         return {"status": "failed", "pairs": len(pairs), "error": str(exc)}
-    result: dict[str, Any] = {"status": "trained", "pairs": len(pairs), **info}
+
+    result: dict[str, Any] = {"status": "trained", "pairs": len(pairs),
+                              "train_pairs": len(train_pairs),
+                              "held_out_pairs": len(held_pairs), **info}
     if registry is not None and run is not None:
-        scores = metrics.as_scores()
+        from .evaluate import build_gate_scores
+        raw = metrics.as_scores()
+        try:
+            scores = build_gate_scores(
+                train_loss=raw.get("train_loss"),
+                eval_loss=raw.get("eval_loss"),
+                perplexity=raw.get("perplexity"),
+                steps=int(getattr(metrics, "steps", 0) or 0), backend="native")
+        except ValueError:
+            scores = raw
         registry.complete(run, metrics=scores,
                           output_path=str(info.get("checkpoint") or ""))
         gated = registry.evaluate(run)

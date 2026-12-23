@@ -17,7 +17,11 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
+import shutil
+import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -29,6 +33,7 @@ _log = get_logger(__name__)
 __all__ = ["Wall", "MintedSession", "ensure_browser", "mint"]
 
 _PROVISIONED = {"done": False}
+_PROVISION_LOCK = threading.Lock()
 _WALL_SELECTORS = (
     "#challenge-form", "#cf-challenge-running", ".cf-browser-verification",
     "iframe[src*='challenges.cloudflare.com']", "#challenge-stage",
@@ -91,6 +96,16 @@ def ensure_browser() -> None:
     """
     if _PROVISIONED["done"]:
         return
+    # Parallel slots must not race provisioning (two installs, two
+    # probes, one torn state): one provisioner, the rest wait and
+    # then see done.  Double-checked under the lock.
+    with _PROVISION_LOCK:
+        if _PROVISIONED["done"]:
+            return
+        _ensure_browser_locked()
+
+
+def _ensure_browser_locked() -> None:
     from ..browser.provision import (
         BrowserLaunchUnavailable,
         ensure_playwright,
@@ -123,14 +138,27 @@ def ensure_browser() -> None:
     _PROVISIONED["done"] = True
 
 
-def _profile_dir(root: Path, slot: int) -> Path:
-    path = root / f"slot-{slot}"
+def _profile_dir(root: Path, slot: int,
+                 profile_key: str = "") -> Path:
+    """Browser profile dir for one account (or legacy slot).
+
+    ``profile_key`` (per-account) wins over the slot number so a
+    fresh account never inherits the previous account's cookies
+    or storage fingerprint from a reused slot profile.  Keys are
+    sanitized to one path component — never a traversal.
+    """
+    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(profile_key or ""))
+    key = key.strip(".") or str(slot)
+    path = root / f"slot-{key}"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def _wall_kind(page: Any) -> str:
-    title = (page.title() or "").lower()
+    try:
+        title = (page.title() or "").lower()
+    except Exception:  # noqa: BLE001 - page mid-navigation/closed
+        return "page-unavailable"
     for marker in _WALL_TITLE:
         if marker in title:
             return "cloudflare-title"
@@ -151,7 +179,10 @@ def _wait_wall(page: Any, *, timeout: float = 90.0) -> None:
         kind = _wall_kind(page)
         if kind:
             seen = kind
-            page.wait_for_timeout(700)
+            try:
+                page.wait_for_timeout(700)
+            except Exception as exc:  # noqa: BLE001
+                raise Wall(seen) from exc
             continue
         if seen:
             _log.info("wall cleared after %s", seen)
@@ -171,7 +202,24 @@ def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
 
     from ..browser.provision import browser_launch_guard
 
-    profile = _profile_dir(root, slot)
+    # Truly fresh per mint (the docstring always promised it; the
+    # slot profile silently reused fingerprints across mints).
+    profile = _profile_dir(root, slot,
+                           profile_key=f"mint-{uuid.uuid4().hex[:12]}")
+    try:
+        return _mint_in_profile(url, profile, proxy=proxy,
+                                headless=headless, timeout=timeout)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def _mint_in_profile(url: str, profile: Path, *,
+                     proxy: Optional[str], headless: bool,
+                     timeout: float) -> MintedSession:
+    from playwright.sync_api import sync_playwright
+
+    from ..browser.provision import browser_launch_guard
+
     with browser_launch_guard("webgames-mint"), \
             sync_playwright() as pw:
         kwargs: dict[str, Any] = {"headless": headless,
@@ -203,7 +251,8 @@ def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
 
 
 def with_page(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
-              headless: bool = True, timeout: float = 90.0):
+              headless: bool = True, timeout: float = 90.0,
+              profile_key: str = ""):
     """Context manager yielding (page, ctx) with the wall already cleared."""
     ensure_browser()
     from contextlib import contextmanager
@@ -213,13 +262,20 @@ def with_page(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
 
     @contextmanager
     def _cm():
-        profile = _profile_dir(root, slot)
+        profile = _profile_dir(root, slot, profile_key=profile_key)
         with browser_launch_guard("webgames-page"), \
                 sync_playwright() as pw:
             kwargs: dict[str, Any] = {"headless": headless,
                                       "viewport": {"width": 393, "height": 852},
                                       "locale": "en-NG",
-                                      "timezone_id": "Africa/Lagos"}
+                                      "timezone_id": "Africa/Lagos",
+                                      "user_agent": random.choice((
+                                          "Mozilla/5.0 (Linux; Android 14; SM-S918B) "
+                                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                          "Chrome/126.0.0.0 Mobile Safari/537.36",
+                                          "Mozilla/5.0 (Linux; Android 13; Pixel 7) "
+                                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                          "Chrome/125.0.0.0 Mobile Safari/537.36"))}
             if proxy:
                 kwargs["proxy"] = {"server": proxy}
             ctx = pw.chromium.launch_persistent_context(str(profile), **kwargs)

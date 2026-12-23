@@ -28,8 +28,16 @@ from .dataset import (
     to_sharegpt, write_format_bundles, write_jsonl,
 )
 from .preprocess import (
-    CleanStats, check_leakage, clean_text, dedupe, hamming, prepare,
-    quality_filter, refined_quality_signals, simhash, split,
+    CleanStats, check_leakage, clean_text, dedupe, group_split, hamming,
+    prepare, quality_filter, refined_quality_signals, simhash, split,
+)
+from .evaluate import (
+    GoldenCase, build_gate_scores, contamination_report, eval_fingerprint,
+    grade_battery, grade_golden_set, grade_multiturn_set, judge_golden_set,
+    pairwise_judge, wilson_interval,
+)
+from .department import (
+    TOOL_SPEC as TRAINING_TOOL_SPEC, run_training_department,
 )
 from .registry import PROMOTION_STAGES, RunStatus, TrainingRegistry, TrainingRun
 from .style import (
@@ -93,6 +101,19 @@ from .export import (
 )
 
 __all__ = [
+    "run_training_department",
+    "TRAINING_TOOL_SPEC",
+    "group_split",
+    "wilson_interval",
+    "pairwise_judge",
+    "judge_golden_set",
+    "grade_multiturn_set",
+    "grade_golden_set",
+    "grade_battery",
+    "eval_fingerprint",
+    "contamination_report",
+    "build_gate_scores",
+    "GoldenCase",
     "BPETokenizer",
     "CONTINUAL_JOB",
     "CONTINUAL_SPEC",

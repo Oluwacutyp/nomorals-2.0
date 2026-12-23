@@ -47,10 +47,10 @@ class TestUnifiedScheduler:
         mid = sched.schedule_mission(
             {"goal": "do thing", "plan": [{"name": "x", "handler": "missing"}]})
         results = sched.run_due()
-        assert results[0]["status"] == "done"
-        assert results[0]["steps"][0]["status"] == "skipped"
-        assert "no handler" in results[0]["steps"][0]["reason"]
-        assert sched.get_mission(mid)["status"] == "done"
+        # Wave-8 honesty: a missing handler defers, never "done".
+        assert results[0]["status"] == "deferred"
+        assert "no handler" in results[0]["reason"]
+        assert sched.get_mission(mid)["status"] == "pending"
 
     def test_organ_tick_runs_on_interval(self, tmp_path):
         sched = _unified.UnifiedScheduler(tmp_path / "q.json")

@@ -502,4 +502,5 @@ def test_pin_not_recording_workspace_dir(monkeypatch):
                         lambda d: got.setdefault("dir", d) or db)
     pr._heartbeat_fire(None, None)
     assert got["dir"] == os.getcwd()
-    assert _sites() == []
+    # Wave-8: heartbeat failure is recorded, never swallowed.
+    assert _sites() == ["presence.heartbeat"]

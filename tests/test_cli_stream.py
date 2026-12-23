@@ -217,7 +217,9 @@ class TestStreamDispatchAndFacade(unittest.TestCase):
             )
         ).read()
         self.assertIn('_cmd_stream', src)
-        self.assertIn('"stream": _CommandSpec(_cmd_stream)', src)
+        # Wave-5 lazy dispatch: handler resolved by name on first use.
+        self.assertIn('"stream": _CommandSpec("_cmd_stream")', src)
+        self.assertIn('"_cmd_stream": ("commands.stream", "_cmd_stream")', src)
 
     def test_facade_exports_cmd_stream(self):
         self.assertTrue(hasattr(cli, "_cmd_stream"))

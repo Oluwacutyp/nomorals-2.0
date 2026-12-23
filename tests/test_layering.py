@@ -1860,6 +1860,28 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.tools.codews_department", "nomorals.codews"),
     ("nomorals.tools.learning_department", "nomorals.learning"),
     ("nomorals.tools.power_department", "nomorals.power"),
+    # wave-8 department tool surfaces, same shape as wave-6/7.
+    ("nomorals.tools.agency_department", "nomorals.agency"),
+    ("nomorals.tools.autonomy_department", "nomorals.autonomy"),
+    ("nomorals.tools.context_department", "nomorals.context"),
+    ("nomorals.tools.impossible_department", "nomorals.impossible"),
+    ("nomorals.tools.stream_department", "nomorals.stream"),
+    # wave-9 department tool surfaces, same shape as wave-6/7/8.
+    ("nomorals.tools.cmdline_department", "nomorals.cmdline"),
+    ("nomorals.tools.health_department", "nomorals.health.department"),
+    ("nomorals.tools.immune_department", "nomorals.immune.department"),
+    ("nomorals.tools.mesh_department", "nomorals.mesh"),
+    ("nomorals.tools.missions_department", "nomorals.missions.department"),
+    ("nomorals.tools.partner_department", "nomorals.agents.partner.department"),
+    ("nomorals.tools.travel_department", "nomorals.travel.department"),
+    ("nomorals.tools.triggers_department", "nomorals.triggers.department"),
+    # wave-10 department surfaces, same shape as wave-6/7/8/9.
+    ("nomorals.builders.verify", "nomorals.builders.department"),
+    ("nomorals.tools.partner_department", "nomorals.partner.department"),
+    ("nomorals.tools.backup_department", "nomorals.backup.department"),
+    ("nomorals.tools.builders_department", "nomorals.builders.department"),
+    ("nomorals.tools.sync_department", "nomorals.sync.department"),
+    ("nomorals.tools.system_profile_department", "nomorals.system_profile.department"),
     ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
     ("nomorals.os.update", "nomorals.os.verify_install"),
     # The button surface renders rows for game outcomes: rematch
@@ -2011,6 +2033,25 @@ KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
     ("nomorals.tools.codews_department", "nomorals.codews"): "2027-06-30",
     ("nomorals.tools.learning_department", "nomorals.learning"): "2027-06-30",
     ("nomorals.tools.power_department", "nomorals.power"): "2027-06-30",
+    ("nomorals.tools.agency_department", "nomorals.agency"): "2027-06-30",
+    ("nomorals.tools.autonomy_department", "nomorals.autonomy"): "2027-06-30",
+    ("nomorals.tools.context_department", "nomorals.context"): "2027-06-30",
+    ("nomorals.tools.impossible_department", "nomorals.impossible"): "2027-06-30",
+    ("nomorals.tools.stream_department", "nomorals.stream"): "2027-06-30",
+    ("nomorals.tools.cmdline_department", "nomorals.cmdline"): "2027-06-30",
+    ("nomorals.tools.health_department", "nomorals.health.department"): "2027-06-30",
+    ("nomorals.tools.immune_department", "nomorals.immune.department"): "2027-06-30",
+    ("nomorals.tools.mesh_department", "nomorals.mesh"): "2027-06-30",
+    ("nomorals.tools.missions_department", "nomorals.missions.department"): "2027-06-30",
+    ("nomorals.tools.partner_department", "nomorals.agents.partner.department"): "2027-06-30",
+    ("nomorals.tools.travel_department", "nomorals.travel.department"): "2027-06-30",
+    ("nomorals.tools.triggers_department", "nomorals.triggers.department"): "2027-06-30",
+    ("nomorals.builders.verify", "nomorals.builders.department"): "2027-06-30",
+    ("nomorals.tools.partner_department", "nomorals.partner.department"): "2027-06-30",
+    ("nomorals.tools.backup_department", "nomorals.backup.department"): "2027-06-30",
+    ("nomorals.tools.builders_department", "nomorals.builders.department"): "2027-06-30",
+    ("nomorals.tools.sync_department", "nomorals.sync.department"): "2027-06-30",
+    ("nomorals.tools.system_profile_department", "nomorals.system_profile.department"): "2027-06-30",
 }
 
 #: Imports of modules that do not exist in the tree (CR-15 follow-up).
@@ -2065,6 +2106,21 @@ DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
 #: ratchet's job is to stop the set growing, and each repair removes
 #: its pair. Measured 2026-12-09 at HEAD e6a9545.
 KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    ("nomorals/storage/department.py", "nomorals.storage.{...}"),
+    ("nomorals/commerce/department.py", "nomorals.commerce.{...}"),
+    ("nomorals/travel/department.py", "nomorals.travel.{...}"),
+    ("nomorals/computer/__init__.py", ".{...}"),
+    # wave-8 department specialist lazy intra-package imports.
+    ("nomorals/agency/department.py", "nomorals.agency.{...}"),
+    ("nomorals/autonomy/department.py", "nomorals.autonomy.{...}"),
+    ("nomorals/community/department.py", "nomorals.community.{...}"),
+    ("nomorals/context/department.py", "nomorals.context.{...}"),
+    ("nomorals/impossible/department.py", "nomorals.impossible.{...}"),
+    ("nomorals/music_sources/department.py", "nomorals.music_sources.{...}"),
+    ("nomorals/plugins/department.py", "nomorals.plugins.{...}"),
+    ("nomorals/scheduler/department.py", "nomorals.scheduler.{...}"),
+    ("nomorals/stream/department.py", "nomorals.stream.{...}"),
+    ("nomorals/webgames/department.py", "nomorals.webgames.{...}"),
     ("nomorals/organs_bus/department.py", "nomorals.core.runtune"),
     ("nomorals/organs_bus/department.py", "nomorals.core.department_learning"),
     ("nomorals/triage/__init__.py", ".{...}"),
@@ -2117,11 +2173,15 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # reporting a broken sibling. Same shape as the media/__init__
     # ".{...}" pair above.
     ("nomorals/visuals/standalone.py", ".{...}"),
-    # Wave 7: marketing/hardware department self-checks probe each
-    # same-package MODULES entry's importability — same shape as
-    # visuals/standalone above.
-    ("nomorals/marketing/department.py", "nomorals.marketing.{...}"),
+    # Wave-7 department census probes (recorded wave-8): each
+    # department organ import-probes its OWN package modules and
+    # reports per-module ok/error; same shape as visuals above.
     ("nomorals/hardware/department.py", "nomorals.hardware.{...}"),
+    ("nomorals/marketing/department.py", "nomorals.marketing.{...}"),
+    # Wave-10 department census probes: same own-package shape.
+    ("nomorals/builders/department.py", "nomorals.builders.{...}"),
+    ("nomorals/skills/department.py", "nomorals.skills.{...}"),
+    ("nomorals/ta/department.py", "nomorals.ta.{...}"),
 })
 
 

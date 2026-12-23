@@ -50,7 +50,7 @@ __all__ = [
     "PreferencePair",
     "PreferenceAdapter",
     "build_preference_pairs",
-    "split_held_out",
+    "split_held_out", "contamination",
     "dpo_loss",
     "pairwise_loss",
     "train_preference_adapter",
@@ -206,19 +206,57 @@ def split_held_out(
     *,
     held_out_fraction: float = 0.2,
 ) -> tuple[list[PreferencePair], list[PreferencePair]]:
-    """Chronological split: the most recent corrections are the held-out set.
+    """Chronological split: the most recent corrections are held out.
 
     Chronological (not random) so the gate tests on the owner's LATEST
-    corrections — the ones the adapter has never seen and that best
-    predict the next correction.  Training on the future to predict the
-    past would be leakage.
-    """
+    corrections. Pairs sharing a prompt are grouped to ONE side
+    (keyed by the prompt's latest pair): the same prompt in train and
+    held-out is leakage — the adapter has memorised that exact
+    decision. Fraction outside [0, 1] raises instead of silently
+    emptying one side."""
+    import math as _math
+    if not _math.isfinite(held_out_fraction) or not (0.0 <= held_out_fraction <= 1.0):
+        raise ValueError(
+            f"held_out_fraction must be in [0, 1], got {held_out_fraction!r}")
     ordered = sorted(pairs, key=lambda p: (p.created_at, p.pair_id))
-    n_held = int(len(ordered) * held_out_fraction)
-    n_held = max(n_held, 1) if len(ordered) >= MIN_HELD_OUT else 0
-    if n_held <= 0:
+    if held_out_fraction == 0.0 or len(ordered) < MIN_HELD_OUT:
         return list(ordered), []
-    return ordered[:-n_held], ordered[-n_held:]
+    # Group by prompt, groups ordered by their newest pair.
+    groups: dict[str, list[PreferencePair]] = {}
+    for pair in ordered:
+        groups.setdefault(pair.prompt, []).append(pair)
+    group_list = sorted(groups.values(),
+                        key=lambda g: (g[-1].created_at, g[-1].pair_id))
+    target = max(1, int(len(ordered) * held_out_fraction))
+    held: list[PreferencePair] = []
+    for group in reversed(group_list):
+        if len(held) >= target:
+            break
+        if len(held) + len(group) >= len(ordered) and held:
+            continue
+        held.extend(group)
+    held_ids = {p.pair_id for p in held}
+    train = [p for p in ordered if p.pair_id not in held_ids]
+    held_sorted = sorted(held, key=lambda p: (p.created_at, p.pair_id))
+    return train, held_sorted
+
+
+def contamination(train_pairs: Sequence[PreferencePair],
+                  held_out: Sequence[PreferencePair]) -> dict[str, Any]:
+    """Train/held-out overlap: shared pair ids or shared prompts.
+
+    Either one means the held-out gate is measuring memorisation.
+    ``production_gate`` rejects on any overlap when train pairs are
+    supplied — a candidate cannot launder its own exam."""
+    train_ids = {p.pair_id for p in train_pairs}
+    train_prompts = {p.prompt for p in train_pairs}
+    shared_ids = [p.pair_id for p in held_out if p.pair_id in train_ids]
+    shared_prompts = sorted({p.prompt for p in held_out
+                             if p.prompt in train_prompts})
+    return {"shared_pair_ids": shared_ids,
+            "shared_prompts": shared_prompts,
+            "contaminated": bool(shared_ids or shared_prompts)}
+
 
 
 def dpo_loss(chosen_score: float, rejected_score: float, *, beta: float = 1.0) -> float:
@@ -365,6 +403,8 @@ def train_preference_adapter(
     action_weights: dict[str, float] = {}
     for pair in pairs:
         w = float(pair.weight or 1.0)
+        if not math.isfinite(w):
+            continue  # a NaN weight poisons every token it touches
         for tok in set(_tokens(pair.chosen)):
             token_weights[tok] = token_weights.get(tok, 0.0) + w
         for tok in set(_tokens(pair.rejected)):
@@ -418,6 +458,7 @@ def evaluate_on_held_out(
         "adapter_train_loss": None,
         "min_win_rate": min_win_rate,
         "min_improvement": min_improvement,
+        "verified": len(held_out) >= MIN_HELD_OUT,
     }
 
 
@@ -437,6 +478,16 @@ def production_gate(
     report = evaluate_on_held_out(
         adapter, held_out,
         min_win_rate=min_win_rate, min_improvement=min_improvement)
+    overlap = contamination(train_pairs, held_out) if train_pairs else {
+        "shared_pair_ids": [], "shared_prompts": [], "contaminated": False}
+    report["contamination"] = overlap
+    if overlap["contaminated"]:
+        report["passed"] = False
+        report["reasons"] = [*report.get("reasons", []),
+                             "held-out contamination: "
+                             f"{len(overlap['shared_pair_ids'])} shared pair(s), "
+                             f"{len(overlap['shared_prompts'])} shared prompt(s) "
+                             "with training — gate would measure memorisation"]
     report["train_loss"] = (pairwise_loss(train_pairs, adapter)
                             if train_pairs else None)
     report["train_n"] = len(train_pairs)

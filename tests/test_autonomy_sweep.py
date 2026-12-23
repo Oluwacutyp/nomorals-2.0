@@ -171,17 +171,21 @@ def test_fixed_weakness_memory_one_step_resolve():
     row = db.execute(
         "SELECT status FROM weaknesses WHERE id = ?", (wid,)).fetchone()
     assert row[0] == "researching"
-    # Resolve WITH a verified fix → memorized.
-    assert weak_mod.resolve_weakness(db, wid, "fixed", fix="add retry")
+    # Resolve WITH a verified fix + evidence → memorized (wave-8:
+    # unverified fix text is a claim, never promoted to memory).
+    assert weak_mod.resolve_weakness(
+        db, wid, "fixed", fix="add retry", verified=True,
+        evidence="eval passed 20/20")
     fix = weak_mod.recall_fix(db, "tool_failure", "flaky_tool")
     assert fix and "add retry" in fix["fix"]
-    # Recurrence → one-step resolve from memory, no re-diagnosis.
+    # Recurrence → memorized fix proposed for re-verification,
+    # never auto-resolved (wave-8 honesty).
     wid2 = weak_mod.report_weakness(db, "tool_failure", "flaky_tool")
     for _ in range(weak_mod.FAILURE_THRESHOLD):
         weak_mod.report_weakness(db, "tool_failure", "flaky_tool")
     row = db.execute(
         "SELECT status FROM weaknesses WHERE id = ?", (wid2,)).fetchone()
-    assert row[0] == "resolved"
+    assert row[0] == "proposed"
 
 
 def test_retry_loop_and_cascade():

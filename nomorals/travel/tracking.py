@@ -55,6 +55,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -767,16 +768,42 @@ def _resolve_home(home: Any, context: Any) -> Path:
 
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
+    """Durable atomic JSON write (wave 9).
+
+    The old shape shared ONE tmp name across writers (parallel lanes
+    clobbered each other's tmp) and never fsynced (a crash could
+    resurrect the old file).  Storage's ``atomic_write_bytes`` uses a
+    unique tmp + fsync + replace + directory fsync."""
+    from ..storage.db import atomic_write_bytes
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_bytes(path, json.dumps(payload, indent=1).encode("utf-8"))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
+    """Read a JSON store; a CORRUPT store is quarantined, not erased.
+
+    Wave 9: unparseable content used to read as ``{}`` and the next
+    save silently overwrote every watch/track.  Now the bad file is
+    renamed ``<name>.corrupt-<epoch>`` for recovery and the store
+    starts empty loudly (log), mirroring the commerce money store."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - no store is an empty store
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        _log.warning("travel store %s unreadable", path, exc_info=True)
+        return {}
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        bad = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        try:
+            os.replace(path, bad)
+        except OSError:
+            bad = path
+        _log.warning("travel store %s corrupt — quarantined to %s",
+                     path, bad)
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -806,15 +833,26 @@ class TrackStore:
                            if max_age_s is None else max(0.0, max_age_s))
         self._max_points = (configured_track_max_points()
                             if max_points is None else max(0, max_points))
+        self._lock = threading.RLock()
+        self.last_save_error = ""
 
     def _save(self) -> None:
-        with contextlib.suppress(Exception):
+        try:
             _atomic_json_write(self._path, self._data)
+            self.last_save_error = ""
+        except Exception as exc:  # noqa: BLE001 - surfaced, not silent
+            self.last_save_error = f"{type(exc).__name__}: {exc}"
+            _log.warning("track store save failed: %s", exc)
 
     def record(self, flight: str, state: AircraftState,
                *, now: float | None = None) -> None:
         if not state.has_position:
             return
+        with self._lock:
+            self._record_locked(flight, state, now=now)
+
+    def _record_locked(self, flight: str, state: AircraftState,
+                       *, now: float | None = None) -> None:
         now_f = float(now if now is not None else time.time())
         flights = self._data.setdefault("flights", {})
         entry = flights.setdefault(str(flight).upper(), {"points": []})
@@ -1056,17 +1094,43 @@ class FlightWatcher:
         self.feed = feed
         self._sender = sender
         self._now = now or time.time
+        #: Wave 9: parallel lanes + multiple instances used to race
+        #: read-modify-write on stale in-memory rows (lost watches,
+        #: resurrected alerts) and save failures were swallowed.
+        self._lock = threading.RLock()
+        self.last_save_error = ""
+        self._mtime = self._disk_mtime()
+
+    def _disk_mtime(self) -> float:
+        try:
+            return self._path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _reload_if_changed(self) -> None:
+        mtime = self._disk_mtime()
+        if mtime and mtime != self._mtime:
+            self._data = _read_json(self._path)
+            self._mtime = mtime
 
     def _save(self) -> None:
-        with contextlib.suppress(Exception):
+        try:
             _atomic_json_write(self._path, self._data)
+            self.last_save_error = ""
+            self._mtime = self._disk_mtime()
+        except Exception as exc:  # noqa: BLE001 - surfaced, not silent
+            self.last_save_error = f"{type(exc).__name__}: {exc}"
+            _log.warning("flight watch save failed: %s", exc)
 
     def _rows(self) -> list[dict[str, Any]]:
-        return list(self._data.get("watches") or [])
+        with self._lock:
+            self._reload_if_changed()
+            return list(self._data.get("watches") or [])
 
     def _write_rows(self, rows: list[dict[str, Any]]) -> None:
-        self._data["watches"] = rows
-        self._save()
+        with self._lock:
+            self._data["watches"] = rows
+            self._save()
 
     def watch(self, flight: Any, *, destination: Any = "",
               expect_at: float = 0.0,
@@ -1092,18 +1156,20 @@ class FlightWatcher:
             notify=mode,
             created_at=self._now(),
         )
-        rows = self._rows()
-        rows.append(watch.to_dict())
-        self._write_rows(rows)
+        with self._lock:
+            rows = self._rows()
+            rows.append(watch.to_dict())
+            self._write_rows(rows)
         return watch
 
     def unwatch(self, watch_id: str) -> bool:
-        rows = self._rows()
-        kept = [r for r in rows if r.get("id") != watch_id]
-        if len(kept) == len(rows):
-            return False
-        self._write_rows(kept)
-        return True
+        with self._lock:
+            rows = self._rows()
+            kept = [r for r in rows if r.get("id") != watch_id]
+            if len(kept) == len(rows):
+                return False
+            self._write_rows(kept)
+            return True
 
     def list_watches(self, *, active_only: bool = True
                      ) -> list[FlightWatch]:
@@ -1120,9 +1186,10 @@ class FlightWatcher:
         return None
 
     def _store_watch(self, watch: FlightWatch) -> None:
-        rows = [watch.to_dict() if r.get("id") == watch.id else r
-                for r in self._rows()]
-        self._write_rows(rows)
+        with self._lock:
+            rows = [watch.to_dict() if r.get("id") == watch.id else r
+                    for r in self._rows()]
+            self._write_rows(rows)
 
     def _allowed(self, watch: FlightWatch, kind: str) -> bool:
         return watch.notify in ("any", kind)
@@ -1229,17 +1296,40 @@ class FlightWatcher:
         self._store_watch(watch)
         return alert
 
-    def check_all(self) -> list[dict[str, Any]]:
-        alerts: list[dict[str, Any]] = []
-        for watch in self.list_watches():
+    def check_all(self, *, workers: int = 8) -> list[dict[str, Any]]:
+        """Check every watch in parallel lanes (wave 9): feed fetches
+        overlap, store writes serialise on the store lock, alert
+        order follows watch order, outcomes teach the department."""
+        watches = self.list_watches()
+        if not watches:
+            return []
+
+        def one(watch: FlightWatch) -> tuple[dict[str, Any] | None, bool]:
             try:
-                found = self.check(watch)
+                return self.check(watch), True
             except Exception:  # noqa: BLE001 - one bad watch never kills
                 _log.debug("flight watch check failed", exc_info=True)
-                continue
-            if found is not None:
-                alerts.append(found)
-        return alerts
+                return None, False
+
+        if len(watches) == 1 or workers <= 1:
+            outcomes = [one(w) for w in watches]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(int(workers), len(watches)),
+                    thread_name_prefix="nm-flight-watch") as pool:
+                outcomes = list(pool.map(one, watches))
+        try:
+            from .department import record_travel_outcome
+            for _found, ok in outcomes:
+                record_travel_outcome("flight_watch_check", ok,
+                                      status=None if ok else "errored")
+            if self.last_save_error:
+                record_travel_outcome("flight_watch_save", False,
+                                      detail=self.last_save_error)
+        except Exception:  # noqa: BLE001
+            _log.debug("travel learning failed", exc_info=True)
+        return [found for found, _ok in outcomes if found is not None]
 
 
 # ── the scheduled tick ───────────────────────────────────────────────

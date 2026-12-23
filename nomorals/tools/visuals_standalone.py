@@ -59,7 +59,8 @@ def register(registry: Any) -> None:
         "visuals_action",
         description=(
             "Drive the revived visuals surfaces. action=status|"
-            "probe|render|understand|codegraph|bridge|profile. probe "
+            "probe|render|understand|codegraph|bridge|profile|"
+            "health|qa|speed|demo|learning|capabilities. probe "
             "renders a real scene to PNG and measures "
             "bytes/dimensions/ms. render takes a spec dict + "
             "target=auto|live|chat|terminal + engine=auto|software|"

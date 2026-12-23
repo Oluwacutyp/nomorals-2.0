@@ -84,7 +84,18 @@ from __future__ import annotations
 #: 1118 after wave-7 department surfaces (codews, preferences,
 #: learning, power, anime, craftlibs, marketing, hardware;
 #: measured live 2026-12-22: 1118 tools, 0 failed modules).
-TOOL_CENSUS = 1118
+#: 1128 after wave-8 department surfaces (music_sources, impossible,
+#: plugins, stream, webgames, context, community, autonomy,
+#: scheduler, agency; measured live 2026-12-22: 1128 tools,
+#: 0 failed modules).
+#: 1143 after wave-9 department surfaces (partner, missions, training,
+#: learn, research, storage, commerce, travel, immune, health, triggers,
+#: mesh+shard, cmdline, profile_runtime; measured live 2026-12-22:
+#: 1143 tools, 0 failed modules).
+#: 1150 after wave-10 department surfaces (sync, backup,
+#: system_profile, skills, ta, builders, partner_core; measured
+#: live 2026-12-22: 1150 tools, 0 failed modules).
+TOOL_CENSUS = 1150
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise

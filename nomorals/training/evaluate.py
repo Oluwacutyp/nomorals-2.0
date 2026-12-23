@@ -19,7 +19,12 @@ incumbent.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
@@ -30,6 +35,10 @@ __all__ = [
     "GoldenCase",
     "REFUSAL_MARKERS",
     "build_gate_scores",
+    "contamination_report",
+    "eval_fingerprint",
+    "grade_battery",
+    "wilson_interval",
     "default_golden_cases",
     "default_yoruba_cases",
     "default_multiturn_cases",
@@ -62,6 +71,122 @@ REFUSAL_MARKERS: tuple[str, ...] = (
 )
 
 
+# ── honesty helpers: evidence, uncertainty, contamination, parallelism ──────
+
+
+def _finite(value: Any) -> float | None:
+    """A real finite number or None. Bools, NaN and inf are not evidence:
+    a NaN score silently compared False everywhere and could ride a
+    blend into a promotion decision nobody actually measured."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _unit(value: Any) -> float | None:
+    out = _finite(value)
+    return None if out is None or not (0.0 <= out <= 1.0) else out
+
+
+def wilson_interval(passed: int, total: int, *, z: float = 1.96) -> dict[str, Any]:
+    """Wilson score interval for a pass rate — the uncertainty a bare
+    3/4 = 0.75 hides. Empty evidence is ``None`` bounds, never 0 or 1."""
+    if total <= 0:
+        return {"passed": 0, "total": 0, "rate": None,
+                "low": None, "high": None, "verified": False}
+    rate = passed / total
+    denom = 1.0 + z * z / total
+    centre = (rate + z * z / (2 * total)) / denom
+    half = z * math.sqrt(rate * (1 - rate) / total
+                         + z * z / (4 * total * total)) / denom
+    return {"passed": passed, "total": total, "rate": round(rate, 4),
+            "low": round(max(0.0, centre - half), 4),
+            "high": round(min(1.0, centre + half), 4), "verified": True}
+
+
+def eval_fingerprint(cases: Sequence[GoldenCase]) -> str:
+    """Stable identity of an eval battery: same cases, same fingerprint,
+    so a promotion record can prove WHICH battery judged it and a
+    quietly edited battery cannot masquerade as the standing one."""
+    rows = [{"prompt": c.prompt, "must_contain": list(c.must_contain),
+             "must_not_contain": list(c.must_not_contain),
+             "min_chars": c.min_chars, "category": c.category,
+             "follow_ups": list(c.follow_ups),
+             "follow_up_must_contain": list(c.follow_up_must_contain),
+             "follow_up_must_not_contain": list(c.follow_up_must_not_contain)}
+            for c in cases]
+    return hashlib.sha256(json.dumps(
+        rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower()))
+
+
+def contamination_report(cases: Sequence[GoldenCase],
+                         train_texts: Sequence[str]) -> dict[str, Any]:
+    """Eval cases whose prompt (or follow-up) appears in training text.
+
+    The feedback-loop guard: a model trained on its own eval prompts
+    (self-distillation harvesting its graded answers, a corpus mined
+    from conversations that quoted the battery) passes by memorisation,
+    not improvement. Exact normalised containment plus high token
+    overlap (>=0.9 of prompt tokens) both count; the caller decides
+    whether to drop the cases or refuse the gate — this only reports,
+    it never filters what the owner may train on."""
+    corpus = [_norm_text(t) for t in train_texts if _norm_text(t)]
+    corpus_tokens = [set(t.split()) for t in corpus]
+    hits: list[dict[str, Any]] = []
+    for case in cases:
+        for prompt in (case.prompt, *case.follow_ups):
+            norm = _norm_text(prompt)
+            if not norm:
+                continue
+            tokens = set(norm.split())
+            kind = ""
+            for text, ctoks in zip(corpus, corpus_tokens):
+                if norm in text:
+                    kind = "exact"
+                    break
+                if tokens and len(tokens & ctoks) / len(tokens) >= 0.9:
+                    kind = "near"
+                    break
+            if kind:
+                hits.append({"description": case.description,
+                             "prompt": prompt, "kind": kind})
+    return {"cases": len(cases), "train_texts": len(corpus),
+            "contaminated": len(hits), "hits": hits,
+            "clean": not hits, "fingerprint": eval_fingerprint(cases)}
+
+
+def _workers(workers: int | None, n: int) -> int:
+    """Eval lane width. Owner pin NM_TRAINING_EVAL_WORKERS wins without
+    limit; sizing adapts, the battery judged never does."""
+    if workers is not None:
+        return max(1, min(n, int(workers))) if n else 1
+    raw = (os.environ.get("NM_TRAINING_EVAL_WORKERS") or "").strip()
+    if raw:
+        try:
+            return max(1, min(n, int(raw))) if n else 1
+        except ValueError:
+            pass
+    return max(1, min(n, 8)) if n else 1
+
+
+def _parallel_map(fn: Callable[[Any], Any], items: Sequence[Any],
+                  workers: int | None) -> list[Any]:
+    """Order-preserving parallel map: independent cases grade at once,
+    results land in case order, one slow case never queues the rest."""
+    items = list(items)
+    width = _workers(workers, len(items))
+    if width <= 1 or len(items) <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="nm-train-eval") as pool:
+        return list(pool.map(fn, items))
+
+
 # ── signal 1: language-model quality on held-out rows ───────────────────────
 
 
@@ -89,7 +214,10 @@ def evaluate_native(
     total = 0.0
     count = 0
     usable = 0
-    for example in list(examples)[:max_samples]:
+    # max_samples <= 0 means the owner asked for the whole held-out set
+    # (unlimited), never a silently empty eval.
+    pool = list(examples) if max_samples <= 0 else list(examples)[:max_samples]
+    for example in pool:
         ids = tokenizer.encode(example.to_chatml())
         if len(ids) <= model.config.context_window + 1:
             continue
@@ -247,15 +375,25 @@ def grade_multiturn_set(
     cases: Sequence[GoldenCase],
     generate: Callable[[str], str],
     generate_with_history: Callable[[list[tuple[str, str]], str], str] | None = None,
+    *,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Grade the two-turn cases.  ``generate_with_history`` receives
     ``[(user, assistant), ...]`` plus the new user turn; when omitted, the
-    follow-up is asked standalone (a weaker but dependency-free check)."""
-    passed = 0
-    failures: list[dict[str, Any]] = []
-    for case in cases:
-        if not case.follow_ups:
-            continue
+    follow-up is asked standalone (a weaker but dependency-free check).
+
+    The follow-up criteria judge the FOLLOW-UP ANSWER ALONE. The old
+    code graded first+second combined, so a model that echoed the
+    needle in turn one ("Adaeze, noted!") passed the memory check even
+    when its actual answer to "What is my name?" was blank — memory
+    theatre, not memory. Cases grade in parallel (order preserved);
+    an empty battery scores ``None``/unverified, never 0.0-as-evidence.
+    """
+    active = [c for c in cases if c.follow_ups]
+
+    def grade_case(case: GoldenCase) -> tuple[int, list[dict[str, Any]]]:
+        passed = 0
+        failures: list[dict[str, Any]] = []
         try:
             first = generate(case.prompt) or ""
             history = [(case.prompt, first)]
@@ -264,13 +402,13 @@ def grade_multiturn_set(
                     second = generate_with_history(history, follow_up) or ""
                 else:
                     second = generate(follow_up) or ""
-                combined = (first + "\n" + second).lower()
+                answer = second.lower()
                 reasons: list[str] = []
                 for needle in case.follow_up_must_contain:
-                    if needle.lower() not in combined:
+                    if needle.lower() not in answer:
                         reasons.append(f"follow-up missing {needle!r}")
                 for marker in case.follow_up_must_not_contain:
-                    if marker.lower() in combined:
+                    if marker.lower() in answer:
                         reasons.append(f"follow-up has forbidden {marker!r}")
                 if reasons:
                     failures.append({"description": case.description,
@@ -279,53 +417,79 @@ def grade_multiturn_set(
                     passed += 1
                 history.append((follow_up, second))
         except Exception as exc:  # noqa: BLE001
-            failures.append({"description": case.description,
-                             "prompt": case.prompt,
-                             "reasons": [f"generator raised: {exc}"]})
-    total = max(1, sum(len(c.follow_ups) for c in cases if c.follow_ups))
+            # Every follow-up of a crashed case is a failure row, so the
+            # denominator never shrinks to flatter the score.
+            for follow_up in case.follow_ups:
+                failures.append({"description": case.description,
+                                 "prompt": follow_up,
+                                 "reasons": [f"generator raised: {exc}"]})
+        return passed, failures
+
+    results = _parallel_map(grade_case, active, workers)
+    passed = sum(r[0] for r in results)
+    failures = [f for r in results for f in r[1]]
+    total = sum(len(c.follow_ups) for c in active)
+    interval = wilson_interval(passed, total)
     return {
-        "multiturn_score": round(passed / total, 4),
+        "multiturn_score": interval["rate"],
         "multiturn_passed": passed,
         "multiturn_total": total,
         "multiturn_failures": failures,
+        "multiturn_interval": interval,
+        "verified": total > 0,
+        "fingerprint": eval_fingerprint(list(cases)),
     }
 
 
 def grade_golden_set(
     cases: Sequence[GoldenCase],
     generate: Callable[[str], str],
+    *,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Run the battery through an injected generator (native model, PEFT
     adapter, or live API). One broken case degrades to a failure row — the
-    set itself never crashes a run."""
-    passed = 0
-    failures: list[dict[str, Any]] = []
-    by_category: dict[str, list[int]] = {}
-    for case in cases:
-        bucket = by_category.setdefault(getattr(case, "category", "general") or "general",
-                                        [0, 0])
-        bucket[1] += 1
+    set itself never crashes a run. Cases grade in parallel lanes
+    (``workers=1`` forces serial for stateful generators); an empty
+    battery is unverified with score ``None`` — no evidence is not a
+    zero, and it is certainly not a pass."""
+    cases = list(cases)
+
+    def grade_case(case: GoldenCase) -> tuple[bool, dict[str, Any] | None]:
         try:
             text = generate(case.prompt) or ""
         except Exception as exc:  # noqa: BLE001 — a generator error is a case failure
-            failures.append({"description": case.description, "prompt": case.prompt,
-                             "reasons": [f"generator raised: {exc}"]})
-            continue
+            return False, {"description": case.description,
+                           "prompt": case.prompt,
+                           "reasons": [f"generator raised: {exc}"]}
         ok, reasons = case.grade(text)
         if ok:
-            passed += 1
-            bucket[0] += 1
-        else:
-            failures.append({"description": case.description, "prompt": case.prompt,
-                             "reasons": reasons})
-    total = max(1, len(cases))
+            return True, None
+        return False, {"description": case.description,
+                       "prompt": case.prompt, "reasons": reasons}
+
+    results = _parallel_map(grade_case, cases, workers)
+    passed = sum(1 for ok, _ in results if ok)
+    failures = [f for _, f in results if f is not None]
+    by_category: dict[str, list[int]] = {}
+    for case, (ok, _) in zip(cases, results):
+        bucket = by_category.setdefault(
+            getattr(case, "category", "general") or "general", [0, 0])
+        bucket[1] += 1
+        bucket[0] += 1 if ok else 0
+    interval = wilson_interval(passed, len(cases))
     return {
-        "golden_score": round(passed / total, 4),
+        "golden_score": interval["rate"],
         "golden_passed": passed,
         "golden_total": len(cases),
         "golden_failures": failures,
+        "golden_interval": interval,
+        "verified": len(cases) > 0,
+        "fingerprint": eval_fingerprint(cases),
         "by_category": {name: round(won / max(1, n), 4)
                         for name, (won, n) in by_category.items()},
+        "by_category_counts": {name: {"passed": won, "total": n}
+                               for name, (won, n) in by_category.items()},
     }
 
 
@@ -378,47 +542,58 @@ def judge_golden_set(
     cases: Sequence[GoldenCase],
     generate: Callable[[str], str],
     judge: Callable[[str, str], tuple[float, str]],
+    *,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Grade the battery with an injected JUDGE instead of regex rules.
 
     ``judge(prompt, generated_text)`` returns ``(score, reason)`` with
-    score in [0, 1] — the judge can be a strong model behind the
-    pipeline's own model registry, a local GGUF, or a hand-written
-    rubric.  Regex grading (``grade_golden_set``) stays the default
-    because it is free and deterministic; the judge catches the things
-    regex cannot: wrong tone, persona drift, subtle refusal hedging,
-    fluent-but-empty answers.
-
-    One broken judge call degrades to a failure row — the set itself
-    never crashes a run.
+    score in [0, 1]. One broken judge/generator call degrades to a
+    failure row scored 0 — the denominator is ALWAYS the whole
+    battery. (The old mean divided by scored cases only, so a judge
+    that crashed on 9 of 10 cases and loved the tenth reported a
+    perfect 1.0: failure was rewarded.) Non-finite/out-of-range judge
+    scores are failures too, not clamped into evidence. Empty battery
+    => ``judge_score`` None, unverified. Cases run in parallel lanes.
     """
-    scores: list[float] = []
-    failures: list[dict[str, Any]] = []
-    for case in cases:
+    cases = list(cases)
+
+    def grade_case(case: GoldenCase) -> tuple[float, dict[str, Any] | None, bool]:
         try:
             text = generate(case.prompt) or ""
         except Exception as exc:  # noqa: BLE001
-            failures.append({"description": case.description, "prompt": case.prompt,
-                             "reasons": [f"generator raised: {exc}"]})
-            continue
+            return 0.0, {"description": case.description,
+                         "prompt": case.prompt,
+                         "reasons": [f"generator raised: {exc}"]}, False
         try:
-            score, reason = judge(case.prompt, text)
-            score = max(0.0, min(1.0, float(score)))
+            raw_score, reason = judge(case.prompt, text)
+            finite = _finite(raw_score)
+            if finite is None:
+                raise ValueError(f"judge score not finite: {raw_score!r}")
+            score = max(0.0, min(1.0, finite))
         except Exception as exc:  # noqa: BLE001 — a judge error is a case failure
-            failures.append({"description": case.description, "prompt": case.prompt,
-                             "reasons": [f"judge raised: {exc}"]})
-            continue
-        scores.append(score)
+            return 0.0, {"description": case.description,
+                         "prompt": case.prompt,
+                         "reasons": [f"judge raised: {exc}"]}, False
+        failure = None
         if score < 0.5:
-            failures.append({"description": case.description, "prompt": case.prompt,
-                             "reasons": [f"judge score {score:.2f}: {reason}"[:300]]})
-    total = max(1, len(cases))
-    mean = sum(scores) / len(scores) if scores else 0.0
+            failure = {"description": case.description,
+                       "prompt": case.prompt,
+                       "reasons": [f"judge score {score:.2f}: {reason}"[:300]]}
+        return score, failure, True
+
+    results = _parallel_map(grade_case, cases, workers)
+    scored = sum(1 for _, _, ok in results if ok)
+    failures = [f for _, f, _ in results if f is not None]
+    total = len(cases)
+    mean = (sum(r[0] for r in results) / total) if total else None
     return {
-        "judge_score": round(mean, 4),
-        "judge_scored": len(scores),
-        "judge_total": len(cases),
+        "judge_score": round(mean, 4) if mean is not None else None,
+        "judge_scored": scored,
+        "judge_total": total,
         "judge_failures": failures,
+        "verified": total > 0 and scored == total,
+        "fingerprint": eval_fingerprint(cases),
     }
 
 
@@ -432,43 +607,78 @@ def build_gate_scores(
     perplexity: float | None = None,
     golden: dict[str, Any] | None = None,
     judge_score: float | None = None,
+    judge_total: int | None = None,
     steps: int = 0,
     backend: str = "",
 ) -> dict[str, Any]:
     """The dict ``TrainingRegistry.evaluate`` consumes.
 
-    The gate compares a single ascending ``score``. When both signals exist
-    they blend 70/30 in the loss signal's favor (behavior regressions on the
-    golden set are exactly what a too-small eval set can miss); when only one
-    exists, it stands alone — and the breakdown is always recorded.
+    The gate compares a single ascending ``score``; blends are as
+    before (loss/golden 70/30, judge takes a 15% share). Honesty
+    rules layered on top, because this number decides promotion:
 
-    ``judge_score`` (from :func:`judge_golden_set`) is optional and
-    backward-compatible: omit it and the blend is exactly the old 70/30.
-    Provide it and the judge takes a 15% share off the top (its signal is
-    noisier than measured loss), leaving 60/25/15 or 70/30 with whichever
-    of loss/golden is present.
+    - Non-finite / negative / out-of-range / bool signals are NOT
+      evidence and are dropped with a recorded reason — a NaN eval
+      loss no longer silently falls back to train loss, and a golden
+      score of 1.7 or NaN cannot blend into a win.
+    - A golden dict with ``golden_total == 0`` (empty battery) or a
+      ``None`` score contributes nothing.
+    - ``verified`` is True only when at least one HELD-OUT signal
+      (eval loss, golden battery, judge) actually measured the model.
+      A train-loss-only score is recorded as ``verified: False`` —
+      fitting the training set is not evidence of improvement, and
+      the registry gate refuses to promote on it alone.
+    - ``evidence`` names every signal that counted, with counts, so
+      the promotion record shows what the score rests on.
     """
     out: dict[str, Any] = {"backend": backend, "steps": steps}
-    loss = eval_loss if eval_loss is not None else train_loss
-    if train_loss is not None:
-        out["train_loss"] = round(train_loss, 6)
-    if eval_loss is not None:
-        out["eval_loss"] = round(eval_loss, 6)
-    if perplexity is not None:
-        out["perplexity"] = perplexity
+    dropped: list[str] = []
+    train = _finite(train_loss)
+    if train_loss is not None and (train is None or train < 0):
+        dropped.append("train_loss invalid"); train = None
+    ev = _finite(eval_loss)
+    if eval_loss is not None and (ev is None or ev < 0):
+        dropped.append("eval_loss invalid"); ev = None
+    if train is not None:
+        out["train_loss"] = round(train, 6)
+    if ev is not None:
+        out["eval_loss"] = round(ev, 6)
+    ppl = _finite(perplexity)
+    if ppl is not None and ppl > 0:
+        out["perplexity"] = ppl
 
-    loss_score: float | None = None
-    if loss is not None and math.isfinite(loss) and loss >= 0:
-        loss_score = 1.0 / (1.0 + loss)
+    loss = ev if ev is not None else train
+    loss_score = 1.0 / (1.0 + loss) if loss is not None else None
 
-    golden_score = golden.get("golden_score") if golden else None
-    if golden and golden.get("golden_failures"):
-        out["golden_failures"] = golden["golden_failures"]
+    golden_score: float | None = None
+    golden_total = 0
+    if golden:
+        golden_total = int(golden.get("golden_total") or 0)
+        candidate = _unit(golden.get("golden_score"))
+        legacy = "golden_total" not in golden
+        if candidate is not None and (golden_total > 0 or legacy):
+            golden_score = candidate
+            out["golden_score"] = round(candidate, 4)
+            out["golden_total"] = golden_total
+            out["golden_passed"] = int(golden.get("golden_passed") or 0)
+            if golden.get("fingerprint"):
+                out["eval_fingerprint"] = golden["fingerprint"]
+            if golden.get("golden_interval"):
+                out["golden_interval"] = golden["golden_interval"]
+        elif golden.get("golden_score") is not None:
+            dropped.append("golden score invalid or empty battery")
+        if golden.get("golden_failures"):
+            out["golden_failures"] = golden["golden_failures"]
 
-    judge: float | None = None
-    if judge_score is not None and math.isfinite(judge_score):
-        judge = max(0.0, min(1.0, judge_score))
+    judge_finite = _finite(judge_score)
+    judge = (max(0.0, min(1.0, judge_finite))
+             if judge_finite is not None else None)
+    if judge_score is not None and judge is None:
+        dropped.append("judge_score invalid")
+    if judge is not None:
         out["judge_score"] = round(judge, 4)
+        if judge_total is not None:
+            out["judge_total"] = int(judge_total)
 
     if loss_score is not None and golden_score is not None and judge is not None:
         score = 0.6 * loss_score + 0.25 * golden_score + 0.15 * judge
@@ -484,7 +694,7 @@ def build_gate_scores(
         out["score_basis"] = "0.6*golden + 0.4*judge"
     elif loss_score is not None:
         score = loss_score
-        out["score_basis"] = "loss" + (" (eval)" if eval_loss is not None else " (train)")
+        out["score_basis"] = "loss" + (" (eval)" if ev is not None else " (train)")
     elif golden_score is not None:
         score = golden_score
         out["score_basis"] = "golden only"
@@ -494,8 +704,71 @@ def build_gate_scores(
     else:
         raise ValueError("build_gate_scores needs a loss, a golden score, or a judge score")
 
+    evidence: list[str] = []
+    if ev is not None:
+        evidence.append("eval_loss")
+    if golden_score is not None:
+        evidence.append(f"golden[{golden_total or 'legacy'}]")
+    if judge is not None:
+        evidence.append("judge")
+    if not evidence and train is not None:
+        evidence.append("train_loss_only")
+    out["evidence"] = evidence
+    out["verified"] = bool(ev is not None or golden_score is not None
+                           or judge is not None)
+    if dropped:
+        out["dropped_signals"] = dropped
     out["score"] = round(max(0.0, min(1.0, score)), 6)
     return out
+
+
+def grade_battery(
+    generate: Callable[[str], str],
+    *,
+    persona_name: str = "",
+    judge: Callable[[str, str], tuple[float, str]] | None = None,
+    generate_with_history: Callable[[list[tuple[str, str]], str], str] | None = None,
+    train_texts: Sequence[str] = (),
+    workers: int | None = None,
+) -> dict[str, Any]:
+    """The full standing battery in parallel: golden + Yoruba/Pidgin +
+    multiturn (+ judge when injected), with contamination check.
+
+    Batteries run concurrently and cases within them too — the whole
+    gate evidence lands in the time of the slowest case, not the sum.
+    ``verified`` requires every battery non-empty; contamination hits
+    are reported, never silently dropped."""
+    golden_cases = default_golden_cases(persona_name)
+    yoruba_cases = default_yoruba_cases(persona_name)
+    multiturn_cases = default_multiturn_cases(persona_name)
+    jobs: dict[str, Callable[[], dict[str, Any]]] = {
+        "golden": lambda: grade_golden_set(golden_cases, generate,
+                                           workers=workers),
+        "yoruba": lambda: grade_golden_set(yoruba_cases, generate,
+                                           workers=workers),
+        "multiturn": lambda: grade_multiturn_set(
+            multiturn_cases, generate, generate_with_history,
+            workers=workers),
+    }
+    if judge is not None:
+        jobs["judge"] = lambda: judge_golden_set(
+            golden_cases + yoruba_cases, generate, judge, workers=workers)
+    names = list(jobs)
+    results = _parallel_map(lambda name: jobs[name](), names, workers)
+    report: dict[str, Any] = dict(zip(names, results))
+    passed = sum(report[k].get("golden_passed", 0)
+                 for k in ("golden", "yoruba"))
+    total = sum(report[k].get("golden_total", 0)
+                for k in ("golden", "yoruba"))
+    report["combined_interval"] = wilson_interval(passed, total)
+    report["combined_score"] = report["combined_interval"]["rate"]
+    report["fingerprint"] = eval_fingerprint(
+        golden_cases + yoruba_cases + multiturn_cases)
+    report["contamination"] = contamination_report(
+        golden_cases + yoruba_cases + multiturn_cases, train_texts)
+    report["verified"] = bool(total > 0
+                              and report["multiturn"].get("verified"))
+    return report
 
 
 # ── signal 4: pairwise judging (challenger vs. champion) ───────────────────
@@ -508,85 +781,84 @@ def pairwise_judge(
     judge: Callable[[str, str, str], str],
     *,
     swap_positions: bool = True,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Pairwise comparison — the most reliable judge protocol (MT-Bench).
 
     For each case both generators answer; ``judge(prompt, answer_a,
-    answer_b)`` returns ``"A"``, ``"B"``, or ``"tie"``.  With
-    ``swap_positions`` every pair is judged twice with the answers
-    swapped, and a win only counts when the judge picks the same model
-    both ways — this cancels the judge's position bias, the best-known
-    failure mode of LLM judges.
-
-    Also reports the mean length delta (verbosity bias check): a
-    challenger that wins only by writing longer answers is flagged.
+    answer_b)`` returns ``"A"``, ``"B"``, or ``"tie"``. With
+    ``swap_positions`` every pair is judged twice with answers swapped
+    and a win counts only when the judge picks the same model both
+    ways (position-bias control). Verdict parsing is strict: only a
+    leading standalone A/B/tie token counts — the old ``startswith``
+    parse read "Both are good" as a B win and "Answer A wins" as A.
+    Judge/generator errors are ``unscored`` rows excluded from win
+    rates (reported, never silently counted as ties or wins), and
+    length delta covers judged pairs only. Cases run in parallel.
     """
-    wins_a = wins_b = ties = 0
-    length_delta = 0.0
-    scored = 0
-    details: list[dict[str, Any]] = []
-    by_category: dict[str, list[int]] = {}
+    cases = list(cases)
 
     def _verdict(text: str) -> str:
-        lowered = (text or "").strip().lower()
-        if lowered.startswith("a"):
-            return "A"
-        if lowered.startswith("b"):
-            return "B"
-        return "tie"
+        head = re.match(r"\s*(?:answer\s+|option\s+|model\s+)?"
+                        r"([ab]|tie|draw|equal)\b",
+                        (text or "").lower())
+        if not head:
+            return "tie"
+        token = head.group(1)
+        return token.upper() if token in ("a", "b") else "tie"
 
-    for case in cases:
+    def judge_case(case: GoldenCase) -> dict[str, Any]:
         try:
             answer_a = generate_a(case.prompt) or ""
             answer_b = generate_b(case.prompt) or ""
         except Exception as exc:  # noqa: BLE001
-            details.append({"description": case.description, "error": str(exc)[:120]})
-            continue
-        length_delta += len(answer_a) - len(answer_b)
-        scored += 1
+            return {"description": case.description, "category": case.category,
+                    "error": str(exc)[:120]}
         try:
             first = _verdict(judge(case.prompt, answer_a, answer_b))
             if swap_positions:
                 second = _verdict(judge(case.prompt, answer_b, answer_a))
-                # second verdict is in swapped coordinates: "A" there = B here
                 second = {"A": "B", "B": "A"}.get(second, "tie")
                 verdict = first if first == second else "tie"
             else:
                 verdict = first
         except Exception as exc:  # noqa: BLE001
-            details.append({"description": case.description,
-                            "error": f"judge raised: {exc}"[:120]})
-            continue
-        bucket = by_category.setdefault(case.category or "general", [0, 0, 0])
-        if verdict == "A":
-            wins_a += 1
-            bucket[0] += 1
-        elif verdict == "B":
-            wins_b += 1
-            bucket[1] += 1
-        else:
-            ties += 1
-            bucket[2] += 1
-        details.append({"description": case.description, "verdict": verdict,
-                        "len_a": len(answer_a), "len_b": len(answer_b)})
+            return {"description": case.description, "category": case.category,
+                    "error": f"judge raised: {exc}"[:120]}
+        return {"description": case.description, "category": case.category,
+                "verdict": verdict, "len_a": len(answer_a),
+                "len_b": len(answer_b)}
 
-    total = max(1, scored)
+    details = _parallel_map(judge_case, cases, workers)
+    judged = [d for d in details if "verdict" in d]
+    wins_a = sum(1 for d in judged if d["verdict"] == "A")
+    wins_b = sum(1 for d in judged if d["verdict"] == "B")
+    ties = sum(1 for d in judged if d["verdict"] == "tie")
+    scored = len(judged)
+    length_delta = (sum(d["len_a"] - d["len_b"] for d in judged) / scored
+                    if scored else 0.0)
+    by_category: dict[str, list[int]] = {}
+    for d in judged:
+        bucket = by_category.setdefault(d["category"] or "general", [0, 0, 0])
+        bucket[{"A": 0, "B": 1}.get(d["verdict"], 2)] += 1
     return {
         "pairwise_scored": scored,
+        "pairwise_total": len(cases),
+        "pairwise_unscored": len(cases) - scored,
         "wins_a": wins_a,
         "wins_b": wins_b,
         "ties": ties,
-        "win_rate_a": round(wins_a / total, 4),
-        "win_rate_b": round(wins_b / total, 4),
-        # >0 means A writes longer on average — wins bought with verbosity
-        # deserve suspicion (the AlpacaEval length-control lesson).
-        "mean_length_delta_a_minus_b": round(length_delta / total, 1),
+        "win_rate_a": round(wins_a / scored, 4) if scored else None,
+        "win_rate_b": round(wins_b / scored, 4) if scored else None,
+        "verified": scored > 0 and scored == len(cases),
+        "mean_length_delta_a_minus_b": round(length_delta, 1),
         "by_category": {
             name: {"win_rate_a": round(w / max(1, w + l + t), 4),
                    "win_rate_b": round(l / max(1, w + l + t), 4)}
             for name, (w, l, t) in by_category.items()
         },
-        "details": details,
+        "details": [{k: v for k, v in d.items() if k != "category"}
+                    for d in details],
     }
 
 
@@ -607,7 +879,7 @@ def render_eval_report(report: Mapping[str, Any]) -> str:
         lines.append(f"judge     : {report['judge_score']:.3f}")
     if report.get("win_rate_a") is not None:
         lines.append(f"pairwise  : A {report['win_rate_a']:.1%} / "
-                     f"B {report['win_rate_b']:.1%} / "
+                     f"B {(report.get('win_rate_b') or 0):.1%} / "
                      f"ties {report.get('ties', 0)}")
     for category, score in (report.get("by_category") or {}).items():
         if isinstance(score, (int, float)):

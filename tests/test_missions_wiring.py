@@ -428,7 +428,7 @@ class HealthTests(unittest.TestCase):
     def test_health_shape_keys(self):
         h = self.runner.health()
         self.assertEqual(sorted(h.keys()),
-                         ["active", "stuck", "stuck_after_seconds"])
+                         ["active", "stuck", "stuck_after_seconds", "total_active", "truncated"])
         self.assertEqual(h["stuck_after_seconds"], STUCK_AFTER_SECONDS)
 
     def test_health_is_read_only(self):
