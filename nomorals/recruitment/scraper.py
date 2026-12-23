@@ -26,13 +26,18 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from html.parser import HTMLParser
 from typing import Any
 
 from ..core.http import HttpClient
+from ..core.logging_setup import get_logger
+from .learning import record_outcome
 from .store import RecruitmentError, RecruitmentStore, Vacancy
 
-__all__ = ["extract_candidates", "scrape_vacancy"]
+_log = get_logger("nomorals.recruitment.scraper")
+
+__all__ = ["extract_candidates", "scrape_all", "scrape_vacancy"]
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
@@ -247,52 +252,160 @@ def scrape_vacancy(
     *,
     client: Any = None,
     now: float | None = None,
+    attempts: int = 3,
+    backoff_s: float = 0.5,
+    sleep: Any = None,
 ) -> dict[str, Any]:
-    """Run one vacancy's scrape: fetch, extract, intake.
+    """Run one vacancy's scrape: fetch (retry/backoff), extract, intake.
 
-    Returns ``{"ok": bool, "new": int, "seen": int, "error": str}``
-    and stamps the vacancy's scrape state in the store either way.
-    ``client`` is the injectable HttpClient-shaped seam (``.get(url)``
-    → response with ``.ok`` / ``.status`` / ``.text``); without one
-    the house HttpClient fetches for real.
+    Pipeline stages: fetch → extract → batch-intake (one save,
+    dedupe index, parallel tiering inside the store).  Transient
+    fetch failures retry with exponential backoff; a non-2xx or a
+    parse failure is final and named.  Returns ``{"ok", "new",
+    "seen", "errors", "attempts", "error"}`` and stamps the
+    vacancy's scrape state either way; success AND failure record
+    learning outcomes.  ``client`` is the injectable HttpClient seam
+    (``.get(url)`` → response with ``.ok``/``.status``/``.text``);
+    without one the house HttpClient fetches for real.  ``sleep``
+    is injectable so tests never wait on backoff.
     """
+    sleep = sleep if sleep is not None else time.sleep
+    attempts = max(1, int(attempts))
     url = (vacancy.source_url or "").strip()
     if not url:
         error = ("no source URL on this vacancy — set one with "
                  f"/recruit source {vacancy.id} <url>")
         store.record_scrape(vacancy.id, "failed", error=error, now=now)
-        return {"ok": False, "new": 0, "seen": 0, "error": error}
+        record_outcome("scrape", False, detail=error)
+        return {"ok": False, "new": 0, "seen": 0, "errors": [],
+                "attempts": 0, "error": error}
     http = client if client is not None else HttpClient(timeout=15.0)
-    try:
-        response = http.get(url)
-    except Exception as exc:  # noqa: BLE001 — the reason IS the report
-        error = f"{type(exc).__name__}: {exc}"
-        store.record_scrape(vacancy.id, "failed", error=error, now=now)
-        return {"ok": False, "new": 0, "seen": 0, "error": error}
+    started = time.perf_counter()
+    response = None
+    last_error = ""
+    used_attempts = 0
+    for attempt in range(1, attempts + 1):
+        used_attempts = attempt
+        try:
+            response = http.get(url)
+            break
+        except Exception as exc:  # noqa: BLE001 — the reason IS the report
+            last_error = f"{type(exc).__name__}: {exc}"
+            response = None
+            if attempt < attempts:
+                # Exponential backoff between retries; the vacancy
+                # waits in its own lane, never blocking others.
+                sleep(backoff_s * (2 ** (attempt - 1)))
+    if response is None:
+        store.record_scrape(vacancy.id, "failed", error=last_error,
+                            now=now)
+        record_outcome("scrape", False, detail=last_error,
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        return {"ok": False, "new": 0, "seen": 0, "errors": [],
+                "attempts": used_attempts, "error": last_error}
     status = getattr(response, "status", 0)
     if not getattr(response, "ok", False):
         error = f"HTTP {status} from {url}"
         store.record_scrape(vacancy.id, "failed", error=error, now=now)
-        return {"ok": False, "new": 0, "seen": 0, "error": error}
+        record_outcome("scrape", False, detail=error,
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        return {"ok": False, "new": 0, "seen": 0, "errors": [],
+                "attempts": used_attempts, "error": error}
     try:
         found = extract_candidates(response.text, vacancy.source_kind)
     except ValueError as exc:
         error = str(exc)
         store.record_scrape(vacancy.id, "failed", error=error, now=now)
-        return {"ok": False, "new": 0, "seen": 0, "error": error}
-    new = 0
-    seen = 0
+        record_outcome("scrape", False, detail=error,
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        return {"ok": False, "new": 0, "seen": 0, "errors": [],
+                "attempts": used_attempts, "error": error}
     try:
-        for item in found:
-            _, is_new = store.add_candidate(
-                vacancy.id, source="scrape", now=now, **item)
-            if is_new:
-                new += 1
-            else:
-                seen += 1
+        intake = store.add_candidates(
+            vacancy.id, found, source="scrape", now=now)
     except RecruitmentError as exc:
         error = str(exc)
         store.record_scrape(vacancy.id, "failed", error=error, now=now)
-        return {"ok": False, "new": new, "seen": seen, "error": error}
+        record_outcome("scrape", False, detail=error,
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        return {"ok": False, "new": 0, "seen": 0, "errors": [],
+                "attempts": used_attempts, "error": error}
+    new = len(intake["new"])
+    seen = len(intake["duplicates"])
     store.record_scrape(vacancy.id, "ok", new_count=new, now=now)
-    return {"ok": True, "new": new, "seen": seen, "error": ""}
+    record_outcome(
+        "scrape", True,
+        detail=f"vacancy={vacancy.id} new={new} seen={seen}",
+        latency_ms=(time.perf_counter() - started) * 1000)
+    _log.info("scrape vacancy=%s new=%s seen=%s attempts=%s",
+              vacancy.id, new, seen, used_attempts)
+    return {"ok": True, "new": new, "seen": seen,
+            "errors": intake["errors"], "attempts": used_attempts,
+            "error": ""}
+
+
+def scrape_all(
+    store: RecruitmentStore,
+    vacancies: Any = None,
+    *,
+    client: Any = None,
+    now: float | None = None,
+    attempts: int = 3,
+    backoff_s: float = 0.5,
+    sleep: Any = None,
+) -> dict[str, dict[str, Any]]:
+    """Scrape every (open, sourced) vacancy in parallel lanes.
+
+    Each vacancy is its own lane key: fetches overlap, one slow or
+    dead source never queues the others behind it, and a failure is
+    isolated to its vacancy's result.  Returns
+    ``{vacancy_id: scrape_result}``.  Lane width is profile-sized
+    (``operations.workers``); capability never adapts.
+    """
+    if vacancies is None:
+        vacancies = [v for v in store.list_vacancies()
+                     if v.status == "open" and v.source_url]
+    vacancies = list(vacancies)
+    if not vacancies:
+        return {}
+    started = time.perf_counter()
+    results: dict[str, dict[str, Any]] = {}
+    if len(vacancies) == 1:
+        vac = vacancies[0]
+        results[vac.id] = scrape_vacancy(
+            store, vac, client=client, now=now, attempts=attempts,
+            backoff_s=backoff_s, sleep=sleep)
+    else:
+        try:
+            from ..core.lanes import PriorityLaneExecutor, STANDARD
+            from .operations import workers
+
+            with PriorityLaneExecutor(
+                    workers=workers(),
+                    thread_name_prefix="nm-recruit-scrape") as lanes:
+                futures = {
+                    vac.id: lanes.submit(
+                        scrape_vacancy, store, vac, client=client,
+                        now=now, attempts=attempts,
+                        backoff_s=backoff_s, sleep=sleep,
+                        priority=STANDARD, key=f"recruit-scrape-{vac.id}")
+                    for vac in vacancies}
+                for vacancy_id, future in futures.items():
+                    try:
+                        results[vacancy_id] = future.result()
+                    except Exception as exc:  # noqa: BLE001 - isolation
+                        results[vacancy_id] = {
+                            "ok": False, "new": 0, "seen": 0,
+                            "errors": [], "attempts": 0,
+                            "error": f"{type(exc).__name__}: {exc}"}
+        except Exception:  # noqa: BLE001 - inline fallback
+            for vac in vacancies:
+                results[vac.id] = scrape_vacancy(
+                    store, vac, client=client, now=now,
+                    attempts=attempts, backoff_s=backoff_s, sleep=sleep)
+    ok = sum(1 for r in results.values() if r["ok"])
+    record_outcome(
+        "scrape_all", ok == len(results),
+        detail=f"vacancies={len(results)} ok={ok}",
+        latency_ms=(time.perf_counter() - started) * 1000)
+    return results

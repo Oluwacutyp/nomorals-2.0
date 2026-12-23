@@ -198,8 +198,16 @@ class CostTracker:
             self._import_into(port)
             self._port = port
             return
-        self._db = sqlite3.connect(path)
+        self._db = sqlite3.connect(path, check_same_thread=False,
+                                   timeout=30.0)
         self._db.row_factory = sqlite3.Row
+        for _pragma in ("PRAGMA journal_mode=WAL",
+                        "PRAGMA synchronous=NORMAL",
+                        "PRAGMA busy_timeout=30000"):
+            try:
+                self._db.execute(_pragma)
+            except Exception:
+                pass
         self._init_schema()
 
     def _import_into(self, port: Any) -> None:

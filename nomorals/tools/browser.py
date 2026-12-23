@@ -27,7 +27,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from typing import Any
 
@@ -38,6 +37,7 @@ from ..core.policy import Capability
 from ..core.trust import domain_tier
 
 __all__ = ["BrowserSession", "RenderedBrowserSession", "Node", "register",
+           "browser_lane_width", "browser_lane_stats",
            "get_session", "get_rendered_session", "drop_session",
            "dom_headings", "dom_tables", "dom_forms", "dom_meta", "dom_nav",
            "parse_html"]
@@ -1467,39 +1467,429 @@ def _playwright_available() -> tuple[bool, str]:
 #: A dead engine costs one launch attempt per window, never one per call.
 _RENDERED_DEAD_COOLDOWN_S = 300.0
 
-#: The one thread the rendered engine ever runs on. Playwright's sync API is
-#: per-thread (the driver must be started AND used on the same thread) and it
-#: refuses outright on a thread running an asyncio event loop — which is
-#: exactly the thread the userbot's inbound path runs the handler on
-#: (Telethon's ``asyncio.run`` loop -> ``_handle_inbound`` -> ``_deliver`` ->
-#: handler). Every rendered-browser call hops here, so a chat-turn call can
-#: never hit "Sync API inside the asyncio loop", and a 60s launch timeout
-#: blocks this worker, never the chat/poll thread.
+# ── per-session browser lanes (wave 3: kill the serial browser) ────────────
+#
+# The old shape ran EVERY rendered-browser action for EVERY session on one
+# thread (ThreadPoolExecutor(max_workers=1)): one slow page in one group
+# stalled every other group's browsing.  Playwright's sync API is
+# per-thread — the driver must be started AND used on the same thread, and
+# it refuses outright on a thread running an asyncio event loop (the
+# userbot inbound thread) — so a shared pool that hops a session between
+# workers would break driver affinity.  The honest greatest shape is an
+# actor per session/profile:
+#
+# * each session/profile owns ONE dedicated lane thread for its lifetime
+#   (driver affinity preserved exactly; same session = strict FIFO);
+# * different sessions/profiles run truly in parallel on their own lanes;
+# * a profile-sized admission gate bounds how many sessions drive
+#   Chromium at once (RAM is the real limit) — sessions past the width
+#   queue at the gate with owner-interactive priority + aging, so the
+#   owner jumps the queue and background sessions are never starved;
+# * nested cross-session calls inherit the caller's admission slot, so
+#   the gate can never deadlock a session against itself.
+#
+# Width comes from core.runtune (build_tune / sizing envelope when the
+# envelope API is present, consumed defensively) — big machines run many
+# sessions at once, small machines schedule fewer at a time but keep the
+# full department: every action, every session, owner lane always first.
+# Explicit owner override: NM_BROWSER_LANES (0 = unlimited admission).
+from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
+
 _BROWSER_THREAD_LOCAL = threading.local()
-_BROWSER_EXECUTOR: ThreadPoolExecutor | None = None
-_BROWSER_EXECUTOR_LOCK = threading.Lock()
+
+#: kind → (base admission width, runtune base threads for scaling)
+#: Fallback only (no tune): mirrors runtune SizingEnvelope bases.
+_BROWSER_PROFILE_WIDTHS = {
+    "embedded": (1, 2), "termux": (2, 4), "mobile": (2, 4),
+    "vps": (4, 8), "pc": (6, 16), "workstation": (12, 32),
+    "laptop": (6, 16),
+}
 
 
-def _browser_executor() -> ThreadPoolExecutor:
-    """The dedicated browser worker (created lazily, one thread, forever)."""
-    global _BROWSER_EXECUTOR
-    with _BROWSER_EXECUTOR_LOCK:
-        if _BROWSER_EXECUTOR is None:
-            def _init() -> None:
-                _BROWSER_THREAD_LOCAL.is_browser_thread = True
+def _envelope_width(tune: Any, keys: tuple[str, ...]) -> int | None:
+    """Defensively read a width from a runtune sizing envelope.
 
-            _BROWSER_EXECUTOR = ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="devon-rendered-browser",
-                initializer=_init)
-        return _BROWSER_EXECUTOR
+    The envelope API (live CPU/RAM/GPU/battery signals) is consumed via
+    getattr probing so this works whether or not it has landed, and
+    whatever shape it takes: a method/attr returning a dict, a dict
+    attr, or a plain int attr.  None = no envelope opinion.
+    """
+    candidates: list[Any] = []
+    for name in ("sizing_envelope", "envelope", "lane_widths",
+                 "concurrency_envelope", "widths", "sizing"):
+        val = getattr(tune, name, None) if tune is not None else None
+        if val is None:
+            continue
+        try:
+            candidates.append(val() if callable(val) else val)
+        except Exception:  # noqa: BLE001 - envelope is advisory
+            continue
+    try:
+        from ..core import runtune as _rt
+        for name in ("sizing_envelope", "envelope_for", "lane_width"):
+            fn = getattr(_rt, name, None)
+            if callable(fn):
+                for arg in (tune, keys[0], None):
+                    try:
+                        candidates.append(fn(arg) if arg is not None
+                                          else fn())
+                        break
+                    except TypeError:
+                        continue
+                    except Exception:  # noqa: BLE001
+                        break
+    except Exception:  # noqa: BLE001
+        pass
+    for cand in candidates:
+        if isinstance(cand, (int, float)) and cand > 0:
+            return int(cand)
+        if isinstance(cand, dict):
+            scale = cand.get("scale", cand.get("pressure_scale"))
+            for key in keys:
+                val = cand.get(key)
+                if isinstance(val, dict):
+                    val = (val.get("width") or val.get("lanes")
+                           or val.get("max_concurrent")
+                           or val.get("concurrency"))
+                if isinstance(val, (int, float)) and val > 0:
+                    width = int(val)
+                    if isinstance(scale, (int, float)) and 0 < scale < 1:
+                        width = max(2, round(width * float(scale)))
+                    return width
+    return None
 
 
-def _run_on_browser_thread(fn: Any) -> Any:
-    """Run ``fn`` on the dedicated browser thread; direct when already there
-    (no queue hop, no deadlock on nested calls)."""
-    if getattr(_BROWSER_THREAD_LOCAL, "is_browser_thread", False):
+def browser_lane_width(settings: Any = None, tune: Any = None) -> int:
+    """Concurrent rendered sessions this machine should drive at once.
+
+    0 = unlimited (explicit owner override only).  Resolution: env
+    NM_BROWSER_LANES → runtune sizing envelope → build_tune(settings)
+    profile/threads/vcpu/RAM → detected profile.  Envelope floors
+    bind auto-sizing only; explicit env (incl. 0) always wins.
+    """
+    for env_name in ("NM_BROWSER_SESSION_LANES", "NM_BROWSER_LANES"):
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            try:
+                return max(0, int(env))
+            except ValueError:
+                pass
+    if tune is None and settings is not None:
+        tune = getattr(getattr(settings, "extras", None), "get",
+                       lambda *_: None)("tune") \
+            if isinstance(getattr(settings, "extras", None), dict) else None
+        if tune is None:
+            try:
+                from ..core.runtune import build_tune
+                tune = build_tune(settings)
+            except Exception:  # noqa: BLE001 - sizing never gates work
+                tune = None
+    sizing = getattr(tune, "sizing", None)
+    exact = getattr(sizing, "browser_session_lanes", None)
+    if isinstance(exact, (int, float)) and exact > 0:
+        # The envelope already applied profile/pressure/floors and
+        # env overrides; consume it verbatim (embedded floor is 1:
+        # the owner session, with priority+aging at the gate).
+        return max(1, int(exact))
+    width = _envelope_width(
+        tune, ("browser_session_lanes", "browser", "browser_lanes",
+               "rendered_browser", "browser_sessions"))
+    if width:
+        return max(1, width)
+    kind = ""
+    threads = 0
+    vcpu = 0
+    mem_mb = 0
+    if tune is not None:
+        prof = getattr(tune, "profile", None)
+        kind = str(getattr(prof, "kind", "") or "").lower()
+        threads = int(getattr(tune, "threads", 0) or 0)
+        vcpu = int(getattr(tune, "vcpu_target", 0) or 0)
+        mem_mb = int(getattr(prof, "memory_mb", 0) or 0)
+    if not kind:
+        try:
+            from ..core.profile import resolve_profile
+            prof = resolve_profile(
+                os.environ.get("NM_PROFILE", "").strip())
+            kind = str(getattr(prof, "kind", "") or "").lower()
+            vcpu = int(getattr(prof, "target_vcpus", 0) or 0)
+            mem_mb = int(getattr(prof, "memory_mb", 0) or 0)
+            threads = int(getattr(prof, "cpu", 0) or 0) * 2
+        except Exception:  # noqa: BLE001
+            kind = "pc"
+    base, base_threads = _BROWSER_PROFILE_WIDTHS.get(
+        kind, _BROWSER_PROFILE_WIDTHS["pc"])
+    width = base
+    if threads:
+        width = round(base * threads / base_threads)
+    if vcpu:
+        width = min(width, max(1, vcpu * 2))
+    if mem_mb:
+        # A live Chromium session is a few hundred MB; RAM, not CPU,
+        # is the admission limit.
+        width = min(width, max(1, mem_mb // 512))
+    return max(1, min(64, width))
+
+
+def _browser_priority(value: Any, *, owner: bool = False) -> int:
+    if owner:
+        return INTERACTIVE
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value or "").strip().lower()
+    if text in ("owner", "interactive", "urgent", "high"):
+        return INTERACTIVE
+    if text in ("background", "low", "bulk"):
+        return BACKGROUND
+    return STANDARD
+
+
+class _AdmissionGate:
+    """Profile-width admission with owner priority + aging.
+
+    At most ``width`` root operations drive Chromium at once.  Waiters
+    are picked by effective priority (owner first; waiting steadily
+    ages a background waiter up so it cannot starve).  Width 0 =
+    unlimited (explicit owner override).
+    """
+
+    def __init__(self, width: int) -> None:
+        self.width = max(0, int(width))
+        self._cond = threading.Condition()
+        self._active = 0
+        self._waiters: list[dict[str, Any]] = []
+        self._seq = 0
+
+    def set_width(self, width: int) -> None:
+        with self._cond:
+            self.width = max(0, int(width))
+            self._cond.notify_all()
+
+    def _limit_for(self, priority: int, waited: float = 0.0) -> int:
+        """Admission limit for a priority: on a wide gate one slot
+        is reserved for owner-interactive work — background/standard
+        sessions may not occupy it (unless aged 2s+, so the slot
+        is never wasted forever and nobody starves)."""
+        if not self.width:
+            return 0
+        if priority <= INTERACTIVE or self.width < 4 or waited > 2.0:
+            return self.width
+        return self.width - 1
+
+    def acquire(self, priority: int) -> None:
+        with self._cond:
+            if not self.width or self._active < self._limit_for(
+                    priority) and not self._waiters:
+                self._active += 1
+                return
+            self._seq += 1
+            ticket = {"seq": self._seq, "priority": int(priority),
+                      "since": time.monotonic()}
+            self._waiters.append(ticket)
+            try:
+                while True:
+                    waited = time.monotonic() - ticket["since"]
+                    if not self.width or (
+                            self._active < self._limit_for(
+                                ticket["priority"], waited)
+                            and self._best() is ticket):
+                        self._waiters.remove(ticket)
+                        self._active += 1
+                        self._cond.notify_all()
+                        return
+                    self._cond.wait(timeout=0.25)
+            except BaseException:
+                if ticket in self._waiters:
+                    self._waiters.remove(ticket)
+                self._cond.notify_all()
+                raise
+
+    def _best(self) -> dict[str, Any] | None:
+        now = time.monotonic()
+
+        def rank(t: dict[str, Any]) -> tuple[float, int]:
+            waited = now - t["since"]
+            eff = t["priority"]
+            if eff > INTERACTIVE:
+                # Aging: +1 lane step per 5s waited, never past owner.
+                eff = max(INTERACTIVE + 0.5, eff - waited / 5.0)
+            return (float(eff), t["seq"])
+        return min(self._waiters, key=rank) if self._waiters else None
+
+    def release(self) -> None:
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            self._cond.notify_all()
+
+    def stats(self) -> dict[str, Any]:
+        with self._cond:
+            return {"width": self.width, "active": self._active,
+                    "waiting": len(self._waiters)}
+
+
+class _BrowserLane:
+    """One session/profile's dedicated thread + priority FIFO queue.
+
+    Same-lane jobs run strictly in submission order within a priority
+    (owner-interactive jumps queued background work for THIS session;
+    it never preempts the action already running — a page mid-click
+    finishes its click).  The thread lives for the process: the
+    Playwright driver started here can only ever be used here.
+    """
+
+    def __init__(self, key: str, gate: _AdmissionGate) -> None:
+        self.key = key
+        self._gate = gate
+        self._cond = threading.Condition()
+        self._queue: list[tuple[int, int, Any, Any, bool]] = []
+        self._seq = 0
+        self.submitted = 0
+        self.completed = 0
+        self.failed = 0
+        self.thread = threading.Thread(
+            target=self._loop, daemon=True,
+            name=f"devon-rendered-browser:{key}")
+        self.thread.start()
+
+    def submit(self, fn: Any, priority: int,
+               inherited_slot: bool = False) -> Any:
+        from concurrent.futures import Future
+        future: Future = Future()
+        with self._cond:
+            self._seq += 1
+            self.submitted += 1
+            # Heap order (priority, seq): FIFO inside a priority.
+            import heapq
+            heapq.heappush(self._queue, (int(priority), self._seq,
+                                         fn, future, inherited_slot))
+            self._cond.notify()
+        return future.result()
+
+    def _loop(self) -> None:
+        import heapq
+        _BROWSER_THREAD_LOCAL.is_browser_thread = True
+        _BROWSER_THREAD_LOCAL.lane_key = self.key
+        while True:
+            with self._cond:
+                while not self._queue:
+                    self._cond.wait()
+                priority, _seq, fn, future, inherited = \
+                    heapq.heappop(self._queue)
+            if not future.set_running_or_notify_cancel():
+                continue
+            acquired = False
+            try:
+                if not inherited:
+                    self._gate.acquire(priority)
+                    acquired = True
+                _BROWSER_THREAD_LOCAL.holds_slot = True
+                result = fn()
+            except BaseException as exc:  # isolation: own future only
+                self.failed += 1
+                future.set_exception(exc)
+            else:
+                self.completed += 1
+                future.set_result(result)
+            finally:
+                _BROWSER_THREAD_LOCAL.holds_slot = False
+                if acquired:
+                    self._gate.release()
+
+
+_BROWSER_LANES: dict[str, _BrowserLane] = {}
+_BROWSER_LANES_LOCK = threading.Lock()
+_BROWSER_GATE: _AdmissionGate | None = None
+
+
+def _browser_gate(settings: Any = None, tune: Any = None) -> _AdmissionGate:
+    global _BROWSER_GATE
+    with _BROWSER_LANES_LOCK:
+        width = browser_lane_width(settings, tune)
+        if _BROWSER_GATE is None:
+            _BROWSER_GATE = _AdmissionGate(width)
+        elif (settings is not None or tune is not None
+                or os.environ.get("NM_BROWSER_SESSION_LANES",
+                                  "").strip()
+                or os.environ.get("NM_BROWSER_LANES", "").strip()):
+            # A settings-bearing caller re-sizes the gate to the real
+            # profile (first lane may have been sized by detection).
+            _BROWSER_GATE.set_width(width)
+        return _BROWSER_GATE
+
+
+def _browser_lane(key: str, settings: Any = None,
+                  tune: Any = None) -> _BrowserLane:
+    gate = _browser_gate(settings, tune)
+    with _BROWSER_LANES_LOCK:
+        lane = _BROWSER_LANES.get(key)
+        if lane is None:
+            lane = _BrowserLane(key, gate)
+            _BROWSER_LANES[key] = lane
+        return lane
+
+
+def browser_lane_stats() -> dict[str, Any]:
+    """Live lane/gate snapshot (health surfaces, proofs)."""
+    with _BROWSER_LANES_LOCK:
+        lanes = dict(_BROWSER_LANES)
+        gate = _BROWSER_GATE
+    return {
+        "gate": gate.stats() if gate is not None else None,
+        "lanes": {key: {"submitted": lane.submitted,
+                        "completed": lane.completed,
+                        "failed": lane.failed,
+                        "thread": lane.thread.name}
+                  for key, lane in sorted(lanes.items())},
+    }
+
+
+_SERVICE_MODULE: Any = None
+_SERVICE_MODULE_LOCK = threading.Lock()
+
+
+def _service_module() -> Any:
+    """nomorals.browser.service, imported once (cached).
+
+    The import is heavy; resolving it inside every lane thread made
+    parallel first-use sessions serialise on the import lock.  The
+    submitting thread resolves it once before dispatch.
+    """
+    global _SERVICE_MODULE
+    if _SERVICE_MODULE is None:
+        with _SERVICE_MODULE_LOCK:
+            if _SERVICE_MODULE is None:
+                from ..browser import service as _svc_mod
+                _SERVICE_MODULE = _svc_mod
+    return _SERVICE_MODULE
+
+def _run_on_browser_thread(fn: Any, *, session: Any = None,
+                           priority: Any = None,
+                           owner: bool = False) -> Any:
+    """Run ``fn`` on its session's dedicated lane thread.
+
+    Direct when already on that session's lane (no queue hop, no
+    deadlock on nested calls).  A nested call for a DIFFERENT session
+    hops to that session's lane and inherits the caller's admission
+    slot.  Without a session, the shared ``default`` lane is used
+    (the old single-thread behaviour, now one lane among many).
+    """
+    if session is not None:
+        key = session._lane_key()
+        settings = getattr(session, "_settings", None)
+        tune = getattr(session, "_tune", None)
+    else:
+        key, settings, tune = "default", None, None
+    if getattr(_BROWSER_THREAD_LOCAL, "lane_key", None) == key:
         return fn()
-    return _browser_executor().submit(fn).result()
+    inherited = bool(getattr(_BROWSER_THREAD_LOCAL, "holds_slot", False))
+    try:
+        _service_module()
+    except Exception:  # noqa: BLE001 - lane surfaces the real error
+        pass
+    lane = _browser_lane(key, settings, tune)
+    return lane.submit(fn, _browser_priority(priority, owner=owner),
+                       inherited_slot=inherited)
+
 
 
 class RenderedBrowserSession:
@@ -1512,11 +1902,19 @@ class RenderedBrowserSession:
     """
 
     def __init__(self, *, name: str = "default", proxy_url: str = "",
-                 session_dir: str = "", timeout: float = 30.0) -> None:
+                 session_dir: str = "", timeout: float = 30.0,
+                 settings: Any = None, tune: Any = None) -> None:
         self.name = name or "default"
         self.proxy_url = (proxy_url or "").strip()
         self.session_dir = str(session_dir or "").strip()
         self.timeout = timeout
+        #: Profile sizing inputs for the admission gate (runtune).
+        self._settings = settings
+        self._tune = tune
+        #: Lane identity, pinned on first dispatch: the Playwright
+        #: driver this session starts lives on that lane's thread for
+        #: the session's whole life, whatever attrs change later.
+        self._pinned_lane_key: str = ""
         self._svc: Any = None
         self._tab: Any = None
         self._tab_id: str = ""
@@ -1529,6 +1927,20 @@ class RenderedBrowserSession:
         self._rendered_dead: bool = False
         self._rendered_dead_until: float = 0.0
         self._rendered_dead_reason: str = ""
+
+    def _lane_key(self) -> str:
+        """This session/profile's lane: (session_dir, name).
+
+        Same profile (same storage dir + session name) = same lane,
+        strictly ordered — two objects for one profile can never drive
+        its Chromium/storage concurrently.  Different names or dirs =
+        different profiles = parallel lanes.
+        """
+        if not self._pinned_lane_key:
+            self._pinned_lane_key = (
+                f"{self.session_dir}::{self.name}"
+                if self.session_dir else self.name)
+        return self._pinned_lane_key
 
     # -- rendered-engine death + cooldown ------------------------------------
     def _mark_rendered_dead(self, reason: str) -> None:
@@ -1576,7 +1988,7 @@ class RenderedBrowserSession:
         ok, reason = _playwright_available()
         if not ok:
             raise ToolError(f"rendered browser unavailable: {reason}")
-        from ..browser.service import BrowserService
+        BrowserService = _service_module().BrowserService
         kwargs: dict[str, Any] = {}
         if self.session_dir:
             kwargs["data_dir"] = self.session_dir
@@ -1613,7 +2025,7 @@ class RenderedBrowserSession:
 
     def _wrap(self, fn: Any, action: str, **kw: Any) -> dict[str, Any]:
         """Call a Tab method, normalize errors to ToolError."""
-        from ..browser.service import BrowserError
+        BrowserError = _service_module().BrowserError
         try:
             self.request_count += 1
             result = fn(**kw)
@@ -1777,7 +2189,11 @@ class RenderedBrowserSession:
         scroll|hover|press|extract|observe|text, ...}]. The brain drives
         complex flows (logins, searches, checkouts) as one call.
         """
-        return _run_on_browser_thread(lambda: self._task_inner(steps, **kwargs))
+        priority = kwargs.pop("priority", None)
+        owner = bool(kwargs.pop("owner", False))
+        return _run_on_browser_thread(
+            lambda: self._task_inner(steps, **kwargs),
+            session=self, priority=priority, owner=owner)
 
     def _task_inner(self, steps: Any = None, **kwargs: Any) -> dict[str, Any]:
         if steps is None:
@@ -1826,9 +2242,11 @@ class RenderedBrowserSession:
             "playwright": _playwright_available()[0],
         }
 
-    def close(self, **_: Any) -> dict[str, Any]:
-        """Close the tab — on the browser thread, where the tab lives."""
-        return _run_on_browser_thread(self._close_inner)
+    def close(self, **kw: Any) -> dict[str, Any]:
+        """Close the tab — on this session's lane, where the tab lives."""
+        return _run_on_browser_thread(
+            self._close_inner, session=self,
+            priority=kw.get("priority"), owner=bool(kw.get("owner")))
 
     def _close_inner(self, **_: Any) -> dict[str, Any]:
         if self._tab is not None:
@@ -1845,12 +2263,20 @@ class RenderedBrowserSession:
     def do(self, action: str, **kw: Any) -> dict[str, Any]:
         """Dispatch one action. Returns a JSON-able dict; raises ToolError.
 
-        Runs on the dedicated browser worker thread: Playwright's sync API
-        must start AND run on one thread, and it refuses outright on a thread
-        running an asyncio event loop (the userbot inbound thread) — so the
-        hop is what makes a chat-turn browser call work at all.
+        Runs on this session's dedicated lane thread: Playwright's sync
+        API must start AND run on one thread, and it refuses outright on
+        a thread running an asyncio event loop (the userbot inbound
+        thread) — so the hop is what makes a chat-turn browser call
+        work at all.  Other sessions run in parallel on their own
+        lanes; ``priority="owner"``/``owner=True`` rides the
+        owner-interactive lane at the admission gate and in this
+        session's queue, ``priority="background"`` yields.
         """
-        return _run_on_browser_thread(lambda: self._do_inner(action, **kw))
+        priority = kw.pop("priority", None)
+        owner = bool(kw.pop("owner", False))
+        return _run_on_browser_thread(
+            lambda: self._do_inner(action, **kw),
+            session=self, priority=priority, owner=owner)
 
     def _do_inner(self, action: str, **kw: Any) -> dict[str, Any]:
         action = (action or "state").lower().strip()
@@ -1892,6 +2318,9 @@ def get_rendered_session(name: str = "default", **settings: Any) -> RenderedBrow
         if session is None or not isinstance(session, RenderedBrowserSession):
             session = RenderedBrowserSession(name=name or "default", **settings)
             _sessions[key] = session
+        elif settings.get("settings") is not None:
+            # Keep admission sizing on the live settings/profile.
+            session._settings = settings["settings"]  # noqa: SLF001
         return session  # type: ignore[return-value]
 
 
@@ -2315,6 +2744,7 @@ def register(registry: Any) -> None:
             "steps": "list|json — for task: [{act, ...}] multi-step program (open/fill/submit/extract/click/back/wait/stop)",
             "uploads": "dict (optional) — for submit: {field_name: local_file_path} multipart file upload",
             "max_chars": "int (optional) — cap for text/markdown output",
+            "priority": "str (optional) — owner|standard|background lane for rendered sessions (default standard; owner jumps queued background work)",
         },
     )
     def browser(
@@ -2330,6 +2760,7 @@ def register(registry: Any) -> None:
         max_chars: int = 40000,
         solve: bool = True,
         engine: str = "auto",
+        priority: str = "",
         **_: Any,
     ) -> dict[str, Any]:
         auto = (engine or "auto").strip().lower() == "auto"
@@ -2340,7 +2771,8 @@ def register(registry: Any) -> None:
         rendered_sess: Any = None
         if eng == "rendered":
             sess = get_rendered_session(session, proxy_url=proxy_url,
-                                        session_dir=session_dir, timeout=timeout)
+                                        session_dir=session_dir, timeout=timeout,
+                                        settings=settings)
             _avail = (sess.rendered_available()
                       if hasattr(sess, "rendered_available")
                       else not getattr(sess, "_rendered_dead", False))
@@ -2402,9 +2834,11 @@ def register(registry: Any) -> None:
             return {"engine": "http", "result": result, "fallback": note}
 
         try:
+            extra = {"priority": priority} if priority and \
+                isinstance(sess, RenderedBrowserSession) else {}
             return sess.do(action, url=url, target=target, name=name,
                            value=value, kind=kind, steps=steps, uploads=uploads,
-                           max_chars=max_chars, solve=solve)
+                           max_chars=max_chars, solve=solve, **extra)
         except ToolError as exc:
             if (rendered_sess is not None and auto
                     and action in _HTTP_FALLBACK_ACTIONS

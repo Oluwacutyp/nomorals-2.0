@@ -69,5 +69,24 @@ class Version(str):
             return self._key() < Version.parse(other)._key()
         return NotImplemented
 
+    # ``str`` already defines __gt__/__le__/__ge__ lexicographically,
+    # so total_ordering cannot derive them — without these, "1.10.0"
+    # would sort below "1.9.9" under ``>`` (the store's min-app and
+    # downgrade checks use both directions).
+    def __gt__(self, other: object) -> bool:
+        if isinstance(other, (Version, str)):
+            return not (self < other or self == other)
+        return NotImplemented
+
+    def __le__(self, other: object) -> bool:
+        if isinstance(other, (Version, str)):
+            return self < other or self == other
+        return NotImplemented
+
+    def __ge__(self, other: object) -> bool:
+        if isinstance(other, (Version, str)):
+            return not self < other
+        return NotImplemented
+
     def __hash__(self) -> int:
         return hash(str(self))

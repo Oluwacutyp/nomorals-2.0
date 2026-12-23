@@ -159,7 +159,11 @@ def register(registry: Any) -> None:
         capability="network",
         parameters={},
     )
-    def integration_list(context: Any) -> dict[str, Any]:
+    # ``context`` defaults: the registry strips reserved kwargs
+    # (context/actor/...) before invoking a tool fn, so a required
+    # positional here made every registry call fail.  Direct callers
+    # may still pass it; the index itself needs no context.
+    def integration_list(context: Any = None) -> dict[str, Any]:
         try:
             sections = _sections()
         except Exception as exc:  # noqa: BLE001
@@ -180,7 +184,7 @@ def register(registry: Any) -> None:
             "integration": "str — optional integration id, e.g. 'email'",
         },
     )
-    def integration_status(context: Any,
+    def integration_status(context: Any = None,
                            integration: str = "") -> dict[str, Any]:
         try:
             sections = _sections()

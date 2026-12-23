@@ -24,9 +24,14 @@ This package holds the shared pieces around it:
    ``Scheduler`` / ``CronJob`` / ``Reminder`` / ``EventHook`` here are
    the RETIRED user scheduler (:mod:`nomorals.scheduler.scheduler`):
    its own tables and tick loop, superseded by the canonical engine.
-   They stay exported only for the context-less ``TriggerEngine``
-   fallback and the legacy test files, until both are removed. New
-   code must use the facade / agent scheduler.
+   No production path constructs them any more (the context-less
+   ``TriggerEngine`` builds an owned canonical scheduler).  They
+   stay exported only for the legacy test files and external
+   importers of the lazy package surface — deleting the module is
+   blocked on retiring those dedicated tests (15+ files import it
+   directly, incl. ``CronParser``) and on the boot migration of
+   any live legacy rows.  New code must use the facade / agent
+   scheduler.
 
 For agent-internal task scheduling (routine words, progress
 reporting), see :mod:`nomorals.agents.scheduler` — that IS the

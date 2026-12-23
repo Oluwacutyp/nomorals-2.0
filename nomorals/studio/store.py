@@ -4,7 +4,10 @@ read side the Studio pages use.
 A port of ``craft-extensions`` (``crates/ext-store/src/``, dual
 MIT/Apache). Layout under the store root::
 
-    packages/<id>/<version>/...   unpacked, never edited afterwards
+    packages/<id>/<version>/...   unpacked payload + the validated
+                                  manifest, never edited afterwards
+                                  (the manifest's hashes are what a
+                                  later integrity audit verifies)
     staging/<unique>/             where a package is unpacked and
                                   checked before it counts
     state.json                    what is installed and enabled
@@ -385,6 +388,15 @@ def unpack_into(data: bytes, dest: Path,
         if hasher.hexdigest() != want.sha256:
             raise UnpackError(
                 "a file in the package has been changed or damaged")
+    # Persist the manifest beside the payload: without it a later
+    # integrity audit (department.verify_store) has no hashes to
+    # verify the installed bytes against. The manifest is the
+    # package's own description, already validated above.
+    try:
+        (dest / MANIFEST_NAME).write_bytes(text)
+    except OSError:
+        raise UnpackError(
+            "the package's files could not be saved") from None
     return manifest
 
 
@@ -501,6 +513,24 @@ def _unique_name() -> str:
     return f"{os.getpid()}-{time.time_ns()}"
 
 
+def _record(action: str, success: bool, detail: str = "",
+            started: float | None = None) -> None:
+    """Department learning, success AND failure, true labels.
+
+    Lazy + fail-open: learning never breaks store work, and the
+    store stays importable without the corporation organ.
+    """
+    try:
+        from .department import record_outcome
+
+        record_outcome(
+            action, success, detail=detail,
+            latency_ms=(time.perf_counter() - started) * 1000
+            if started is not None else None)
+    except Exception:  # noqa: BLE001 — fail-open by contract
+        pass
+
+
 class StudioStore:
     """The Studio extension store: install, remove, enable, choose
     a theme. ``root`` is the store folder; ``home`` is the Devon
@@ -566,16 +596,30 @@ class StudioStore:
                     tier: str | Tier = "from-file") -> Installed:
         """Install a package from an archive held in memory.
         ``tier`` is where the caller got it from."""
+        started = time.perf_counter()
         err = self._policy.admit(tier)
         if err is not None:
+            _record("install", False,
+                    detail=f"denied: tier {tier}: {err.value}",
+                    started=started)
             raise StoreError(err.value)
         staging = self.root / "staging" / _unique_name()
         try:
-            return self._install_staged(data, tier, staging)
+            installed = self._install_staged(data, tier, staging)
+        except Exception as exc:
+            _record("install", False,
+                    detail=f"errored: {type(exc).__name__}: {exc}",
+                    started=started)
+            raise
         finally:
             # On success the folder was moved away and this finds
             # nothing; on failure it removes the debris.
             _remove_tree(staging)
+        _record("install", True,
+                detail=f"{installed.id} {installed.version} "
+                       f"({installed.kind})",
+                started=started)
+        return installed
 
     def install_file(self, path: str | Path,
                      tier: str | Tier = "from-file") -> Installed:
@@ -742,10 +786,19 @@ class StudioStore:
             return self.package_dir(str(existing.id),
                                     str(existing.version))
 
-        removed = self._update(_drop)
+        started = time.perf_counter()
+        try:
+            removed = self._update(_drop)
+        except Exception as exc:
+            _record("uninstall", False,
+                    detail=f"errored: {ext_id}: {exc}",
+                    started=started)
+            raise
         _remove_tree(removed)
         with suppress(OSError):
             (self.root / "packages" / ext_id).rmdir()
+        _record("uninstall", True, detail=str(ext_id),
+                started=started)
 
     def set_enabled(self, app: str | AppId, ext_id: str,
                     on: bool) -> None:
@@ -768,7 +821,16 @@ class StudioStore:
                 if state.active_theme.get(app) == ext_id:
                     del state.active_theme[app]
 
-        self._update(_flip)
+        started = time.perf_counter()
+        try:
+            self._update(_flip)
+        except Exception as exc:
+            _record("set_enabled", False,
+                    detail=f"errored: {app}/{ext_id} on={on}: {exc}",
+                    started=started)
+            raise
+        _record("set_enabled", True,
+                detail=f"{app}/{ext_id} on={on}", started=started)
 
     def set_active_theme(self, app: str | AppId,
                          ext_id: str | None) -> None:
@@ -794,7 +856,16 @@ class StudioStore:
                     "turn the theme on for this app before choosing it")
             state.active_theme[app] = ext_id
 
-        self._update(_choose)
+        started = time.perf_counter()
+        try:
+            self._update(_choose)
+        except Exception as exc:
+            _record("set_active_theme", False,
+                    detail=f"errored: {app}/{ext_id}: {exc}",
+                    started=started)
+            raise
+        _record("set_active_theme", True,
+                detail=f"{app}/{ext_id}", started=started)
 
 
 def _remove_tree(path: Path) -> None:

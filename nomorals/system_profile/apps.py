@@ -90,6 +90,22 @@ _UNINSTALL_KEYS = (
 )
 
 
+def _parallel(fn: Any, items: list[Any]) -> list[Any]:
+    """Order-preserving parallel lanes (profile-aware width)."""
+    if len(items) <= 1:
+        return [fn(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .department import resolve_workers
+
+    width = resolve_workers(items=len(items))
+    if width == 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="sysprofile-apps") as pool:
+        return list(pool.map(fn, items))
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -234,28 +250,30 @@ def _resolve_icon(icon: str) -> str:
 def scan_desktop_files(dirs: Iterable[str | Path] | None = None,
                        env: dict[str, str] | None = None) -> list[InstalledApp]:
     """All ``Type=Application`` entries in the XDG application dirs."""
-    apps: list[InstalledApp] = []
     search = [Path(d) for d in dirs] if dirs is not None \
         else _desktop_dirs(env)
-    for directory in search:
-        if not directory.is_dir():
-            continue
-        for path in sorted(directory.glob("*.desktop")):
+    candidates = [(directory, path) for directory in search
+                  if directory.is_dir()
+                  for path in sorted(directory.glob("*.desktop"))]
+
+    def _parse(candidate: tuple[Path, Path]) -> InstalledApp | None:
+        directory, path = candidate
+        if True:
             parser = configparser.ConfigParser(interpolation=None,
                                                strict=False)
             parser.optionxform = str  # type: ignore[assignment]
             try:
                 parser.read(path, encoding="utf-8")
             except (configparser.Error, UnicodeDecodeError, OSError):
-                continue
+                return None
             if not parser.has_section("Desktop Entry"):
-                continue
+                return None
             entry = parser["Desktop Entry"]
             if entry.get("Type", "Application") != "Application":
-                continue
+                return None
             name = (entry.get("Name") or "").strip()
             if not name:
-                continue
+                return None
             hidden = entry.get("NoDisplay", "false").lower() == "true" \
                 or entry.get("Hidden", "false").lower() == "true"
             exec_parts = _parse_exec(entry.get("Exec", ""))
@@ -284,7 +302,7 @@ def scan_desktop_files(dirs: Iterable[str | Path] | None = None,
                     exe_path = str(resolved)
                     launchable = True
             icon = (entry.get("Icon") or "").strip()
-            apps.append(InstalledApp(
+            return InstalledApp(
                 name=name,
                 install_location=os.path.dirname(exe_path) if exe_path
                 else str(directory),
@@ -300,8 +318,11 @@ def scan_desktop_files(dirs: Iterable[str | Path] | None = None,
                 launchable=launchable,
                 launch_note=launch_note,
                 desktop_file=str(path),
-            ))
-    return apps
+            )
+
+    # .desktop parsing on parallel lanes; order preserved.
+    return [app for app in _parallel(_parse, candidates)
+            if app is not None]
 
 
 # --------------------------------------------------------------------------
@@ -309,36 +330,42 @@ def scan_desktop_files(dirs: Iterable[str | Path] | None = None,
 # --------------------------------------------------------------------------
 
 def scan_path(path_dirs: Iterable[str] | None = None) -> list[InstalledApp]:
-    """Every executable on PATH — the command-line half of the inventory."""
-    apps: list[InstalledApp] = []
-    seen: set[str] = set()
-    dirs = list(path_dirs) if path_dirs is not None \
-        else os.environ.get("PATH", "").split(os.pathsep)
-    for directory in dirs:
-        if not directory:
-            continue
+    """Every executable on PATH — the command-line half of the inventory.
+
+    Directories are listed on parallel lanes; first-on-PATH wins
+    dedupe is applied in PATH order afterwards, exactly as serial.
+    """
+    dirs = [d for d in (list(path_dirs) if path_dirs is not None
+                        else os.environ.get("PATH", "").split(os.pathsep))
+            if d]
+
+    def _scan_dir(directory: str) -> list[InstalledApp]:
+        rows: list[InstalledApp] = []
         try:
             entries = os.listdir(directory)
         except OSError:
-            continue
+            return rows
         for name in sorted(entries):
-            if name in seen:
-                continue
             full = os.path.join(directory, name)
             try:
                 if not os.path.isfile(full) or not os.access(full, os.X_OK):
                     continue
             except OSError:
                 continue
-            seen.add(name)
-            apps.append(InstalledApp(
-                name=name,
-                install_location=directory,
-                executable_path=full,
-                launch_command=[full],
-                source="path",
-                launchable=True,
-            ))
+            rows.append(InstalledApp(
+                name=name, install_location=directory,
+                executable_path=full, launch_command=[full],
+                source="path", launchable=True))
+        return rows
+
+    apps: list[InstalledApp] = []
+    seen: set[str] = set()
+    for rows in _parallel(_scan_dir, dirs):
+        for app in rows:
+            if app.name in seen:
+                continue
+            seen.add(app.name)
+            apps.append(app)
     return apps
 
 
@@ -606,21 +633,21 @@ def scan_macos_apps(dirs: Iterable[str | Path] | None = None,
                     env: dict[str, str] | None = None,
                     ) -> list[InstalledApp]:
     """``.app`` bundles: name/version/publisher from ``Info.plist``."""
-    apps: list[InstalledApp] = []
     search = [Path(d) for d in dirs] if dirs is not None \
         else _mac_applications_dirs(env)
-    for directory in search:
-        if not directory.is_dir():
-            continue
-        for bundle in sorted(directory.glob("*.app")):
+    bundles = [bundle for directory in search if directory.is_dir()
+               for bundle in sorted(directory.glob("*.app"))]
+
+    def _parse_bundle(bundle: Path) -> InstalledApp | None:
+        if True:
             plist_path = bundle / "Contents" / "Info.plist"
             try:
                 with plist_path.open("rb") as handle:
                     info = plistlib.load(handle)
             except (OSError, ValueError, plistlib.InvalidFileException):
-                continue
+                return None
             if not isinstance(info, dict):
-                continue
+                return None
             name = (str(info.get("CFBundleDisplayName") or "")
                     or str(info.get("CFBundleName") or "")
                     or bundle.stem)
@@ -648,7 +675,7 @@ def scan_macos_apps(dirs: Iterable[str | Path] | None = None,
                     candidate = candidate.with_suffix(".icns")
                 if candidate.exists():
                     icon_path = str(candidate)
-            apps.append(InstalledApp(
+            return InstalledApp(
                 name=name,
                 version=version,
                 publisher=str(info.get("CFBundleIdentifier") or ""),
@@ -661,8 +688,10 @@ def scan_macos_apps(dirs: Iterable[str | Path] | None = None,
                 launchable=launchable,
                 launch_note=launch_note,
                 bundle_id=str(info.get("CFBundleIdentifier") or ""),
-            ))
-    return apps
+            )
+
+    return [app for app in _parallel(_parse_bundle, bundles)
+            if app is not None]
 
 
 # --------------------------------------------------------------------------
@@ -771,68 +800,173 @@ class AppInventory:
         self._lock = threading.Lock()
         self._cached: ScanResult | None = None
         self._scanned_epoch = 0.0
+        self._scanning = False
+        self._scan_done = threading.Event()
+        self._scan_done.set()
+        self._scan_count = 0
+        self._last_scan_ms: float | None = None
 
     # -- scanning ---------------------------------------------------------
 
-    def scan(self, force: bool = False) -> ScanResult:
-        """The inventory, re-scanned when forced or when the cache is stale."""
+    def scan(self, force: bool = False, *,
+             stale_ok: bool = False) -> ScanResult:
+        """The inventory, re-scanned when forced or cache is stale.
+
+        Scanning runs outside the lock on parallel source lanes:
+        readers of the cached inventory never block behind a scan.
+        Concurrent scans coalesce single-flight. With
+        ``stale_ok=True`` a stale cache is served immediately and
+        revalidated on a background lane (stale-while-revalidate);
+        the default keeps the exact synchronous freshness contract.
+        """
         with self._lock:
-            if self._cached is not None and not force \
-                    and self.ttl_seconds > 0:
-                age = time.time() - self._scanned_epoch
-                if age < self.ttl_seconds:
+            cached = self._cached
+            fresh = cached is not None and not force \
+                and self.ttl_seconds > 0 \
+                and (time.time() - self._scanned_epoch) < self.ttl_seconds
+            if fresh:
+                return cached
+            if stale_ok and cached is not None and not force:
+                if not self._scanning:
+                    self._scanning = True
+                    self._scan_done = threading.Event()
+                    threading.Thread(target=self._scan_background,
+                                     name="sysprofile-apps-refresh",
+                                     daemon=True).start()
+                return cached
+            if self._scanning:
+                done, leader = self._scan_done, False
+            else:
+                self._scanning = True
+                self._scan_done = threading.Event()
+                done, leader = self._scan_done, True
+        if not leader:
+            done.wait()
+            with self._lock:
+                if self._cached is not None:
                     return self._cached
+            return self.scan(force=force)
+        return self._scan_leader(done)
+
+    def _scan_background(self) -> None:
+        with self._lock:
+            done = self._scan_done
+        try:
+            self._scan_leader(done)
+        except Exception:  # noqa: BLE001 — stale cache stays served
+            pass
+
+    def _scan_leader(self, done: threading.Event) -> ScanResult:
+        from .department import record_outcome
+
+        started = time.perf_counter()
+        try:
             result = self._scan_now()
+        except Exception as exc:
+            record_outcome("apps_scan", False,
+                           detail=f"errored: {type(exc).__name__}: {exc}",
+                           latency_ms=(time.perf_counter() - started)
+                           * 1000)
+            with self._lock:
+                self._scanning = False
+            done.set()
+            raise
+        with self._lock:
             self._cached = result
             self._scanned_epoch = time.time()
-            return result
+            self._scan_count += 1
+            self._last_scan_ms = round(
+                (time.perf_counter() - started) * 1000, 3)
+            self._scanning = False
+        done.set()
+        record_outcome(
+            "apps_scan", not result.errors,
+            detail=(f"{len(result.apps)} apps; "
+                    f"errors: {'; '.join(result.errors[:3])}"
+                    if result.errors else
+                    f"{len(result.apps)} apps from "
+                    f"{len(result.sources)} sources"),
+            latency_ms=(time.perf_counter() - started) * 1000)
+        return result
 
     def refresh(self) -> ScanResult:
         """Re-scan now, whatever the cache says."""
         return self.scan(force=True)
 
+    def refresh_async(self) -> bool:
+        """Kick a background re-scan; True when one was started.
+
+        Readers keep serving the current cache meanwhile — a
+        refresh never blocks a listing.
+        """
+        with self._lock:
+            if self._scanning:
+                return False
+            self._scanning = True
+            self._scan_done = threading.Event()
+        threading.Thread(target=self._scan_background,
+                         name="sysprofile-apps-refresh",
+                         daemon=True).start()
+        return True
+
+    def stats(self) -> dict[str, Any]:
+        """Inventory metrics/health without triggering a scan."""
+        with self._lock:
+            return {"scan_count": self._scan_count,
+                    "last_scan_ms": self._last_scan_ms,
+                    "scanning": self._scanning,
+                    "cached_apps": (len(self._cached.apps)
+                                    if self._cached else None),
+                    "cache": self.cache_info()}
+
     def _scan_now(self) -> ScanResult:
+        # Sources are independent latency-bound probes: parallel
+        # lanes, deterministic merge order (source declaration
+        # order), one dead source never sinks the inventory.
+        platform = self.platform
+        jobs: list[tuple[str, Callable[[], Any]]] = []
+        if platform.startswith("win"):
+            jobs = [
+                ("registry", lambda: scan_windows_registry(
+                    self.winreg_mod)),
+                ("start_menu", lambda: scan_start_menu(
+                    self.start_menu_dirs, self.env)),
+                ("winget", lambda: scan_winget(self.winget_runner)),
+                ("path", lambda: scan_path(self.path_dirs)),
+            ]
+        elif platform == "darwin":
+            jobs = [
+                ("bundle", lambda: scan_macos_apps(
+                    self.applications_dirs, self.env)),
+                ("path", lambda: scan_path(self.path_dirs)),
+            ]
+        else:
+            jobs = [
+                ("desktop", lambda: scan_desktop_files(
+                    self.desktop_dirs, self.env)),
+                ("path", lambda: scan_path(self.path_dirs)),
+            ]
+
+        def _run(job: tuple[str, Callable[[], Any]]
+                 ) -> tuple[str, list[InstalledApp], str | None]:
+            source, fn = job
+            try:
+                outcome = fn()
+            except Exception as exc:  # noqa: BLE001 — one dead source
+                return source, [], str(exc)
+            if source == "winget":  # (apps, error) shape
+                rows, error = outcome
+                return source, list(rows), error
+            return source, list(outcome), None
+
         found: list[InstalledApp] = []
         sources: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
-        platform = self.platform
-
-        def _run(source: str, fn: Callable[[], list[InstalledApp]]) -> None:
-            try:
-                rows = fn()
-            except Exception as exc:  # noqa: BLE001 — one dead source
-                # must never sink the whole inventory.
-                sources[source] = {"count": 0, "error": str(exc)}
-                errors.append(f"{source}: {exc}")
-                return
-            sources[source] = {"count": len(rows), "error": None}
+        for source, rows, error in _parallel(_run, jobs):
+            sources[source] = {"count": len(rows), "error": error}
+            if error:
+                errors.append(f"{source}: {error}")
             found.extend(rows)
-
-        if platform.startswith("win"):
-            _run("registry", lambda: scan_windows_registry(
-                self.winreg_mod))
-            _run("start_menu", lambda: scan_start_menu(
-                self.start_menu_dirs, self.env))
-            try:
-                winget_apps, winget_error = scan_winget(
-                    self.winget_runner)
-            except Exception as exc:  # noqa: BLE001 — same rule
-                winget_apps, winget_error = [], str(exc)
-            sources["winget"] = {"count": len(winget_apps),
-                                 "error": winget_error}
-            if winget_error:
-                errors.append(f"winget: {winget_error}")
-            found.extend(winget_apps)
-            _run("path", lambda: scan_path(self.path_dirs))
-        elif platform == "darwin":
-            _run("bundle", lambda: scan_macos_apps(
-                self.applications_dirs, self.env))
-            _run("path", lambda: scan_path(self.path_dirs))
-        else:
-            _run("desktop", lambda: scan_desktop_files(
-                self.desktop_dirs, self.env))
-            _run("path", lambda: scan_path(self.path_dirs))
-
         merged = _merge_apps(found)
         merged.sort(key=lambda app: (_norm(app.name), _norm(
             app.executable_path)))
@@ -865,10 +999,15 @@ class AppInventory:
 
     def list_apps(self, *, query: str = "", source: str = "",
                   limit: int = 0, include_hidden: bool = False,
-                  force: bool = False,
+                  force: bool = False, stale_ok: bool = False,
                   ) -> tuple[list[InstalledApp], dict[str, Any]]:
-        """List (optionally filtered); ``limit=0`` means unlimited."""
-        result = self.scan(force=force)
+        """List (optionally filtered); ``limit=0`` means unlimited.
+
+        ``stale_ok=True`` serves a stale cache immediately and
+        revalidates in background — listings never block behind a
+        scan when an inventory already exists.
+        """
+        result = self.scan(force=force, stale_ok=stale_ok)
         rows = result.apps
         if not include_hidden:
             rows = [app for app in rows if not app.hidden]

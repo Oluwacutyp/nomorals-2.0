@@ -497,6 +497,26 @@ class Outbox:
                     _log.debug("outbox: cancel failed for %s: %s",
                                row.get("id"), exc)
 
+    def topics(self) -> list[tuple[str, str, str]]:
+        """(topic, platform, chat_key) for every outbox topic —
+        the fan-out list for parallel draining (gateway lanes)."""
+        try:
+            rows = self.db.query(
+                f"SELECT DISTINCT topic FROM {self.queue.TABLE} "
+                f"WHERE topic LIKE ?",
+                (f"{OUTBOX_TOPIC_PREFIX}:%",),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("outbox: topic scan failed: %s", exc)
+            return []
+        out = []
+        for row in rows:
+            topic = str(row.get("topic") or "")
+            platform, chat_key = _split_topic(topic)
+            if platform and chat_key:
+                out.append((topic, platform, chat_key))
+        return sorted(out)
+
     def drain_all(
         self,
         send_fn: Callable[[dict[str, Any]], Any],

@@ -344,6 +344,8 @@ class ChatGateway:
         userbot_fallback: bool | None = None,
         bot_down_probes: int | None = None,
         bot_down_probe_interval_s: float | None = None,
+        tune: Any = None,
+        outbox_lane_workers: int | None = None,
     ) -> None:
         """Create the gateway.
 
@@ -446,6 +448,19 @@ class ChatGateway:
         #: raises, never blocks the feed. Set by scripts/run_chat_bot.py.
         self.console_mirror: Callable[[Any], None] | None = None
         self._chat_locks: dict[str, threading.Lock] = {}
+        #: Outbox lanes state (see _submit_outbox_lane).  The
+        #: executor builds lazily on first send so constructing a
+        #: gateway never spawns threads it may not need.
+        self._tune = tune
+        self._outbox_lane_workers = outbox_lane_workers
+        self._outbox_executor: Any = None
+        self._outbox_lane_lock = threading.Lock()
+        self._outbox_lane_local = threading.local()
+        self._outbox_seen: dict[tuple[str, str], Any] = {}
+        self._outbox_seen_order: list[tuple[str, str]] = []
+        self._outbox_lane_stats = {"submitted": 0, "sent": 0,
+                                   "failed": 0, "deduped": 0,
+                                   "retries": 0, "fallbacks": 0}
         #: Last-use stamp per chat lock (hang-fix 2026-12-13): the
         #: prune below needs to know which locks are idle, and the
         #: rate-limit stamp is not a use stamp. Pruned alongside.
@@ -585,6 +600,13 @@ class ChatGateway:
         return started
 
     def stop(self) -> None:
+        executor = getattr(self, "_outbox_executor", None)
+        if executor is not None:
+            self._outbox_executor = None
+            try:
+                executor.shutdown(wait=False)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("gateway.outbox_lanes_stop", exc)
         for adapter in self._snapshot_adapters().values():
             try:
                 adapter.stop()
@@ -714,6 +736,10 @@ class ChatGateway:
         with self._stats_lock:
             out["_stats"] = dict(self.stats)
         out["_delivery_mode"] = self.delivery_mode
+        try:
+            out["_outbox_lanes"] = self.outbox_lane_stats()
+        except Exception:  # noqa: BLE001 - status never raises
+            pass
         # Rate-limit state, inspectable from the terminal: what was
         # dropped, where, and how full each sender's window is — the
         # 2026-12-13 silence was invisible exactly because none of
@@ -1884,6 +1910,301 @@ class ChatGateway:
         return self.outbox.receipts(
             chat_key=chat_key, platform=platform, since=since, limit=limit)
 
+    # ── outbox lanes (multi-group adoption) ─────────────────────────
+    # Real sends ride per-chat FIFO lanes on a priority executor:
+    # parallel across chats/platforms, ordered inside one room
+    # (Telegram family views of a group are ONE lane), deduped by
+    # caller send id, owner sends on the reserved interactive lane,
+    # exception retry/backoff blocks only its own chat.  The sync
+    # send()/send_file() API is unchanged — the caller waits on its
+    # own lane future; send_async() exposes the future for fan-out
+    # (broadcasts, digests) so one slow chat never serialises the
+    # rest.  Any lane failure falls back to the inline path: lanes
+    # are speed, never a new way to lose a message.  Scheduling
+    # only — width adapts to the profile envelope, capability and
+    # message quality never shrink with it.
+    def set_tune(self, tune: Any) -> None:
+        """Adopt the environment envelope for lane sizing.  If the
+        executor already built at a different width and is idle, it
+        is rebuilt lazily at the new width."""
+        self._tune = tune
+        with self._outbox_lane_lock:
+            executor = self._outbox_executor
+            if executor is not None:
+                try:
+                    idle = executor.stats().get("pending", 0) == 0
+                except Exception:  # noqa: BLE001
+                    idle = False
+                if idle and executor.workers != self._outbox_lane_width():
+                    self._outbox_executor = None
+                    executor.shutdown(wait=False)
+
+    def _outbox_lane_width(self) -> int:
+        """Lane workers: explicit override → env → profile envelope
+        → 16.  0 = lanes off (inline sends, the old path)."""
+        override = getattr(self, "_outbox_lane_workers", None)
+        if override is not None:
+            return max(0, int(override))
+        env = os.environ.get("NM_OUTBOX_LANES_WORKERS", "").strip()
+        if env:
+            try:
+                return max(0, int(env))
+            except ValueError:
+                pass
+        if os.environ.get("NM_OUTBOX_LANES", "1").strip().lower() \
+                in {"0", "off", "no", "false"}:
+            return 0
+        tune = getattr(self, "_tune", None)
+        if tune is not None:
+            def _field(*names: str) -> int:
+                sources = [tune]
+                for attr in ("sizing_envelope", "envelope",
+                             "live_signals", "sizing", "signals"):
+                    try:
+                        value = tune.get(attr) if isinstance(
+                            tune, dict) else getattr(tune, attr, None)
+                        if callable(value):
+                            value = value()
+                        if value is not None:
+                            sources.append(value)
+                    except Exception:  # noqa: BLE001
+                        continue
+                for source in sources:
+                    for name in names:
+                        try:
+                            value = source.get(name) if isinstance(
+                                source, dict) else getattr(
+                                    source, name, None)
+                            if value is not None:
+                                return int(value)
+                        except Exception:  # noqa: BLE001
+                            continue
+                return 0
+            chats = _field("chat_width", "max_parallel_chats",
+                           "parallel_chats")
+            threads = _field("threads", "workers")
+            missions = _field("mission_max_concurrent", "missions",
+                              "mission_width")
+            groups = _field("group_actor_parallelism")
+            if chats or threads or missions or groups:
+                # Floor 4: even the smallest profile keeps owner +
+                # several groups moving; ceiling 64 for big boxes.
+                return max(4, min(64, max(chats * 4, threads,
+                                          missions * 4, groups)))
+        return 16
+
+    def _outbox_lane_executor(self) -> Any | None:
+        width = self._outbox_lane_width()
+        if width <= 0:
+            return None
+        with self._outbox_lane_lock:
+            if self._outbox_executor is None:
+                try:
+                    from ...core.lanes import PriorityLaneExecutor
+
+                    self._outbox_executor = PriorityLaneExecutor(
+                        workers=width, interactive_reserve=2,
+                        thread_name_prefix="nm-outbox")
+                except Exception as exc:  # noqa: BLE001 - fallback inline
+                    record_failure("gateway.outbox_lanes_build", exc)
+                    return None
+            return self._outbox_executor
+
+    @staticmethod
+    def _send_lane_key(chat: ChatRef) -> str:
+        platform = str(getattr(chat, "platform", "") or "")
+        chat_id = str(getattr(chat, "chat_id", "") or "")
+        kind = str(getattr(chat, "kind", "") or "")
+        if platform in ("telegram", "telegram-bot",
+                        "telegram-personal") \
+                and kind in ("group", "channel") \
+                and chat_id.startswith("-"):
+            thread = str(getattr(chat, "thread_id", "") or "")
+            base = f"telegram:{chat_id}"
+            return f"{base}:{thread}" if thread else base
+        return str(getattr(chat, "key", "") or f"{platform}:{chat_id}")
+
+    def _lane_priority(self, chat: ChatRef, priority: Any) -> int:
+        if isinstance(priority, (int, float)) \
+                and not isinstance(priority, bool):
+            return int(priority)
+        named = {"owner": 0, "interactive": 0, "urgent": 0,
+                 "owner-command": 5, "command": 5, "high": 5,
+                 "standard": 10, "normal": 10,
+                 "background": 20, "low": 20}
+        if priority is not None:
+            value = named.get(str(priority).strip().lower())
+            if value is not None:
+                return value
+        # Owner's own chats ride the reserved lane by default.
+        if str(getattr(chat, "key", "") or "") in self.owner_chats:
+            return 0
+        return 10
+
+    def _submit_outbox_lane(self, chat: ChatRef, deliver: Callable,
+                            *, send_id: str = "",
+                            priority: Any = None) -> Any | None:
+        """Submit one prepared send to its chat lane.  Returns the
+        future, or None when lanes are off/unavailable (caller runs
+        inline — the fallback is always the old path)."""
+        lane_key = self._send_lane_key(chat)
+        # Already inside a lane job for this chat: queueing behind
+        # ourselves and waiting would deadlock; run inline (the
+        # per-chat lock still orders the actual adapter call).
+        if getattr(self._outbox_lane_local, "key", None) == lane_key:
+            return None
+        dedupe = (lane_key, str(send_id)) if send_id else None
+        if dedupe is not None:
+            with self._outbox_lane_lock:
+                seen = self._outbox_seen.get(dedupe)
+                if seen is not None:
+                    self._outbox_lane_stats["deduped"] += 1
+                    return seen
+        executor = self._outbox_lane_executor()
+        if executor is None:
+            return None
+
+        def _run() -> Any:
+            self._outbox_lane_local.key = lane_key
+            try:
+                last: BaseException | None = None
+                # Retry with backoff, blocking only this chat's
+                # lane (see transient-result rule below).
+                for attempt in range(3):
+                    try:
+                        result = deliver()
+                    except BaseException as exc:  # noqa: BLE001
+                        last = exc
+                        with self._outbox_lane_lock:
+                            self._outbox_lane_stats["retries"] += 1
+                        time.sleep(0.05 * (attempt + 1))
+                        continue
+                    # Transient/unknown failure RESULT (inner chunk
+                    # retry already exhausted): one more lane round
+                    # with backoff, blocking only this chat.  Never
+                    # retry a partial multi-chunk delivery (earlier
+                    # chunks landed; re-sending duplicates them) or
+                    # a durable queued-for-retry row.
+                    if not getattr(result, "ok", False) \
+                            and attempt < 2:
+                        error = str(getattr(result, "error", "")
+                                    or "")
+                        partial = error.startswith("chunk ") and \
+                            not error.startswith("chunk 1/")
+                        if not partial and "queued for retry" \
+                                not in error:
+                            from .send_retry import \
+                                classify_send_error
+
+                            if classify_send_error(error) in (
+                                    "transient", "unknown"):
+                                with self._outbox_lane_lock:
+                                    self._outbox_lane_stats[
+                                        "retries"] += 1
+                                time.sleep(0.05 * (attempt + 1))
+                                continue
+                    with self._outbox_lane_lock:
+                        self._outbox_lane_stats[
+                            "sent" if getattr(result, "ok", False)
+                            else "failed"] += 1
+                    return result
+                with self._outbox_lane_lock:
+                    self._outbox_lane_stats["failed"] += 1
+                raise last  # type: ignore[misc]
+            finally:
+                self._outbox_lane_local.key = None
+
+        try:
+            future = executor.submit(
+                _run, priority=self._lane_priority(chat, priority),
+                key=f"outbox:{lane_key}")
+        except Exception as exc:  # noqa: BLE001 - LaneFull etc: inline
+            record_failure("gateway.outbox_lanes_submit", exc)
+            with self._outbox_lane_lock:
+                self._outbox_lane_stats["fallbacks"] += 1
+            return None
+        with self._outbox_lane_lock:
+            self._outbox_lane_stats["submitted"] += 1
+            if dedupe is not None:
+                self._outbox_seen[dedupe] = future
+                self._outbox_seen_order.append(dedupe)
+                while len(self._outbox_seen_order) > 10000:
+                    old = self._outbox_seen_order.pop(0)
+                    self._outbox_seen.pop(old, None)
+        return future
+
+    def outbox_lane_stats(self) -> dict[str, Any]:
+        with self._outbox_lane_lock:
+            stats = dict(self._outbox_lane_stats)
+            executor = self._outbox_executor
+        stats["width"] = self._outbox_lane_width()
+        stats["lanes"] = executor.stats() if executor else None
+        return stats
+
+    def send_async(self, platform: str, chat: ChatRef | str,
+                   text: str, **kw: Any) -> Any:
+        """Queue one send on its chat lane; returns a Future of
+        SendResult.  Cross-chat sends run in parallel, same-chat
+        sends stay FIFO.  Falls back to an already-completed future
+        on the inline path when lanes are off."""
+        from concurrent.futures import Future
+
+        ref = chat if isinstance(chat, ChatRef) \
+            else ChatRef.parse(str(chat))
+        send_id = str(kw.pop("send_id", "") or "")
+        priority = kw.pop("priority", None)
+        future = self._submit_outbox_lane(
+            ref,
+            lambda: self.send(platform, ref, text,
+                              _lane_bypass=True, **kw),
+            send_id=send_id, priority=priority)
+        if future is not None:
+            return future
+        done: Future = Future()
+        try:
+            done.set_result(self.send(platform, ref, text,
+                                      _lane_bypass=True, **kw))
+        except BaseException as exc:  # noqa: BLE001
+            done.set_exception(exc)
+        return done
+
+    def drain_outbox(self) -> dict[str, list[dict[str, Any]]]:
+        """Drain every durable-outbox topic in parallel across
+        chats (per-chat FIFO inside each topic).  One dead platform
+        blocks only its own chats."""
+        if self.outbox is None:
+            return {}
+        topics_fn = getattr(self.outbox, "topics", None)
+        if not callable(topics_fn):
+            return self.outbox.drain_all(self._deliver_outbox_payload)
+        results: dict[str, list[dict[str, Any]]] = {}
+        futures = {}
+        for topic, platform, chat_key in topics_fn():
+            ref = ChatRef.parse(chat_key) \
+                if ":" in chat_key else None
+            if ref is None:
+                continue
+            future = self._submit_outbox_lane(
+                ref,
+                lambda ck=chat_key, pf=platform:
+                    self.outbox.deliver_chat(
+                        ck, pf, self._deliver_outbox_payload))
+            if future is None:
+                results[topic] = self.outbox.deliver_chat(
+                    chat_key, platform, self._deliver_outbox_payload)
+            else:
+                futures[topic] = future
+        for topic, future in futures.items():
+            try:
+                results[topic] = future.result()
+            except Exception as exc:  # noqa: BLE001 - per-topic isolation
+                results[topic] = [{
+                    "job_id": "", "ok": False,
+                    "state": "failed_transient", "attempts": 0,
+                    "message_id": "",
+                    "error": f"{type(exc).__name__}: {exc}"}]
+        return results
+
     def send(
         self,
         platform: str,
@@ -1903,6 +2224,9 @@ class ChatGateway:
         origin_command: str | None = None,
         mentions: list[str] | None = None,
         system: bool = False,
+        send_id: str = "",
+        priority: Any = None,
+        _lane_bypass: bool = False,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
 
@@ -2014,6 +2338,21 @@ class ChatGateway:
         # the identical button from the dict form.
         buttons = _normalize_buttons(buttons)
 
+        if not _lane_bypass and ordered:
+            _future = self._submit_outbox_lane(
+                chat,
+                lambda: self.send(
+                    platform, chat, text, reply_to=reply_to,
+                    ordered=ordered, buttons=buttons,
+                    reply_keyboard=reply_keyboard,
+                    parse_mode=parse_mode, durable=durable,
+                    durable_kind=durable_kind, fresh=fresh,
+                    output_kind=output_kind, output_meta=output_meta,
+                    origin_command=origin_command, mentions=mentions,
+                    system=system, _lane_bypass=True),
+                send_id=send_id, priority=priority)
+            if _future is not None:
+                return _future.result()
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             result = self._send_durable(
@@ -2088,6 +2427,9 @@ class ChatGateway:
         output_meta: dict[str, Any] | None = None,
         view_once: bool = False,
         audience: str = "",
+        send_id: str = "",
+        priority: Any = None,
+        _lane_bypass: bool = False,
     ) -> SendResult:
         """Send a file, auto-compressing when it would exceed ``max_send_mb``.
 
@@ -2141,6 +2483,22 @@ class ChatGateway:
         for the owner himself are personal and stay unmarked, and
         only a caller that knows the surface opts in.
         """
+        if not _lane_bypass:
+            _ref = chat if isinstance(chat, ChatRef) \
+                else ChatRef.parse(str(chat))
+            _future = self._submit_outbox_lane(
+                _ref,
+                lambda: self.send_file(
+                    platform, _ref, path, caption=caption,
+                    max_send_mb=max_send_mb, durable=durable,
+                    durable_kind=durable_kind, kind=kind, name=name,
+                    buttons=buttons, origin_command=origin_command,
+                    output_kind=output_kind, output_meta=output_meta,
+                    view_once=view_once, audience=audience,
+                    _lane_bypass=True),
+                send_id=send_id, priority=priority)
+            if _future is not None:
+                return _future.result()
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         adapter = self._adapter_for(chat.platform)
         if adapter is None:
@@ -2290,6 +2648,34 @@ class ChatGateway:
         sent = failed = 0
         aborted = False
         consecutive_failures = 0
+        if pace_seconds <= 0 and len(chats or []) > 1:
+            # No pacing requested: fan out on the outbox lanes —
+            # every chat in parallel, per-chat FIFO preserved.
+            # (Paced broadcasts stay sequential: the pace IS the
+            # platform rate-limit courtesy.)
+            pending = []
+            for chat in chats or []:
+                ref = chat if isinstance(chat, ChatRef) \
+                    else ChatRef.parse(str(chat))
+                pending.append((ref, self.send_async(
+                    platform, ref, text, buttons=buttons,
+                    parse_mode=parse_mode, system=True)))
+            for ref, future in pending:
+                try:
+                    result = future.result()
+                except Exception as exc:  # noqa: BLE001
+                    result = SendResult(
+                        ok=False, platform=platform,
+                        error=f"{type(exc).__name__}: {exc}")
+                results.append({"chat": ref.key, "ok": result.ok,
+                                "error": result.error or ""})
+                if result.ok:
+                    sent += 1
+                else:
+                    failed += 1
+            self._bump("broadcast_sends", sent)
+            return {"sent": sent, "failed": failed,
+                    "aborted": False, "results": results}
         for chat in chats or []:
             if consecutive_failures >= stop_on:
                 aborted = True

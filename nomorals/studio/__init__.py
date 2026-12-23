@@ -14,6 +14,11 @@ Devon's Studio is one app (``studio``, interface 1). A theme wears
 the Studio's look; a plug-in adds a declarative panel to a Studio
 page; a resource pack is data the Studio lists. Themes carry no
 code and plug-ins ask for no permissions, in version 1.
+
+The corporation around the specialists — lanes, batch install/
+audit, integrity verify, recovery, metrics, health, learning,
+QA, standalone proof — lives in ``department.py``;
+``python -m nomorals.studio`` proves it alone. See README.md.
 """
 
 from __future__ import annotations
@@ -33,6 +38,24 @@ from .store import (
     StudioStore,
     UnpackError,
     default_extensions_dir,
+)
+from .department import (
+    SPECIALISTS as STUDIO_SPECIALISTS,
+)
+from .department import (
+    audit_batch,
+    audit_package,
+    department_action as studio_department_action,
+    install_batch,
+    learning_stats as studio_learning_stats,
+    metrics as studio_metrics,
+    parallel_map as studio_parallel_map,
+    qa_self_check as studio_qa_self_check,
+    recover_store,
+    resolve_workers as studio_resolve_workers,
+    self_proof as studio_self_proof,
+    studio_health,
+    verify_store,
 )
 from .tier import Policy, Tier
 from .version import Version
@@ -58,6 +81,20 @@ __all__ = [
     "ThemeFile",
     "Tier",
     "UnpackError",
+    "STUDIO_SPECIALISTS",
     "Version",
+    "audit_batch",
+    "audit_package",
     "default_extensions_dir",
+    "install_batch",
+    "recover_store",
+    "studio_department_action",
+    "studio_health",
+    "studio_learning_stats",
+    "studio_metrics",
+    "studio_parallel_map",
+    "studio_qa_self_check",
+    "studio_resolve_workers",
+    "studio_self_proof",
+    "verify_store",
 ]

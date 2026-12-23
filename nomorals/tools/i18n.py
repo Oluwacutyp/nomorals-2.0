@@ -38,7 +38,9 @@ def register(registry: Any) -> None:
         description=(
             "Catalog translations, plurals and locale formatting. "
             "action: translate (key, locale, count, params) | locales "
-            "| check (checker gate + completeness) | format (kind="
+            "| check (checker gate + completeness) | batch (jobs/keys, "
+            "parallel lanes) | health | stats (metrics + learning) "
+            "| format (kind="
             "number|date|currency|percent, value, locale) | plural "
             "(key, locale, count) | bridge (pack=ng|gh|…) | mt "
             "(locale -> translation-ladder code). A key no catalog "
@@ -61,7 +63,10 @@ def register(registry: Any) -> None:
         from ..i18n import (
             check_catalogs,
             default_translator,
-            load_catalogs,
+            i18n_health,
+            learning_stats,
+            load_catalogs_cached,
+            metrics,
         )
         from ..i18n.format import (
             format_currency,
@@ -72,7 +77,7 @@ def register(registry: Any) -> None:
 
         verb = (action or "locales").lower()
         if verb == "locales":
-            catalogs = load_catalogs()
+            catalogs = load_catalogs_cached()
             return {"locales": catalogs.locales(),
                     "completeness": catalogs.completeness()}
         if verb == "translate":
@@ -103,7 +108,32 @@ def register(registry: Any) -> None:
             report = check_catalogs()
             return {"ok": report.ok, "issues": report.issues,
                     "completeness": report.completeness,
-                    "locales": report.locales}
+                    "locales": report.locales,
+                    "elapsed_s": report.elapsed_s,
+                    "workers": report.workers}
+        if verb == "health":
+            health = i18n_health()
+            return {"ok": health["status"] != "degraded",
+                    "health": health}
+        if verb == "stats":
+            return {"ok": True, "metrics": metrics(),
+                    "learning": learning_stats(),
+                    "translator": default_translator().stats()}
+        if verb == "batch":
+            jobs = kw.get("jobs")
+            if not jobs:
+                keys = kw.get("keys") or []
+                locale = str(kw.get("locale", "") or "en")
+                jobs = [{"key": key, "locale": locale}
+                        for key in keys]
+            if not jobs:
+                raise ToolError(
+                    "i18n batch needs jobs=[{key, locale, ...}] "
+                    "or keys=[...] with locale=")
+            workers = kw.get("workers")
+            return default_translator().translate_batch(
+                jobs, workers=(int(workers)
+                               if workers is not None else None))
         if verb == "format":
             kind = str(kw.get("kind", "number")).lower()
             locale = str(kw.get("locale", "") or "en")
@@ -149,4 +179,5 @@ def register(registry: Any) -> None:
                     "mt_code": mt_language_code(locale)}
         raise ToolError(
             "unknown i18n action " + repr(action) + " — translate | "
-            "locales | check | format | plural | bridge | mt")
+            "locales | check | batch | health | stats | format | "
+            "plural | bridge | mt")

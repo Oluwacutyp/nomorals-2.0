@@ -33,6 +33,8 @@ to keep a snapshot live across re-detects.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,8 +48,11 @@ from .detect import (
 
 __all__ = [
     "SystemProfile",
+    "cached_profile_info",
+    "cached_system_profile",
     "detect_system_profile",
     "format_system_profile",
+    "invalidate_cached_profile",
     "system_profile_line",
 ]
 
@@ -75,6 +80,10 @@ class SystemProfile:
     antivirus: dict[str, Any] = field(default_factory=dict)
     tuning: dict[str, Any] = field(default_factory=dict)
     line: str = ""
+    #: per-section probe latency (observability; lanes run in parallel)
+    probe_ms: dict[str, float] = field(default_factory=dict)
+    #: epoch seconds when this snapshot was assembled
+    detected_at: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,6 +106,8 @@ class SystemProfile:
             "antivirus": self.antivirus,
             "tuning": self.tuning,
             "line": self.line,
+            "probe_ms": self.probe_ms,
+            "detected_at": self.detected_at,
             "gaps": self.gaps(),
         }
 
@@ -164,7 +175,9 @@ def detect_system_profile(
         include_public_ip: bool = True,
         refresh_gpu: bool = False,
         refresh_antivirus: bool = False,
-        sample: Any = None) -> SystemProfile:
+        sample: Any = None,
+        workers: int | None = None,
+        probe_timeout_s: float | None = None) -> SystemProfile:
     """Assemble a fresh live system profile for this machine.
 
     ``configured_kind`` is the config pin (``settings.profile`` /
@@ -173,73 +186,205 @@ def detect_system_profile(
     injectable live resource sample (tests); ``include_public_ip``
     controls the STUN probe (a short UDP round-trip; off keeps the
     call fully offline).
+
+    Every independent section probes on parallel lanes (profile-
+    aware width, unlimited owner override) with a per-probe timeout
+    budget: a slow disk/SMART/STUN probe degrades to a named gap
+    instead of serialising the whole profile behind it. Capability
+    is invariant — all sections always probe; only width adapts.
+    Outcome (success/failure) records into department learning.
     """
     from ..core.platform import detect_platform
     from ..core.profile import detect_profile
     from ..core.profile_visible import profile_visible_line
     from ..core.profiles import get_profile, get_profile_kind
     from ..os.resources import detect_environment
+    from .department import probe_lanes, record_outcome
 
-    env_profile = detect_profile(refresh_gpu=refresh_gpu,
-                                 refresh_antivirus=refresh_antivirus)
-    tuning_kind = get_profile_kind()
-    configured = (configured_kind or "").strip().lower() or None
-    if configured is None:
-        pinned = (os.environ.get("NM_PROFILE") or "").strip().lower()
-        configured = pinned or None
+    started = time.perf_counter()
+    try:
+        probes: dict[str, Any] = {
+            "env_profile": lambda: detect_profile(
+                refresh_gpu=refresh_gpu,
+                refresh_antivirus=refresh_antivirus),
+            "resources": lambda: _sample_resources(sample),
+            "os": detect_os_release,
+            "cpu": detect_cpu_detail,
+            "disks": detect_disks,
+            "boot": detect_boot_time,
+            "network": lambda: detect_network_identity(
+                include_public_ip=include_public_ip),
+            "power": _power_status,
+            "platform": lambda: detect_platform().to_dict(),
+            "environment": lambda: detect_environment().to_dict(),
+        }
+        results, timings = probe_lanes(
+            probes, workers=workers, timeout_s=probe_timeout_s,
+            fallback=lambda name, reason: (
+                _probe_gap(name, reason)))
+        env_profile = results["env_profile"]
+        if isinstance(env_profile, dict):  # env probe itself failed
+            raise RuntimeError(env_profile.get("gap")
+                               or "environment probe failed")
+        tuning_kind = get_profile_kind()
+        configured = (configured_kind or "").strip().lower() or None
+        if configured is None:
+            pinned = (os.environ.get("NM_PROFILE") or "").strip().lower()
+            configured = pinned or None
 
-    resources = _sample_resources(sample)
-    memory: dict[str, Any] = {"available": True}
-    if resources.get("available"):
-        memory.update({
-            "total_mb": resources.get("mem_total_mb"),
-            "available_mb": resources.get("mem_available_mb"),
-            "used_percent": resources.get("mem_percent"),
-            "swap_used_percent": resources.get("swap_used_percent"),
-            "effective_mb": resources.get("effective_mem_mb"),
-        })
-    else:
-        memory = {"available": False, "total_mb": env_profile.memory_mb,
-                  "gap": resources.get("gap")}
+        resources = results["resources"]
+        if not isinstance(resources, dict):
+            resources = {"available": False, "gap": "bad sample"}
+        memory: dict[str, Any] = {"available": True}
+        if resources.get("available"):
+            memory.update({
+                "total_mb": resources.get("mem_total_mb"),
+                "available_mb": resources.get("mem_available_mb"),
+                "used_percent": resources.get("mem_percent"),
+                "swap_used_percent": resources.get("swap_used_percent"),
+                "effective_mb": resources.get("effective_mem_mb"),
+            })
+        else:
+            memory = {"available": False,
+                      "total_mb": env_profile.memory_mb,
+                      "gap": resources.get("gap")}
+
+        try:
+            line = profile_visible_line(env_profile)
+        except Exception:  # noqa: BLE001
+            line = f"{env_profile.kind} {env_profile.cpu} vcpu"
+
+        profile = SystemProfile(
+            detected_kind=env_profile.kind,
+            tuning_kind=tuning_kind,
+            configured_kind=configured,
+            detail=env_profile.detail,
+            cloud=env_profile.cloud,
+            os=_section(results, "os"),
+            cpu=_section(results, "cpu"),
+            memory=memory,
+            disks=_section(results, "disks",
+                           {"mounts": [], "devices": [], "gaps": []}),
+            boot=_section(results, "boot"),
+            network=_section(results, "network",
+                             {"interfaces": [], "gaps": []}),
+            power=_section(results, "power"),
+            resources=resources,
+            environment=_section(results, "environment"),
+            platform=_section(results, "platform"),
+            gpu=env_profile.gpu.to_dict(),
+            antivirus=env_profile.antivirus.to_dict(),
+            tuning=get_profile(tuning_kind),
+            line=line,
+            probe_ms=timings,
+            detected_at=time.time(),
+        )
+    except Exception as exc:
+        record_outcome("detect_system_profile", False,
+                       detail=f"errored: {type(exc).__name__}: {exc}",
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        raise
+    gaps = profile.gaps()
+    record_outcome("detect_system_profile", True,
+                   detail=(f"detected {profile.detected_kind}; "
+                           f"{len(gaps)} honest gap(s)"),
+                   latency_ms=(time.perf_counter() - started) * 1000)
+    return profile
+
+
+def _probe_gap(name: str, reason: str) -> dict[str, Any]:
+    """Honest gap section for a timed-out/failed probe, per shape."""
+    gap = f"{name} probe {reason}"
+    if name == "disks":
+        return {"mounts": [], "devices": [], "gaps": [gap]}
+    if name == "network":
+        return {"hostname": None, "interfaces": [], "local_ips": [],
+                "public_ip": None, "public_ip_gap": gap,
+                "resolvers": [], "gaps": [gap]}
+    return {"available": False, "gap": gap}
+
+
+def _section(results: dict[str, Any], name: str,
+             default: dict[str, Any] | None = None) -> dict[str, Any]:
+    value = results.get(name)
+    if isinstance(value, dict):
+        return value
+    return default if default is not None else {
+        "available": False, "gap": f"{name} probe returned no section"}
+
+
+# ── cached snapshot: fast reads, stale-while-revalidate ─────────────
+_cache_lock = threading.Lock()
+_cache: dict[str, Any] = {"profile": None, "at": 0.0, "refreshing": False}
+
+
+def cached_system_profile(*, max_age_s: float = 60.0,
+                          include_public_ip: bool = False,
+                          **detect_kwargs: Any) -> SystemProfile:
+    """Fast cached profile: never blocks behind a scan when a
+    snapshot exists.
+
+    Fresh-enough cache returns immediately. Stale cache returns
+    immediately too and revalidates on a background lane
+    (stale-while-revalidate; age is on ``detected_at``). Only the
+    very first call (no snapshot at all) detects synchronously.
+    ``max_age_s=0`` always revalidates in background.
+    """
+    now = time.time()
+    with _cache_lock:
+        profile = _cache["profile"]
+        age = now - _cache["at"] if profile is not None else None
+        fresh = profile is not None and age is not None \
+            and age < max_age_s
+        start_refresh = profile is not None and not fresh \
+            and not _cache["refreshing"]
+        if start_refresh:
+            _cache["refreshing"] = True
+    if profile is not None:
+        if start_refresh:
+            threading.Thread(
+                target=_revalidate_cache,
+                kwargs={"include_public_ip": include_public_ip,
+                        **detect_kwargs},
+                name="sysprofile-revalidate", daemon=True).start()
+        return profile
+    fresh_profile = detect_system_profile(
+        include_public_ip=include_public_ip, **detect_kwargs)
+    with _cache_lock:
+        _cache.update(profile=fresh_profile, at=time.time())
+    return fresh_profile
+
+
+def _revalidate_cache(**detect_kwargs: Any) -> None:
+    from .department import record_outcome
 
     try:
-        platform_info = detect_platform().to_dict()
-    except Exception as exc:  # noqa: BLE001
-        platform_info = {"available": False,
-                         "gap": f"{type(exc).__name__}: {exc}"}
-    try:
-        environment = detect_environment().to_dict()
-    except Exception as exc:  # noqa: BLE001
-        environment = {"available": False,
-                       "gap": f"{type(exc).__name__}: {exc}"}
+        profile = detect_system_profile(**detect_kwargs)
+        with _cache_lock:
+            _cache.update(profile=profile, at=time.time())
+    except Exception as exc:  # noqa: BLE001 — keep last good snapshot
+        record_outcome("cached_revalidate", False,
+                       detail=f"errored: {type(exc).__name__}: {exc}")
+    finally:
+        with _cache_lock:
+            _cache["refreshing"] = False
 
-    try:
-        line = profile_visible_line(env_profile)
-    except Exception:  # noqa: BLE001
-        line = f"{env_profile.kind} {env_profile.cpu} vcpu"
 
-    return SystemProfile(
-        detected_kind=env_profile.kind,
-        tuning_kind=tuning_kind,
-        configured_kind=configured,
-        detail=env_profile.detail,
-        cloud=env_profile.cloud,
-        os=detect_os_release(),
-        cpu=detect_cpu_detail(),
-        memory=memory,
-        disks=detect_disks(),
-        boot=detect_boot_time(),
-        network=detect_network_identity(
-            include_public_ip=include_public_ip),
-        power=_power_status(),
-        resources=resources,
-        environment=environment,
-        platform=platform_info,
-        gpu=env_profile.gpu.to_dict(),
-        antivirus=env_profile.antivirus.to_dict(),
-        tuning=get_profile(tuning_kind),
-        line=line,
-    )
+def cached_profile_info() -> dict[str, Any]:
+    """Cache observability: presence, age, refreshing, kind."""
+    with _cache_lock:
+        profile, at = _cache["profile"], _cache["at"]
+        refreshing = _cache["refreshing"]
+    return {"cached": profile is not None,
+            "age_s": round(time.time() - at, 1) if profile else None,
+            "refreshing": refreshing,
+            "detected_kind": profile.detected_kind if profile else None}
+
+
+def invalidate_cached_profile() -> None:
+    """Drop the cached snapshot (owner override / tests)."""
+    with _cache_lock:
+        _cache.update(profile=None, at=0.0, refreshing=False)
 
 
 def _gb(mb: Any) -> str:

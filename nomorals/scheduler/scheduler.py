@@ -9,10 +9,15 @@
    :class:`nomorals.scheduler.facade.SchedulerFacade`. New code must
    not construct this class; :func:`nomorals.scheduler.migration.migrate_legacy_jobs`
    moves its live rows onto the canonical engine (run at boot and via
-   ``nm schedule migrate``). This module stays only until its last
-   production caller — the context-less ``TriggerEngine`` fallback —
-   and its dedicated test files are removed; constructing
-   :class:`Scheduler` emits a ``DeprecationWarning`.
+   ``nm schedule migrate``). No production caller remains (the
+   context-less ``TriggerEngine`` now builds an owned canonical
+   scheduler); this module stays only until its dedicated legacy
+   test files (15+ direct importers) are retired and live-row
+   migration is proven empty in the wild — deleting it today would
+   break those tests and the lazy package exports, so it is kept,
+   parallelised on the shared priority lanes (profile-aware width,
+   ``_legacy_scheduler_width``), and constructing :class:`Scheduler`
+   emits a ``DeprecationWarning``.
 
 Production-grade scheduler with:
 - Persistent SQLite storage (+ per-execution history with retention)
@@ -152,6 +157,81 @@ def _env_float(name: str, default: float) -> float:
         return float(os.environ.get(name, "") or default)
     except ValueError:
         return default
+
+
+def _legacy_scheduler_width(settings: Any = None,
+                            tune: Any = None) -> int:
+    """Profile-sized firing width for the retired scheduler.
+
+    Same resolution as the canonical engine: env override →
+    runtune sizing envelope (live signals, getattr-defensive) →
+    build_tune(settings) → detected profile.  Floor 2 everywhere:
+    reminders ride the interactive lane, background firings age —
+    small machines schedule narrower, never serially, and keep the
+    full department.
+    """
+    for env_name in ("NM_USER_SCHEDULER_MAX_CONCURRENT",
+                     "NM_SCHEDULER_MAX_CONCURRENT"):
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            try:
+                return max(1, int(float(env)))
+            except ValueError:
+                pass
+    if tune is None and settings is not None:
+        try:
+            from ..core.runtune import build_tune
+            tune = build_tune(settings)
+        except Exception:  # noqa: BLE001 - sizing never gates work
+            tune = None
+    sizing = getattr(tune, "sizing", None)
+    exact = getattr(sizing, "scheduler_concurrency", None)
+    if isinstance(exact, (int, float)) and exact > 0:
+        return max(1, int(exact))
+    for name in ("sizing_envelope", "envelope", "lane_widths",
+                 "concurrency_envelope", "widths", "sizing"):
+        val = getattr(tune, name, None) if tune is not None else None
+        if val is None:
+            continue
+        try:
+            cand = val() if callable(val) else val
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(cand, dict):
+            scale = cand.get("scale", cand.get("pressure_scale"))
+            for key in ("scheduler_concurrency", "scheduler",
+                        "jobs", "schedule"):
+                width = cand.get(key)
+                if isinstance(width, dict):
+                    width = (width.get("width")
+                             or width.get("max_concurrent")
+                             or width.get("concurrency"))
+                if isinstance(width, (int, float)) and width > 0:
+                    width = int(width)
+                    if isinstance(scale, (int, float)) and 0 < scale < 1:
+                        width = max(2, round(width * float(scale)))
+                    return max(2, min(64, width))
+    kind = str(getattr(getattr(tune, "profile", None), "kind", "")
+               or "").lower()
+    threads = int(getattr(tune, "threads", 0) or 0)
+    if not kind:
+        try:
+            from ..core.profile import resolve_profile
+            prof = resolve_profile(
+                os.environ.get("NM_PROFILE", "").strip())
+            kind = str(getattr(prof, "kind", "") or "pc").lower()
+            threads = threads or max(
+                2, int(getattr(prof, "cpu", 0) or 0) * 2)
+        except Exception:  # noqa: BLE001
+            kind = "pc"
+    # Fallback mirrors runtune SizingEnvelope bases.
+    base, base_threads = {
+        "embedded": (2, 2), "termux": (2, 4), "mobile": (2, 4),
+        "vps": (8, 8), "pc": (12, 16), "workstation": (24, 32),
+        "laptop": (12, 16),
+    }.get(kind, (12, 16))
+    width = round(base * threads / base_threads) if threads else base
+    return max(2, min(64, width))
 
 
 #: Metadata ``weight`` at or above this value marks a task as heavy.
@@ -729,6 +809,9 @@ class Scheduler:
         claim_stale_after_s: float | None = None,
         result_limit: int | None = None,
         due_batch_size: int | None = None,
+        max_concurrent: int | None = None,
+        settings: Any = None,
+        tune: Any = None,
     ) -> None:
         warnings.warn(
             "nomorals.scheduler.scheduler.Scheduler is deprecated: the "
@@ -781,6 +864,21 @@ class Scheduler:
                 "NM_SCHEDULER_DUE_BATCH", 128)))
         else:
             self.due_batch_size = 128
+        #: Firing width (wave 3): due jobs fire in parallel on
+        #: priority lanes instead of inline-serially in the tick.
+        #: Explicit kwarg > env > runtune envelope/tune > profile.
+        self.max_concurrent = (
+            max(1, int(max_concurrent)) if max_concurrent is not None
+            else _legacy_scheduler_width(settings, tune))
+        self._lanes: Any = None
+        self._lanes_lock = threading.Lock()
+        #: task_id -> future for firings dispatched but not settled.
+        #: The tick skips these rows instead of re-dispatching them
+        #: (a duplicate would trip overlap-skip and consume the next
+        #: firing), which is what lets the worker loop keep ticking
+        #: while one job hangs: the hung job wedges only its lane.
+        self._dispatched: dict[str, Any] = {}
+        self._dispatched_lock = threading.Lock()
         self._instance_id = new_id("sched")
         self._generation = 0
         self._stopping = False
@@ -2470,6 +2568,13 @@ class Scheduler:
         self._stopping = True
         self._generation = getattr(self, "_generation", 0) + 1
         self._running = False
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None:
+            self._lanes = None
+            try:
+                lanes.shutdown(wait=False)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.lanes_shutdown", exc)
         self._stop_tick_watchdog()
         thread = self._worker_thread
         if thread is not None \
@@ -2613,15 +2718,133 @@ class Scheduler:
                        label, type(exc).__name__,
                        self._tick_query_failures)
 
+    # ── parallel firing lanes (wave 3: no serial tick) ───────────────
+    def _firing_lanes(self) -> Any:
+        """Shared priority lanes, ``max_concurrent`` workers.
+
+        Reminders = INTERACTIVE (owner-facing, time-sensitive),
+        cron/one-time tick firings = STANDARD, catch-up = BACKGROUND
+        (never occupies the reserved worker on a wide machine; aging
+        keeps it from starving).  Same task_id = same lane key, so a
+        task's firings stay FIFO and never overlap themselves beyond
+        what its overlap policy already decided.
+        """
+        if not hasattr(self, "_lanes_lock"):
+            self._lanes_lock = threading.Lock()
+            self._lanes = None
+            self._dispatched = {}
+            self._dispatched_lock = threading.Lock()
+            self.max_concurrent = _legacy_scheduler_width()
+        with self._lanes_lock:
+            if self._lanes is None:
+                from ..core.lanes import PriorityLaneExecutor
+                workers = max(1, int(self.max_concurrent))
+                self._lanes = PriorityLaneExecutor(
+                    workers=workers,
+                    interactive_reserve=1 if workers >= 4 else 0,
+                    thread_name_prefix="user-sched-job")
+            return self._lanes
+
+    def _dispatch_firings(self, items: list[dict[str, Any]], *,
+                          wait: bool = True) -> list[bool]:
+        """Fire ``items`` in parallel on the lanes; results in order.
+
+        Each item: {kind, fire, row, now, label, priority}.  A hung
+        or crashing job occupies only its own lane — every other due
+        job fires on schedule (the old tick fired inline, serially,
+        so one hung handler wedged the whole scheduler).  With
+        ``wait=False`` (worker loop) firings settle in the
+        background and the tick returns immediately; dispatched
+        task_ids are remembered so later ticks skip those rows
+        instead of re-firing them.  Submission is windowed so a
+        huge due set cannot materialise unbounded futures.
+        """
+        if not items:
+            return []
+        lanes = self._firing_lanes()
+        from ..core.lanes import LaneFull
+
+        def _one(item: dict[str, Any]) -> bool:
+            row = item["row"]
+            self._tick_job = str(row.get("task_id") or "")
+            try:
+                return bool(asyncio.run(item["fire"](dict(row),
+                                                     item["now"])))
+            except CorruptTaskError as exc:
+                if item.get("quarantine_source"):
+                    self._quarantine(row["task_id"], str(exc),
+                                     item["quarantine_source"])
+                else:
+                    self._quarantine(row["task_id"], str(exc))
+                return False
+            except Exception as exc:  # noqa: BLE001 - one bad job
+                self._tick_errors = getattr(
+                    self, "_tick_errors", 0) + 1
+                record_failure(f"scheduler.{item['label']}", exc)
+                _log.exception("%s firing failed: %s",
+                               item["kind"], row.get("task_id"))
+                return False
+
+        futures: list[Any] = []
+        window = max(4, 4 * int(self.max_concurrent))
+        for item in items:
+            while True:
+                try:
+                    fut = lanes.submit(
+                        _one, item, priority=item["priority"],
+                        key=str(item["row"].get("task_id") or ""))
+                    break
+                except LaneFull:
+                    # Backpressure: settle the oldest outstanding
+                    # firing, then retry — work defers, never drops.
+                    if futures:
+                        futures[0].result()
+                    else:  # pragma: no cover - bound > window
+                        time.sleep(0.05)
+            futures.append(fut)
+            with self._dispatched_lock:
+                self._dispatched[str(item["row"].get("task_id")
+                                     or "")] = fut
+
+            def _forget(_f: Any, tid: str = str(
+                    item["row"].get("task_id") or "")) -> None:
+                with self._dispatched_lock:
+                    if self._dispatched.get(tid) is _f:
+                        self._dispatched.pop(tid, None)
+            fut.add_done_callback(_forget)
+            if wait:
+                # Keep at most ``window`` futures outstanding.
+                outstanding = [f for f in futures if not f.done()]
+                if len(outstanding) >= window:
+                    outstanding[0].result()
+        if not wait:
+            return [False] * len(items)
+        return [bool(f.result()) for f in futures]
+
+    def _already_dispatched(self, task_id: str) -> bool:
+        if not hasattr(self, "_dispatched_lock"):
+            return False
+        with self._dispatched_lock:
+            fut = self._dispatched.get(str(task_id))
+            return fut is not None and not fut.done()
+
     def catch_up_on_startup(self) -> list[str]:
         """Fire tasks whose time passed while the scheduler was down.
 
         Each task goes through its own missed-fire policy (``fire_now``
         coalesces one run; ``skip`` drops it) and staleness bound (older
         than ``stale_after_s`` is marked ``missed``).  Returns the ids of
-        tasks that actually fired.  Due rows page in bounded batches;
-        every missed task is still decided in this catch-up.
+        tasks that actually fired, in due order.  Due rows page in
+        bounded batches; every missed task is still decided in this
+        catch-up — now in parallel on the BACKGROUND lane (wave 3:
+        catch-up was serial, so one slow missed job delayed every
+        other missed job at boot), yielding the reserved worker to
+        reminders/manual work and aging so it never starves.
         """
+        from ..core.lanes import BACKGROUND, STANDARD
+        # Between STANDARD and BACKGROUND (see canonical): yields
+        # in queue, ages, never hard-blocked by the reserve.
+        catchup_priority = (STANDARD + BACKGROUND) // 2
         now = time.time()
         fired: list[str] = []
         for kind, fire, label in (
@@ -2631,22 +2854,20 @@ class Scheduler:
             for rows in self._due_batches(
                     kind, now,
                     failure_label=f"scheduler.{label}_rows"):
+                items = []
                 for row in rows:
                     row = dict(row)
                     self._deferrals.pop(row["task_id"], None)
-                    try:
-                        if asyncio.run(fire(row, now)):
-                            fired.append(row["task_id"])
-                    except CorruptTaskError as exc:
-                        self._quarantine(row["task_id"], str(exc),
-                                         "startup")
-                    except Exception as exc:  # noqa: BLE001
-                        self._tick_errors = getattr(
-                            self, "_tick_errors", 0) + 1
-                        record_failure(f"scheduler.{label}", exc)
-                        _log.exception(
-                            "scheduler catch-up %s failed: %s",
-                            kind, row.get("task_id"))
+                    if self._already_dispatched(row["task_id"]):
+                        continue
+                    items.append({
+                        "kind": kind, "fire": fire, "row": row,
+                        "now": now, "label": label,
+                        "priority": catchup_priority,
+                        "quarantine_source": "startup"})
+                outcomes = self._dispatch_firings(items, wait=True)
+                fired.extend(item["row"]["task_id"]
+                             for item, ok in zip(items, outcomes) if ok)
         return fired
 
     def _run_count(self, task_id: str) -> int:
@@ -2731,6 +2952,14 @@ class Scheduler:
                 record_failure("scheduler.health_due_now", exc)
             with self._flight_lock:
                 out["in_flight"] = sorted(self._in_flight)
+            out["max_concurrent"] = int(
+                getattr(self, "max_concurrent", 0) or 0)
+            lanes = getattr(self, "_lanes", None)
+            out["lanes"] = lanes.stats() if lanes is not None else None
+            with getattr(self, "_dispatched_lock",
+                         threading.Lock()):
+                out["dispatched"] = sorted(
+                    getattr(self, "_dispatched", {}) or {})
             out["deferred"] = dict(self._deferrals)
             # upcoming: next 5 firings across cron / reminder / one-time
             try:
@@ -2863,7 +3092,10 @@ class Scheduler:
                 and generation == getattr(self, "_generation", 0):
             try:
                 self._tick_started_at = time.time()
-                self._tick()
+                # Non-blocking: firings settle on the lanes while the
+                # loop keeps ticking — a hung job wedges only its
+                # own lane, never the loop or later due jobs.
+                self._tick(wait=False)
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 self._tick_errors = getattr(self, '_tick_errors', 0) + 1
                 record_failure("scheduler.tick", exc)
@@ -2953,8 +3185,8 @@ class Scheduler:
         except Exception:  # noqa: BLE001 - journaling never breaks the watch
             pass
 
-    def _tick(self) -> None:
-        """Process due tasks.
+    def _tick(self, *, wait: bool = True) -> None:
+        """Process due tasks — in parallel on the firing lanes.
 
         When a resource advisor is injected and reports pressure, heavy
         tasks are deferred this tick (they stay pending and are retried on
@@ -2963,7 +3195,17 @@ class Scheduler:
         every execution lands one row in ``task_runs``.  Due rows page
         in bounded batches (see :meth:`_due_batches`) — memory is
         bounded, work is not.
+
+        Wave 3: firings no longer run inline-serially.  Reminders ride
+        the INTERACTIVE lane, cron/one-time the STANDARD lane, each
+        task keyed to its own FIFO; a hung job wedges only its lane.
+        ``wait=True`` (direct/manual tick) settles the batch before
+        returning, as before; the worker loop passes ``wait=False``
+        and keeps ticking every second while firings settle in the
+        background — rows already dispatched are skipped, never
+        re-fired, so a hung job cannot stall later ticks either.
         """
+        from ..core.lanes import INTERACTIVE, STANDARD
         now = time.time()
         self._last_tick_at = now
         defer_heavy, pressure_reasons = self._pressure_gate()
@@ -2980,10 +3222,14 @@ class Scheduler:
                 ("cron", self._fire_cron, "tick_cron"),
                 ("reminder", self._fire_reminder, "tick_reminder"),
                 ("one_time", self._fire_task, "tick_task")):
+            priority = INTERACTIVE if kind == "reminder" else STANDARD
             for rows in self._due_batches(
                     kind, now, failure_label=f"scheduler.{label}_rows",
                     tick=True):
+                items = []
                 for row in rows:
+                    if self._already_dispatched(row["task_id"]):
+                        continue
                     if self._maybe_defer(row, defer_heavy,
                                          pressure_reasons):
                         deferred += 1
@@ -2992,20 +3238,11 @@ class Scheduler:
                     # is consecutive deferrals, not a lifetime tally
                     # that grows a dict entry per task forever.
                     self._deferrals.pop(row["task_id"], None)
-                    # Name the in-flight job for the tick-stall
-                    # watchdog (hang-fix 2026-12-13): a wedged tick
-                    # is otherwise anonymous.
-                    self._tick_job = str(row.get("task_id") or "")
-                    try:
-                        asyncio.run(fire(dict(row), now))
-                    except CorruptTaskError as exc:
-                        self._quarantine(row["task_id"], str(exc))
-                    except Exception as exc:  # noqa: BLE001 - one bad job
-                        self._tick_errors = getattr(
-                            self, "_tick_errors", 0) + 1
-                        record_failure(f"scheduler.{label}", exc)
-                        _log.exception("%s tick failed: %s", kind,
-                                       row.get("task_id"))
+                    items.append({
+                        "kind": kind, "fire": fire, "row": dict(row),
+                        "now": now, "label": label,
+                        "priority": priority})
+                self._dispatch_firings(items, wait=wait)
         if deferred:
             _log.info(
                 "Scheduler tick deferred %d heavy task(s) under resource pressure "

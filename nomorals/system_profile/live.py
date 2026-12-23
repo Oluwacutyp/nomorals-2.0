@@ -20,6 +20,14 @@ The watcher is a daemon thread: it never blocks boot and never keeps
 a process alive. Detection itself never raises — a failed re-detect
 leaves the last good snapshot in place and records the failure as a
 change entry with ``error`` set.
+
+Corporation depth: reads never block behind a scan (detection runs
+outside the lock; snapshot serves the last good profile while a
+refresh is in flight), concurrent refreshes coalesce single-flight
+instead of queueing duplicate scans, the watcher backs off
+exponentially after failures and recovers on success
+(supervision), and every refresh outcome — success AND failure —
+records into department learning with latency metrics.
 """
 from __future__ import annotations
 
@@ -94,6 +102,15 @@ class LiveSystemProfile:
         self._error: str | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._refreshing = False
+        self._refresh_done = threading.Event()
+        self._refresh_done.set()
+        self._refresh_count = 0
+        self._failure_count = 0
+        self._consecutive_failures = 0
+        self._last_refresh_ms: float | None = None
+        self._last_refresh_at: float | None = None
+        self._last_changed: dict[str, tuple[Any, Any]] = {}
 
     # -- state ---------------------------------------------------------
     @property
@@ -106,12 +123,44 @@ class LiveSystemProfile:
         with self._lock:
             return self._error
 
+    def status(self) -> dict[str, Any]:
+        """Watcher health/metrics without triggering a scan."""
+        with self._lock:
+            return {
+                "watching": self._thread is not None
+                and self._thread.is_alive(),
+                "refresh_interval_s": self.refresh_interval_s,
+                "refreshing": self._refreshing,
+                "refresh_count": self._refresh_count,
+                "failure_count": self._failure_count,
+                "consecutive_failures": self._consecutive_failures,
+                "last_error": self._error,
+                "last_refresh_ms": self._last_refresh_ms,
+                "last_refresh_at": self._last_refresh_at,
+                "changes_recorded": len(self._changes),
+                "has_snapshot": self._profile is not None,
+                "detected_kind": (self._profile.detected_kind
+                                  if self._profile else None),
+            }
+
     def snapshot(self) -> SystemProfile:
-        """Latest profile, detecting fresh on first call."""
+        """Latest profile, detecting fresh on first call.
+
+        Never blocks behind an in-flight refresh: once a snapshot
+        exists it is served immediately (honestly stale until the
+        refresh lands) — owner-interactive reads never queue
+        behind background scans.
+        """
+        with self._lock:
+            profile = self._profile
+        if profile is not None:
+            return profile
+        # First call: detect outside the lock, publish under it.
+        detected = self._detect()
         with self._lock:
             if self._profile is None:
-                self._profile = self._detect_locked()
-                self._fingerprint = _fingerprint(self._profile)
+                self._profile = detected
+                self._fingerprint = _fingerprint(detected)
             return self._profile
 
     def snapshot_dict(self) -> dict[str, Any]:
@@ -123,26 +172,91 @@ class LiveSystemProfile:
             "watching": self._thread is not None
             and self._thread.is_alive(),
             "last_error": self._error,
+            "status": self.status(),
         }
         return data
 
     # -- refresh -------------------------------------------------------
     def refresh(self) -> dict[str, tuple[Any, Any]]:
-        """Force a re-detect now; returns the changed keys ({} = same)."""
+        """Force a re-detect now; returns the changed keys ({} = same).
+
+        Detection runs outside the lock (readers never block).
+        Concurrent refreshes coalesce single-flight: a second
+        caller waits for the in-flight scan and shares its result
+        instead of queueing a duplicate scan behind it.
+        """
         with self._lock:
-            new = self._detect_locked()
-            old_fp = self._fingerprint
-            new_fp = _fingerprint(new)
-            changed = _diff(old_fp or {}, new_fp)
-            self._profile = new
-            self._fingerprint = new_fp
-            if changed:
-                self._record_change_locked(changed)
-            cb = self._on_change
-        if changed and cb is not None:
-            with contextlib.suppress(Exception):  # noqa: BLE001 - callback must not break us
-                cb(changed, new)
-        return changed
+            if self._refreshing:
+                done = self._refresh_done
+                leader = False
+            else:
+                self._refreshing = True
+                self._refresh_done = threading.Event()
+                done = self._refresh_done
+                leader = True
+        if not leader:
+            done.wait()
+            with self._lock:
+                return dict(self._last_changed)
+        started = time.perf_counter()
+        changed: dict[str, tuple[Any, Any]] = {}
+        new: SystemProfile | None = None
+        error: str | None = None
+        try:
+            try:
+                new = self._detect_fn()
+            except Exception as exc:  # noqa: BLE001 — keep last good
+                error = f"{type(exc).__name__}: {exc}"
+                with self._lock:
+                    new = self._profile
+                if new is None:
+                    raise
+            with self._lock:
+                old_fp = self._fingerprint
+                new_fp = _fingerprint(new)
+                changed = _diff(old_fp or {}, new_fp) if not error else {}
+                self._profile = new
+                self._fingerprint = new_fp
+                self._error = error
+                self._refresh_count += 1
+                self._last_refresh_at = time.time()
+                self._last_refresh_ms = round(
+                    (time.perf_counter() - started) * 1000, 3)
+                if error:
+                    self._failure_count += 1
+                    self._consecutive_failures += 1
+                else:
+                    self._consecutive_failures = 0
+                if changed:
+                    self._record_change_locked(changed)
+                self._last_changed = dict(changed)
+                cb = self._on_change
+            self._record_learning(error, changed, started)
+            if changed and cb is not None:
+                with contextlib.suppress(Exception):  # noqa: BLE001
+                    cb(changed, new)
+            return changed
+        finally:
+            with self._lock:
+                self._refreshing = False
+            done.set()
+
+    def _record_learning(self, error: str | None,
+                         changed: dict[str, Any],
+                         started: float) -> None:
+        from .department import record_outcome, suppress_learning
+
+        latency = (time.perf_counter() - started) * 1000
+        if error:
+            record_outcome("live_refresh", False,
+                           detail=f"errored: {error}",
+                           latency_ms=latency)
+        else:
+            record_outcome(
+                "live_refresh", True,
+                detail=f"refreshed; {len(changed)} key(s) changed",
+                latency_ms=latency)
+        _ = suppress_learning  # detect fn records its own verb
 
     def _record_change_locked(self, changed: dict[str, tuple[Any, Any]]
                               ) -> None:
@@ -151,16 +265,21 @@ class LiveSystemProfile:
             while len(self._changes) > self.history_max:
                 self._changes.pop(0)
 
-    def _detect_locked(self) -> SystemProfile:
+    def _detect(self) -> SystemProfile:
+        """Detect with error bookkeeping; re-raises only when no
+        last-good snapshot exists to fall back on."""
         try:
             prof = self._detect_fn()
-            self._error = None
-            return prof
-        except Exception as exc:  # noqa: BLE001 - keep last good snapshot
-            self._error = f"{type(exc).__name__}: {exc}"
-            if self._profile is not None:
-                return self._profile
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                self._error = f"{type(exc).__name__}: {exc}"
+                last = self._profile
+            if last is not None:
+                return last
             raise
+        with self._lock:
+            self._error = None
+        return prof
 
     # -- watcher -------------------------------------------------------
     def start(self) -> LiveSystemProfile:
@@ -186,10 +305,26 @@ class LiveSystemProfile:
         self._thread = None
 
     def _watch(self) -> None:
-        while not self._stop.wait(self.refresh_interval_s):
+        # Supervision: exponential backoff after consecutive
+        # failures (interval x2^n, owner env caps the multiplier),
+        # reset on success — a dead detector never hot-loops, and
+        # recovery is automatic when it heals.
+        try:
+            max_mult = float(os.environ.get(
+                "NM_SYSPROFILE_BACKOFF_MAX_MULT", "16") or 16)
+        except ValueError:
+            max_mult = 16.0
+        while True:
+            with self._lock:
+                failures = self._consecutive_failures
+            mult = min(max_mult, 2.0 ** failures) if failures else 1.0
+            if self._stop.wait(self.refresh_interval_s * mult):
+                return
             try:
                 self.refresh()
             except Exception:  # noqa: BLE001 - watcher never dies loudly
+                with self._lock:
+                    self._consecutive_failures += 1
                 continue
 
 

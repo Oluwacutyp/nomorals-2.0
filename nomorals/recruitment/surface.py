@@ -19,6 +19,9 @@ from datetime import UTC, datetime
 from .store import Candidate, RecruitmentStore, Vacancy
 
 __all__ = [
+    "render_funnel",
+    "render_health",
+    "render_shortlist",
     "render_status_board",
     "render_vacancy",
     "resolve_candidate",
@@ -108,9 +111,7 @@ def resolve_candidate(
     exact = store.get_candidate(ref)
     if exact is not None:
         return exact, []
-    all_cands: list[Candidate] = []
-    for vac in store.list_vacancies():
-        all_cands.extend(store.list_candidates(vac.id))
+    all_cands = store.list_all_candidates()  # one pass, every queue
     by_prefix = [c for c in all_cands if c.id.startswith(ref)]
     if len(by_prefix) == 1:
         return by_prefix[0], []
@@ -142,8 +143,11 @@ def unknown_candidate_text(
 
 def _vacancy_lines(
     store: RecruitmentStore, vac: Vacancy, index: int, *, now: float,
+    stats: dict | None = None,
 ) -> list[str]:
-    stats = store.stats(vac.id)
+    # Stats come from the board's one-pass all_stats() when supplied:
+    # rendering N vacancies never reloads/rescans N times.
+    stats = stats if stats is not None else store.stats(vac.id)
     tiers = stats["tier_counts"]
     tier_bits = " ".join(
         f"{band} {tiers[band]}" for band in ("A", "B", "C", "D")
@@ -190,8 +194,10 @@ def render_status_board(
             "  open one: /recruit add <title> | <employer>")
     lines = [f"🧲 **Recruitment** — {len(vacs)} vacanc"
              f"{'y' if len(vacs) == 1 else 'ies'}", ""]
+    all_stats = store.all_stats()
     for i, vac in enumerate(vacs, 1):
-        lines.extend(_vacancy_lines(store, vac, i, now=now))
+        lines.extend(_vacancy_lines(
+            store, vac, i, now=now, stats=all_stats.get(vac.id)))
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -243,7 +249,40 @@ def render_vacancy(
             top = cand.tier_reasons[0] if cand.tier_reasons else ""
             lines.append(
                 f"  {cand.name} · score {cand.score:g} · {contact}"
+                f" · stage {cand.stage}"
                 + (f" · {top}" if top else "")
                 + f" · `{cand.id}`")
         lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def render_shortlist(store: RecruitmentStore, vac: Vacancy, *,
+                     limit: int = 10) -> str:
+    """A vacancy's shortlist: best live candidates, score order."""
+    rows = store.shortlist(vac.id, limit=limit)
+    if not rows:
+        return (f"no live candidates for {vac.employer} — "
+                f"{vac.title} yet.")
+    lines = [f"🧲 **Shortlist — {vac.employer} · {vac.title}**"]
+    for i, cand in enumerate(rows, 1):
+        contact = cand.email or cand.phone or "no contact"
+        lines.append(
+            f"  {i}. {cand.name} · tier {cand.tier or '?'} · "
+            f"score {cand.score:g} · stage {cand.stage} · "
+            f"{contact} · `{cand.id}`")
+    return "\n".join(lines)
+
+
+def render_funnel(store: RecruitmentStore,
+                  vacancy_id: str = "") -> str:
+    """Pipeline funnel board (operations render, shared surface)."""
+    from .operations import render_funnel as _render
+
+    return _render(store, vacancy_id)
+
+
+def render_health(store: RecruitmentStore) -> str:
+    """Department health board (operations render, shared surface)."""
+    from .operations import render_health as _render
+
+    return _render(store)

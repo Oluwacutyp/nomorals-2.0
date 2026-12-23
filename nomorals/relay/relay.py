@@ -38,8 +38,10 @@ a dead issue never raises, never silently drops.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -64,6 +66,55 @@ _COMMENT_PREVIEW = 500
 
 def _clean(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _learn(action: str, success: bool, *, detail: str = "",
+           latency_ms: float | None = None,
+           status: str | None = None) -> None:
+    """Department learning, true labels, fail-open.
+
+    A refused create / dead sync is failure, never dressed as
+    filed/synced.  Detail never carries ticket bodies or comments.
+    """
+    try:
+        from ..core.department_learning import record_outcome
+
+        record_outcome("relay", action, success, detail=detail,
+                       latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning is fail-open
+        pass
+
+
+def _sync_workers(workers: int | None, items: int,
+                  owner: bool = False) -> int:
+    """Sync lane width: explicit > NM_RELAY_WORKERS > tune > work.
+
+    ``0`` from the owner = unlimited (a lane per ticket); an
+    owner-interactive sync likewise never queues.  Capability is
+    invariant across profiles — only width adapts.
+    """
+    if owner and workers is None:
+        return max(1, items)
+    chosen = workers
+    if chosen is None:
+        raw = (os.environ.get("NM_RELAY_WORKERS") or "").strip()
+        if raw:
+            try:
+                chosen = int(raw)
+            except ValueError:
+                chosen = None
+    if chosen is None:
+        try:
+            from ..core.runtune import build_tune
+
+            sizing = build_tune().sizing
+            chosen = max(int(sizing.tool_batch_width),
+                         int(sizing.background_width))
+        except Exception:  # noqa: BLE001 — sizing is advisory
+            chosen = None
+    if chosen is None or chosen <= 0:
+        chosen = max(8, (os.cpu_count() or 4) * 4, items)
+    return max(1, min(int(chosen), max(1, items)))
 
 
 class RelayEngine:
@@ -157,6 +208,7 @@ class RelayEngine:
 
             reason = RelayConfig.from_env().clip_reason(exc)
             store.record_failure(ref, reason, kind="create")
+            _learn("open_ticket", False, detail="create refused")
             return {"ok": False, "ref": ref, "repo": repo,
                     "reporter": link.reporter, "reason": reason}
         link.issue_number = int(issue.get("number") or 0)
@@ -164,6 +216,7 @@ class RelayEngine:
         link.last_issue_state = str(issue.get("state") or "open")
         link.last_comment_count = int(issue.get("comments") or 0)
         store.update(link)
+        _learn("open_ticket", True)
         return {"ok": True, "ref": ref, "repo": link.repo,
                 "reporter": link.reporter,
                 "issue_number": link.issue_number,
@@ -251,9 +304,18 @@ class RelayEngine:
                     "reason": f"ticket {ref} was never filed — "
                               "its issue create failed"}
         try:
-            issue = self.github.get_issue(link.repo, link.issue_number)
-            comments = self.github.list_issue_comments(
-                link.repo, link.issue_number)
+            # Issue + comments are independent GitHub calls: fetch
+            # concurrently, never serially behind each other.
+            with ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix="relay-fetch") as pool:
+                issue_fut = pool.submit(
+                    self.github.get_issue, link.repo, link.issue_number)
+                comments_fut = pool.submit(
+                    self.github.list_issue_comments,
+                    link.repo, link.issue_number)
+                issue = issue_fut.result()
+                comments = comments_fut.result()
         except Exception as exc:  # noqa: BLE001 - the client is opaque
             from .config import RelayConfig
 
@@ -305,21 +367,90 @@ class RelayEngine:
                 "issue_number": link.issue_number,
                 "synced": 1, "posted": posted}
 
-    def sync_all(self, store: TicketRelayStore) -> dict[str, Any]:
-        """Sync every open ticket; one dead ticket never kills the rest."""
-        results: list[dict[str, Any]] = []
-        posted = 0
-        for link in store.list_all(state="open"):
+    def sync_all(self, store: TicketRelayStore, *,
+                 refs: Any = None, workers: int | None = None,
+                 owner: bool = False) -> dict[str, Any]:
+        """Sync open tickets in parallel lanes; serial queue killed.
+
+        Per-ticket FIFO and per-origin-chat FIFO (posts to one
+        channel stay ordered), different tickets/chats in parallel
+        on ``PriorityLaneExecutor`` lanes with a reserved
+        owner-interactive lane, aging and backpressure — no ticket
+        waits behind the slowest GitHub call.  ``workers=1`` is
+        the explicit serial posture (proof/comparison); the owner
+        override ``NM_RELAY_WORKERS=0`` means a lane per ticket.
+        One dead ticket never kills the rest; results keep the
+        store's ticket order.
+        """
+        started = time.perf_counter()
+        if refs is None:
+            links = store.list_all(state="open")
+        else:
+            links = [link for ref in refs
+                     if (link := store.get(str(ref))) is not None]
+
+        def one(link: TicketLink) -> dict[str, Any]:
             try:
-                one = self.sync_ticket(store, link.ref)
+                return self.sync_ticket(store, link.ref)
             except Exception as exc:  # noqa: BLE001 - never kill the run
-                one = {"ok": False, "ref": link.ref, "reason": str(exc)}
-            results.append(one)
-            posted += int(one.get("posted", 0) or 0)
+                return {"ok": False, "ref": link.ref,
+                        "reason": str(exc)}
+
+        if not links:
+            results = []
+        elif _sync_workers(workers, len(links), owner) == 1 \
+                or len(links) == 1:
+            results = [one(link) for link in links]
+        else:
+            from ..core.lanes import INTERACTIVE, STANDARD
+            from ..core.lanes import PriorityLaneExecutor
+
+            width = _sync_workers(workers, len(links), owner)
+            lanes = PriorityLaneExecutor(
+                workers=width, thread_name_prefix="relay-sync")
+            try:
+                futures = [
+                    lanes.submit(
+                        one, link,
+                        priority=INTERACTIVE if owner else STANDARD,
+                        key=f"chat:{link.origin_chat or link.ref}")
+                    for link in links]
+                results = [fut.result() for fut in futures]
+            finally:
+                lanes.shutdown(wait=True)
+        posted = sum(int(r.get("posted", 0) or 0) for r in results)
         synced = sum(1 for r in results if r.get("ok"))
+        _learn("sync_all", synced == len(results),
+               detail=f"synced={synced} failed={len(results) - synced}",
+               latency_ms=(time.perf_counter() - started) * 1000)
         return {"ok": True, "synced": synced,
                 "failed": len(results) - synced,
                 "posted": posted, "results": results}
+
+    def deliver_pending(self, store: TicketRelayStore,
+                        ref: str) -> dict[str, Any]:
+        """Flush one ticket's queued pending posts, in order.
+
+        Posts that still cannot go out stay queued (named
+        remaining count), never dropped.
+        """
+        link = store.get(ref)
+        if link is None:
+            return {"ok": False, "ref": ref,
+                    "reason": f"no ticket {ref} on record",
+                    "delivered": 0, "remaining": 0}
+        pending = list(link.pending_posts)
+        link.pending_posts = []
+        delivered = 0
+        for text in pending:  # per-ticket FIFO order
+            if self._deliver(link, text):
+                delivered += 1
+        remaining = len(link.pending_posts)
+        store.update(link)
+        _learn("deliver_pending", remaining == 0,
+               detail=f"delivered={delivered} remaining={remaining}")
+        return {"ok": remaining == 0, "ref": ref,
+                "delivered": delivered, "remaining": remaining}
 
     def close_ticket(self, store: TicketRelayStore, ref: str, *,
                      by: str = "") -> dict[str, Any]:

@@ -27,7 +27,26 @@ from .audit_report import (
     draft_disclosure, grade_findings, render_report_md, summarize)
 from .audit_web import Fetcher, scan_url
 
-__all__ = ["AuditService", "run_job"]
+__all__ = ["AuditService", "record_outcome", "run_job"]
+
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one security outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks an audit.  Detail carries
+    kind/counts only — never target credentials or finding bodies.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("security", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
 
 
 def _slug(target: str) -> str:
@@ -51,22 +70,50 @@ class AuditService:
     # ── web ──────────────────────────────────────────────────
     def run_web_scan(self, url: str, *,
                      requester: str = "") -> dict[str, Any]:
-        own = self.book.is_own_asset(url)
-        result = scan_url(url, own_asset=own,
-                          allow_private=self.allow_private,
-                          min_interval_s=self.min_interval_s)
-        return self._finish("web", result, own_asset=own,
-                            requester=requester)
+        started = time.monotonic()
+        try:
+            own = self.book.is_own_asset(url)
+            result = scan_url(url, own_asset=own,
+                              allow_private=self.allow_private,
+                              min_interval_s=self.min_interval_s)
+            finished = self._finish("web", result, own_asset=own,
+                                    requester=requester)
+        except Exception as exc:  # noqa: BLE001 — learn, then propagate
+            record_outcome(
+                "run_web_scan", False, status="errored",
+                detail=f"{type(exc).__name__}: {exc}",
+                latency_ms=(time.monotonic() - started) * 1000.0)
+            raise
+        record_outcome(
+            "run_web_scan", True,
+            detail=f"findings={len(finished.get('findings') or [])} "
+                   f"own_asset={finished.get('own_asset')}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+        return finished
 
     # ── repo ─────────────────────────────────────────────────
     def run_repo_audit(self, target: str, *,
                        requester: str = "") -> dict[str, Any]:
-        own = self.book.is_own_asset(target)
-        result = audit_repo(target, own_asset=own,
-                            osv_enabled=self.osv_enabled,
-                            clone_root=self.book.root)
-        return self._finish("repo", result, own_asset=own,
-                            requester=requester)
+        started = time.monotonic()
+        try:
+            own = self.book.is_own_asset(target)
+            result = audit_repo(target, own_asset=own,
+                                osv_enabled=self.osv_enabled,
+                                clone_root=self.book.root)
+            finished = self._finish("repo", result, own_asset=own,
+                                    requester=requester)
+        except Exception as exc:  # noqa: BLE001 — learn, then propagate
+            record_outcome(
+                "run_repo_audit", False, status="errored",
+                detail=f"{type(exc).__name__}: {exc}",
+                latency_ms=(time.monotonic() - started) * 1000.0)
+            raise
+        record_outcome(
+            "run_repo_audit", True,
+            detail=f"findings={len(finished.get('findings') or [])} "
+                   f"own_asset={finished.get('own_asset')}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+        return finished
 
     # ── shared tail ──────────────────────────────────────────
     def _finish(self, kind: str, result: dict[str, Any], *,

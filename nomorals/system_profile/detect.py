@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import os
 import platform as _platform
+import threading
+import time
 import shutil
 import socket
 import subprocess
@@ -42,7 +44,57 @@ __all__ = [
     "detect_boot_time",
     "detect_disks",
     "detect_network_identity",
+    "invalidate_static_cache",
+    "static_cache_info",
 ]
+
+# Static identity (OS release, CPU model) does not change while the
+# machine runs: cache it so repeated profiles never re-probe it.
+# TTL is owner-configurable (NM_SYSPROFILE_STATIC_TTL_S, default
+# 3600; 0 disables caching); invalidate_static_cache() forces fresh.
+_static_lock = threading.Lock()
+_static_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _static_ttl() -> float:
+    try:
+        return float(os.environ.get(
+            "NM_SYSPROFILE_STATIC_TTL_S", "3600") or 3600)
+    except ValueError:
+        return 3600.0
+
+
+def _cached_static(key: str, system: str | None,
+                   fn: Any) -> dict[str, Any]:
+    # Explicit-system probes (foreign-platform test seam) always
+    # run fresh; only the real host identity is cached.
+    if system is not None:
+        return fn(system)
+    ttl = _static_ttl()
+    cache_key = f"{key}:{_system_of(system)}"
+    if ttl > 0:
+        with _static_lock:
+            hit = _static_cache.get(cache_key)
+            if hit and time.monotonic() - hit[0] < ttl:
+                return dict(hit[1])
+    result = fn(system)
+    if ttl > 0:
+        with _static_lock:
+            _static_cache[cache_key] = (time.monotonic(), dict(result))
+    return result
+
+
+def invalidate_static_cache() -> None:
+    """Drop cached static identity (owner override / tests)."""
+    with _static_lock:
+        _static_cache.clear()
+
+
+def static_cache_info() -> dict[str, Any]:
+    """Static-cache observability."""
+    with _static_lock:
+        keys = sorted(_static_cache)
+    return {"entries": keys, "ttl_s": _static_ttl()}
 
 #: Filesystems that are not real disks (proc/sys/cgroup/devpts/...).
 #: NOTE: "overlay" is deliberately NOT here — in containers the root
@@ -92,6 +144,11 @@ def _parse_os_release(text: str) -> dict[str, str]:
 
 
 def detect_os_release(system: str | None = None) -> dict[str, Any]:
+    """OS identity, cached (static while the machine runs)."""
+    return _cached_static("os_release", system, _detect_os_release)
+
+
+def _detect_os_release(system: str | None = None) -> dict[str, Any]:
     """OS / distro identity: name, version, build, pretty string.
 
     Linux reads ``/etc/os-release`` (``lsb_release`` fallback);
@@ -215,6 +272,11 @@ def _windows_cpu_name() -> str | None:
 
 
 def detect_cpu_detail(system: str | None = None) -> dict[str, Any]:
+    """CPU identity, cached (static while the machine runs)."""
+    return _cached_static("cpu_detail", system, _detect_cpu_detail)
+
+
+def _detect_cpu_detail(system: str | None = None) -> dict[str, Any]:
     """CPU model / vendor / flags (Linux ``/proc/cpuinfo``,
     macOS ``sysctl machdep.cpu``, Windows registry
     ``CentralProcessor\\0``). ``cores`` is the logical count from
@@ -384,17 +446,31 @@ def detect_disks(system: str | None = None) -> dict[str, Any]:
                 block_devs = sorted(os.listdir("/sys/block"))
             except OSError:
                 block_devs = []
-            for dev in block_devs:
-                if dev.startswith(("loop", "ram", "zram", "dm-")):
-                    continue
+            real_devs = [d for d in block_devs
+                         if not d.startswith(("loop", "ram", "zram",
+                                              "dm-"))]
+
+            def _device(dev: str) -> dict[str, Any]:
                 model, serial = _sys_block_model(dev)
                 entry: dict[str, Any] = {
                     "name": dev, "path": f"/dev/{dev}",
                     "model": model, "serial": serial,
                 }
-                smart = _smartctl_info(f"/dev/{dev}")
-                entry.update(smart)
-                devices.append(entry)
+                entry.update(_smartctl_info(f"/dev/{dev}"))
+                return entry
+
+            # SMART probes are subprocess-latency-bound: one lane
+            # per device, order preserved, never serial.
+            if real_devs:
+                from concurrent.futures import ThreadPoolExecutor
+
+                from .department import resolve_workers
+
+                width = resolve_workers(items=len(real_devs))
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="sysprofile-disk") as pool:
+                    devices = list(pool.map(_device, real_devs))
             if not devices:
                 gaps.append("no block-device identity readable under "
                             "/sys/block (container? permissions?)")
@@ -475,7 +551,7 @@ def detect_network_identity(
             names = [name for _idx, name in socket.if_nameindex()]
         except OSError:
             names = []
-        for name in names:
+        def _iface(name: str) -> dict[str, Any]:
             ips: list[str] = []
             try:
                 for _fam, _t, _p, _c, sockaddr in socket.getaddrinfo(
@@ -490,7 +566,20 @@ def detect_network_identity(
                                      "operstate": None}
             if sysname == "Linux":
                 entry.update(_iface_sysfs(name))
-            interfaces.append(entry)
+            return entry
+
+        # Per-interface resolution on parallel lanes (getaddrinfo
+        # can block on NSS); order preserved.
+        if names:
+            from concurrent.futures import ThreadPoolExecutor
+
+            from .department import resolve_workers
+
+            width = resolve_workers(items=len(names))
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="sysprofile-iface") as pool:
+                interfaces = list(pool.map(_iface, names))
         if not interfaces:
             gaps.append("no network interfaces enumerated")
     except Exception as exc:  # noqa: BLE001 - detection never raises
