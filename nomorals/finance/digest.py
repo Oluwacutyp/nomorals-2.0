@@ -200,3 +200,12 @@ async def ensure_finance_digest_job(scheduler: Any, context: Any) -> bool:
         "runs through ensure_finance_jobs on the durable scheduler",
         type(scheduler).__name__)
     return False
+
+
+__all__ = [
+    'FINANCE_WEEKLY_TASK_ID',
+    'FINANCE_WEEKLY_CRON',
+    'FINANCE_WEEKLY_ACTION',
+    'compose_weekly_digest',
+    'ensure_finance_digest_job',
+]

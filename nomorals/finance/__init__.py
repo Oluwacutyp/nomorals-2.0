@@ -120,6 +120,7 @@ from .standalone import (
     run_ledger_cli,
     ledger_cli_help,
 )
+from . import department
 from .trading_desk import (
     RiskPolicy,
     PaperPosition,
@@ -169,6 +170,8 @@ __all__ = [
     # standalone surface
     "finance_status", "render_finance_status", "run_ledger_cli",
     "ledger_cli_help",
+    # corporation organ (wave 11B)
+    "department",
     # trading desk
     "RiskPolicy", "PaperPosition", "DeskError", "TradingDesk",
     "size_position", "expected_value_r",

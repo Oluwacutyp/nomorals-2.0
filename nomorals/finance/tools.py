@@ -870,3 +870,8 @@ def register(registry: Any) -> None:
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"trade failed: {exc}"}
+
+
+__all__ = [
+    'register',
+]

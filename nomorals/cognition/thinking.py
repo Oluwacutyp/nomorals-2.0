@@ -26,6 +26,7 @@ never acts on its own.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -145,7 +146,10 @@ def make_plan(
     step_list = [str(s) for s in (steps or [])]
     if not step_list:
         raise ValueError("a plan needs at least one step")
-    conf = min(1.0, max(0.0, float(predicted_confidence)))
+    raw_conf = float(predicted_confidence)
+    if not math.isfinite(raw_conf):
+        raise ValueError("predicted_confidence must be finite")
+    conf = min(1.0, max(0.0, raw_conf))
     return ThinkingPlan(
         id=new_short_id("plan_"),
         goal=goal.strip(),
@@ -262,6 +266,23 @@ class ThinkingStore:
             self.db = Database(":memory:")
         self.db.executescript(_THINKING_DDL)
         self._lock = threading.RLock()
+        self._migrate_remembered()
+
+    def _migrate_remembered(self) -> None:
+        """cog_acts.remembered_at: remember() idempotence marker.
+
+        Without it, calling remember() twice (a retry, a second
+        surface) wrote every act into trajectories twice, inflating
+        the very success rates the broker routes on."""
+        try:
+            cols = {r["name"] for r in self.db.query(
+                "PRAGMA table_info(cog_acts)")}
+            if "remembered_at" not in cols:
+                self.db.execute(
+                    "ALTER TABLE cog_acts ADD COLUMN remembered_at"
+                    " REAL NOT NULL DEFAULT 0")
+        except Exception:  # noqa: BLE001 - marker is recovery, not fatal
+            pass
 
     # ── row mapping ──────────────────────────────────────────────────
     @staticmethod
@@ -343,6 +364,11 @@ class ThinkingStore:
             plan = self.plan(plan_id)
             if plan is None:
                 raise ValueError(f"unknown plan {plan_id!r}")
+            if plan.status in ("done", "failed"):
+                raise ValueError(
+                    f"plan {plan_id!r} is {plan.status}; a finished"
+                    " plan cannot silently resurrect to running —"
+                    " start a new plan for new work")
             rec = record_act(plan, step_index, action_class, success, **kwargs)
             self.db.execute(
                 "INSERT INTO cog_acts "
@@ -379,17 +405,31 @@ class ThinkingStore:
         ``capability`` / ``model_id`` from the plan; ``success`` /
         ``error`` from the act), so the broker's success rates and the
         failure KB learn from this thought cycle.  Returns
-        ``{"plan_id", "trajectories_written", "reflection"}`` and marks
-        the plan ``done`` (``failed`` when every act failed and at
-        least one act exists).
+        ``{"plan_id", "trajectories_written", "already_remembered",
+        "reflection"}`` and marks the plan ``done`` (``failed`` when
+        every act failed and at least one act exists; a plan with no
+        acts stays ``planned`` — nothing happened, so nothing is
+        graded done).
+
+        Idempotent: each act is marked ``remembered_at`` as it is
+        written, so a retry/second call writes only acts not yet
+        remembered — never double-counts an outcome in the learning
+        store.  A crash mid-loop leaves the unwritten tail for the
+        next call, which is exactly the recovery path.
         """
         plan = self.plan(plan_id)
         if plan is None:
             raise ValueError(f"unknown plan {plan_id!r}")
         acts = self.acts(plan_id)
         reflection = reflect_on(plan, acts)
+        with self._lock:
+            pending = {str(r["id"]) for r in self.db.query(
+                "SELECT id FROM cog_acts WHERE plan_id = ?"
+                " AND COALESCE(remembered_at, 0) = 0", (plan_id,))}
         written = 0
         for act in acts:
+            if act.id not in pending:
+                continue
             self.trajectory_store.record(
                 task_kind=plan.task_kind,
                 capability=plan.capability,
@@ -398,15 +438,21 @@ class ThinkingStore:
                 error=act.error,
                 latency_s=act.latency_s,
             )
+            with self._lock:
+                self.db.execute(
+                    "UPDATE cog_acts SET remembered_at = ? WHERE id = ?",
+                    (time.time(), act.id))
             written += 1
-        with self._lock:
-            if acts and all(not a.success for a in acts):
-                self._set_plan_status(plan_id, "failed")
-            else:
-                self._set_plan_status(plan_id, "done")
+        if acts:
+            with self._lock:
+                if all(not a.success for a in acts):
+                    self._set_plan_status(plan_id, "failed")
+                else:
+                    self._set_plan_status(plan_id, "done")
         return {
             "plan_id": plan_id,
             "trajectories_written": written,
+            "already_remembered": len(acts) - written,
             "reflection": reflection,
         }
 

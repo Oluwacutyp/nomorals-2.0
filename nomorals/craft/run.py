@@ -120,7 +120,21 @@ def run_goal(goal_text: str, *, db: Any, library: Any,
     skipped = [s for s in opening.steps
                if not s.contract_id and not s.refusal]
     refused = [s for s in opening.steps if s.refusal]
+    # Honest verdict: a run whose every contract was refused is a
+    # denied access-path, not a success — callers must not have to
+    # diff the opening lists to learn that.
+    ok = bool(contracted)
+    try:
+        from .department import record_craft_outcome
+        record_craft_outcome(
+            "run_goal", ok,
+            detail=(f"contracted={len(contracted)} "
+                    f"refused={len(refused)} skipped={len(skipped)}"),
+            status=None if ok else "denied")
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        pass
     return {
+        "ok": ok,
         "mission_id": mission.id,
         "goal": plan.goal,
         "preset": plan.preset,

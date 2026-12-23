@@ -106,7 +106,44 @@ __all__ = [
     "list_custom_classes",
     "remove_custom_class",
     "validate_class_id_for",
+    # Corporation layer (goals/department.py): lanes, metrics,
+    # health, recovery, learning, standalone proof.
+    "GOALS_SPECIALISTS",
+    "batch_check_in",
+    "batch_create",
+    "batch_update_progress",
+    "goals_health",
+    "goals_learning_stats",
+    "goals_metrics",
+    "goals_qa_self_check",
+    "integrity_audit",
+    "repair_goals_store",
+    "stale_sweep",
 ]
+
+# Corporation symbols load lazily (PEP 562): importing the package
+# stays fast and `python -m nomorals.goals.department` stays clean.
+_DEPARTMENT_EXPORTS = {
+    "GOALS_SPECIALISTS": "SPECIALISTS",
+    "batch_check_in": "batch_check_in",
+    "batch_create": "batch_create",
+    "batch_update_progress": "batch_update_progress",
+    "goals_health": "goals_health",
+    "goals_learning_stats": "learning_stats",
+    "goals_metrics": "metrics",
+    "goals_qa_self_check": "qa_self_check",
+    "integrity_audit": "integrity_audit",
+    "repair_goals_store": "repair",
+    "stale_sweep": "stale_sweep",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _DEPARTMENT_EXPORTS:
+        from . import department as _department
+
+        return getattr(_department, _DEPARTMENT_EXPORTS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _log = get_logger(__name__)
 
@@ -116,6 +153,72 @@ def _ensure_column(db: Database, table: str, column: str, ddl: str) -> None:
     cols = {r["name"] for r in db.query(f"PRAGMA table_info({table})")}
     if column not in cols:
         db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _json_list(raw: Any) -> list[Any]:
+    """Tolerant JSON-list decode: corrupt/non-list reads as empty.
+
+    One corrupt row must never take the whole board down; the
+    department integrity audit reports and repairs the row itself.
+    """
+    try:
+        value = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _json_dict(raw: Any) -> dict[str, Any]:
+    """Tolerant JSON-dict decode (corrupt reads as empty)."""
+    try:
+        value = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _finite(name: str, value: Any) -> float:
+    """A finite float or a loud ValueError — NaN/inf never persist.
+
+    SQLite silently stores NaN as NULL, which later reads as a
+    missing progress/date and poisons every rollup; refuse at the
+    door instead.
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite (got {value!r})")
+    return number
+
+
+def _fill_template(text: str, *, subject: str, count: str) -> str:
+    """Fill only {subject}/{count}; other braces are literal text.
+
+    ``str.format`` crashed on owner titles like ``"Ship {v2}"`` and
+    on template subgoals carrying their own braces.
+    """
+    return (text.replace("{subject}", subject)
+                .replace("{count}", count))
+
+
+def _like_escape(query: str) -> str:
+    """Escape LIKE wildcards so search text matches literally."""
+    return (query.replace("\\", "\\\\").replace("%", "\\%")
+                 .replace("_", "\\_"))
+
+
+def _record(action: str, success: bool, *, detail: str = "",
+            status: str | None = None) -> None:
+    """Department-learning wiring, fail-open (lazy: no import cycle).
+
+    True labels: errored/stale are failure, denied grades only the
+    access path, permission alone is never success.
+    """
+    try:
+        from .department import record_outcome
+
+        record_outcome(action, success, detail=detail, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks goals
+        pass
 
 GOAL_STATUSES = ("active", "completed", "paused", "abandoned", "archived")
 IDEA_STATUSES = ("active", "dismissed", "promoted_to_goal")
@@ -725,13 +828,13 @@ class GoalTracker:
             title=row["title"],
             description=row["description"],
             status=row["status"],
-            progress=row["progress"],
+            progress=float(row["progress"] or 0.0),
             priority=row["priority"],
             target_date=row["target_date"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             completed_at=row["completed_at"],
-            tags=json.loads(row["tags"] or "[]"),
+            tags=[str(t) for t in _json_list(row["tags"])],
             subgoals=subgoals if subgoals is not None else [],
             notes=row["notes"],
             workspace=row["workspace"],
@@ -744,15 +847,17 @@ class GoalTracker:
         if not rows:
             return []
         goal_ids = [r["goal_id"] for r in rows]
-        placeholders = ",".join("?" * len(goal_ids))
-        subgoal_rows = self.db.query(
-            f"SELECT * FROM subgoals WHERE goal_id IN ({placeholders}) ORDER BY sort_order",
-            goal_ids,
-        )
         by_goal: dict[str, list[Subgoal]] = {r["goal_id"]: [] for r in rows}
-        for s in subgoal_rows:
-            if s["goal_id"] in by_goal:
-                by_goal[s["goal_id"]].append(self._row_to_subgoal(s))
+        # Chunked IN: one query per 400 goals, never one per goal and
+        # never past SQLite's bound-variable limit on huge boards.
+        for start in range(0, len(goal_ids), 400):
+            chunk = goal_ids[start:start + 400]
+            placeholders = ",".join("?" * len(chunk))
+            for s in self.db.query(
+                    f"SELECT * FROM subgoals WHERE goal_id IN "
+                    f"({placeholders}) ORDER BY sort_order", chunk):
+                if s["goal_id"] in by_goal:
+                    by_goal[s["goal_id"]].append(self._row_to_subgoal(s))
         return [self._row_to_goal(r, by_goal[r["goal_id"]]) for r in rows]
 
     # ── create / read ─────────────────────────────────────────────────────
@@ -784,6 +889,8 @@ class GoalTracker:
         if kind not in GOAL_KINDS:
             raise ValueError(f"unknown goal kind {kind!r} (expected one of {GOAL_KINDS})")
         resolved_class = validate_class_id_for(self.db, goal_class)
+        if target_date is not None:
+            target_date = _finite("target_date", target_date)
         goal_id = new_id("goal")
         now = time.time()
         tags = list(tags or [])
@@ -798,6 +905,7 @@ class GoalTracker:
             self._record_history(goal_id, 0.0, "goal created")
 
         _log.info(f"Created goal: {title}")
+        _record("create", True, detail=resolved_class)
         return await self.get(goal_id) or Goal(
             goal_id=goal_id, user_id=user_id, title=title, description=description,
             target_date=target_date, priority=priority, tags=tags,
@@ -836,7 +944,8 @@ class GoalTracker:
             raise KeyError(
                 f"unknown goal template {template_name!r} "
                 f"(available: {', '.join(available)})")
-        filled = (title if title is not None else template["title"]).format(
+        filled = _fill_template(
+            title if title is not None else template["title"],
             subject=subject, count=count)
         if goal_class is None:
             goal_class = class_for_template(template_name)
@@ -850,9 +959,20 @@ class GoalTracker:
             workspace=workspace,
             goal_class=goal_class,
         )
-        for order, step in enumerate(template["subgoals"]):
-            await self.add_subgoal(goal.goal_id, step.format(subject=subject, count=count),
-                                   order=order)
+        # Bulk-seed subgoals in ONE transaction: the serial
+        # add_subgoal loop re-ran progress recalculation per step
+        # (O(n^2) queries) and could leave a half-seeded goal.
+        steps = [_fill_template(str(step), subject=subject, count=count)
+                 for step in template["subgoals"]]
+        if steps:
+            with self.db.transaction():
+                for order, step in enumerate(steps):
+                    self.db.execute(
+                        "INSERT INTO subgoals (subgoal_id, goal_id, "
+                        "title, is_completed, sort_order) "
+                        "VALUES (?, ?, ?, 0, ?)",
+                        (new_id("subgoal"), goal.goal_id, step, order))
+        _record("create_from_template", True, detail=template_name)
         return await self.get(goal.goal_id) or goal
 
     async def get(self, goal_id: str) -> Goal | None:
@@ -930,11 +1050,23 @@ class GoalTracker:
         """Set the goal status. Raises KeyError / ValueError on bad input."""
         if status not in GOAL_STATUSES:
             raise ValueError(f"unknown status {status!r} (expected one of {GOAL_STATUSES})")
-        await self._require(goal_id)
+        goal = await self._require(goal_id)
+        now = time.time()
         with self.db.transaction():
-            self.db.execute(
-                "UPDATE goals SET status = ?, updated_at = ? WHERE goal_id = ?",
-                (status, time.time(), goal_id))
+            if status == "completed":
+                self.db.execute(
+                    "UPDATE goals SET status = ?, progress = 100.0, "
+                    "completed_at = COALESCE(completed_at, ?), "
+                    "updated_at = ? WHERE goal_id = ?",
+                    (status, now, now, goal_id))
+            else:
+                # Leaving completed clears the stamp, or stats keep
+                # counting a completion that no longer stands.
+                self.db.execute(
+                    "UPDATE goals SET status = ?, completed_at = NULL, "
+                    "updated_at = ? WHERE goal_id = ?",
+                    (status, now, goal_id))
+        _record("set_status", True, detail=f"{goal.status}->{status}")
         return await self._require(goal_id)
 
     async def pause(self, goal_id: str) -> Goal:
@@ -966,9 +1098,16 @@ class GoalTracker:
             row = self.db.query_one("SELECT goal_id FROM goals WHERE goal_id = ?", (goal_id,))
             if not row:
                 return False
-            self.db.execute("DELETE FROM goal_progress_history WHERE goal_id = ?", (goal_id,))
-            self.db.execute("DELETE FROM goal_reminders WHERE goal_id = ?", (goal_id,))
-            self.db.execute("DELETE FROM subgoals WHERE goal_id = ?", (goal_id,))
+            # Every child table, links both directions — the old
+            # delete orphaned key results/journal/milestones/links.
+            for table in ("goal_progress_history", "goal_reminders",
+                          "goal_key_results", "goal_journal",
+                          "goal_milestones", "subgoals"):
+                self.db.execute(
+                    f"DELETE FROM {table} WHERE goal_id = ?", (goal_id,))
+            self.db.execute(
+                "DELETE FROM goal_links WHERE from_goal_id = ? "
+                "OR to_goal_id = ?", (goal_id, goal_id))
             self.db.execute("DELETE FROM goals WHERE goal_id = ?", (goal_id,))
         _log.info(f"Deleted goal {goal_id}")
         return True
@@ -1064,7 +1203,7 @@ class GoalTracker:
         Raises KeyError when the goal does not exist.
         """
         await self._require(goal_id)
-        progress = max(0.0, min(100.0, float(progress)))
+        progress = max(0.0, min(100.0, _finite("progress", progress)))
         with self.db.transaction():
             self.db.execute("""
                 UPDATE goals SET progress = ?, updated_at = ? WHERE goal_id = ?
@@ -1088,6 +1227,7 @@ class GoalTracker:
                 WHERE goal_id = ?
             """, (now, now, goal_id))
             self._record_history(goal_id, 100.0, "goal completed")
+        _record("complete", True, detail=goal_id)
 
     def _record_history(self, goal_id: str, progress: float, note: str) -> None:
         self.db.execute("""
@@ -1178,7 +1318,10 @@ class GoalTracker:
 
         query += " ORDER BY priority DESC, created_at DESC"
 
-        if limit is not None:
+        # Tag filtering is Python-side, so SQL LIMIT must wait until
+        # after it — limiting first returned short pages whenever
+        # early rows didn't carry the tag.
+        if limit is not None and not tags:
             query += " LIMIT ?"
             params.append(max(1, limit))
 
@@ -1188,6 +1331,8 @@ class GoalTracker:
         if tags:
             wanted = {t.lower() for t in tags}
             goals = [g for g in goals if wanted & {t.lower() for t in g.tags}]
+            if limit is not None:
+                goals = goals[:max(1, limit)]
 
         return goals
 
@@ -1366,11 +1511,20 @@ class GoalTracker:
             window = cadence_days(descriptor.review_cadence)
             oldest: float | None = None
             stale = 0
+            # One grouped query for the whole class, not one per goal.
+            ids = [g.goal_id for g in goals]
+            last_by_goal: dict[str, float] = {}
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                placeholders = ",".join("?" * len(chunk))
+                for row in self.db.query(
+                        "SELECT goal_id, MAX(recorded_at) AS last "
+                        "FROM goal_progress_history WHERE goal_id IN "
+                        f"({placeholders}) GROUP BY goal_id", chunk):
+                    if row["last"] is not None:
+                        last_by_goal[row["goal_id"]] = float(row["last"])
             for goal in goals:
-                row = self.db.query_one(
-                    "SELECT MAX(recorded_at) AS last FROM goal_progress_history "
-                    "WHERE goal_id = ?", (goal.goal_id,))
-                touched = float((row or {}).get("last") or 0.0) or goal.created_at
+                touched = last_by_goal.get(goal.goal_id) or goal.created_at
                 oldest = touched if oldest is None else min(oldest, touched)
                 if now - touched > window * 86400:
                     stale += 1
@@ -1406,6 +1560,7 @@ class GoalTracker:
         if recurrence not in REMINDER_RECURRENCES:
             raise ValueError(
                 f"unknown recurrence {recurrence!r} (expected one of {REMINDER_RECURRENCES})")
+        remind_at = _finite("remind_at", remind_at)
         goal = await self._require(goal_id)
         reminder_id = new_id("remind")
         now = time.time()
@@ -1473,9 +1628,11 @@ class GoalTracker:
             recurrence = row["recurrence"] or "once"
             if recurrence in ("daily", "weekly"):
                 step = 86400.0 if recurrence == "daily" else 7 * 86400.0
-                nxt = float(row["remind_at"])
-                while nxt <= now:
-                    nxt += step
+                nxt = float(row["remind_at"] or now)
+                if not math.isfinite(nxt):
+                    nxt = now
+                if nxt <= now:
+                    nxt += step * (int((now - nxt) // step) + 1)
                 self.db.execute(
                     "UPDATE goal_reminders SET remind_at = ? WHERE reminder_id = ?",
                     (nxt, reminder_id))
@@ -1488,6 +1645,7 @@ class GoalTracker:
     async def snooze_reminder(self, reminder_id: str, minutes: float,
                              *, now: float | None = None) -> bool:
         """Push a reminder ``minutes`` into the future. Returns False when missing."""
+        minutes = _finite("minutes", minutes)
         if minutes <= 0:
             raise ValueError("snooze minutes must be positive")
         now = time.time() if now is None else now
@@ -1711,6 +1869,11 @@ class GoalTracker:
             raise ValueError("key result title must not be empty")
         if direction not in ("increase", "decrease"):
             raise ValueError("direction must be 'increase' or 'decrease'")
+        weight = _finite("weight", weight)
+        baseline = _finite("baseline", baseline)
+        target = _finite("target", target)
+        if current is not None:
+            current = _finite("current", current)
         if weight <= 0:
             raise ValueError("weight must be positive")
         kr_id = new_id("kr")
@@ -1738,12 +1901,13 @@ class GoalTracker:
             "SELECT * FROM goal_key_results WHERE key_result_id = ?", (key_result_id,))
         if not row:
             raise KeyError(f"no key result {key_result_id!r}")
+        current = _finite("current", current)
         now = time.time()
         with self.db.transaction():
             self.db.execute("""
                 UPDATE goal_key_results SET current = ?, updated_at = ?
                 WHERE key_result_id = ?
-            """, (float(current), now, key_result_id))
+            """, (current, now, key_result_id))
         await self._recalculate_progress(
             row["goal_id"], note=note or f"key result updated: {row['title']}")
         updated = self.db.query_one(
@@ -1916,6 +2080,8 @@ class GoalTracker:
         title = (title or "").strip()
         if not title:
             raise ValueError("milestone title must not be empty")
+        if target_date is not None:
+            target_date = _finite("target_date", target_date)
         milestone_id = new_id("gmile")
         with self.db.transaction():
             self.db.execute("""
@@ -2168,7 +2334,8 @@ class GoalTracker:
         updates the goal.
         """
         goal = await self._require(goal_id)
-        value = goal.progress if progress is None else max(0.0, min(100.0, float(progress)))
+        value = goal.progress if progress is None else max(
+            0.0, min(100.0, _finite("progress", progress)))
         entry_id = new_id("ghist")
         now = time.time()
         text = note or "check-in"
@@ -2267,10 +2434,23 @@ class GoalTracker:
         stale = await self.stale_goals(user_id, days=7, now=now)
         active = await self.list_goals(user_id, status="active")
         blocked: list[dict[str, Any]] = []
-        for g in active:
-            blockers = await self.blocked_by_goals(g.goal_id)
-            if blockers:
-                blocked.append({"goal": g, "blocked_by": blockers})
+        if active:
+            # One join for every blocked goal, not one query per goal.
+            rows = self.db.query("""
+                SELECT l.to_goal_id AS blocked_id, g.*
+                FROM goal_links l JOIN goals g ON g.goal_id = l.from_goal_id
+                WHERE l.kind = 'blocks' AND g.status = 'active'
+                  AND g.user_id = ?
+            """, (user_id,))
+            by_id = {g.goal_id: g for g in active}
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for row in rows:
+                grouped.setdefault(row["blocked_id"], []).append(row)
+            for goal_id, blocker_rows in grouped.items():
+                if goal_id in by_id:
+                    blocked.append({
+                        "goal": by_id[goal_id],
+                        "blocked_by": self._attach_subgoals(blocker_rows)})
 
         ideas = IdeaTracker(self.db)
         review_ideas = await ideas.review_queue(user_id, limit=10)
@@ -2353,12 +2533,13 @@ class GoalTracker:
         query = (query or "").strip()
         if not query:
             return []
-        like = f"%{query}%"
+        like = f"%{_like_escape(query)}%"
         archived = "" if include_archived else "AND status != 'archived'"
         rows = self.db.query(f"""
             SELECT * FROM goals
             WHERE user_id = ? {archived}
-              AND (title LIKE ? OR description LIKE ? OR notes LIKE ?)
+              AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\'
+                   OR notes LIKE ? ESCAPE '\\')
             ORDER BY updated_at DESC LIMIT ?
         """, (user_id, like, like, like, max(1, limit)))
         return self._attach_subgoals(rows)
@@ -2373,8 +2554,8 @@ class GoalTracker:
             title=r["title"],
             description=r["description"],
             priority=r["priority"],
-            tags=json.loads(r["tags"] or "[]"),
-            subgoals=json.loads(r["subgoals"] or "[]"),
+            tags=[str(t) for t in _json_list(r["tags"])],
+            subgoals=[str(t) for t in _json_list(r["subgoals"])],
             created_at=r["created_at"],
         )
 
@@ -2452,22 +2633,84 @@ class GoalTracker:
 
     # ── export ──────────────────────────────────────────────────────────
 
+    def _grouped(self, table: str, goal_ids: list[str],
+                 order: str = "") -> dict[str, list[dict[str, Any]]]:
+        """Rows of a child table grouped by goal, chunked IN queries."""
+        grouped: dict[str, list[dict[str, Any]]] = {
+            gid: [] for gid in goal_ids}
+        for start in range(0, len(goal_ids), 400):
+            chunk = goal_ids[start:start + 400]
+            placeholders = ",".join("?" * len(chunk))
+            for row in self.db.query(
+                    f"SELECT * FROM {table} WHERE goal_id IN "
+                    f"({placeholders}){order}", chunk):
+                if row["goal_id"] in grouped:
+                    grouped[row["goal_id"]].append(row)
+        return grouped
+
     async def export_json(self, user_id: str) -> dict[str, Any]:
-        """Full machine-readable dump of a user's goals and ideas."""
+        """Full machine-readable dump of a user's goals and ideas.
+
+        Batched: six grouped queries total, however many goals —
+        the old export ran ~6 queries per goal and re-listed every
+        reminder inside the per-goal loop (O(n^2)).
+        """
         goals = await self.list_goals(user_id)
+        ids = [g.goal_id for g in goals]
+        krs = self._grouped("goal_key_results", ids,
+                            " ORDER BY created_at ASC")
+        milestones = self._grouped("goal_milestones", ids,
+                                   " ORDER BY sort_order ASC")
+        journal = self._grouped("goal_journal", ids,
+                                " ORDER BY created_at DESC")
+        history = self._grouped("goal_progress_history", ids,
+                                " ORDER BY recorded_at DESC")
+        reminders = self._grouped("goal_reminders", ids,
+                                  " ORDER BY remind_at ASC")
+        links_by: dict[str, list[dict[str, Any]]] = {gid: [] for gid in ids}
+        if ids:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                placeholders = ",".join("?" * len(chunk))
+                for row in self.db.query(
+                        "SELECT * FROM goal_links WHERE from_goal_id IN "
+                        f"({placeholders}) OR to_goal_id IN "
+                        f"({placeholders}) ORDER BY created_at ASC",
+                        (*chunk, *chunk)):
+                    for gid in (row["from_goal_id"], row["to_goal_id"]):
+                        if gid in links_by and row not in links_by[gid]:
+                            links_by[gid].append(row)
         out_goals = []
         for g in goals:
             d = g.to_dict()
-            d["key_results"] = [kr.to_dict() for kr in await self.list_key_results(g.goal_id)]
-            d["milestones"] = [m.to_dict() for m in await self.list_milestones(g.goal_id)]
-            d["journal"] = [e.to_dict() for e in await self.journal(g.goal_id, limit=1000)]
-            d["links"] = [lnk.to_dict() for lnk in await self.goal_links(g.goal_id)]
-            d["reminders"] = [r.to_dict() for r in await self.list_reminders(
-                user_id, include_acknowledged=True) if r.goal_id == g.goal_id]
-            d["history"] = [h.to_dict() for h in await self.progress_history(
-                g.goal_id, limit=1000)]
+            d["key_results"] = [self._row_to_key_result(r).to_dict()
+                                for r in krs[g.goal_id]]
+            d["milestones"] = [self._row_to_milestone(r).to_dict()
+                               for r in milestones[g.goal_id]]
+            d["journal"] = [
+                JournalEntry(entry_id=r["entry_id"], goal_id=r["goal_id"],
+                             user_id=r["user_id"], text=r["text"],
+                             created_at=r["created_at"]).to_dict()
+                for r in journal[g.goal_id][:1000]]
+            d["links"] = [self._row_to_link(r).to_dict()
+                          for r in links_by[g.goal_id]]
+            d["reminders"] = [
+                Reminder(reminder_id=r["reminder_id"],
+                         goal_id=r["goal_id"], user_id=r["user_id"],
+                         remind_at=r["remind_at"], message=r["message"],
+                         acknowledged=bool(r["acknowledged"]),
+                         recurrence=r.get("recurrence") or "once",
+                         created_at=r["created_at"]).to_dict()
+                for r in reminders[g.goal_id]]
+            d["history"] = [
+                ProgressEntry(history_id=r["history_id"],
+                              goal_id=r["goal_id"],
+                              progress=r["progress"], note=r["note"],
+                              recorded_at=r["recorded_at"]).to_dict()
+                for r in history[g.goal_id][:1000]]
             out_goals.append(d)
         ideas = await IdeaTracker(self.db).list_ideas(user_id)
+        _record("export_json", True, detail=f"{len(out_goals)} goals")
         return {
             "user_id": user_id,
             "exported_at": time.time(),
@@ -2481,6 +2724,11 @@ class GoalTracker:
         stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         lines = [f"# Goals export — {stamp}\n"]
         goals = await self.list_goals(user_id)
+        ids = [g.goal_id for g in goals]
+        krs = self._grouped("goal_key_results", ids,
+                            " ORDER BY created_at ASC")
+        milestones = self._grouped("goal_milestones", ids,
+                                   " ORDER BY sort_order ASC")
         for g in goals:
             bar = "█" * int(g.progress / 10) + "░" * (10 - int(g.progress / 10))
             lines.append(f"## {g.title} `{g.status}` {bar} {g.progress:.0f}%")
@@ -2489,12 +2737,13 @@ class GoalTracker:
             if g.target_date:
                 dt = _dt.datetime.fromtimestamp(g.target_date).strftime("%Y-%m-%d")
                 lines.append(f"Target: {dt}")
-            krs = await self.list_key_results(g.goal_id)
-            for kr in krs:
+            for r in krs[g.goal_id]:
+                kr = self._row_to_key_result(r)
                 lines.append(
                     f"- KR: {kr.title} — {kr.current:g}{kr.unit} / {kr.target:g}{kr.unit} "
                     f"(score {kr.score:.2f})")
-            for m in await self.list_milestones(g.goal_id):
+            for r in milestones[g.goal_id]:
+                m = self._row_to_milestone(r)
                 box = "[x]" if m.is_completed else "[ ]"
                 lines.append(f"- {box} milestone: {m.title}")
             for s in g.subgoals:
@@ -2508,7 +2757,6 @@ class GoalTracker:
                 ice = f" (ICE {i.ice_score})" if i.ice_score is not None else ""
                 lines.append(f"- {i.title}{ice}")
         return "\n".join(lines).rstrip() + "\n"
-
 
 class IdeaTracker:
     """Tracks ideas with dismissal tracking."""
@@ -2550,7 +2798,7 @@ class IdeaTracker:
             created_at=row["created_at"],
             dismissed_at=row["dismissed_at"],
             dismiss_reason=row["dismiss_reason"],
-            tags=json.loads(row["tags"] or "[]"),
+            tags=[str(t) for t in _json_list(row["tags"])],
             source=row["source"],
             metadata=json.loads(row["metadata"] or "{}"),
             impact=row.get("impact"),
@@ -2711,7 +2959,7 @@ class IdeaTracker:
 
         query += " ORDER BY created_at DESC"
 
-        if limit is not None:
+        if limit is not None and not tags:
             query += " LIMIT ?"
             params.append(max(1, limit))
 
@@ -2721,6 +2969,8 @@ class IdeaTracker:
         if tags:
             wanted = {t.lower() for t in tags}
             ideas = [i for i in ideas if wanted & {t.lower() for t in i.tags}]
+            if limit is not None:
+                ideas = ideas[:max(1, limit)]
 
         return ideas
 
@@ -2729,10 +2979,11 @@ class IdeaTracker:
         query = (query or "").strip()
         if not query:
             return []
-        like = f"%{query}%"
+        like = f"%{_like_escape(query)}%"
         rows = self.db.query("""
             SELECT * FROM ideas
-            WHERE user_id = ? AND (title LIKE ? OR description LIKE ?)
+            WHERE user_id = ? AND (title LIKE ? ESCAPE '\\'
+                                   OR description LIKE ? ESCAPE '\\')
             ORDER BY created_at DESC LIMIT ?
         """, (user_id, like, like, max(1, limit)))
         return [self._row_to_idea(r) for r in rows]

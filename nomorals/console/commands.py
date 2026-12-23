@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Any, Callable
 
 from .banner import tip_of_the_day
@@ -106,9 +107,18 @@ _HELP_TEXT = _build_help_text()
 
 
 def complete(prefix: str) -> list[str]:
-    """Tab-completion candidates for a command prefix (REPL wiring)."""
-    p = (prefix or "").lower()
-    return sorted(n for n in _COMMANDS if n.startswith(p))
+    """Tab-completion candidates for a command prefix (REPL wiring).
+
+    A leading ``/`` completes too (dispatch accepts ``/dashboard``,
+    highlight strips the slash — completion used to return nothing
+    for ``/da``, wave 11B bug fix) and candidates keep the slash
+    the owner typed.
+    """
+    raw = (prefix or "").lower()
+    slash = raw.startswith("/")
+    p = raw.lstrip("/")
+    return sorted(("/" if slash else "") + n
+                  for n in _COMMANDS if n.startswith(p))
 
 
 class ConsoleCommands:
@@ -136,20 +146,89 @@ class ConsoleCommands:
         self._cmdline_commands = cmdline_commands
 
     def handle(self, text: str) -> str | None:
-        """Return text to print for a console command, or None (→ brain)."""
-        result = self._dispatch(text)
+        """Return text to print for a console command, or None (→ brain).
+
+        Wave-12E: every handled command learns into the console
+        department under its true label (command name only — typed
+        text/args never recorded); a crash is ``errored``, never
+        success; an unrecognized line is not a console outcome at
+        all (it belongs to the brain) and records nothing.
+        """
+        started = time.perf_counter()
+        cmd = ((text or "").strip().split() or [""])[0].lower()
+        cmd = cmd.lstrip("/") or "unknown"
+        try:
+            result = self._dispatch(text)
+        except Exception as exc:
+            self._learn(cmd, False, status="errored",
+                        detail=f"errored: {type(exc).__name__}",
+                        started=started)
+            raise
         if result is not None:
             self._record(text)
+            self._learn(cmd, True, started=started)
         return result
+
+    @staticmethod
+    def _learn(cmd: str, success: bool, *, detail: str = "",
+               status: str | None = None,
+               started: float | None = None) -> None:
+        try:
+            from ..core.department_learning import record_outcome
+            record_outcome(
+                "console", f"command_{cmd}", success, detail=detail,
+                status=status,
+                latency_ms=((time.perf_counter() - started) * 1000
+                            if started is not None else None))
+        except Exception:  # noqa: BLE001 — learning never breaks UI
+            pass
+
+    def handle_many(self, texts: Any, *,
+                    workers: int | None = None) -> list[str | None]:
+        """Many console commands on priority lanes: independent
+        commands parallel, same-command FIFO (theme/history never
+        race themselves), owner-interactive lane reserved. Order
+        preserved; one crash is isolated to its slot as text."""
+        seq = list(texts)
+        if len(seq) <= 1 or workers == 1:
+            out: list[str | None] = []
+            for t in seq:
+                try:
+                    out.append(self.handle(t))
+                except Exception as exc:  # noqa: BLE001
+                    out.append(f"✗ {type(exc).__name__}: {exc}")
+            return out
+        from ..core.lanes import INTERACTIVE, PriorityLaneExecutor
+
+        def one(t: str) -> str | None:
+            try:
+                return self.handle(t)
+            except Exception as exc:  # noqa: BLE001
+                return f"✗ {type(exc).__name__}: {exc}"
+
+        width = workers if workers and workers > 0 else min(len(seq), 32)
+        lanes = PriorityLaneExecutor(
+            workers=width, thread_name_prefix="console-commands")
+        try:
+            futures = [lanes.submit(
+                one, t, priority=INTERACTIVE,
+                key="cmd:" + ((t or "").strip().split() or [""])[0]
+                .lower().lstrip("/")) for t in seq]
+            return [f.result() for f in futures]
+        finally:
+            lanes.shutdown(wait=True)
 
     def _dispatch(self, text: str) -> str | None:
         parts = (text or "").strip().split()
         if not parts:
             return None
-        cmd = parts[0].lower()
+        # A leading "/" is accepted for EVERY command, not just the
+        # five that historically listed it (wave-12E surface parity:
+        # completion already offered /-forms for the whole table).
+        cmd = parts[0].lower().lstrip("/") or parts[0].lower()
         args = parts[1:]
 
-        if cmd in {"dashboard", "dash", "/dashboard"}:
+        if cmd in {"dashboard", "dash"}:
             if args and args[0] in {"--watch", "-w", "watch"}:
                 secs = 2.0
                 if len(args) > 1:
@@ -159,11 +238,11 @@ class ConsoleCommands:
                         secs = 2.0  # unparseable interval → default, not a crash
                 return self._watch(secs)
             return render_dashboard(self._safe_snapshot())
-        if cmd in {"console", "/console"}:
+        if cmd == "console":
             return self._god_console()
-        if cmd in {"status", "/status"}:
+        if cmd == "status":
             return render_status_line(self._safe_snapshot())
-        if cmd in {"jobs", "schedule", "/jobs"}:
+        if cmd in {"jobs", "schedule"}:
             return self._render_jobs()
         if cmd == "theme":
             return self._handle_theme(args)
@@ -189,7 +268,7 @@ class ConsoleCommands:
             return self._handle_history()
         if cmd in {"clear", "cls"}:
             return _CLEAR_SEQ + paint("terminal cleared — type 'dashboard' for status", DIM)
-        if cmd in {"help", "/help", "?"}:
+        if cmd in {"help", "?"}:
             return self._handle_help(args)
         return None
 
@@ -425,17 +504,25 @@ class ConsoleCommands:
             snap = self._safe_snapshot()
             text = strip_ansi(render_summary(snap, color=False))
             text += "\n\n── raw snapshot ──\n" + repr(snap) + "\n"
-            with open(path, "w", encoding="utf-8") as fh:
+            # Atomic unique-tmp replace: a crashed export never
+            # leaves a torn file where the last good one was.
+            tmp = f"{path}.tmp-{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write(text)
+            os.replace(tmp, path)
         except OSError as exc:
             return paint(f"export failed: {exc}", WARN)
         return f"{paint('exported →', GREEN)} {paint(path, BOLD)}"
 
     def _handle_history(self) -> str:
+        with self._history_lock:
+            history = list(self._history)
         lines = [paint("command history", TITLE + BOLD), ""]
-        if not self._history:
+        if not history:
             lines.append(paint("  (empty this session)", DIM))
-        for i, cmd in enumerate(self._history[-20:], 1):
+        # Number by true position, not 1..20 over the tail slice.
+        offset = max(0, len(history) - 20)
+        for i, cmd in enumerate(history[-20:], offset + 1):
             lines.append(f"  {paint(str(i), DIM)} {cmd}")
         return "\n".join(lines)
 
@@ -492,3 +579,9 @@ class ConsoleCommands:
             if detail:
                 lines.append(f"    {paint(detail, DIM)}")
         return "\n".join(lines)
+
+
+__all__ = [
+    'complete',
+    'ConsoleCommands',
+]

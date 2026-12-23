@@ -340,8 +340,9 @@ TOOL_SPEC = {
     "existing_actions": ("noise", "codec", "pdf", "i18n", "ai",
                          "parity", "attribution", "status"),
     "department_actions": (
-        "department_status", "health", "metrics", "learning",
-        "capabilities", "qa", "demo", "speed_proof", "batch"),
+        "department_status", "status", "health", "metrics",
+        "learning", "capabilities", "qa", "demo", "speed_proof",
+        "specialists", "doctor", "self_test", "batch"),
     "handler": "nomorals.craftlibs.department.run_craftlibs_department",
     "parameters": {
         "action": "str — one of existing_actions + department_actions",
@@ -1523,12 +1524,18 @@ def run_craftlibs_department(action: str, args: str = "",
     pattern); known actions record success/failure into
     learning. Existing actions stay with their existing handler
     — one truth, no parallel implementation."""
-    act = (action or "").strip().lower()
+    act = (action or "").strip().lower().replace("-", "_")
     tail = (args or "").strip()
     started = time.perf_counter()
     try:
-        if act == "department_status":
+        if act in ("department_status", "status"):
             payload: Any = department_status()
+        elif act == "doctor":
+            payload = doctor()
+        elif act in ("self_test", "selftest"):
+            payload = self_test()
+        elif act == "specialists":
+            payload = {"registry": specialist_registry()}
         elif act == "health":
             payload = health()
         elif act == "metrics":

@@ -4,10 +4,14 @@
 (``bwrap → unshare → rlimit`` fallback, network off by default,
 process-group kill on timeout) to a **language registry**:
 
-* **interpreted** — python, node/js, bash/sh, ruby, perl, php, lua,
-  tclsh, awk, julia, deno, bun (whichever binaries exist on the box)
-* **compiled** — c (gcc), c++ (g++), rust (rustc), go (go) — compiled
-  into the session workdir, then run
+* **interpreted** — python, javascript/typescript, bash/zsh/fish,
+  powershell, ruby, perl, php, lua, tcl, awk, julia, deno, bun, r,
+  haskell, elixir, dart, zig, swift, kotlin, groovy, java (single-
+  file launch), sqlite, octave, crystal (whichever binaries exist)
+* **compiled** — c, c++, rust, go, nim — compiled into the session
+  workdir, then run.  Owner spellings are first-class: ``py``,
+  ``js``, ``ts``, ``sh``, ``c++``, ``rs`` … all resolve
+  (:mod:`nomorals.execbox.languages` owns registry + detection).
 
 Every run gets its own workdir (``workspace/runs/<stamp>/``), so files the
 code writes are captured and reported back in ``files``.  Results are
@@ -51,16 +55,26 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import itertools
+import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
+from .languages import (
+    ALIASES,
+    LANGUAGE_SPECS,
+    Language,
+    detect_language as _detect_language,
+    normalize_language,
+    probe_languages,
+)
 from ..llm.brain import brain_for
 from ..core.errors import ToolError
 from ..core.limits import register_cap
@@ -72,8 +86,10 @@ _log = get_logger(__name__)
 __all__ = [
     "CodeRunner", "Language", "MAX_OUTPUT", "MAX_TIMEOUT", "register",
     # corporation surface (department organ, re-exported below)
-    "DEPARTMENT", "SPECIALISTS", "execbox_health", "learning_stats",
-    "main", "metrics", "parallel_map", "qa_self_check",
+    "ALIASES", "DEPARTMENT", "LANGUAGE_SPECS", "SPECIALISTS",
+    "execbox_health", "learning_stats", "main", "metrics",
+    "normalize_language", "parallel_map", "qa_self_check",
+    "resolve_rounds", "resolve_timeout",
     "record_outcome", "resolve_workers", "self_proof",
     "suppress_learning",
 ]
@@ -86,10 +102,65 @@ MAX_OUTPUT = register_cap(
     what="most chars of stdout/stderr kept in a code-run result (0 = unlimited)")
 
 
-def _clip_output(text: str) -> str:
-    """Run output, clipped to the registered cap (0 = whole)."""
+def _max_output() -> int:
+    """Output cap resolved live (env beats import-time snapshot)."""
+    raw = os.environ.get("NM_EXECBOX_MAX_OUTPUT", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return MAX_OUTPUT
+
+
+def _clip_output(text: str, cap: int | None = None) -> str:
+    """Run output, clipped to the cap (0 = whole)."""
     text = text or ""
-    return text if not MAX_OUTPUT else text[:MAX_OUTPUT]
+    limit = _max_output() if cap is None else cap
+    return text if not limit else text[:limit]
+
+
+#: Sentinel wall-clock for an owner-unlimited run (10 years): the
+#: sandbox needs a number, the owner asked for no ceiling.
+_UNLIMITED_TIMEOUT = 86400.0 * 365 * 10
+
+
+def resolve_timeout(timeout: float) -> tuple[float, bool]:
+    """Effective timeout + whether the cap clamped the request.
+
+    ``NM_EXECBOX_MAX_TIMEOUT`` is the owner ceiling (default
+    ``MAX_TIMEOUT``; 0 = unlimited).  ``timeout<=0`` asks for the
+    ceiling itself — unlimited when the owner lifted it.  Small
+    positive timeouts are honored exactly (no silent 1 s floor).
+    """
+    raw = os.environ.get("NM_EXECBOX_MAX_TIMEOUT", "").strip()
+    try:
+        cap = float(raw) if raw else MAX_TIMEOUT
+    except ValueError:
+        cap = MAX_TIMEOUT
+    requested = float(timeout)
+    if requested <= 0:
+        return (cap if cap > 0 else _UNLIMITED_TIMEOUT), False
+    if cap > 0 and requested > cap:
+        return cap, True
+    return requested, False
+
+
+def resolve_rounds(max_rounds: int) -> int:
+    """Effective repair rounds; 0 in the result means unlimited.
+
+    ``NM_EXECBOX_MAX_ROUNDS`` is the owner ceiling (default 10;
+    0 = unlimited).  ``max_rounds<=0`` asks for the ceiling itself.
+    """
+    raw = os.environ.get("NM_EXECBOX_MAX_ROUNDS", "").strip()
+    try:
+        cap = int(raw) if raw else 10
+    except ValueError:
+        cap = 10
+    requested = int(max_rounds)
+    if requested <= 0:
+        return cap
+    return min(requested, cap) if cap > 0 else requested
 
 # ---------------------------------------------------------------------------
 # Metrics + learning ledger (local truth + shared contract, fail-open)
@@ -113,8 +184,23 @@ def suppress_learning():
         _suppressed.reset(token)
 
 
+_lang_metrics: dict[str, dict[str, int]] = {}
+
+
+def _count_language(lang: str, *, ok: bool, timed_out: bool) -> None:
+    """Per-language run census (observability by specialist)."""
+    with _metrics_lock:
+        row = _lang_metrics.setdefault(
+            lang or "unknown",
+            {"runs": 0, "ok": 0, "failed": 0, "timeouts": 0})
+        row["runs"] += 1
+        row["ok" if ok else "failed"] += 1
+        if timed_out:
+            row["timeouts"] += 1
+
+
 def _count_outcome(action: str, success: bool,
-                   latency_ms: float | None) -> None:
+                   latency_ms: float | None, detail: str = "") -> None:
     with _metrics_lock:
         row = _metrics.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,
@@ -122,6 +208,8 @@ def _count_outcome(action: str, success: bool,
             "last_error": ""})
         row["calls"] += 1
         row["success" if success else "failure"] += 1
+        if not success and detail:
+            row["last_error"] = detail[:300]
         if latency_ms is not None:
             row["latency_ms_total"] += float(latency_ms)
             row["latency_ms_max"] = max(row["latency_ms_max"],
@@ -141,7 +229,7 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     the ledger (the shared organ records in memory and journals on
     its own background writer lane).
     """
-    _count_outcome(action, success, latency_ms)
+    _count_outcome(action, success, latency_ms, detail)
     if _suppressed.get():
         return {"department": DEPARTMENT, "action": action,
                 "recorded": False, "suppressed": True}
@@ -166,9 +254,12 @@ def metrics() -> dict[str, Any]:
         row["latency_ms_mean"] = round(row["latency_ms_total"] / calls, 3)
         row["latency_ms_total"] = round(row["latency_ms_total"], 3)
         row["latency_ms_max"] = round(row["latency_ms_max"], 3)
+    with _metrics_lock:
+        languages = {n: dict(r) for n, r in _lang_metrics.items()}
     return {"department": DEPARTMENT, "actions": actions,
             "calls": sum(r["calls"] for r in actions.values()),
-            "failures": sum(r["failure"] for r in actions.values())}
+            "failures": sum(r["failure"] for r in actions.values()),
+            "languages": languages}
 
 
 def learning_stats() -> dict[str, Any]:
@@ -187,58 +278,9 @@ def learning_stats() -> dict[str, Any]:
             "evolution_targets": targets, "local": metrics()}
 
 
-#: name → (binary candidates, needs compile?, compile command template,
-#: run command template, default extension, shebangs)
-_LANGS: dict[str, dict[str, Any]] = {
-    "python": {"bins": ("python3", "python"), "ext": "py",
-               "shebang": ("python",)},
-    "javascript": {"bins": ("node",), "ext": "js", "shebang": ("node",)},
-    "bash": {"bins": ("bash", "sh"), "ext": "sh", "shebang": ("bash", "sh")},
-    "ruby": {"bins": ("ruby",), "ext": "rb", "shebang": ("ruby",)},
-    "perl": {"bins": ("perl",), "ext": "pl", "shebang": ("perl",)},
-    "php": {"bins": ("php",), "ext": "php", "shebang": ("php",)},
-    "lua": {"bins": ("lua", "lua5.4", "lua5.3"), "ext": "lua",
-            "shebang": ("lua",)},
-    "tcl": {"bins": ("tclsh",), "ext": "tcl", "shebang": ("tclsh",)},
-    "awk": {"bins": ("awk", "gawk", "mawk"), "ext": "awk", "shebang": ("awk",)},
-    "julia": {"bins": ("julia",), "ext": "jl", "shebang": ("julia",)},
-    "deno": {"bins": ("deno",), "ext": "ts", "shebang": ("deno",)},
-    "bun": {"bins": ("bun",), "ext": "ts", "shebang": ("bun",)},
-    "c": {"bins": ("gcc", "cc", "clang"), "ext": "c", "shebang": ("c",),
-          "compile": "{bin} -O1 -o {work}/prog {src}",
-          "run": "{work}/prog"},
-    "cpp": {"bins": ("g++", "clang++"), "ext": "cpp",
-            "shebang": ("g++", "c++"),
-            "compile": "{bin} -O1 -o {work}/prog {src}",
-            "run": "{work}/prog"},
-    "rust": {"bins": ("rustc",), "ext": "rs", "shebang": ("rustc",),
-             "compile": "{bin} -O -o {work}/prog {src}",
-             "run": "{work}/prog"},
-    "go": {"bins": ("go",), "ext": "go", "shebang": ("go",),
-           "compile": "cd {work} && {bin} build -o prog {src}",
-           "run": "cd {work} && ./prog"},
-}
-
-_EXT_TO_LANG = {"py": "python", "js": "javascript", "mjs": "javascript",
-                "ts": "deno", "sh": "bash", "bash": "bash", "rb": "ruby",
-                "pl": "perl", "pm": "perl", "php": "php", "lua": "lua",
-                "tcl": "tcl", "awk": "awk", "jl": "julia", "c": "c",
-                "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "rs": "rust",
-                "go": "go"}
-
-
-@dataclass
-class Language:
-    name: str
-    binary: str = ""
-    available: bool = False
-    compiles: bool = False
-    extensions: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "binary": self.binary,
-                "available": self.available, "compiles": self.compiles,
-                "extensions": list(self.extensions)}
+#: Back-compat private spellings; the registry lives in
+#: :mod:`nomorals.execbox.languages` (the detection specialist).
+_LANGS = LANGUAGE_SPECS
 
 
 class CodeRunner:
@@ -249,92 +291,52 @@ class CodeRunner:
     def __init__(self, context: Any) -> None:
         self.context = context
 
-    # ── capability discovery ──────────────────────────────────────────────
-    _languages_cache: dict[str, Language] | None = None
-    _languages_cache_at: float = 0.0
-    _languages_lock = threading.Lock()
-
+    # ── capability discovery (languages specialist) ──────────────────────
     def languages(self, *, refresh: bool = False) -> dict[str, Language]:
         """Language registry probed against this box (cached 30 s).
 
-        Probing 16 languages x binary candidates with ``shutil.which``
-        on every run was pure repeated work; the cache makes repeat
-        discovery ~free while ``refresh=True`` (or the TTL) recovers
-        instantly when the owner installs a toolchain mid-session.
-        Capability never shrinks: every language stays in the
-        registry on every profile; only availability is reported.
+        Capability never shrinks: every language stays registered on
+        every profile; only availability is reported.  Returned rows
+        are copies — caller mutation cannot poison the cache.
         """
-        now = time.monotonic()
-        with CodeRunner._languages_lock:
-            cached = CodeRunner._languages_cache
-            if cached is not None and not refresh \
-                    and now - CodeRunner._languages_cache_at < 30.0:
-                return dict(cached)
-        out: dict[str, Language] = {}
-        for name, spec in _LANGS.items():
-            binary = ""
-            for cand in spec["bins"]:
-                binary = shutil.which(cand) or ""
-                if binary:
-                    break
-            out[name] = Language(
-                name=name, binary=binary, available=bool(binary),
-                compiles="compile" in spec,
-                extensions=(spec.get("ext", ""),))
-        with CodeRunner._languages_lock:
-            CodeRunner._languages_cache = dict(out)
-            CodeRunner._languages_cache_at = time.monotonic()
-        return out
+        return probe_languages(refresh=refresh)
 
     def detect_language(self, code: str = "", filename: str = "") -> str:
-        """lang by extension, shebang, or heuristic."""
-        fname = (filename or "").strip()
-        if fname:
-            ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-            if ext in _EXT_TO_LANG:
-                return _EXT_TO_LANG[ext]
-        first = (code or "").strip().splitlines()[:1]
-        if first and first[0].startswith("#!"):
-            shebang = first[0][2:].strip().split()
-            prog = os.path.basename(shebang[0]) if shebang else ""
-            for name, spec in _LANGS.items():
-                if prog in spec.get("shebang", ()):
-                    return name
-        lowered = (code or "").lower()
-        if re.search(r"\b(def |import |print\()|open\(", lowered):
-            return "python"
-        if re.search(r"\b(function |const |let |var |require\(|console\.)",
-                     lowered):
-            return "javascript"
-        if re.search(r"(^|\n)\s*(echo |export |source |readonly |cd /|"
-                     r"if \[|for |while |#!/usr/bin/env (ba)?sh)|"
-                     r";\s*(echo|export|local|readonly)\b|\b(echo|export)\b\s+"
-                     r"[\"$A-Za-z_]", lowered):
-            return "bash"
-        if "int main(" in lowered:
-            return "c"
-        if re.search(r"\b(my|our|say)\s+\$\w|\bprint\s+\$\w", lowered):
-            return "perl"
-        if lowered.lstrip().startswith("<?php") or \
-                re.search(r"\becho\s+[\"']", lowered):
-            return "php"
-        if re.search(r"\b(puts|attr_accessor|require_relative)\b", lowered):
-            return "ruby"
-        if re.search(r"\blocal\s+[a-z_]+\s*=", lowered):
-            return "lua"
-        if re.search(r"\b(puts|proc|set)\s+[\"{a-z]", lowered):
-            return "tcl"
-        if "package main" in lowered:
-            return "go"
-        if re.search(r"\bfn main\b|use std::", lowered):
-            return "rust"
-        if "println!" in lowered:
-            return "julia"
-        return ""
+        """Canonical lang by extension, shebang, or heuristic."""
+        return _detect_language(code, filename)
+
+    _version_cache: dict[str, str] = {}
+
+    def language_version(self, lang: str) -> str:
+        """Binary version string on demand (cached; '' if unknown).
+
+        Probing 30+ toolchains on every health call would tax the
+        owner lane, so versions are fetched only when asked, with a
+        hard 3 s bound, and cached for the process.
+        """
+        canonical = normalize_language(lang)
+        if canonical in CodeRunner._version_cache:
+            return CodeRunner._version_cache[canonical]
+        info = self.languages().get(canonical)
+        version = ""
+        if info is not None and info.available:
+            try:
+                proc = subprocess.run(
+                    [info.binary, "--version"], capture_output=True,
+                    text=True, timeout=3)
+                version = (proc.stdout or proc.stderr or "").strip() \
+                    .splitlines()[0][:120] if (
+                        proc.stdout or proc.stderr) else ""
+            except (OSError, subprocess.TimeoutExpired, IndexError):
+                version = ""
+        CodeRunner._version_cache[canonical] = version
+        return version
 
     # ── execution ─────────────────────────────────────────────────────────
     def run(self, code: str, *, lang: str = "", file: str = "",
             timeout: float = 30.0, stdin: str = "",
+            args: Sequence[str] = (),
+            env: dict[str, str] | None = None,
             egress_token: Any = None, cassette_dir: str = "",
             cassette_mode: str = "record") -> dict[str, Any]:
         """Run code in the sandbox and record the true outcome.
@@ -348,7 +350,7 @@ class CodeRunner:
         try:
             result = self._run_impl(
                 code, lang=lang, file=file, timeout=timeout,
-                stdin=stdin, egress_token=egress_token,
+                stdin=stdin, args=args, env=env, egress_token=egress_token,
                 cassette_dir=cassette_dir, cassette_mode=cassette_mode)
         except Exception as exc:
             record_outcome(
@@ -357,6 +359,9 @@ class CodeRunner:
                 latency_ms=(time.perf_counter() - started) * 1000,
                 status="errored")
             raise
+        _count_language(str(result.get("language") or lang),
+                        ok=bool(result.get("ok")),
+                        timed_out=bool(result.get("timed_out")))
         record_outcome(
             "run", bool(result.get("ok")),
             detail=(f"lang={result.get('language')} "
@@ -369,7 +374,8 @@ class CodeRunner:
                  workers: int | None = None) -> dict[str, Any]:
         """Run many code jobs on parallel lanes, per-key ordered.
 
-        Each job is ``{code, lang, timeout, stdin, file}`` (same
+        Each job is ``{code, lang, timeout, stdin, file, args, env}``
+        (same
         surface as :meth:`run`). Jobs execute concurrently on the
         department lanes — no single-lane queue, one slow/timed-out job
         never starves the rest, result *i* answers job *i* however
@@ -391,7 +397,9 @@ class CodeRunner:
                     job.get("code", ""), lang=job.get("lang", ""),
                     file=job.get("file", ""),
                     timeout=float(job.get("timeout", 30.0)),
-                    stdin=job.get("stdin", ""))
+                    stdin=job.get("stdin", ""),
+                    args=tuple(job.get("args") or ()),
+                    env=job.get("env"))
 
         results = parallel_map(_one, seq, workers=workers,
                                capture_errors=True)
@@ -410,6 +418,8 @@ class CodeRunner:
 
     def _run_impl(self, code: str, *, lang: str = "", file: str = "",
             timeout: float = 30.0, stdin: str = "",
+            args: Sequence[str] = (),
+            env: dict[str, str] | None = None,
             egress_token: Any = None, cassette_dir: str = "",
             cassette_mode: str = "record") -> dict[str, Any]:
         """Run code in the sandbox.
@@ -425,20 +435,23 @@ class CodeRunner:
 
         if not (code or "").strip() and not file:
             raise ToolError("run_code needs code or file=")
-        lang = (lang or "").strip().lower() or self.detect_language(code, file)
+        lang = normalize_language(lang) or self.detect_language(code, file)
         if not lang:
             raise ToolError(
                 "could not detect the language — pass lang= "
                 f"({', '.join(sorted(self.languages()))})")
         spec = _LANGS.get(lang)
         if spec is None:
-            raise ToolError(f"unsupported language {lang!r}")
+            raise ToolError(
+                f"unsupported language {lang!r} — registered: "
+                f"{', '.join(sorted(_LANGS))} "
+                f"(aliases: {', '.join(sorted(ALIASES))})")
         info = self.languages()[lang]
         if not info.available:
             raise ToolError(
                 f"{lang} is not installed here — install "
                 f"{' or '.join(spec['bins'])[:60]} first")
-        timeout = max(1.0, min(float(timeout), MAX_TIMEOUT))
+        timeout, timeout_clamped = resolve_timeout(timeout)
 
         if file:
             from ..tools.filesystem import safe_path
@@ -462,23 +475,38 @@ class CodeRunner:
         src = work / f"main.{ext}"
         src.write_text(code, encoding="utf-8")
 
-        # build the command
+        # Build the command from the registry templates.  Every
+        # substitution is shell-quoted: a binary or workdir path
+        # containing spaces must not split into extra argv words.
+        # ``run_by_bin`` covers languages whose run syntax depends
+        # on which binary won (deno run vs bun vs ts-node).
+        quoted = {"bin": shlex.quote(info.binary),
+                  "work": shlex.quote(str(work)),
+                  "src": shlex.quote(str(src))}
+        run_template = (spec.get("run_by_bin") or {}).get(
+            os.path.basename(info.binary)) or spec.get(
+                "run", "{bin} {src}")
+        run_cmd = run_template.format(**quoted)
+        if args:
+            suffix = " " + " ".join(shlex.quote(str(a)) for a in args)
+            if " < " in run_cmd:  # sqlite: args precede the redirect
+                run_cmd = run_cmd.replace(" < ", suffix + " < ", 1)
+            else:
+                run_cmd += suffix
         if "compile" in spec:
-            compile_cmd = spec["compile"].format(bin=info.binary, work=work,
-                                                 src=src)
-            run_cmd = spec["run"].format(bin=info.binary, work=work, src=src)
+            compile_cmd = spec["compile"].format(**quoted)
             command = f"{compile_cmd} && {run_cmd}"
         else:
-            command = f"{info.binary} {src}"
-        if lang == "awk":
-            # awk reads the program, then data on stdin
-            command = f"{info.binary} -f {src}"
+            command = run_cmd
         # CR-5: stdin is NEVER interpolated into the command string
         # (a fixed heredoc delimiter lets a payload line break out into
         # shell execution). It travels via run_sandboxed(stdin=...) ->
         # Popen.communicate(input=...).
 
-        limits = SandboxLimits(cpu_seconds=int(timeout))
+        # ceil, never int(): a 0.5 s timeout must not become a
+        # 0-second RLIMIT_CPU that kills the child at exec.
+        limits = SandboxLimits(
+            cpu_seconds=max(1, math.ceil(timeout)))
         result = None
         if egress_token is not None:
             from ..core.cassette import GenericCassetteStore
@@ -488,27 +516,64 @@ class CodeRunner:
                         if cassette_dir else None)
             result = run_sandboxed_l2(
                 command, cwd=work, timeout=timeout, stdin=stdin,
-                limits=limits,
+                env=env, limits=limits,
                 egress_token=egress_token, cassette=cassette,
                 cassette_mode=cassette_mode)
         else:
+            # Explicit caller env is the owner's choice, so it
+            # passes deny-only (PATH/HOME/TMPDIR and LD_/DYLD_/
+            # PYTHON* injection keys are still scrubbed by the
+            # sandbox); ambient env is never inherited either way.
             result = run_sandboxed(
-                command, cwd=work, timeout=timeout, network=False, stdin=stdin,
-                limits=limits)
-        stdout = _clip_output(result.get("stdout") or "")
-        stderr = _clip_output(result.get("stderr") or "")
+                command, cwd=work, timeout=timeout, network=False,
+                stdin=stdin, env=env, limits=limits,
+                env_mode="deny-only" if env else None)
+        output_cap = _max_output()
+        stdout = _clip_output(result.get("stdout") or "", output_cap)
+        stderr = _clip_output(result.get("stderr") or "", output_cap)
         exit_code = int(result.get("exit_code", -1))
         timed_out = bool(result.get("timed_out"))
 
+        # Bounded harvest: code that writes a million files must not
+        # hang the result path.  Traversal stops at the owner cap
+        # (NM_EXECBOX_MAX_FILES, default 5000 scanned / 50 reported;
+        # 0 = unlimited) and truncation is reported, never silent.
+        try:
+            max_scan = int(os.environ.get(
+                "NM_EXECBOX_MAX_FILES", "5000"))
+        except ValueError:
+            max_scan = 5000
         files = []
-        for p in sorted(work.rglob("*")):
-            if p.is_file() and p.name not in (f"main.{ext}",):
+        scanned = 0
+        harvest_truncated = False
+        stack = [work]
+        while stack:
+            current = stack.pop()
+            try:
+                entries = list(os.scandir(current))
+            except OSError:
+                continue
+            for entry in entries:
+                scanned += 1
+                if max_scan and scanned > max_scan:
+                    harvest_truncated = True
+                    stack.clear()
+                    break
                 try:
-                    if p.stat().st_size <= 200_000:
-                        files.append({"path": str(p.relative_to(work)),
-                                      "bytes": p.stat().st_size})
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False) \
+                            and entry.name != f"main.{ext}":
+                        size = entry.stat(
+                            follow_symlinks=False).st_size
+                        if size <= 200_000:
+                            files.append({
+                                "path": str(Path(entry.path)
+                                            .relative_to(work)),
+                                "bytes": size})
                 except (OSError, ValueError):
                     continue
+        files.sort(key=lambda row: row["path"])
         return {
             "language": lang,
             "binary": info.binary,
@@ -525,9 +590,15 @@ class CodeRunner:
             "egress": result.get("egress", {"mode": "L1", "network": False}),
             "workdir": str(work),
             "files": files[:50],
-            "truncated": bool(MAX_OUTPUT) and (
-                len(result.get("stdout") or "") > MAX_OUTPUT or
-                len(result.get("stderr") or "") > MAX_OUTPUT),
+            "files_total": len(files),
+            "files_truncated": harvest_truncated or len(files) > 50,
+            "timeout_s": timeout,
+            "timeout_clamped": timeout_clamped,
+            "stdout_chars": len(result.get("stdout") or ""),
+            "stderr_chars": len(result.get("stderr") or ""),
+            "truncated": bool(output_cap) and (
+                len(result.get("stdout") or "") > output_cap or
+                len(result.get("stderr") or "") > output_cap),
         }
 
     # ── CI loop: run → fail → model rewrite → re-run until green ─────────
@@ -541,14 +612,16 @@ class CodeRunner:
         router and asks for a complete corrected rewrite.  Without an LLM
         backend the loop honestly reports the last failure — no pretending.
         """
-        max_rounds = max(1, min(int(max_rounds), 10))
+        max_rounds = resolve_rounds(max_rounds)
         _started = time.perf_counter()
         current = code
         history: list[dict[str, Any]] = []
         final: dict[str, Any] | None = None
         green = False
 
-        for round_no in range(1, max_rounds + 1):
+        round_no = 0
+        while max_rounds == 0 or round_no < max_rounds:
+            round_no += 1
             try:
                 with suppress_learning():
                     final = self.run(current, lang=lang, timeout=timeout)
@@ -575,7 +648,7 @@ class CodeRunner:
             if ok:
                 green = True
                 break
-            if round_no >= max_rounds:
+            if max_rounds and round_no >= max_rounds:
                 break
 
             # ask the model for a fixed rewrite
@@ -612,6 +685,36 @@ class CodeRunner:
                   "build", "dist", ".next", ".tox", ".mypy_cache",
                   ".pytest_cache", "coverage", ".cache", ".local"}
 
+    def _iter_project_files(self, root: "Path", *,
+                            cap: int = 5000) -> list["Path"]:
+        """Project files, skip-dirs pruned, traversal bounded.
+
+        ``rglob`` over a huge tree (vendored deps, build output)
+        made green-criterion selection itself the slow queue; the
+        walk prunes skip dirs during traversal and stops at ``cap``
+        files (0 = unlimited, owner override).
+        """
+        out: list[Path] = []
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                entries = list(os.scandir(current))
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in self._SKIP_DIRS:
+                            stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        out.append(Path(entry.path))
+                        if cap and len(out) >= cap:
+                            return sorted(out)
+                except OSError:
+                    continue
+        return sorted(out)
+
     def _resolve_target(self, path: str) -> "Path":
         from ..tools.filesystem import safe_path
 
@@ -621,7 +724,8 @@ class CodeRunner:
         """Choose the green-criterion command for a path.
 
         * project dir  → its test suite (pytest when installed + present,
-          else unittest discover; npm test for JS projects)
+          else unittest discover; npm test, go test, cargo test,
+          make test, mvn/gradle test for their project shapes)
         * test file    → that file as a test run
         * other file   → the file itself, exit 0
         """
@@ -639,12 +743,34 @@ class CodeRunner:
                         return [npm, "test", "--silent"], "npm test"
                 except (ValueError, OSError):  # noqa: E103 - falls through to unittest detection
                     pass
+            # Non-Python project shapes first when their manifest is
+            # the project's identity and no Python suite competes.
+            project_files = self._iter_project_files(root)
             py_tests = [
-                p for p in root.rglob("*.py")
-                if not any(part in self._SKIP_DIRS
-                           for part in p.parts)
+                p for p in project_files
+                if p.suffix == ".py"
                 and self._TEST_FILE_RE.match(p.name)
             ]
+            if not py_tests:
+                for manifest, cmd, label in (
+                        ("go.mod", ["go", "test", "./..."], "go test ./..."),
+                        ("Cargo.toml", ["cargo", "test"], "cargo test"),
+                        ("pom.xml", ["mvn", "-q", "test"], "mvn test"),
+                        ("build.gradle", ["gradle", "test"], "gradle test"),
+                        ("build.gradle.kts", ["gradle", "test"],
+                         "gradle test")):
+                    if (root / manifest).exists():
+                        binary = shutil.which(cmd[0]) or cmd[0]
+                        return [binary, *cmd[1:]], label
+                makefile = root / "Makefile"
+                if makefile.exists():
+                    try:
+                        text = makefile.read_text(errors="ignore")
+                    except OSError:
+                        text = ""
+                    if re.search(r"(?m)^test\s*:", text):
+                        make = shutil.which("make") or "make"
+                        return [make, "test"], "make test"
             if py_tests:
                 # unittest is ALWAYS good enough: the green criterion must not
                 # hinge on whether an optional package happens to be
@@ -671,7 +797,9 @@ class CodeRunner:
                     return ([sys.executable, "-m", "pytest", "-q",
                              str(root)], "pytest -q <project>")
                 tests_dir = str(root / "tests") if (root / "tests").is_dir() \
-                    and any((root / "tests").rglob("test_*.py")) \
+                    and any(p.parent == root / "tests"
+                            or (root / "tests") in p.parents
+                            for p in py_tests) \
                     else str(root)
                 # no top-level-dir arg: with cwd=root the project root is on
                 # sys.path, which is what makes `import <module>` work from
@@ -689,8 +817,9 @@ class CodeRunner:
                 return [sys.executable, str(main)], f"python {main.name}"
             raise ToolError(
                 f"no test suite or runnable entry found in {root} "
-                "(test_*.py files, tests/ dir, package.json test script, "
-                "or main.py)")
+                "(test_*.py files, tests/ dir, package.json test "
+                "script, go.mod, Cargo.toml, Makefile test target, "
+                "pom.xml, build.gradle, or main.py)")
         # a single file
         if self._TEST_FILE_RE.match(root.name) and root.suffix == ".py":
             return [sys.executable, str(root)], f"python {root.name} (tests)"
@@ -748,13 +877,7 @@ class CodeRunner:
         """Layout + the files a failing round most likely touched."""
         files: list["Path"] = []
         if root.is_dir():
-            for p in sorted(root.rglob("*")):
-                if p.is_dir():
-                    continue
-                if any(part in self._SKIP_DIRS for part in p.parts):
-                    continue
-                files.append(p)
-            files = files[:40]
+            files = self._iter_project_files(root)[:40]
         else:
             files = [root]
         lines = []
@@ -843,9 +966,16 @@ class CodeRunner:
             _MAX_FIX_FILES = int(max_fix_files)
             _MAX_FIX_BYTES = int(max_fix_bytes)
             _allow_escape = fix_policy == "allow" and os.environ.get("NM_EXECBOX_ALLOW_FIX_ESCAPE", "") in {"1", "true", "yes"}
+            # A section ends at a fence followed by the next FILE
+            # header or end-of-reply, so code containing ``` (docs,
+            # markdown templates) is not truncated at its first
+            # inner fence.  Duplicate sections: last wins, counted.
+            seen_targets: dict[Path, int] = {}
+            duplicates = 0
             for m in re.finditer(
                     r"#\s*FILE:\s*(\S+)\s*\n"
-                    r"```[a-zA-Z0-9_+-]*\s*\n(.*?)```",
+                    r"```[a-zA-Z0-9_+-]*\s*\n(.*?)\n```"
+                    r"(?=\s*(?:#\s*FILE:|\Z))",
                     resp.text, re.S):
                 rel = m.group(1).strip()
                 content = m.group(2).rstrip("\n") + "\n"
@@ -876,11 +1006,19 @@ class CodeRunner:
                 if target.is_symlink():
                     _log.warning("execbox _fix_project: rejecting symlinked target %r", rel)
                     continue
-                out.append((target, content))
+                if target in seen_targets:
+                    duplicates += 1
+                    out[seen_targets[target]] = (target, content)
+                else:
+                    seen_targets[target] = len(out)
+                    out.append((target, content))
             if not out:
                 return [], ("model returned no usable FILE sections "
                             f"(got: {(resp.text or '')[:80].strip()!r})")
-            return out, f"rewrote {len(out)} file(s) by model"
+            note = f"rewrote {len(out)} file(s) by model"
+            if duplicates:
+                note += f" ({duplicates} duplicate section(s), last won)"
+            return out, note
         except Exception as exc:  # noqa: BLE001
             return [], f"model fix error: {exc}"
 
@@ -890,7 +1028,9 @@ class CodeRunner:
                                 command: str = "",
                                 fix_policy: str = "reject",
                                 max_fix_files: int = 0,
-                                max_fix_bytes: int = 0) -> dict[str, Any]:
+                                max_fix_bytes: int = 0,
+                                restore_on_red: bool = False,
+                                ) -> dict[str, Any]:
         """Run a FILE or whole PROJECT until its test suite is green.
 
         Green = exit 0 of the suite: unittest/pytest for Python,
@@ -901,8 +1041,11 @@ class CodeRunner:
         While red, the model gets the failing output + the relevant files
         and rewrites what must change; the suite re-runs each round.
         Without an LLM backend the loop honestly reports the last failure.
+        Fix writes are atomic (tmp + replace) and every touched file's
+        original bytes are backed up first; ``restore_on_red=True``
+        puts the project back exactly as found when the loop ends red.
         """
-        max_rounds = max(1, min(int(max_rounds), 10))
+        max_rounds = resolve_rounds(max_rounds)
         _started = time.perf_counter()
         try:
             root = self._resolve_target(path)
@@ -934,7 +1077,10 @@ class CodeRunner:
         final: dict[str, Any] | None = None
         green = False
         files_changed: list[str] = []
-        for round_no in range(1, max_rounds + 1):
+        backups: dict[str, bytes | None] = {}
+        round_no = 0
+        while max_rounds == 0 or round_no < max_rounds:
+            round_no += 1
             # M-13: _run_cmd reports timeouts in-band (timed_out) via
             # run_sandboxed and never raises TimeoutExpired — the old
             # except here was dead code and is removed.
@@ -951,7 +1097,7 @@ class CodeRunner:
             if final.get("ok"):
                 green = True
                 break
-            if round_no >= max_rounds:
+            if max_rounds and round_no >= max_rounds:
                 break
             ctx, _files = self._project_context(root, final)
             fixes, note = self._fix_project(root, ctx, final,
@@ -962,11 +1108,30 @@ class CodeRunner:
             if not fixes:
                 break
             for target, content in fixes:
+                if str(target) not in backups:
+                    backups[str(target)] = (
+                        target.read_bytes() if target.exists() else None)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-                files_changed.append(str(target))
+                tmp = target.with_name(
+                    f".{target.name}.execbox-tmp-{os.getpid()}")
+                tmp.write_text(content, encoding="utf-8")
+                os.replace(tmp, target)  # atomic: never a torn file
+                if str(target) not in files_changed:
+                    files_changed.append(str(target))
             entry["fixed_files"] = [str(t) for t, _ in fixes]
 
+        restored = False
+        if not green and restore_on_red and backups:
+            for path_str, original in backups.items():
+                target = Path(path_str)
+                try:
+                    if original is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        target.write_bytes(original)
+                except OSError:
+                    pass
+            restored = True
         record_outcome(
             "run_project_until_green", green,
             detail=f"criterion={label} rounds={len(history)} "
@@ -979,6 +1144,8 @@ class CodeRunner:
             "rounds": len(history),
             "max_rounds": max_rounds,
             "files_changed": files_changed,
+            "backups": sorted(backups),
+            "restored_on_red": restored,
             "final_run": final,
             "history": history,
             "note": "" if green else (
@@ -1036,7 +1203,7 @@ class CodeRunner:
         r"(?m)^\s*(def |class |import |from |return |print\(|if |elif |"
         r"else:|for |while |function |const |let |var |echo |exit |main|"
         r"#include|package |public |fun |fn |SELECT |INSERT |BEGIN |END |"
-        r"#!|//|\{|\}|=)")
+        r"#!|//|\{|\}|=|\w+\s*=[^=])")
 
     @classmethod
     def _extract_code_block(cls, text: str, lang: str = "") -> str:
@@ -1060,17 +1227,22 @@ def register(registry: Any) -> None:
     @registry.register(
         "run_code",
         description=(
-            "Execute code in the sandbox and get structured results: python, "
-            "javascript, bash, ruby, perl, php, lua, tcl, awk, julia, deno, "
-            "bun, c, cpp, rust, go (whatever is installed). Returns stdout, "
+            "Execute code in the sandbox and get structured results: "
+            "30+ languages (python, javascript/typescript, bash/zsh/fish, "
+            "powershell, ruby, perl, php, lua, tcl, awk, julia, deno, bun, "
+            "r, haskell, elixir, dart, zig, swift, kotlin, groovy, java, "
+            "sqlite, octave, crystal, c, cpp, rust, go, nim — whatever is "
+            "installed; aliases py/js/ts/sh/c++ resolve). Returns stdout, "
             "stderr, exit code, wall time, timeout flag, and files the code "
             "wrote. action=run (code|file, lang, timeout, stdin) | "
             "until_green (code|project, lang, max_rounds, expected) — CI "
             "loop: run, and on failure the model rewrites and it runs "
             "again until exit 0. With project= (a file or whole project "
             "path) green = the test suite (unittest/pytest/npm test). "
-            "| languages | batch (jobs=[{code,lang,timeout,stdin}] run "
-            "on parallel lanes, per-key ordered) | health | metrics."
+            "| languages | detect (code|file -> language) | batch "
+            "(jobs=[{code,lang,timeout,stdin,args,env}] run on parallel "
+            "lanes, per-key ordered) | health | metrics. run accepts "
+            "args=[...] argv and env={...} (sandbox-scrubbed)."
         ),
         capability=Capability.EXEC_SHELL,
     )
@@ -1079,10 +1251,15 @@ def register(registry: Any) -> None:
                  stdin: str = "", max_rounds: int = 4,
                  expected: str = "", project: str = "",
                  jobs: list[dict[str, Any]] | None = None,
-                 workers: int | None = None) -> dict[str, Any]:
+                 workers: int | None = None,
+                 args: list[str] | None = None,
+                 env: dict[str, str] | None = None) -> dict[str, Any]:
         box = CodeRunner(context)
         if action == "languages":
             return {"languages": [L.to_dict() for L in box.languages().values()]}
+        if action == "detect":
+            return {"language": box.detect_language(code, file),
+                    "normalized": normalize_language(lang) if lang else ""}
         if action == "batch":
             return box.run_many(list(jobs or []), workers=workers)
         if action == "health":
@@ -1101,7 +1278,7 @@ def register(registry: Any) -> None:
         if action != "run":
             raise ToolError(f"unknown run_code action {action!r}")
         return box.run(code, lang=lang, file=file, timeout=timeout,
-                       stdin=stdin)
+                       stdin=stdin, args=tuple(args or ()), env=env)
 
 
 # ---------------------------------------------------------------------------

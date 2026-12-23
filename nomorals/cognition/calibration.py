@@ -36,6 +36,7 @@ vs what happened*.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -87,7 +88,10 @@ class CalibrationRecord:
 
 
 def _clamp(value: float, low: float = 0.01, high: float = 0.99) -> float:
-    return min(high, max(low, float(value)))
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError(f"confidence {value!r} must be finite")
+    return min(high, max(low, v))
 
 
 class CalibrationStore:
@@ -142,6 +146,51 @@ class CalibrationStore:
                 (rec.task, rec.model, rec.predicted,
                  1 if rec.success else 0, rec.created_at))
         return rec
+
+    def record_many(self, rows: Any) -> int:
+        """Record many (task, model, predicted, success[, created_at])
+        rows in one locked pass — the calibration-loop replay path.
+
+        Per-row record() paid a lock + INSERT round-trip each; replay
+        of thousands of rows is one batch.  Invalid rows are skipped
+        and not counted (replay honesty), never fatal."""
+        prepared = []
+        for row in rows or []:
+            try:
+                task, model, predicted, success = row[:4]
+                created = row[4] if len(row) > 4 else None
+                predicted = float(predicted)
+                if not 0.0 <= predicted <= 1.0:
+                    continue
+                prepared.append((str(task or ""), str(model or ""),
+                                 predicted, 1 if success else 0,
+                                 float(created if created is not None
+                                       else time.time())))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if not prepared:
+            return 0
+        with self._lock:
+            for params in prepared:
+                self.db.execute(
+                    "INSERT INTO cog_calibration"
+                    " (task, model, predicted, success, created_at)"
+                    " VALUES (?, ?, ?, ?, ?)", params)
+        return len(prepared)
+
+    def prune(self, older_than_days: float = 90.0) -> int:
+        """Drop calibration rows past the retention window.
+
+        The table was append-only forever; calibration evidence older
+        than the trajectory retention window cannot be replayed or
+        acted on, so it is hygiene, not history.  Owner override:
+        pass a larger window (or never call prune)."""
+        cutoff = time.time() - float(older_than_days) * 86400.0
+        with self._lock:
+            cur = self.db.execute(
+                "DELETE FROM cog_calibration WHERE created_at < ?",
+                (cutoff,))
+            return int(getattr(cur, "rowcount", 0) or 0)
 
     def records(
         self, task: str | None = None, model: str | None = None
@@ -255,24 +304,71 @@ class CalibrationStore:
         rows = self.records(task, model)
         if not rows:
             return None
-        total = 0.0
-        for rec in rows:
-            calibrated = self.calibrated_confidence(task, model, rec.predicted)
-            total += (calibrated - (1.0 if rec.success else 0.0)) ** 2
-        return total / len(rows)
+        # One pass over rows already in hand.  The old loop called
+        # calibrated_confidence() per record, which re-queried and
+        # re-scanned the whole slice every time — O(n^2) queries on
+        # exactly the summary path the owner reads.
+        n = len(rows)
+        gap = (sum(1 for r in rows if r.success) / n
+               - sum(r.predicted for r in rows) / n)
+        weight = n / (n + SHRINKAGE_K)
+        total = sum(
+            (_clamp(r.predicted + gap * weight)
+             - (1.0 if r.success else 0.0)) ** 2 for r in rows)
+        return total / n
 
     def calibration_gap(self, task: str, model: str) -> float | None:
         """``mean_predicted − empirical``: >0 = overconfident, <0 = under.
 
         None with no data.
         """
-        empirical = self.empirical_rate(task, model)
-        mean_pred = self.mean_predicted(task, model)
-        if empirical is None or mean_pred is None:
+        rows = self.records(task, model)
+        if not rows:
             return None
-        return mean_pred - empirical
+        return (sum(r.predicted for r in rows) / len(rows)
+                - sum(1 for r in rows if r.success) / len(rows))
 
     # ── owner feed ───────────────────────────────────────────────────
+    def _slice_stats(self, rows: list[CalibrationRecord]) -> dict[str, Any]:
+        """Every per-slice number from rows already in hand (one pass).
+
+        summary()/as_dict() used to call records() ~7x per slice and
+        calibrated_brier re-queried per record: quadratic on the
+        owner-facing path.  Same numbers, one read."""
+        n = len(rows)
+        if not n:
+            return {"n": 0, "empirical_rate": None, "mean_predicted": None,
+                    "brier": None, "calibrated_brier": None,
+                    "calibrated_confidence": PRIOR_CONFIDENCE,
+                    "calibration_gap": None}
+        successes = sum(1 for r in rows if r.success)
+        empirical = successes / n
+        mean_pred = sum(r.predicted for r in rows) / n
+        gap = empirical - mean_pred
+        weight = n / (n + SHRINKAGE_K)
+        brier = sum((r.predicted - (1.0 if r.success else 0.0)) ** 2
+                    for r in rows) / n
+        cal_brier = sum((_clamp(r.predicted + gap * weight)
+                         - (1.0 if r.success else 0.0)) ** 2
+                        for r in rows) / n
+        return {
+            "n": n,
+            "empirical_rate": empirical,
+            "mean_predicted": mean_pred,
+            "brier": brier,
+            "calibrated_brier": cal_brier,
+            "calibrated_confidence": (
+                (successes + PRIOR_CONFIDENCE * PRIOR_STRENGTH)
+                / (n + PRIOR_STRENGTH)),
+            "calibration_gap": mean_pred - empirical,
+        }
+
+    def _grouped(self) -> dict[tuple[str, str], list[CalibrationRecord]]:
+        grouped: dict[tuple[str, str], list[CalibrationRecord]] = {}
+        for rec in self.records():
+            grouped.setdefault((rec.task, rec.model), []).append(rec)
+        return grouped
+
     def summary(
         self,
         task: str | None = None,
@@ -285,23 +381,22 @@ class CalibrationStore:
         much calibration would have helped.  Empty store → honest
         one-liner, never invented numbers.
         """
-        pairs = [
-            (t, m) for (t, m) in self.pairs()
-            if (task is None or t == task) and (model is None or m == model)
-        ]
+        grouped = {(t, m): rows for (t, m), rows in self._grouped().items()
+                   if (task is None or t == task)
+                   and (model is None or m == model)}
         lines = ["🎯 Confidence calibration"]
-        if not pairs:
+        if not grouped:
             lines.append("No calibration data yet — predictions are uncorrected.")
             return "\n".join(lines)
-        for t, m in pairs:
-            rows = self.records(t, m)
-            n = len(rows)
-            empirical = self.empirical_rate(t, m) or 0.0
-            mean_pred = self.mean_predicted(t, m) or 0.0
-            brier = self.brier_score(t, m) or 0.0
-            cal_brier = self.calibrated_brier(t, m)
-            calibrated = self.calibrated_confidence(t, m)
-            gap = self.calibration_gap(t, m) or 0.0
+        for (t, m), rows in sorted(grouped.items()):
+            st = self._slice_stats(rows)
+            n = st["n"]
+            empirical = st["empirical_rate"] or 0.0
+            mean_pred = st["mean_predicted"] or 0.0
+            brier = st["brier"] or 0.0
+            cal_brier = st["calibrated_brier"]
+            calibrated = st["calibrated_confidence"]
+            gap = st["calibration_gap"] or 0.0
             verdict = (
                 "overconfident" if gap > 0.05
                 else "underconfident" if gap < -0.05
@@ -322,15 +417,5 @@ class CalibrationStore:
 
     def as_dict(self) -> dict[str, Any]:
         """Machine-readable snapshot: one entry per (task, model)."""
-        out: dict[str, Any] = {}
-        for t, m in self.pairs():
-            out[f"{t}::{m}"] = {
-                "n": len(self.records(t, m)),
-                "empirical_rate": self.empirical_rate(t, m),
-                "mean_predicted": self.mean_predicted(t, m),
-                "brier": self.brier_score(t, m),
-                "calibrated_brier": self.calibrated_brier(t, m),
-                "calibrated_confidence": self.calibrated_confidence(t, m),
-                "calibration_gap": self.calibration_gap(t, m),
-            }
-        return out
+        return {f"{t}::{m}": self._slice_stats(rows)
+                for (t, m), rows in sorted(self._grouped().items())}

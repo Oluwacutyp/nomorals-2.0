@@ -224,6 +224,20 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     if not seq:
         return []
     width = resolve_workers(workers, items=len(seq))
+    if width > 256:
+        # Owner width is unlimited in effect, not in OS threads:
+        # chunk the work over 256 physical lanes, order preserved,
+        # no item starves and no thread explosion crashes the census.
+        chunks = [seq[i::256] for i in range(256)]
+        def _run_chunk(chunk):
+            return parallel_map(fn, chunk, workers=1,
+                                capture_errors=capture_errors)
+        chunked = parallel_map(_run_chunk, chunks, workers=256)
+        out = [None] * len(seq)
+        for lane, results in enumerate(chunked):
+            for offset, value in enumerate(results):
+                out[lane + offset * 256] = value
+        return out
     if width == 1 or len(seq) == 1:
         out = []
         for item in seq:
@@ -279,7 +293,9 @@ def _lane_pool(width: int) -> ThreadPoolExecutor:
 
 def probe_all(*, workers: int | None = None,
               refresh: bool = False,
-              versions: bool = True) -> dict[str, Any]:
+              versions: bool = True,
+              binary_versions: bool = False,
+              record: bool = True) -> dict[str, Any]:
     """Full census: every feature + binary probed on parallel lanes.
 
     Registry order preserved, errors isolated per slot, aggregate
@@ -288,9 +304,9 @@ def probe_all(*, workers: int | None = None,
     teaching census). ``refresh=True`` drops probe caches first
     (recovery after a mid-session install).
     """
-    from . import (available, binaries, feature_version, features,
-                   module_index, refresh_caches, suppress_learning,
-                   which)
+    from . import (available, binaries, binary_version,
+                   feature_version, features, module_index,
+                   refresh_caches, suppress_learning, which)
 
     started = time.perf_counter()
     if refresh:
@@ -321,8 +337,10 @@ def probe_all(*, workers: int | None = None,
     def _probe_binary(item: tuple[str, str]) -> dict[str, Any]:
         name, purpose = item
         with suppress_learning():
-            return {"name": name, "path": which(name),
-                    "purpose": purpose}
+            path = which(name)
+            return {"name": name, "path": path, "purpose": purpose,
+                    "version": binary_version(name)
+                    if path and binary_versions else None}
 
     # One lane pool for the whole census (features + binaries):
     # pool spin-up is real work and must not be paid twice.
@@ -341,11 +359,12 @@ def probe_all(*, workers: int | None = None,
     present = sum(1 for r in feat_rows if r.get("available"))
     bins_present = sum(1 for r in bin_rows if r.get("path"))
     elapsed = time.perf_counter() - started
-    record_outcome(
-        "probe_all", True,
-        detail=f"features {present}/{len(feat_rows)} "
-               f"binaries {bins_present}/{len(bin_rows)}",
-        latency_ms=elapsed * 1000)
+    if record:
+        record_outcome(
+            "probe_all", True,
+            detail=f"features {present}/{len(feat_rows)} "
+                   f"binaries {bins_present}/{len(bin_rows)}",
+            latency_ms=elapsed * 1000)
     return {
         "department": DEPARTMENT,
         "features": feat_rows,
@@ -367,7 +386,7 @@ def probe_all(*, workers: int | None = None,
 def compat_health() -> dict[str, Any]:
     """Department health: specialists, census, metrics, learning."""
     try:
-        census = probe_all()
+        census = probe_all(record=False)
         summary = census["summary"]
         status = "ok"
     except Exception as exc:  # noqa: BLE001 — health never raises
@@ -432,6 +451,19 @@ def qa_self_check() -> dict[str, Any]:
           and "version" in detected)
     check("version-absent-none",
           feature_version("nomorals_no_such_module_xyz") is None)
+    from . import (binary_version, load_optional_detailed,
+                   version_status)
+    check("probe-dotted-missing-parent",
+          available("no_such_parent_xyz.sub") is False)
+    check("version-status-shape",
+          version_status("json")["status"] in ("ok", "unknown")
+          and version_status(
+              "nomorals_no_such_module_xyz")["status"] == "absent")
+    check("binary-version-absent",
+          binary_version("nomorals-no-such-binary-xyz") is None)
+    check("load-detailed-missing",
+          load_optional_detailed(
+              "nomorals_no_such_module_xyz")["status"] == "missing")
     check("feature-record", Feature("x", "x", "p").name == "x")
     ordered = parallel_map(lambda n: n * n, range(50), workers=8)
     check("lanes-ordered", ordered == [n * n for n in range(50)])

@@ -399,3 +399,23 @@ def finance_paths(settings: Any = None) -> tuple[Path, Path]:
     """(ledger_path, budgets_path) honoring the runtime settings home."""
     base = finance_dir(settings)
     return base / "ledger.jsonl", base / "budgets.json"
+
+
+__all__ = [
+    'DEFAULT_CURRENCY',
+    'WARN_THRESHOLD',
+    'OVER_THRESHOLD',
+    'month_key',
+    'BudgetStatus',
+    'BudgetStore',
+    'budget_status',
+    'overspend_alerts',
+    'budget_pace',
+    'suggested_budgets',
+    'fifty_thirty_twenty',
+    'render_budget_grid',
+    'weekly_digest',
+    'finance_dir',
+    'finance_store_path',
+    'finance_paths',
+]

@@ -99,6 +99,11 @@ def _cmd_mesh(args: Any, context: Any) -> int:
               "       nm mesh pending [--node ID] [--json]\n"
               "       nm mesh prune [--stale-after SEC] [--retarget]\n"
               "       nm mesh shard [health|qa|speed|demo|learning] [--json]\n"
+              "       nm mesh shard peers [--add node=url|--remove node] [--json]\n"
+              "       nm mesh shard status|attach [--peers node=url,..] [--node ID] [--json]\n"
+              "       nm mesh shard submit <key> [--json-payload '{}'] [--owner] [--json]\n"
+              "       nm mesh shard get <key> | ownership | membership [--json]\n"
+              "       nm mesh shard rebalance [--force shard=node,..] | retry-outbox [--json]\n"
               "       nm mesh department [health|qa|speed|learning] [--json]\n"
               "  --hub uses the remote hub (NM_HUB_URL) instead of the local database.",
               file=sys.stderr)
@@ -106,7 +111,7 @@ def _cmd_mesh(args: Any, context: Any) -> int:
     verb = words[0]
     as_json = bool(getattr(args, "json", False))
     if verb in ("shard", "department"):
-        return _cmd_mesh_department(words, as_json)
+        return _cmd_mesh_department(words, as_json, context)
     if verb == "serve":
         # Start the device hub: mesh + sync endpoints for remote devices.
         # This machine's database becomes the shared rendezvous point —
@@ -371,11 +376,23 @@ def _cmd_mesh(args: Any, context: Any) -> int:
     return 2
 
 
-def _cmd_mesh_department(words: list[str], as_json: bool) -> int:
+_SHARD_COMPOSITION_VERBS = {
+    "peers", "status", "attach", "submit", "get", "ownership",
+    "membership", "rebalance", "retry-outbox",
+}
+
+
+def _cmd_mesh_department(words: list[str], as_json: bool,
+                         context: Any = None) -> int:
     """``nm mesh shard|department [health|qa|speed|demo|learning]``
-    — standalone multi-box shard proof, no DB/context boot."""
+    — standalone multi-box shard proof, no DB/context boot.
+    Composition verbs (peers/status/attach/submit/get/ownership/
+    membership/rebalance/retry-outbox) ride the production
+    composition root against the configured peer hubs."""
     verb = words[0]
     action = words[1].lower() if len(words) > 1 else "health"
+    if verb == "shard" and action in _SHARD_COMPOSITION_VERBS:
+        return _cmd_mesh_shard_composition(words, as_json, context)
     if verb == "shard":
         from ...mesh import shard as shard_mod
         actions = {"health": shard_mod.health, "qa": shard_mod.qa_self_check,
@@ -410,6 +427,134 @@ def _cmd_mesh_department(words: list[str], as_json: bool) -> int:
     return 0 if data.get("ok", True) is not False else 1
 
 
+def _shard_token(context: Any) -> str:
+    settings = getattr(context, "settings", None)
+    hub_cfg = getattr(settings, "hub", None)
+    return (getattr(hub_cfg, "token", "") or "")
+
+
+def _cmd_mesh_shard_composition(words: list[str], as_json: bool,
+                                context: Any) -> int:
+    """Production shard composition verbs (peer discovery / boot
+    attach / owner submit-get-ownership-rebalance over the wire)."""
+    from ...mesh import composition as comp
+
+    action = words[1].lower()
+    rest = words[2:]
+    home = _home(context)
+    peers = _flag(rest, "--peers")
+    token = _shard_token(context)
+
+    def emit(data: Any) -> None:
+        print(json.dumps(data, indent=2, default=str))
+
+    try:
+        if action == "peers":
+            add = _flag(rest, "--add")
+            remove = _flag(rest, "--remove")
+            if add:
+                parsed = comp.parse_peers(add)
+                for node, url in parsed.items():
+                    comp.register_peer(node, url, home=home)
+            if remove:
+                comp.unregister_peer(remove, home=home)
+            data = comp.shard_status(
+                peers=peers, home=home, token=token,
+                probe="--no-probe" not in rest)
+            emit(data)
+            return 0
+        if action == "status":
+            data = comp.shard_status(peers=peers, home=home,
+                                     token=token)
+            emit(data)
+            return 0
+        # Every remaining verb attaches this machine (ephemeral in
+        # the CLI process; `nm mesh serve` boots attached for the
+        # hub's lifetime).
+        composition = comp.attach_shard(
+            _flag(rest, "--node"), peers=peers, home=home,
+            token=token, db_path=_flag(rest, "--db"))
+        try:
+            if action == "attach":
+                data = composition.status()
+                data["note"] = ("ephemeral CLI attach (probe + "
+                                "gossip + outbox heal done); "
+                                "nm mesh serve boots attached "
+                                "persistently")
+                emit(data)
+                return 0
+            if action == "submit":
+                positional = [w for w in rest
+                              if not w.startswith("--")]
+                if not positional:
+                    print("usage: nm mesh shard submit <key> "
+                          "[--json-payload '{}'] [--owner]",
+                          file=sys.stderr)
+                    return 2
+                payload: dict[str, Any] = {}
+                raw = _flag(rest, "--json-payload")
+                if raw is not None:
+                    payload = _parse_json_arg(raw, "--json-payload")
+                    if not isinstance(payload, dict):
+                        print("--json-payload must be a JSON object",
+                              file=sys.stderr)
+                        return 2
+                receipt = composition.submit(
+                    positional[0], payload,
+                    owner_priority="--owner" in rest,
+                    force_owner=_flag(rest, "--force-owner") or "")
+                emit(receipt.to_dict())
+                return 0 if receipt.state in ("applied",
+                                               "duplicate") else 1
+            if action == "get":
+                positional = [w for w in rest
+                              if not w.startswith("--")]
+                if not positional:
+                    print("usage: nm mesh shard get <key>",
+                          file=sys.stderr)
+                    return 2
+                value = composition.get(positional[0])
+                emit({"key": positional[0], "value": value})
+                return 0 if value is not None else 1
+            if action == "ownership":
+                emit({"node_id": composition.node_id,
+                      "ownership": composition.ownership()})
+                return 0
+            if action == "membership":
+                emit({"node_id": composition.node_id,
+                      "membership": composition.membership()})
+                return 0
+            if action == "rebalance":
+                force: dict[int, str] = {}
+                for pair in _csv_flag(rest, "--force"):
+                    shard, sep, node = pair.partition("=")
+                    if not sep:
+                        print(f"invalid --force {pair!r} "
+                              "(expected shard=node)",
+                              file=sys.stderr)
+                        return 2
+                    force[int(shard)] = node
+                emit(composition.rebalance(force=force or None))
+                return 0
+            if action == "retry-outbox":
+                receipts = composition.retry_outbox()
+                emit({"retried": len(receipts),
+                      "receipts": [r.to_dict() for r in receipts],
+                      "pending_outbox":
+                          composition.box.pending_outbox()})
+                return 0
+        finally:
+            composition.close(leave=False)
+    except ValueError as exc:
+        print(f"mesh shard {action}: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - console sentence
+        print(f"mesh shard {action}: {exc}", file=sys.stderr)
+        return 1
+    print(f"unknown mesh shard verb: {action}", file=sys.stderr)
+    return 2
+
+
 def _cmd_mesh_serve(context: Any, words: list[str]) -> int:
     """``nm mesh serve`` — run the device hub (mesh + sync endpoints).
 
@@ -434,7 +579,9 @@ def _cmd_mesh_serve(context: Any, words: list[str]) -> int:
         db = Database(str(_home(context) / "nomorals.db"))
         own_db = True
     try:
-        serve(db, host=host, port=port, token=token, background=False)
+        serve(db, host=host, port=port, token=token, background=False,
+              shard_peers=_flag(words, "--shard-peers"),
+              shard_home=_home(context))
     except ValueError as exc:
         print(f"mesh serve: {exc}", file=sys.stderr)
         return 2

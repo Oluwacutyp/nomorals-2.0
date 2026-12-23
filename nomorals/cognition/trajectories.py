@@ -341,8 +341,9 @@ class TrajectoryStore:
             skill_id or "",
             tool or "",
             1 if success else 0,
-            float(latency_s),
-            float(cost),
+            float(latency_s) if math.isfinite(float(latency_s or 0))
+            else 0.0,
+            float(cost) if math.isfinite(float(cost or 0)) else 0.0,
             error or "",
             failure_class or "",
             float(created_at if created_at is not None else time.time()),
@@ -417,6 +418,13 @@ class TrajectoryStore:
             " ORDER BY priority DESC, created_at ASC")
 
     def _rules(self) -> list[dict]:
+        # Locked: an unlocked reader could repopulate the cache with
+        # pre-write rules after add/remove invalidated it (stale
+        # grouping until process restart).
+        with self._lock:
+            return self._rules_locked()
+
+    def _rules_locked(self) -> list[dict]:
         if self._rules_cache is None:
             rules = self.fingerprint_rules()
             compiled = []
@@ -467,9 +475,10 @@ class TrajectoryStore:
     def _maybe_prune(self, *, sync: bool = True) -> None:
         """Opportunistic retention prune — at most once an hour, never raises."""
         now_m = time.monotonic()
-        if now_m - self._last_prune < _PRUNE_INTERVAL_S:
-            return
-        self._last_prune = now_m
+        with self._lock:  # one pruner wins; parallel recorders skip
+            if now_m - self._last_prune < _PRUNE_INTERVAL_S:
+                return
+            self._last_prune = now_m
         try:
             dropped = self.prune(sync=sync)
         except Exception:  # noqa: BLE001 - pruning is hygiene, not load-bearing
@@ -591,6 +600,42 @@ class TrajectoryStore:
         stats["wilson_upper"] = hi
         return stats
 
+    def _slice_stats_many(self, task_kind: str, capability: str,
+                          candidates: list[str], kind: str,
+                          half_life_days: float = 14.0) -> dict[str, dict]:
+        """slice_stats for many candidates in ONE query.
+
+        rank()/recommend() used to run one full slice query per
+        candidate serially (N round-trips on the routing hot path);
+        candidates are independent slices of the same table, so one
+        indexed IN-query grouped in memory is the same truth, fast.
+        Duplicate candidates collapse to one stats entry (callers
+        iterate their own list for ordering)."""
+        uniq = list(dict.fromkeys(str(c) for c in candidates))
+        grouped: dict[str, list[dict]] = {c: [] for c in uniq}
+        if uniq:
+            col = "model_id" if kind == "model" else "skill_id"
+            marks = ",".join("?" for _ in uniq)
+            rows = self.db.query(
+                f"SELECT {col} AS cand, success, cost, latency_s,"
+                f" created_at FROM cog_trajectories"
+                f" WHERE task_kind = ? AND capability = ?"
+                f" AND {col} IN ({marks})",
+                (task_kind or "", capability or "", *uniq))
+            for row in rows:
+                grouped.setdefault(str(row.get("cand") or ""), []).append(row)
+        now = time.time()
+        out: dict[str, dict] = {}
+        for cand in uniq:
+            stats = self._weighted_stats(grouped.get(cand, []),
+                                         half_life_days, now)
+            lo, hi = wilson_interval(stats["weighted_successes"],
+                                     stats["effective_n"])
+            stats["wilson_lower"] = lo
+            stats["wilson_upper"] = hi
+            out[cand] = stats
+        return out
+
     def success_rate(
         self,
         task_kind: str,
@@ -633,14 +678,18 @@ class TrajectoryStore:
         candidate above 0.5.  Ties break deterministically by name so
         results are stable.
         """
+        if kind not in ("model", "skill"):
+            raise ValueError(
+                f"unknown kind {kind!r}; use 'model' or 'skill'")
         if objective not in ("success", "efficiency", "speed"):
             raise ValueError(
                 f"unknown objective {objective!r}; use"
                 " 'success', 'efficiency' or 'speed'")
         scored: list[tuple[float, str]] = []
+        stats_by = self._slice_stats_many(task_kind, capability,
+                                         list(candidates), kind)
         for cand in candidates:
-            stats = self.slice_stats(task_kind, capability,
-                                     **{f"{kind}_id": cand})
+            stats = stats_by[cand]
             rate = stats["rate"]
             if objective == "efficiency":
                 score = rate / (1.0 + max(0.0, stats["avg_cost"]))
@@ -689,10 +738,11 @@ class TrajectoryStore:
             raise ValueError("recommend() needs at least one candidate")
         if strategy not in ("mean", "wilson", "thompson", "ucb1", "cost"):
             raise ValueError(f"unknown strategy {strategy!r}")
-        stats_by: dict[str, dict] = {}
-        for cand in candidates:
-            stats_by[cand] = self.slice_stats(
-                task_kind, capability, **{f"{kind}_id": cand})
+        if kind not in ("model", "skill"):
+            raise ValueError(
+                f"unknown kind {kind!r}; use 'model' or 'skill'")
+        stats_by = self._slice_stats_many(task_kind, capability,
+                                          list(candidates), kind)
 
         rng = random.Random(seed)
         scores: dict[str, float] = {}
@@ -757,6 +807,8 @@ class TrajectoryStore:
         within each half).  ``direction`` is ``"improving"``,
         ``"declining"`` or ``"stable"`` (±0.05 hysteresis); ``delta`` is
         recent − prior."""
+        if not float(window_days) > 0:
+            raise ValueError("window_days must be positive")
         now = time.time()
         half = float(window_days) / 2.0 * _SECONDS_PER_DAY
         rows = self.db.query(
@@ -907,7 +959,10 @@ class TrajectoryStore:
             "fingerprint_rules": self.fingerprint_rules(),
         }
         out = Path(path)
-        out.write_text(json.dumps(payload), encoding="utf-8")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(out)  # atomic: a crash never leaves a torn export
         return {"trajectories": len(rows),
                 "rules": len(payload["fingerprint_rules"]),
                 "path": str(out)}
@@ -917,40 +972,74 @@ class TrajectoryStore:
         with the same schema).  Rows upsert by id; rules upsert by id.
         Returns ``{"trajectories": n, "rules": m}``."""
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        if payload.get("kind") != "cognition-trajectories":
+        if not isinstance(payload, dict) or \
+                payload.get("kind") != "cognition-trajectories":
             raise ValueError("not a cognition-trajectories export")
         n_traj = 0
+        skipped = 0
         with self._lock:
             for row in payload.get("trajectories", []):
+                if not isinstance(row, dict):
+                    skipped += 1
+                    continue
+                try:
+                    params = (
+                        str(row.get("id") or new_short_id("traj_")),
+                        str(row.get("task_kind") or ""),
+                        str(row.get("capability") or ""),
+                        str(row.get("model_id") or ""),
+                        str(row.get("skill_id") or ""),
+                        str(row.get("tool") or ""),
+                        1 if row.get("success") else 0,
+                        float(row.get("latency_s", 0.0) or 0.0),
+                        float(row.get("cost", 0.0) or 0.0),
+                        str(row.get("error") or ""),
+                        str(row.get("failure_class") or ""),
+                        float(row.get("created_at", time.time())),
+                    )
+                except (TypeError, ValueError):
+                    skipped += 1  # one bad row never sinks the import
+                    continue
                 self.db.execute(
                     "INSERT OR REPLACE INTO cog_trajectories (id, task_kind,"
                     " capability, model_id, skill_id, tool, success,"
                     " latency_s, cost, error, failure_class, created_at)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (row.get("id") or new_short_id("traj_"),
-                     row.get("task_kind") or "",
-                     row.get("capability") or "",
-                     row.get("model_id") or "",
-                     row.get("skill_id") or "",
-                     row.get("tool") or "",
-                     int(row.get("success", 0)),
-                     float(row.get("latency_s", 0.0)),
-                     float(row.get("cost", 0.0)),
-                     row.get("error") or "",
-                     row.get("failure_class") or "",
-                     float(row.get("created_at", time.time()))),
+                    params,
                 )
                 n_traj += 1
             n_rules = 0
             for rule in payload.get("fingerprint_rules", []):
-                try:
-                    self.add_fingerprint_rule(
-                        rule.get("matcher", "substring"),
-                        rule.get("pattern", ""),
-                        rule.get("fingerprint", ""),
-                        int(rule.get("priority", 0)),
-                    )
-                    n_rules += 1
-                except ValueError:
+                if not isinstance(rule, dict):
+                    skipped += 1
                     continue
-        return {"trajectories": n_traj, "rules": n_rules}
+                matcher = str(rule.get("matcher", "substring"))
+                pattern = str(rule.get("pattern", ""))
+                if matcher not in FINGERPRINT_MATCHERS:
+                    skipped += 1
+                    continue
+                if matcher == "regex":
+                    try:
+                        re.compile(pattern)
+                    except re.error:
+                        skipped += 1
+                        continue
+                # Upsert BY ID as documented: re-importing an export
+                # must not mint duplicate rules every time (the old
+                # path called add_fingerprint_rule, a fresh id each
+                # import, so rules multiplied on every restore).
+                self.db.execute(
+                    "INSERT OR REPLACE INTO cog_fingerprint_rules"
+                    " (id, matcher, pattern, fingerprint, priority,"
+                    " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(rule.get("id") or new_short_id("fpr_")),
+                     matcher, pattern,
+                     str(rule.get("fingerprint", "")),
+                     int(rule.get("priority", 0) or 0),
+                     float(rule.get("created_at", time.time())
+                           or time.time())),
+                )
+                n_rules += 1
+            self._rules_cache = None
+        return {"trajectories": n_traj, "rules": n_rules,
+                "skipped": skipped}

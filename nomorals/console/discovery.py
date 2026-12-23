@@ -108,7 +108,7 @@ class CommandRegistry:
         near-match beats a rarely-used one). Empty query returns the
         most-used commands.
         """
-        q = (query or "").strip().lower()
+        q = (query or "").strip().lower().lstrip("/")
         with self._lock:
             entries = list(self._entries.values())
         if not q:
@@ -123,14 +123,27 @@ class CommandRegistry:
         return [name for _, _, name in scored[:limit]]
 
     def search_entries(self, query: str, *, limit: int = 8) -> list[CommandEntry]:
-        return [self._entries[n] for n in self.search(query, limit=limit)
-                if n in self._entries]
+        # Copies under the lock: callers used to get live entries
+        # (mutating one rewrote registry truth) read racily outside
+        # the lock (wave 11B bug fix).
+        names = self.search(query, limit=limit)
+        with self._lock:
+            return [CommandEntry(name=e.name, help=e.help,
+                                 usage_count=e.usage_count)
+                    for n in names
+                    if (e := self._entries.get(n)) is not None]
 
     def complete(self, prefix: str) -> list[str]:
-        """Prefix completion candidates (for Tab completion)."""
-        p = (prefix or "").lower()
+        """Prefix completion candidates (for Tab completion).
+
+        A leading ``/`` completes with the slash kept, matching
+        dispatch/highlight (wave 11B)."""
+        raw = (prefix or "").lower()
+        slash = raw.startswith("/")
+        p = raw.lstrip("/")
         with self._lock:
-            return sorted(n for n in self._entries if n.startswith(p))
+            return sorted(("/" if slash else "") + n
+                          for n in self._entries if n.startswith(p))
 
     # ── help, generated from the registry ──
 
@@ -160,7 +173,8 @@ class CommandRegistry:
             return len(self._entries)
 
     def __contains__(self, name: object) -> bool:
-        return str(name).strip().lower() in self._entries
+        with self._lock:
+            return str(name).strip().lower().lstrip("/") in self._entries
 
 
 __all__ = ["CommandEntry", "CommandRegistry"]

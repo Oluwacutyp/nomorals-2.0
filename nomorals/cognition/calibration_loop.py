@@ -185,13 +185,24 @@ def build_calibration_store(
     prior: dict[tuple[str, str], list[int]] = {}
     replayed = 0
     skipped = 0
+    batch: list[tuple] = []
+    now = time.time()
     for row in rows:
         try:
             success_raw = row["success"]
-            success = int(success_raw)
-            if success not in (0, 1):
+            # Strict: 1.5 / "yes" truncating to 1 fabricated outcomes.
+            if isinstance(success_raw, bool):
+                success = int(success_raw)
+            elif isinstance(success_raw, int) and success_raw in (0, 1):
+                success = success_raw
+            elif isinstance(success_raw, float) and success_raw in (0.0, 1.0):
+                success = int(success_raw)
+            else:
                 raise ValueError(f"success {success_raw!r} not 0/1")
             created_at = float(row["created_at"])
+            if created_at != created_at or created_at in (
+                    float("inf"), float("-inf")) or created_at > now + 86400:
+                raise ValueError("bad timestamp")
             task = str(row["task_kind"] or row["capability"] or "")
             model = str(row["model_id"] or "")
             if not task and not model:
@@ -202,15 +213,15 @@ def build_calibration_store(
         key = (task, model)
         seen = prior.setdefault(key, [0, 0])
         predicted = (seen[0] / seen[1]) if seen[1] else PRIOR_CONFIDENCE
-        try:
-            store.record(task, model, predicted, bool(success),
-                         created_at=created_at)
-        except Exception:
-            skipped += 1
-            continue
+        batch.append((task, model, predicted, bool(success), created_at))
         seen[0] += success
         seen[1] += 1
         replayed += 1
+    # One locked batch insert instead of a sync INSERT per row.
+    written = store.record_many(batch)
+    if written != replayed:
+        skipped += replayed - written
+        replayed = written
     return store, {
         "replayed": replayed,
         "skipped": skipped,
@@ -239,8 +250,8 @@ def run_calibration_loop_once(
     _ensure_thresholds_schema(db)
     thresholds: dict[str, float] = {}
     now = time.time()
-    for task, model in store.pairs():
-        rows = store.records(task, model)
+    grouped = store._grouped()  # noqa: SLF001 - same department
+    for (task, model), rows in sorted(grouped.items()):
         if len(rows) < min_samples:
             continue
         threshold = threshold_from_calibration(store, task, model)
@@ -254,6 +265,15 @@ def run_calibration_loop_once(
              len(rows), gap, now),
         )
         thresholds[f"{task}::{model}"] = float(threshold)
+    # Recovery/honesty: a slice that fell below the evidence floor or
+    # left the replay window must not keep governing abstention with
+    # a stale threshold forever.  Rows not refreshed this pass go.
+    try:
+        db.execute(
+            "DELETE FROM cog_calibration_thresholds"
+            " WHERE updated_at < ?", (now,))
+    except Exception:  # noqa: BLE001 - prune is hygiene
+        pass
     return {
         "ok": True,
         "replayed": stats["replayed"],

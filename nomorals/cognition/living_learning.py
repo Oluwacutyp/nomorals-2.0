@@ -67,6 +67,25 @@ __all__ = [
 
 _log = get_logger(__name__)
 
+# TrajectoryStore construction runs DDL + a migration probe; doing it
+# on every record_action put schema work on the dispatch hot path.
+# Cache one store per Database identity (bounded; identity-checked so
+# a recycled id can never alias a different database).
+_STORE_CACHE: dict[int, tuple[Any, Any]] = {}
+_STORE_CACHE_MAX = 8
+
+
+def _store_for(db: Any) -> Any:
+    key = id(db)
+    hit = _STORE_CACHE.get(key)
+    if hit is not None and hit[0] is db:
+        return hit[1]
+    store = TrajectoryStore(db)
+    if len(_STORE_CACHE) >= _STORE_CACHE_MAX:
+        _STORE_CACHE.clear()
+    _STORE_CACHE[key] = (db, store)
+    return store
+
 LEARNING_JOB = "living learning tick"
 
 #: Outcomes needed before a slice's grade may move policy.  Below
@@ -119,24 +138,40 @@ def _db_of(context_or_db: Any) -> Any:
 
 def record_action(context_or_db: Any, *, kind: str, name: str,
                   success: bool, latency_s: float = 0.0,
-                  surface: str = "", detail: str = "") -> bool:
+                  surface: str = "", detail: str = "",
+                  status: str = "", sync: bool = False) -> bool:
     """Journal one finished Devon action.  Fail-open, never raises.
 
     ``kind`` is the action family (command / mission / tool / job /
     any organ's own word); ``name`` the specific action.  This is
     the general seam — new organs learn by calling this once.
+
+    True labels: ``status="denied"``/``"permission"`` record an
+    access-path slice (``<kind>_access``), never a competence
+    success/failure — permission alone is never success;
+    ``status="stale"``/``"errored"`` are failures whatever the
+    ``success`` flag says.  Plain calls keep the old shape.
     """
     db = _db_of(context_or_db)
     if db is None or not kind or not name:
         return False
+    label = str(status or "").strip().lower()
+    if label in ("denied", "permission"):
+        kind = f"{kind}_access"
+        success = label == "permission"
+        detail = detail or label
+    elif label in ("stale", "errored", "failure"):
+        success = False
+        detail = detail or label
     try:
-        TrajectoryStore(db).record(
+        _store_for(db).record(
             task_kind=f"action:{kind}",
             capability=surface or kind,
             tool=name,
             success=bool(success),
             latency_s=float(latency_s or 0.0),
             error="" if success else (detail or "action failed")[:500],
+            sync=sync,
         )
         return True
     except Exception as exc:  # noqa: BLE001 - journaling never breaks work
@@ -167,6 +202,7 @@ def _grade(n: int, weighted_rate: float) -> dict:
 
 
 def grade_slices(context_or_db: Any, *, kind: str | None = None,
+                 name: str | None = None,
                  now: float | None = None) -> list[dict]:
     """Grade every journaled action slice, worst bound first.
 
@@ -192,9 +228,19 @@ def grade_slices(context_or_db: Any, *, kind: str | None = None,
     if db is None:
         return []
     now = time.time() if now is None else now
+    # Filter in SQL, not after loading every action row ever written:
+    # policy_weight() on the dispatch hot path asks for ONE slice and
+    # used to full-scan the journal + ledger to answer.
     sql = ("SELECT task_kind, tool, success, created_at "
            "FROM cog_trajectories WHERE task_kind LIKE 'action:%'")
-    rows = _rows(db, sql)
+    params: tuple = ()
+    if kind:
+        sql += " AND task_kind = ?"
+        params += (f"action:{kind}",)
+    if name is not None:
+        sql += " AND tool = ?"
+        params += (name,)
+    rows = _rows(db, sql, params)
     agg: dict[tuple[str, str], list[float]] = {}
     for task_kind, tool, success, created in rows:
         k = str(task_kind)[len("action:"):]
@@ -207,18 +253,25 @@ def grade_slices(context_or_db: Any, *, kind: str | None = None,
         slot[1] += w
         slot[2] += 1
     if kind in (None, "tool", "tool_access"):
-        ledger = _rows(
-            db, "SELECT tool, decision, status, error, created_at "
-                "FROM tool_calls")
+        ledger_sql = ("SELECT tool, decision, status, error, created_at "
+                      "FROM tool_calls")
+        ledger_params: tuple = ()
+        if name is not None:
+            ledger_sql += " WHERE tool = ?"
+            ledger_params = (name,)
+        ledger = _rows(db, ledger_sql, ledger_params)
         if not ledger:
-            # Older ledgers without outcome columns: an allowed call
-            # with no recorded error is the best outcome evidence
-            # available; anything else stays ungraded.
-            ledger = [(tool, decision, "ok" if decision == "allow"
-                       else "", "", created)
+            # Older ledgers without outcome columns carry ONLY the
+            # permission decision.  Permission alone is never success:
+            # an allowed call grades the access path (below), a denied
+            # one grades it down — neither invents a task outcome.
+            legacy_sql = ("SELECT tool, decision, created_at "
+                          "FROM tool_calls")
+            if name is not None:
+                legacy_sql += " WHERE tool = ?"
+            ledger = [(tool, decision, "", "", created)
                       for tool, decision, created in _rows(
-                          db, "SELECT tool, decision, created_at "
-                              "FROM tool_calls")]
+                          db, legacy_sql, ledger_params)]
         for tool, decision, status, error, created in ledger:
             status = str(status or "").strip().lower()
             decision = str(decision or "").strip().lower()
@@ -293,6 +346,19 @@ def extract_lessons(context_or_db: Any, *,
     made: list[dict] = []
     try:
         db.executescript(_LESSONS_DDL)
+        # Idempotent pass: the hourly tick used to append a fresh
+        # duplicate lesson per slice every run, growing cog_lessons
+        # forever and tying lessons() latest-per-slice.  Skip slices
+        # whose latest lesson already carries this exact verdict.
+        latest = {(r[0], r[1]): (r[2], r[3], r[4], r[5]) for r in _rows(
+            db, "SELECT kind, name, verdict, n, rate, bound"
+                " FROM cog_lessons WHERE id IN ("
+                "  SELECT id FROM cog_lessons c WHERE c.created_at = ("
+                "   SELECT MAX(created_at) FROM cog_lessons"
+                "   WHERE kind = c.kind AND name = c.name))")}
+        graded = [g for g in graded
+                  if latest.get((g["kind"], g["name"]))
+                  != (g["verdict"], g["n"], g["rate"], g["bound"])]
         for g in graded:
             lesson = {**g, "guidance": _guidance(g),
                       "created_at": now}
@@ -323,9 +389,16 @@ def lessons(context_or_db: Any, *, limit: int = 20) -> list[dict]:
         "  SELECT MAX(created_at) FROM cog_lessons"
         "  WHERE kind = c.kind AND name = c.name))"
         " ORDER BY bound ASC LIMIT ?", (int(limit),))
-    return [{"kind": r[0], "name": r[1], "verdict": r[2], "n": r[3],
-             "rate": r[4], "bound": r[5], "guidance": r[6],
-             "created_at": r[7]} for r in rows]
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for r in rows:  # tie-duplicates from pre-idempotence passes
+        if (r[0], r[1]) in seen:
+            continue
+        seen.add((r[0], r[1]))
+        out.append({"kind": r[0], "name": r[1], "verdict": r[2],
+                    "n": r[3], "rate": r[4], "bound": r[5],
+                    "guidance": r[6], "created_at": r[7]})
+    return out
 
 
 def policy_weight(context_or_db: Any, *, kind: str, name: str) -> float:
@@ -334,7 +407,7 @@ def policy_weight(context_or_db: Any, *, kind: str, name: str) -> float:
     Derived live from the journal slice — never a stored table that
     can rot.  Strong slices weigh up, failing slices weigh down.
     """
-    for g in grade_slices(context_or_db, kind=kind):
+    for g in grade_slices(context_or_db, kind=kind, name=name):
         if g["name"] == name:
             if g["n"] < MIN_EVIDENCE:
                 return 1.0
@@ -349,7 +422,7 @@ def policy_promotes_brain(context_or_db: Any, *, kind: str,
     True only with real evidence of weakness — the journal's verdict,
     not a hardcoded list.  Returns (promote, reason-for-the-record).
     """
-    for g in grade_slices(context_or_db, kind=kind):
+    for g in grade_slices(context_or_db, kind=kind, name=name):
         if g["name"] == name:
             if g["n"] >= MIN_EVIDENCE and g["bound"] < WEAK_BOUND:
                 return True, (

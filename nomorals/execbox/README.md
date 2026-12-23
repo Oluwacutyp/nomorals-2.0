@@ -6,20 +6,21 @@ corporation, not one flat module.
 ## Surface
 
 - Python API: `from nomorals.execbox import CodeRunner` —
-  `run(code, lang=, timeout=, stdin=)`, `run_many(jobs, workers=)`
+  `run(code, lang=, timeout=, stdin=, args=, env=)`, `run_many(jobs, workers=)`
   (parallel batch lanes, per-key ordered, error-isolated),
   `run_until_green(...)` (CI repair loop), `run_project_until_green(path)`
-  (whole-project test-suite green criteria), `languages()`,
+  (whole-project test-suite green criteria: pytest/unittest/npm/
+  go/cargo/make/mvn/gradle), `languages()`,
   `detect_language()`, `execbox_health()`, `metrics()`,
   `learning_stats()`, `qa_self_check()`, `self_proof()`.
-- Tool: `run_code` with actions `run | until_green | languages |
+- Tool: `run_code` with actions `run | until_green | languages | detect |
   batch | health | metrics`.
 - CLI / standalone: `python -m nomorals.execbox
   [demo|doctor|health|json|languages]`.
 
 ## Specialists
 
-Language registry + detection (16 languages, cached probing),
+Language registry + detection (33 languages, cached probing),
 sandboxed runner pipeline (bwrap → unshare → rlimit, network off by
 default, L2 only through an egress token, stdin via pipe never
 interpolated), repair loop, project green criteria, batch lanes,
@@ -52,3 +53,10 @@ journal+snapshot store (recovery on corrupt lines). No parallel store.
 Truly free: nothing filters or moralises the owner's code; isolation,
 timeouts and egress tokens are reliability/owner control, and every
 limit is owner-overridable.
+
+
+Owner caps (0 = unlimited on each): `NM_EXECBOX_WORKERS` lane width,
+`NM_EXECBOX_MAX_TIMEOUT`, `NM_EXECBOX_MAX_OUTPUT` (resolved live),
+`NM_EXECBOX_MAX_ROUNDS`, `NM_EXECBOX_MAX_FILES` harvest scan bound.
+Explicit `env=` passes deny-only (PATH/HOME/TMPDIR and LD_/DYLD_/
+PYTHON* injection keys stay scrubbed); ambient env is never inherited.

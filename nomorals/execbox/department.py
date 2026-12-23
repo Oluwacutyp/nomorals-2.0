@@ -81,10 +81,11 @@ _log = logging.getLogger(__name__)
 #: The corporation: sub-department -> (module, responsibility).
 SPECIALISTS: dict[str, dict[str, str]] = {
     "language_registry": {
-        "module": "nomorals.execbox",
-        "responsibility": "16-language registry, binary probing, "
-                          "cached availability, detection by "
-                          "extension/shebang/heuristic"},
+        "module": "nomorals.execbox.languages",
+        "responsibility": "30+-language registry with aliases, "
+                          "binary probing, stampede-proof cached "
+                          "availability, detection by extension/"
+                          "shebang (env -S, versioned)/heuristic"},
     "runner_pipeline": {
         "module": "nomorals.execbox",
         "responsibility": "sandboxed execution pipeline stage: "
@@ -98,8 +99,10 @@ SPECIALISTS: dict[str, dict[str, str]] = {
     "project_green": {
         "module": "nomorals.execbox",
         "responsibility": "whole-project green criteria: pytest / "
-                          "unittest discover / npm test / entry file, "
-                          "sandboxed suite, contained model fixes"},
+                          "unittest / npm / go / cargo / make / mvn / "
+                          "gradle / entry file, bounded project walk, "
+                          "sandboxed suite, contained atomic model "
+                          "fixes with backup + restore-on-red"},
     "batch_lanes": {
         "module": "nomorals.execbox.department",
         "responsibility": "parallel batch lanes, per-key ordering, "
@@ -175,10 +178,14 @@ def resolve_workers(workers: int | None = None, *,
                 chosen = None
     if chosen is None:
         chosen = _tune_workers()
-    if chosen is None or chosen <= 0:
-        # Unlimited owner override / no tune: size to the work.
-        base = max(8, (os.cpu_count() or 4) * 4)
-        chosen = max(base, items or 0)
+    if chosen is None:
+        # No owner override and no tune: CPU-bounded default.  The
+        # old fallback sized lanes to the work itself, so a default
+        # 10,000-job batch spawned 10,000 threads unasked.
+        chosen = max(8, (os.cpu_count() or 4) * 4)
+    elif chosen <= 0:
+        # Explicit owner unlimited: sized to the work, no ceiling.
+        chosen = max(items or 1, 1)
     if items is not None:
         chosen = min(chosen, max(1, items))
     return max(1, int(chosen))
@@ -272,6 +279,7 @@ def execbox_health(box: Any = None) -> dict[str, Any]:
                            if info.available)
         status = "ok" if available else "degraded"
         lang_block: dict[str, Any] = {
+            "registered_count": len(langs),
             "registered": sorted(langs),
             "available": available,
             "unavailable": sorted(n for n, info in langs.items()
@@ -290,7 +298,13 @@ def execbox_health(box: Any = None) -> dict[str, Any]:
         "lanes": {"workers": resolve_workers(),
                   "owner_override_env": "NM_EXECBOX_WORKERS",
                   "owner_lane": "single run executes immediately, "
-                                "never queued behind a batch"},
+                                "never queued behind a batch",
+                  "capability_invariant": True},
+        "caps": {"max_timeout_env": "NM_EXECBOX_MAX_TIMEOUT",
+                 "max_output_env": "NM_EXECBOX_MAX_OUTPUT",
+                 "max_rounds_env": "NM_EXECBOX_MAX_ROUNDS",
+                 "note": "0 = unlimited on every cap; owner "
+                         "override always wins"},
         "state": {
             "run_workdirs": "sandbox session dirs (durable, files "
                             "harvested into the run result)",
@@ -312,7 +326,7 @@ def qa_self_check() -> dict[str, Any]:
 
     box = CodeRunner(None)
     langs = box.languages()
-    check("registry-breadth", len(langs) >= 16,
+    check("registry-breadth", len(langs) >= 30,
           f"{len(langs)} languages registered")
     check("python-available", langs["python"].available)
     check("detect-extension", box.detect_language("", "x.rs") == "rust")
@@ -320,6 +334,25 @@ def qa_self_check() -> dict[str, Any]:
           box.detect_language("#!/usr/bin/env bash\necho hi") == "bash")
     check("detect-heuristic",
           box.detect_language("def f():\n    print(1)") == "python")
+    from . import normalize_language
+
+    check("aliases-resolve",
+          normalize_language("py") == "python"
+          and normalize_language("ts") == "typescript"
+          and normalize_language("c++") == "cpp")
+    check("detect-cpp-not-c",
+          box.detect_language(
+              "#include <iostream>\nint main(){std::cout<<1;}")
+          == "cpp")
+    check("detect-esm-not-python",
+          box.detect_language("import fs from 'fs';\nconsole.log(1)")
+          == "javascript")
+    check("detect-versioned-shebang",
+          box.detect_language("#!/usr/bin/python3.11\nx = 1")
+          == "python")
+    check("detect-env-s-shebang",
+          box.detect_language("#!/usr/bin/env -S ruby -w\nx = 1")
+          == "ruby")
     check("extract-code-block",
           CodeRunner._extract_code_block("```python\nprint(1)\n```") == "print(1)")
     check("extract-rejects-chatter",
@@ -332,6 +365,11 @@ def qa_self_check() -> dict[str, Any]:
           captured[0] == 1 and captured[1].get("ok") is False
           and captured[2] == 0)
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
+    _env_override = (os.environ.get("NM_EXECBOX_WORKERS") or "").strip()
+    check("default-lanes-bounded",
+          bool(_env_override)
+          or resolve_workers(items=100_000) < 100_000,
+          f"default width {resolve_workers(items=100_000)}")
     outcome = record_outcome("qa_self_check", True,
                              detail="qa gate completed")
     check("learning-wired", isinstance(outcome, dict))

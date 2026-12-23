@@ -9858,6 +9858,10 @@ def _build_cmd_mesh_221(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm mesh prune [--stale-after SEC] [--retarget]\n"
                      "nm mesh shard [health|qa|speed|demo|learning] "
                      "[--json]  (multi-box shard forwarding proof)\n"
+                     "nm mesh shard peers|status|attach|submit|get|"
+                     "ownership|membership|rebalance|retry-outbox "
+                     "[--peers node=url,..] [--json]  "
+                     "(production shard composition)\n"
                      "nm mesh department [health|qa|speed|learning]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

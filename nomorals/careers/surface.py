@@ -73,6 +73,10 @@ def resolve_application(
     by_prefix = [a for a in apps if a.id.startswith(ref)]
     if len(by_prefix) == 1:
         return by_prefix[0], []
+    if len(by_prefix) > 1:
+        # Ambiguous id prefix: name the candidates, never fall
+        # through to a text match that might pick a different app.
+        return None, by_prefix
     needle = ref.casefold()
     by_text = [a for a in apps
                if needle in f"{a.company} {a.role}".casefold()]
@@ -84,13 +88,14 @@ def resolve_application(
 
 
 def unknown_application_text(
-    ref: str, candidates: list[Application],
+    ref: str, candidates: list[Application], *, limit: int = 0,
 ) -> str:
     """The honest unknown-ref reply: name the miss, show what exists."""
     lines = [f"no single application matches {ref!r}."]
     if candidates:
         lines.append("applications on file:")
-        for i, app in enumerate(candidates[:10], 1):
+        shown = candidates if limit <= 0 else candidates[:limit]
+        for i, app in enumerate(shown, 1):
             lines.append(
                 f"  #{i} {app.company} — {app.role} ({app.stage}) · {app.id}")
     else:

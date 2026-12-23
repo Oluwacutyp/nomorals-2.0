@@ -14,7 +14,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -106,8 +106,16 @@ _RE_AMOUNT_WORD = re.compile(
 
 
 def naira_to_kobo(naira: Decimal | int | str) -> int:
-    """Exact naira → kobo conversion. Never floats."""
-    return int(Decimal(str(naira)) * 100)
+    """Exact naira → kobo conversion. Never floats.
+
+    Sub-kobo remainders round half-up (away from zero for
+    negatives via Decimal's ROUND_HALF_UP) instead of truncating
+    toward zero — ₦1.999 is 200 kobo, not 199, and -₦1.005 is
+    -101 kobo, not -100.  Truncation silently shaved money on
+    every conversion (wave 11B bug fix).
+    """
+    return int((Decimal(str(naira)) * 100).to_integral_value(
+        rounding=ROUND_HALF_UP))
 
 
 def parse_amount(text: str) -> int | None:
@@ -132,7 +140,7 @@ def parse_amount(text: str) -> int | None:
         if num < 0:
             return None
         naira = num * _WORD_MULTIPLIER[m.group("word").lower()]
-        return int(naira * 100)
+        return naira_to_kobo(naira)
     try:
         num = Decimal(m.group("num").replace(",", ""))
     except InvalidOperation:
@@ -141,7 +149,7 @@ def parse_amount(text: str) -> int | None:
         return None
     suffix = (m.group("suffix") or "").lower()
     naira = num * _SUFFIX_MULTIPLIER.get(suffix, 1)
-    return int(naira * 100)
+    return naira_to_kobo(naira)
 
 
 def format_naira(kobo: int, currency: str = DEFAULT_CURRENCY) -> str:
@@ -307,7 +315,8 @@ class Transaction:
             id=str(data.get("id") or ""),
             ts=float(data.get("ts", 0)),
             amount_kobo=int(data.get("amount_kobo", 0)),
-            category=str(data.get("category", "other")),
+            category=str(data.get("category", "other") or "other")
+            .strip().lower() or "other",
             note=str(data.get("note", "")),
             kind=str(data.get("kind", "spend")),
             source=str(data.get("source", "manual")),
@@ -326,10 +335,14 @@ class Ledger:
         self.memory = memory  # merchant learning; None = keyword rules only
 
     def _memory(self) -> MerchantMemory | None:
+        # Double-checked under the ledger lock: two threads racing
+        # the lazy bind used to build two MerchantMemory objects and
+        # one thread's learned corrections were silently lost.
         if self.memory is None:
-            # Lazily bind to the ledger's own finance dir.
-            self.memory = MerchantMemory(
-                self.path.parent / "merchant_memory.json")
+            with self._lock:
+                if self.memory is None:
+                    self.memory = MerchantMemory(
+                        self.path.parent / "merchant_memory.json")
         return self.memory
 
     def _ensure(self) -> None:
@@ -376,28 +389,40 @@ class Ledger:
         kind: str | None = None,
     ) -> list[Transaction]:
         """Read back transactions with optional filters."""
+        # log() stores categories lower-cased; a filter must match
+        # that truth case-insensitively ("Food" == "food") or totals
+        # silently read zero (wave 11B bug fix).
+        want_category = (category.strip().lower()
+                         if isinstance(category, str) and category.strip()
+                         else None)
         out: list[Transaction] = []
+        # Snapshot the file under the lock, parse outside it: a big
+        # ledger parse no longer blocks concurrent log() appends
+        # behind one serial read (copy-on-read).
         with self._lock:
             if not self.path.exists():
                 return out
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    txn = Transaction.from_dict(json.loads(line))
-                except (ValueError, TypeError, AttributeError):
-                    _log.debug("skipping malformed ledger line")
-                    continue
-                if since is not None and txn.ts < since:
-                    continue
-                if until is not None and txn.ts > until:
-                    continue
-                if category is not None and txn.category != category:
-                    continue
-                if kind is not None and txn.kind != kind:
-                    continue
-                out.append(txn)
+            raw_lines = self.path.read_text(
+                encoding="utf-8", errors="replace").splitlines()
+        for line in raw_lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                txn = Transaction.from_dict(json.loads(line))
+            except (ValueError, TypeError, AttributeError):
+                _log.debug("skipping malformed ledger line")
+                continue
+            if since is not None and txn.ts < since:
+                continue
+            if until is not None and txn.ts > until:
+                continue
+            if want_category is not None \
+                    and txn.category != want_category:
+                continue
+            if kind is not None and txn.kind != kind:
+                continue
+            out.append(txn)
         return out
 
     def total_spent(
@@ -431,7 +456,8 @@ class Ledger:
         Future ``log()`` calls with a matching merchant categorize
         automatically — corrections stick (Firefly III pattern).
         """
-        return bool(self._memory()) and self._memory().learn(note, category)
+        memory = self._memory()
+        return bool(memory) and memory.learn(note, category)
 
     def search(self, text: str, *,
                limit: int | None = 50) -> list[Transaction]:
@@ -618,3 +644,18 @@ def _parse_csv_date(text: str) -> float:
             continue
     _log.debug("unparseable csv date %r — using now", text)
     return time.time()
+
+
+__all__ = [
+    'DEFAULT_CURRENCY',
+    'CATEGORY_KEYWORDS',
+    'CATEGORIES',
+    'naira_to_kobo',
+    'parse_amount',
+    'format_naira',
+    'extract_merchant',
+    'MerchantMemory',
+    'categorize',
+    'Transaction',
+    'Ledger',
+]

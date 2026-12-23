@@ -220,3 +220,17 @@ def assert_no_banned_codes() -> list[str]:
             if any(b in code for b in banned):
                 bad.append(f"{name}.{role}")
     return bad
+
+
+__all__ = [
+    'ROLES',
+    'DEFAULT_THEME',
+    'list_themes',
+    'get_theme',
+    'theme_name',
+    'paint_t',
+    'describe_theme',
+    'validate_theme',
+    'theme_preview',
+    'assert_no_banned_codes',
+]

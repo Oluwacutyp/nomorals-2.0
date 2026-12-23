@@ -149,5 +149,12 @@ def __getattr__(name: str):  # PEP 562 lazy graph exports
                 "project_graph", "NODE_KINDS"):
         from . import graph
         return getattr(graph, name)
+    if name in ("record_craft_outcome", "craft_health",
+                "craft_capability_matrix"):
+        from . import department
+        return getattr(department, {
+            "record_craft_outcome": "record_craft_outcome",
+            "craft_health": "health",
+            "craft_capability_matrix": "capability_matrix"}[name])
     raise AttributeError(
         f"module {__name__!r} has no attribute {name!r}")

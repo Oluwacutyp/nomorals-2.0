@@ -141,6 +141,7 @@ def evaluate_alerts(
     notify: Callable[[str, str], None] | None = None,
     now: float | None = None,
     settings: Any = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Check every enabled alert once. Returns {"checked", "fired", "details"}.
 
@@ -149,6 +150,15 @@ def evaluate_alerts(
     ``notify(title, body)`` delivers. All three are injectable so tests
     run offline; defaults hit the real (keyless) sources.
     Never raises — a broken source marks the alert unchecked, not dead.
+
+    Wave 11B: price/FX fetching (the I/O bottleneck) is prefetched
+    in parallel lanes, deduplicated per symbol/base — ten BTC
+    alerts fetch BTC once, concurrently with every other symbol,
+    instead of queueing serially behind the slowest quote.  State
+    transitions (fire/re-arm/one-shot/notify) still apply in alert
+    order, so firing semantics are exactly the serial ones.
+    ``workers`` / ``NM_FINANCE_WORKERS`` size the lanes (``0`` =
+    unlimited, a lane per fetch; ``1`` = the old serial path).
     """
     now = time.time() if now is None else now
     store = store or AlertStore(finance_store_path(settings, "alerts.json"))
@@ -158,10 +168,10 @@ def evaluate_alerts(
     checked = 0
     skipped_snoozed = 0
 
+    enabled = store.list(enabled_only=True)
     # Budget usage snapshot, computed once for all budget alerts.
     budget_usage: dict[str, float] = {}
-    need_budgets = any(
-        a.kind == KIND_BUDGET_PCT for a in store.list(enabled_only=True))
+    need_budgets = any(a.kind == KIND_BUDGET_PCT for a in enabled)
     if need_budgets:
         try:
             ledger_path, budgets_path = finance_paths(settings)
@@ -174,8 +184,7 @@ def evaluate_alerts(
 
     # Recurring-charge snapshot for bill_due alerts.
     recurring: list[Any] = []
-    need_bills = any(
-        a.kind == KIND_BILL_DUE for a in store.list(enabled_only=True))
+    need_bills = any(a.kind == KIND_BILL_DUE for a in enabled)
     if need_bills:
         try:
             from .insights import _window, detect_recurring
@@ -187,7 +196,9 @@ def evaluate_alerts(
         except Exception:  # noqa: BLE001
             _log.debug("recurring snapshot failed", exc_info=True)
 
-    for alert in store.list(enabled_only=True):
+    price_fn, fx_fn = _prefetch_quotes(
+        enabled, price_fn, fx_fn, workers=workers)
+    for alert in enabled:
         if alert.snoozed:
             skipped_snoozed += 1
             continue
@@ -228,6 +239,65 @@ def evaluate_alerts(
 
     return {"checked": checked, "fired": len(fired), "details": fired,
             "skipped_snoozed": skipped_snoozed}
+
+
+def _prefetch_quotes(enabled, price_fn, fx_fn, *, workers=None):
+    """Parallel, deduplicated price/FX prefetch for one alert pass.
+
+    Returns (price_fn, fx_fn) wrappers serving the prefetched
+    truth (re-raising a fetch's own error in the alert's slot, so
+    a broken source still marks only its alerts unchecked).
+    Snoozed alerts fetch nothing.  Falls back to the live callables
+    when there is at most one distinct fetch or lanes are refused.
+    """
+    price_keys = list(dict.fromkeys(
+        (a.target, a.market) for a in enabled
+        if not a.snoozed and a.kind in (
+            KIND_PRICE_ABOVE, KIND_PRICE_BELOW, KIND_PCT_CHANGE)))
+    fx_keys = list(dict.fromkeys(
+        a.target for a in enabled
+        if not a.snoozed and a.kind == KIND_FX_RATE))
+    jobs = ([("price", k) for k in price_keys]
+            + [("fx", k) for k in fx_keys])
+    if len(jobs) <= 1:
+        return price_fn, fx_fn
+
+    def fetch(job):
+        kind, key = job
+        if kind == "price":
+            return price_fn(key[0], key[1])
+        return fx_fn(key)
+
+    try:
+        from .department import parallel_map
+
+        results = parallel_map(fetch, jobs, workers=workers,
+                               background=True, capture_errors=True,
+                               key=lambda j: f"{j[0]}:{j[1]}")
+    except Exception:  # noqa: BLE001 - lanes refused: serial truth
+        _log.debug("alert prefetch lanes unavailable", exc_info=True)
+        return price_fn, fx_fn
+    cache = {job: result for job, result in zip(jobs, results)}
+
+    def cached_price(symbol, market):
+        result = cache.get(("price", (symbol, market)))
+        if isinstance(result, dict) and result.get("ok") is False \
+                and "error" in result and len(result) == 2:
+            raise RuntimeError(result["error"])
+        if ("price", (symbol, market)) in cache:
+            return result
+        return price_fn(symbol, market)
+
+    def cached_fx(base):
+        result = cache.get(("fx", base))
+        if isinstance(result, dict) and result.get("ok") is False \
+                and "error" in result and len(result) == 2:
+            raise RuntimeError(result["error"])
+        if ("fx", base) in cache:
+            return result
+        return fx_fn(base)
+
+    return cached_price, cached_fx
 
 
 def _check_one(

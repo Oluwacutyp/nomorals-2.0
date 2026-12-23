@@ -173,3 +173,13 @@ def equity_curve(*, limit: int | None = 500, settings: Any = None,
         "last_ts": last_ts,
         "count": len(points),
     }
+
+
+__all__ = [
+    'JOURNAL_FILENAME',
+    'journal_path',
+    'append_event',
+    'read_events',
+    'latest_event',
+    'equity_curve',
+]

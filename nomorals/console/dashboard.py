@@ -814,3 +814,19 @@ def render_statusbar(
         )
     keys = paint("[1-4] views · d debug · q quit", DIM, color=color)
     return "  ".join(parts) + "    " + keys
+
+
+__all__ = [
+    'render_dashboard',
+    'render_status_line',
+    'render_view',
+    'render_games_view',
+    'render_scheduler_view',
+    'render_llm_view',
+    'render_debug_view',
+    'render_adapters_view',
+    'render_health_view',
+    'render_top_view',
+    'render_summary',
+    'render_statusbar',
+]

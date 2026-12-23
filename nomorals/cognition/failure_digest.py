@@ -342,12 +342,14 @@ def _trajectory_failures(db: Any, tables: set[str]) -> dict:
                            ("models", "model_id")):
             if r.get(col):
                 c[field].add(str(r[col]))
+    failures_by_kind: dict[str, int] = {}
+    for c in clusters.values():  # O(n), not O(clusters^2)
+        failures_by_kind[c["task_kind"]] = (
+            failures_by_kind.get(c["task_kind"], 0) + c["count"])
     out = []
     for c in clusters.values():
         n = totals.get(c["task_kind"], c["count"])
-        successes = max(0, n - sum(
-            x["count"] for x in clusters.values()
-            if x["task_kind"] == c["task_kind"]))
+        successes = max(0, n - failures_by_kind.get(c["task_kind"], 0))
         resolved_at = resolutions.get(c["cluster_key"])
         out.append({
             **{k: v for k, v in c.items()
@@ -405,8 +407,11 @@ def _ledger(db: Any, tables: set[str], now: float) -> dict:
             slot["oldest_stale_s"] = max(slot["oldest_stale_s"], age_s)
         elif st == "pending":
             kind = "fresh_pending"
-        elif not st and decision == "allow":
-            kind = "ok"  # legacy ledger: allowed, no outcome recorded
+        elif not st and decision == "allow" and "status" not in cols:
+            # Legacy ledger with no outcome columns at all.  When a
+            # status column exists but is empty, permission alone is
+            # never success — that row is ungraded, not ok.
+            kind = "ok"
         else:
             kind = "ungraded"
         totals[kind] += 1

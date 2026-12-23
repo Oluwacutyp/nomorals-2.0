@@ -50,7 +50,9 @@ Rules:
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -422,10 +424,18 @@ class FxRates:
         self._fetch_one = fetcher  # tests inject a fake endpoint chain
         self._memory: dict[str, RatesTable] = {}
         self._disk_loaded = False
+        # Parallel convert_many / hedged fetches share this source:
+        # cache load/save/mutation is lock-guarded, fetching is not
+        # (no serial queue behind one slow endpoint).
+        self._cache_lock = threading.RLock()
 
     # -- cache ------------------------------------------------------
 
     def _load_disk(self) -> None:
+        with self._cache_lock:
+            self._load_disk_locked()
+
+    def _load_disk_locked(self) -> None:
         if self._disk_loaded:
             return
         self._disk_loaded = True
@@ -444,44 +454,98 @@ class FxRates:
     def _save_disk(self) -> None:
         if not self.cache_path:
             return
-        try:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"tables": {b: t.to_dict()
-                                  for b, t in self._memory.items()}}
-            self.cache_path.write_text(json.dumps(payload), encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001 - disk cache is best-effort
-            _log.debug("fx cache save failed: %s", exc)
+        with self._cache_lock:
+            try:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {"tables": {b: t.to_dict()
+                                      for b, t in self._memory.items()}}
+                # Atomic unique-tmp replace: parallel savers never
+                # interleave a torn cache file.
+                tmp = self.cache_path.with_name(
+                    f".{self.cache_path.name}.tmp-{os.getpid()}-"
+                    f"{threading.get_ident()}")
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                tmp.replace(self.cache_path)
+            except Exception as exc:  # noqa: BLE001 - best-effort
+                _log.debug("fx cache save failed: %s", exc)
 
     def clear_cache(self) -> None:
-        self._memory.clear()
-        self._disk_loaded = True
+        with self._cache_lock:
+            self._memory.clear()
+            self._disk_loaded = True
 
     # -- fetching ---------------------------------------------------
 
     def _fetch_table(self, base: str, target: str | None = None
                      ) -> RatesTable:
-        """First endpoint whose table holds ``target`` (or any table
+        """Fastest endpoint whose table holds ``target`` (or any table
         when ``target`` is None); a table that fetched fine but lacks
         the target — er-api has no BTC — does not stop the chain, it
         just becomes the candidate returned when no endpoint holds the
         target at all. Raises FxUnavailable when nothing answers."""
         if self._fetch_one is not None:
             return self._fetch_one(base)
+        # Hedged racing (wave 11B): the serial fallback chain made
+        # a slow primary (8 s timeout) queue every conversion
+        # behind it before fallback 1 even started.  Now the next
+        # endpoint starts after a hedge delay
+        # (NM_FINANCE_FX_HEDGE_MS, default 350; 0 = race all at
+        # once, huge = effectively serial — owner's call) or
+        # immediately when the previous one fails / lacks target.
+        # First table holding the target wins; semantics otherwise
+        # identical (candidate lacking target, honest failure).
+        try:
+            hedge_s = max(0.0, float(
+                os.environ.get("NM_FINANCE_FX_HEDGE_MS") or 350)) / 1000.0
+        except ValueError:
+            hedge_s = 0.35
+        from concurrent.futures import (ThreadPoolExecutor, wait,
+                                        FIRST_COMPLETED)
+
         candidate: RatesTable | None = None
+        candidate_idx = len(_ENDPOINTS)
         last_exc: Exception | None = None
-        for fetch in _ENDPOINTS:
-            try:
-                table = fetch(base, self.timeout)
-            except (urllib.error.URLError, urllib.error.HTTPError,
-                    ValueError, KeyError, TypeError, OSError) as exc:
-                last_exc = exc
-                _log.debug("fx endpoint %s failed for %s: %s",
-                           getattr(fetch, "__name__", fetch), base, exc)
-                continue
-            if target is None or target in table.rates:
-                return table
-            if candidate is None:
-                candidate = table
+        pool = ThreadPoolExecutor(max_workers=len(_ENDPOINTS),
+                                  thread_name_prefix="nm-fx")
+        try:
+            pending: dict[Any, int] = {}
+            next_idx = 0
+
+            def launch() -> None:
+                nonlocal next_idx
+                if next_idx < len(_ENDPOINTS):
+                    fetch = _ENDPOINTS[next_idx]
+                    pending[pool.submit(fetch, base, self.timeout)] = \
+                        next_idx
+                    next_idx += 1
+
+            launch()
+            while pending:
+                done, _ = wait(pending, timeout=hedge_s,
+                               return_when=FIRST_COMPLETED)
+                if not done:
+                    launch()  # hedge: primary is slow, race the next
+                    continue
+                for fut in done:
+                    idx = pending.pop(fut)
+                    try:
+                        table = fut.result()
+                    except (urllib.error.URLError,
+                            urllib.error.HTTPError, ValueError,
+                            KeyError, TypeError, OSError) as exc:
+                        last_exc = exc
+                        _log.debug("fx endpoint %s failed for %s: %s",
+                                   getattr(_ENDPOINTS[idx], "__name__",
+                                           _ENDPOINTS[idx]), base, exc)
+                        launch()
+                        continue
+                    if target is None or target in table.rates:
+                        return table
+                    if idx < candidate_idx:
+                        candidate, candidate_idx = table, idx
+                    launch()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         if candidate is not None:
             return candidate
         raise FxUnavailable(
@@ -512,7 +576,8 @@ class FxRates:
             table = None
         if table is not None and (
                 target is None or target in table.rates):
-            self._memory[base] = table
+            with self._cache_lock:
+                self._memory[base] = table
             self._save_disk()
             return table, False
         if cached is not None and (
@@ -550,6 +615,33 @@ class FxRates:
 
     def rate(self, from_code: str, to_code: str) -> Conversion:
         return self.convert(1.0, from_code, to_code)
+
+    def convert_many(self, requests, *, workers: int | None = None,
+                     owner: bool = False) -> list:
+        """Convert many (amount, from, to) in parallel lanes.
+
+        Distinct bases fetch concurrently (same base shares the
+        cache); order preserved; one bad pair yields
+        ``{"ok": False, "error": ...}`` in its slot, never sinks
+        the batch.  ``workers``/``NM_FINANCE_WORKERS`` size lanes,
+        ``0`` = unlimited; ``owner=True`` rides the reserved lane.
+        """
+        seq = [tuple(r) for r in requests]
+        if not seq:
+            return []
+        from ..core.lanes import PriorityLaneExecutor, INTERACTIVE, STANDARD
+        _ex = PriorityLaneExecutor(workers=(len(seq) if workers == 0 else workers or 8), interactive_reserve=1)
+        try:
+            _futs = [_ex.submit((lambda r=r: self.convert(float(r[0]), str(r[1]), str(r[2]))),
+                                priority=INTERACTIVE if owner else STANDARD,
+                                key=f"fx:{str(r[1]).upper()}") for r in seq]
+            out=[]
+            for _f in _futs:
+                try: out.append(_f.result())
+                except Exception as _e: out.append({"ok": False, "error": str(_e)})
+            return out
+        finally:
+            _ex.shutdown(wait=False)
 
     def list_currencies(self) -> list[str]:
         """Known codes: the freshest fetched table; when nothing has
@@ -594,3 +686,27 @@ def get_rate(from_code: str, to_code: str,
 
 def list_currencies(source: FxRates | None = None) -> list[str]:
     return (source or default_source()).list_currencies()
+
+
+__all__ = [
+    'ER_API_ATTRIBUTION',
+    'CACHE_TTL_S',
+    'HTTP_TIMEOUT_S',
+    'COMMON_CURRENCIES',
+    'CURRENCY_SYMBOLS',
+    'KNOWN_LONG_CODES',
+    'FxUnavailable',
+    'RatesTable',
+    'Conversion',
+    'parse_amount',
+    'parse_fx_tail',
+    'format_money',
+    'render_conversion',
+    'FX_USAGE',
+    'default_cache_path',
+    'FxRates',
+    'default_source',
+    'convert_amount',
+    'get_rate',
+    'list_currencies',
+]

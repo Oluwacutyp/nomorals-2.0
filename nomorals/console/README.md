@@ -17,3 +17,11 @@ dashboard, commands, discovery, godconsole, cockpit, alerts, widgets).
 - **Standalone**: `python -m nomorals.console [demo|doctor|health|json|tool-spec]`
   — careful: `python -m nomorals.console` is the department proof,
   not the fullscreen TUI (that stays the `console` command).
+- **Wave 11B**: `/`-prefixed completion works (dispatch always
+  accepted it), discovery returns copies under lock, event-buffer
+  retained history is bounded (owner pending never dropped),
+  history numbering is true position, dashboard export is atomic.
+- **Wave 12E**: leading `/` accepted for every command (parity
+  with completion); handled commands learn true-label (name only);
+  `handle_many` parallel lanes, same-command FIFO. Docs:
+  `docs/CONSOLE_DEPARTMENT.md`.

@@ -166,12 +166,19 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
                 "wins", "losses", "n", "rate", "bound",
                 "created_at", "updated_at")
         get = dict(zip(keys, row, strict=False)).get
+    def _strs(key: str) -> list:
+        try:
+            value = json.loads(get(key) or "[]")
+        except (TypeError, ValueError):
+            return []  # one corrupt row must not sink every listing
+        return value if isinstance(value, list) else []
+
     return {
         "id": get("id"), "name": get("name"),
         "tactic": get("tactic") or "",
-        "domains": json.loads(get("domains") or "[]"),
-        "tags": json.loads(get("tags") or "[]"),
-        "kinds": json.loads(get("kinds") or "[]"),
+        "domains": _strs("domains"),
+        "tags": _strs("tags"),
+        "kinds": _strs("kinds"),
         "origin_kind": get("origin_kind") or "",
         "origin_name": get("origin_name") or "",
         "origin_domain": get("origin_domain") or "",
@@ -308,22 +315,34 @@ def record_outcome(context_or_db: Any, *, name: str,
         return None
     now = time.time() if now is None else now
     try:
-        rows = db.query(
-            "SELECT * FROM cog_strategies WHERE name = ?",
-            (str(name).strip(),))
-        if not rows:
+        # Atomic increment: parallel outcome recording used to
+        # read-modify-write and lose updates under concurrency.
+        cur = db.execute(
+            "UPDATE cog_strategies SET wins = wins + ?,"
+            " losses = losses + ?, n = wins + losses + 1,"
+            " updated_at = ? WHERE name = ?",
+            (1 if success else 0, 0 if success else 1, now,
+             str(name).strip()))
+        if not (getattr(cur, "rowcount", 0) or 0):
             return None
-        rec = _row_to_dict(rows[0])
-        wins = rec["wins"] + (1 if success else 0)
-        losses = rec["losses"] + (0 if success else 1)
-        n = wins + losses
-        rate = wins / n if n else 0.0
-        bound = wilson_lower(float(wins), float(n)) if n else 0.0
-        db.execute(
-            "UPDATE cog_strategies SET wins = ?, losses = ?, n = ?,"
-            " rate = ?, bound = ?, updated_at = ? WHERE name = ?",
-            (wins, losses, n, round(rate, 4), round(float(bound), 4),
-             now, str(name).strip()))
+        for _ in range(5):  # recompute rate/bound, guarded by n
+            rows = db.query(
+                "SELECT * FROM cog_strategies WHERE name = ?",
+                (str(name).strip(),))
+            if not rows:
+                return None
+            rec = _row_to_dict(rows[0])
+            wins, losses = rec["wins"], rec["losses"]
+            n = wins + losses
+            rate = wins / n if n else 0.0
+            bound = wilson_lower(float(wins), float(n)) if n else 0.0
+            cur = db.execute(
+                "UPDATE cog_strategies SET n = ?, rate = ?, bound = ?"
+                " WHERE name = ? AND wins = ? AND losses = ?",
+                (n, round(rate, 4), round(float(bound), 4),
+                 str(name).strip(), wins, losses))
+            if getattr(cur, "rowcount", 0):
+                break
         rows = db.query(
             "SELECT * FROM cog_strategies WHERE name = ?",
             (str(name).strip(),))
@@ -393,7 +412,8 @@ def match_strategies(context_or_db: Any, *, domain: str = "",
     want_tags = set(_clean_strs(tags))
     kind = str(kind or "").strip().lower()
     scored: list[tuple[float, dict[str, Any]]] = []
-    for rec in strategies(db, limit=100):
+    # No silent 100-row truncation: match over the whole store.
+    for rec in strategies(db, limit=100000):
         domains = [d.lower() for d in rec["domains"]]
         rec_tags = {t.lower() for t in rec["tags"]}
         kinds = [k.lower() for k in rec["kinds"]]
@@ -448,7 +468,7 @@ def export_payload(context_or_db: Any, *,
     a changed strategy yields a new id and imports as a merge.
     """
     wanted = set(_clean_strs(names)) if names else None
-    rows = [r for r in strategies(context_or_db, limit=1000)
+    rows = [r for r in strategies(context_or_db, limit=100000)
             if wanted is None or r["name"] in wanted]
     try:
         import socket
@@ -481,9 +501,12 @@ def export_strategies(context_or_db: Any, path: Any, *,
 
     payload = export_payload(context_or_db, names=names)
     target = Path(path)
-    target.write_text(
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8")
+    tmp.replace(target)
     return {"strategies": len(payload["strategies"]), "path": str(target),
             "bundle_id": payload["bundle_id"]}
 

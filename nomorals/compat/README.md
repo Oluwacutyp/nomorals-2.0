@@ -54,3 +54,16 @@ journal+snapshot store. No parallel store.
 Truly free: the department reports and accelerates; it never gates
 the owner, every consumer keeps a stdlib fallback, and the owner may
 register anything and override every width.
+
+## Wave 13 completion
+Version probing is distribution-metadata only (import->dist name
+registry; never imports a heavy optional module to ask its version;
+owner `allow_import=True` opts in), with `version_status` reporting
+`ok|too_old|unknown|absent` against an owner `min_version` floor.
+`binary_version` probes `--version` with an owner timeout
+(`NM_COMPAT_BINARY_TIMEOUT`, 0 = unlimited). `load_optional_detailed`
+distinguishes missing (denied) from broken (errored); `require`
+says which. Probing never raises (dotted module, missing parent).
+`refresh_caches` invalidates import-system caches so a mid-session
+install is seen. `feature_report` runs on the parallel census lanes.
+Registry mutation is lock-guarded against concurrent census probes.

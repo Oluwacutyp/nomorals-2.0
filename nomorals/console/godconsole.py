@@ -402,9 +402,16 @@ class EventBuffer:
             if bg_new or owner_new:
                 # Background history trims to the cap first; owner
                 # events append after and are never evicted by a
-                # background flood.
-                self._events = (self._events + bg_new)[-self._max:]
-                self._events.extend(owner_new)
+                # background flood.  Retained history is still
+                # bounded overall (wave 11B: owner events used to
+                # extend it forever — an unbounded leak in a
+                # long-lived console).  The bound keeps the newest
+                # owner events; pending owner events are never
+                # dropped, only old displayed history ages out.
+                retained_cap = max(self._max, len(owner_new))
+                merged = (self._events + bg_new)[-self._max:]
+                merged.extend(owner_new)
+                self._events = merged[-retained_cap:]
             return list(self._events[-20:])  # last 20 for display
 
     def stats(self) -> dict[str, Any]:
@@ -927,3 +934,14 @@ class GodConsole:
             return f"console error: {exc}"
         finally:
             self._running = False
+
+
+__all__ = [
+    'AMBER',
+    'ICY',
+    'NINJA_MARK',
+    'BANNER',
+    'InputLine',
+    'EventBuffer',
+    'GodConsole',
+]

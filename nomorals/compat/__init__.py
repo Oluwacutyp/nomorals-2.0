@@ -48,7 +48,9 @@ import importlib.metadata
 import importlib.util
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -62,11 +64,13 @@ __all__ = [
     "Feature",
     "available",
     "binaries",
+    "binary_version",
     "detect_optional_dep",
     "feature_report",
     "feature_version",
     "features",
     "load_optional",
+    "load_optional_detailed",
     "native_section",
     "module_index",
     "refresh_caches",
@@ -76,6 +80,7 @@ __all__ = [
     "unregister_feature",
     "report_as_text",
     "require",
+    "version_status",
     "which",
     # corporation surface (department organ, re-exported below)
     "DEPARTMENT",
@@ -96,13 +101,38 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Feature:
-    """A named optional capability with an install hint."""
+    """A named optional capability with an install hint.
+
+    ``dist_name`` is the distribution (pip) name when it differs
+    from the import module (``PIL`` -> ``pillow``); version probing
+    reads distribution metadata and never imports the module.
+    ``min_version`` is the owner's floor: a present-but-older
+    install reports ``too_old`` instead of a false ``available``
+    all-clear.  Both default empty (no floor claimed).
+    """
 
     name: str
     module: str
     purpose: str
     install: str = ""
     fallback: str = ""
+    dist_name: str = ""
+    min_version: str = ""
+
+
+#: Import-module -> distribution name where they differ.  Without
+#: this, metadata version probing missed and the old code imported
+#: heavy optional modules (torch, PIL, ...) just to ask a version.
+_DIST_NAMES: dict[str, str] = {
+    "PIL": "pillow", "yaml": "pyyaml", "cv2": "opencv-python-headless",
+    "sklearn": "scikit-learn", "skimage": "scikit-image",
+    "docx": "python-docx", "websocket": "websocket-client",
+    "discord": "discord.py", "whisper": "openai-whisper",
+    "edge_tts": "edge-tts", "yt_dlp": "yt-dlp",
+    "faster_whisper": "faster-whisper",
+    "huggingface_hub": "huggingface-hub", "pdf2image": "pdf2image",
+    "sounddevice": "sounddevice",
+}
 
 
 FEATURES: tuple[Feature, ...] = (
@@ -291,14 +321,26 @@ _BINARIES: dict[str, str] = {
 }
 
 
+#: Registry mutations (owner register/unregister) vs concurrent
+#: probes from census lanes: one lock, snapshots out.
+_registry_lock = threading.RLock()
+
+
 def features() -> tuple[Feature, ...]:
     """The live feature registry (owner registrations included)."""
-    return FEATURES
+    with _registry_lock:
+        return FEATURES
 
 
 def binaries() -> dict[str, str]:
     """The live external-binary registry (name -> purpose)."""
-    return dict(_BINARIES)
+    with _registry_lock:
+        return dict(_BINARIES)
+
+
+def _feature_named(name: str) -> Feature | None:
+    with _registry_lock:
+        return next((f for f in FEATURES if f.name == name), None)
 
 
 def register_feature(feature: Feature) -> Feature:
@@ -309,10 +351,11 @@ def register_feature(feature: Feature) -> Feature:
     new record takes effect immediately.
     """
     global FEATURES
-    FEATURES = tuple(f for f in FEATURES if f.name != feature.name) \
-        + (feature,)
-    available.cache_clear()
-    _version_cache.pop(feature.name, None)
+    with _registry_lock:
+        FEATURES = tuple(f for f in FEATURES
+                         if f.name != feature.name) + (feature,)
+        available.cache_clear()
+        _version_cache.pop(feature.name, None)
     record_outcome("register_feature", True,
                    detail=f"feature={feature.name}")
     return feature
@@ -321,11 +364,12 @@ def register_feature(feature: Feature) -> Feature:
 def unregister_feature(name: str) -> bool:
     """Remove a registered feature (owner control; True if present)."""
     global FEATURES
-    before = len(FEATURES)
-    FEATURES = tuple(f for f in FEATURES if f.name != name)
-    available.cache_clear()
-    _version_cache.pop(name, None)
-    removed = len(FEATURES) != before
+    with _registry_lock:
+        before = len(FEATURES)
+        FEATURES = tuple(f for f in FEATURES if f.name != name)
+        available.cache_clear()
+        _version_cache.pop(name, None)
+        removed = len(FEATURES) != before
     record_outcome("unregister_feature", removed,
                    detail=f"feature={name} removed={removed}",
                    status=None if removed else "denied")
@@ -334,8 +378,10 @@ def unregister_feature(name: str) -> bool:
 
 def unregister_binary(name: str) -> bool:
     """Remove a registered binary (owner control; True if present)."""
-    removed = _BINARIES.pop(str(name), None) is not None
-    which.cache_clear()
+    with _registry_lock:
+        removed = _BINARIES.pop(str(name), None) is not None
+        which.cache_clear()
+        _binary_version_cache.pop(str(name), None)
     record_outcome("unregister_binary", removed,
                    detail=f"binary={name} removed={removed}",
                    status=None if removed else "denied")
@@ -344,8 +390,10 @@ def unregister_binary(name: str) -> bool:
 
 def register_binary(name: str, purpose: str) -> str:
     """Register (or replace) an external binary — owner extension."""
-    _BINARIES[str(name)] = str(purpose)
-    which.cache_clear()
+    with _registry_lock:
+        _BINARIES[str(name)] = str(purpose)
+        which.cache_clear()
+        _binary_version_cache.pop(str(name), None)
     record_outcome("register_binary", True, detail=f"binary={name}")
     return str(name)
 
@@ -372,14 +420,20 @@ def suppress_learning():
 
 
 def _count_outcome(action: str, success: bool,
-                   latency_ms: float | None) -> None:
+                   latency_ms: float | None,
+                   detail: str = "", status: str | None = None) -> None:
     with _metrics_lock:
         row = _metrics.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,
+            "denied": 0, "errored": 0,
             "latency_ms_total": 0.0, "latency_ms_max": 0.0,
             "last_error": ""})
         row["calls"] += 1
         row["success" if success else "failure"] += 1
+        if status in ("denied", "errored"):
+            row[status] += 1
+        if not success and detail:
+            row["last_error"] = detail[:300]
         if latency_ms is not None:
             row["latency_ms_total"] += float(latency_ms)
             row["latency_ms_max"] = max(row["latency_ms_max"],
@@ -397,7 +451,7 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     install is ``status="errored"`` failure. Fail-open: learning
     never breaks probing, and probing never waits on the ledger.
     """
-    _count_outcome(action, success, latency_ms)
+    _count_outcome(action, success, latency_ms, detail, status)
     if _suppressed.get():
         return {"department": DEPARTMENT, "action": action,
                 "recorded": False, "suppressed": True}
@@ -444,7 +498,9 @@ def learning_stats() -> dict[str, Any]:
 
 
 _version_cache: dict[str, str | None] = {}
+_binary_version_cache: dict[str, str | None] = {}
 _dist_versions: dict[str, str] | None = None
+_cache_lock = threading.Lock()
 
 
 def _distribution_versions() -> dict[str, str]:
@@ -457,6 +513,9 @@ def _distribution_versions() -> dict[str, str]:
     :func:`refresh_caches` (recovery after a mid-session install).
     """
     global _dist_versions
+    with _cache_lock:
+        if _dist_versions is not None:
+            return _dist_versions
     if _dist_versions is None:
         found: dict[str, str] = {}
         try:
@@ -466,40 +525,93 @@ def _distribution_versions() -> dict[str, str]:
                     found[name.lower().replace("_", "-")] = dist.version
         except Exception:  # noqa: BLE001 — metadata is best-effort
             found = {}
-        _dist_versions = found
+        with _cache_lock:
+            if _dist_versions is None:
+                _dist_versions = found
+            return _dist_versions
     return _dist_versions
 
 
-def feature_version(name: str) -> str | None:
+def feature_version(name: str, *, allow_import: bool = False) -> str | None:
     """Installed version of a feature/module, or None when absent.
 
-    Distribution metadata first, module ``__version__`` second;
-    cached, refreshed by :func:`refresh_caches`. Never raises and
-    never imports a heavy optional module just to ask its version
-    when metadata can answer.
+    Distribution metadata only by default — probing a version must
+    never import a heavy optional module (torch/PIL import side
+    effects and seconds of latency just to answer "which version").
+    The distribution name comes from ``Feature.dist_name``, then
+    the import->dist registry, then the module name.  The owner may
+    pass ``allow_import=True`` to fall back to ``__version__``.
+    Cached (metadata path), refreshed by :func:`refresh_caches`.
+    Never raises.
     """
-    if name in _version_cache:
+    if not allow_import and name in _version_cache:
         return _version_cache[name]
-    feature = next((f for f in FEATURES if f.name == name), None)
+    feature = _feature_named(name)
     module = feature.module if feature else name
     version: str | None = None
     dists = _distribution_versions()
-    for dist in {name, module, module.replace("_", "-")}:
-        version = dists.get(dist.lower().replace("_", "-"))
-        if version:
-            break
-    if version is None and available(name):
+    candidates = []
+    if feature and feature.dist_name:
+        candidates.append(feature.dist_name)
+    candidates += [_DIST_NAMES.get(module, ""), _DIST_NAMES.get(name, ""),
+                   name, module, module.replace("_", "-")]
+    for dist in candidates:
+        if dist:
+            version = dists.get(dist.lower().replace("_", "-"))
+            if version:
+                break
+    if version is None and allow_import and available(name):
         try:
             mod = importlib.import_module(module)
-            version = getattr(mod, "__version__", None)
-            version = str(version) if version else None
+            raw = getattr(mod, "__version__", None)
+            version = str(raw) if raw else None
         except Exception:  # noqa: BLE001 — broken install: honest None
             version = None
-    _version_cache[name] = version
+    if not allow_import:
+        with _cache_lock:
+            _version_cache[name] = version
     return version
 
 
-_module_index_cache: tuple[frozenset[str], bool] | None = None
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """Numeric release tuple for comparison (pre-release suffixes
+    ignored — a floor check, not a PEP 440 engine)."""
+    head = re.split(r"[^0-9.]+", str(version).strip(), maxsplit=1)[0]
+    return tuple(int(part) for part in head.split(".") if part != "")
+
+
+def version_status(name: str) -> dict[str, Any]:
+    """Presence + version + owner floor verdict for one feature.
+
+    ``status``: ``absent`` (not importable), ``ok`` (present, meets
+    ``min_version`` or no floor set), ``too_old`` (present but below
+    the floor — available() alone would have lied by omission),
+    ``unknown`` (present, floor set, version unreadable).
+    """
+    feature = _feature_named(name)
+    present = available(name)
+    version = feature_version(name) if present else None
+    floor = feature.min_version if feature else ""
+    if not present:
+        status = "absent"
+    elif not floor:
+        status = "ok"
+    elif version is None:
+        status = "unknown"
+    else:
+        have, want = _version_tuple(version), _version_tuple(floor)
+        width = max(len(have), len(want))
+        have += (0,) * (width - len(have))
+        want += (0,) * (width - len(want))
+        status = "ok" if have >= want else "too_old"
+    return {"name": name, "available": present, "version": version,
+            "min_version": floor or None, "status": status,
+            "dist_name": (feature.dist_name if feature else "")
+                         or _DIST_NAMES.get(
+                             feature.module if feature else name, "")}
+
+
+_module_index_cache: tuple[tuple[str, ...], frozenset[str], bool] | None = None
 
 
 def module_index() -> tuple[frozenset[str], bool]:
@@ -519,8 +631,10 @@ def module_index() -> tuple[frozenset[str], bool]:
     cleared by :func:`refresh_caches`.
     """
     global _module_index_cache
-    if _module_index_cache is not None:
-        return _module_index_cache
+    signature = tuple(sys.path)
+    cached = _module_index_cache
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2]
     names: set[str] = set(sys.builtin_module_names)
     names.update(getattr(sys, "stdlib_module_names", ()))
     names.update(name.split(".")[0] for name in sys.modules)
@@ -554,8 +668,10 @@ def module_index() -> tuple[frozenset[str], bool]:
                             names.add(stem)
         except OSError:
             complete = False
-    _module_index_cache = (frozenset(names), complete)
-    return _module_index_cache
+    result = (frozenset(names), complete)
+    with _cache_lock:
+        _module_index_cache = (signature, *result)
+    return result
 
 
 def refresh_caches() -> dict[str, Any]:
@@ -567,16 +683,23 @@ def refresh_caches() -> dict[str, Any]:
     """
     global _dist_versions, _module_index_cache
     started = time.perf_counter()
-    available.cache_clear()
-    which.cache_clear()
-    _version_cache.clear()
-    _dist_versions = None
-    _module_index_cache = None
+    # A mid-session pip install is invisible to find_spec until the
+    # import system drops its directory caches — recovery must do
+    # this, not just forget our own probes.
+    importlib.invalidate_caches()
+    with _registry_lock:
+        available.cache_clear()
+        which.cache_clear()
+    with _cache_lock:
+        _version_cache.clear()
+        _binary_version_cache.clear()
+        _dist_versions = None
+        _module_index_cache = None
     result = {"refreshed": True,
-              "features": len(FEATURES), "binaries": len(_BINARIES)}
+              "features": len(features()), "binaries": len(binaries())}
     record_outcome("refresh_caches", True,
-                   detail=f"features={len(FEATURES)} "
-                          f"binaries={len(_BINARIES)}",
+                   detail=f"features={len(features())} "
+                          f"binaries={len(binaries())}",
                    latency_ms=(time.perf_counter() - started) * 1000)
     return result
 
@@ -587,19 +710,17 @@ def available(name: str) -> bool:
 
     Cached: the probe (and its learning record) runs once per name
     until :func:`refresh_caches`. Missing records as ``denied``
-    (access path), never as department failure.
+    (access path), never as department failure.  Never raises:
+    ``find_spec`` raises ``ModuleNotFoundError`` for a dotted module
+    whose parent is absent — that is a miss, not a crash.
     """
-    found = False
-    for feature in FEATURES:
-        if feature.name == name:
-            found = importlib.util.find_spec(feature.module) is not None
-            break
-    else:
-        # Fall back to treating the argument as a module path.
-        try:
-            found = importlib.util.find_spec(name) is not None
-        except (ImportError, ValueError):
-            found = False
+    feature = _feature_named(name)
+    target = feature.module if feature else name
+    try:
+        found = bool(target) and \
+            importlib.util.find_spec(target) is not None
+    except Exception:  # noqa: BLE001 — any spec failure is a miss
+        found = False
     record_outcome("probe_feature", found,
                    detail=f"feature={name} available={found}",
                    status=None if found else "denied")
@@ -609,62 +730,127 @@ def available(name: str) -> bool:
 @lru_cache(maxsize=None)
 def which(binary: str) -> str | None:
     """Absolute path to an external binary, or None (cached probe)."""
-    path = shutil.which(binary)
+    path = shutil.which(binary) if binary else None
     record_outcome("probe_binary", path is not None,
                    detail=f"binary={binary} found={path is not None}",
                    status=None if path else "denied")
     return path
 
 
-def load_optional(name: str) -> Any:
-    """Import an optional module, returning None when unavailable.
+def binary_version(binary: str, *,
+                   timeout: float | None = None) -> str | None:
+    """First ``--version`` line of an external binary, or None.
 
-    True labels: loaded = success; absent = ``denied`` access path;
-    present-but-broken import = ``errored`` failure (the one case
-    that is genuinely this department's to learn from).
+    Cached; never raises.  Timeout from ``NM_COMPAT_BINARY_TIMEOUT``
+    (default 2 s; owner ``0`` = no timeout, unlimited).  True
+    labels: version read = success, binary absent = ``denied``
+    access path, present-but-unreadable/hung = ``errored``.
+    """
+    if binary in _binary_version_cache:
+        return _binary_version_cache[binary]
+    path = which(binary)
+    if path is None:
+        with _cache_lock:
+            _binary_version_cache[binary] = None
+        return None
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get(
+                "NM_COMPAT_BINARY_TIMEOUT", "2") or 0)
+        except ValueError:
+            timeout = 2.0
+    started = time.perf_counter()
+    version: str | None = None
+    error = ""
+    try:
+        proc = subprocess.run(
+            [path, "--version"], capture_output=True, text=True,
+            timeout=timeout if timeout and timeout > 0 else None)
+        output = (proc.stdout or proc.stderr or "").strip()
+        version = output.splitlines()[0].strip()[:200] if output else None
+        if version is None:
+            error = f"exit {proc.returncode}, no version output"
+    except Exception as exc:  # noqa: BLE001 — hung/broken binary
+        error = f"{type(exc).__name__}: {exc}"
+    with _cache_lock:
+        _binary_version_cache[binary] = version
+    record_outcome(
+        "binary_version", version is not None,
+        detail=f"binary={binary} version={version or error}",
+        latency_ms=(time.perf_counter() - started) * 1000,
+        status=None if version else "errored")
+    return version
+
+
+def load_optional_detailed(name: str) -> dict[str, Any]:
+    """Import an optional module with the full honest verdict.
+
+    ``status``: ``loaded`` | ``missing`` (denied access path) |
+    ``broken`` (present but import raised — errored, the one case
+    genuinely this department's to learn from).  ``loaded_module``
+    carries the module object or None.  Records exactly one outcome.
     """
     started = time.perf_counter()
+    feature = _feature_named(name)
+    target = feature.module if feature else name
     if not available(name):
         record_outcome("load_optional", False,
                        detail=f"feature={name} missing",
                        latency_ms=(time.perf_counter() - started) * 1000,
                        status="denied")
-        return None
-    target = name
-    for feature in FEATURES:
-        if feature.name == name:
-            target = feature.module
-            break
+        return {"name": name, "module": target, "status": "missing",
+                "available": False, "error": "", "loaded_module": None}
     try:
         mod = importlib.import_module(target)
-    except Exception as exc:  # noqa: E104 - optional import probe; None means unavailable
+    except Exception as exc:  # noqa: BLE001 — broken install isolated
         record_outcome("load_optional", False,
                        detail=f"errored: feature={name} broken install: "
                               f"{type(exc).__name__}: {exc}",
                        latency_ms=(time.perf_counter() - started) * 1000,
                        status="errored")
-        return None
+        return {"name": name, "module": target, "status": "broken",
+                "available": True,
+                "error": f"{type(exc).__name__}: {exc}",
+                "loaded_module": None}
     record_outcome("load_optional", True,
                    detail=f"feature={name} loaded",
                    latency_ms=(time.perf_counter() - started) * 1000)
-    return mod
+    return {"name": name, "module": target, "status": "loaded",
+            "available": True, "error": "", "loaded_module": mod}
+
+
+def load_optional(name: str) -> Any:
+    """Import an optional module, returning None when unavailable."""
+    return load_optional_detailed(name)["loaded_module"]
 
 
 def require(name: str) -> Any:
-    """Import an optional module or raise with an actionable message."""
+    """Import an optional module or raise with an actionable message.
+
+    Missing and broken are different failures and say so: a broken
+    install is never reported as "not installed".
+    """
     with suppress_learning():
-        mod = load_optional(name)
-    if mod is None:
-        feature = next((f for f in FEATURES if f.name == name), None)
-        hint = feature.install if feature else f"pip install {name}"
+        verdict = load_optional_detailed(name)
+    if verdict["status"] == "loaded":
+        record_outcome("require", True, detail=f"feature={name} loaded")
+        return verdict["loaded_module"]
+    feature = _feature_named(name)
+    hint = feature.install if feature else f"pip install {name}"
+    if verdict["status"] == "broken":
         record_outcome("require", False,
-                       detail=f"feature={name} missing; install: {hint}",
-                       status="denied")
+                       detail=f"feature={name} broken install: "
+                              f"{verdict['error']}",
+                       status="errored")
         raise RuntimeError(
-            f"optional dependency {name!r} is not installed. Install it with: {hint}"
-        )
-    record_outcome("require", True, detail=f"feature={name} loaded")
-    return mod
+            f"optional dependency {name!r} is installed but broken "
+            f"({verdict['error']}). Reinstall it with: {hint}")
+    record_outcome("require", False,
+                   detail=f"feature={name} missing; install: {hint}",
+                   status="denied")
+    raise RuntimeError(
+        f"optional dependency {name!r} is not installed. "
+        f"Install it with: {hint}")
 
 
 def report_as_text(report: dict[str, Any]) -> str:
@@ -760,9 +946,20 @@ def native_section(info: dict[str, Any]) -> dict[str, Any]:
 
 
 def feature_report() -> dict[str, Any]:
-    """Machine-readable report of what is available in this environment."""
+    """Machine-readable report of what is available in this environment.
+
+    Runs on the parallel census lanes (``probe_all``) — the doctor
+    path must not serially re-probe the whole registry — merged
+    back into registry order with purpose/install/fallback and the
+    version-floor verdict per feature.  One aggregate outcome is
+    recorded; inner probes are suppressed.
+    """
     import platform
 
+    from .department import probe_all
+
+    census = probe_all(record=False)
+    by_name = {row["name"]: row for row in census["features"]}
     report: dict[str, Any] = {
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -773,31 +970,43 @@ def feature_report() -> dict[str, Any]:
         # see compat.native_section().  None keeps the schema stable.
         "native": None,
     }
-    for feature in FEATURES:
-        is_available = available(feature.name)
-        report["features"].append(
-            {
+    for feature in features():
+        row = by_name.get(feature.name, {})
+        present = bool(row.get("available"))
+        version = row.get("version")
+        if not present:
+            vstatus = "absent"
+        elif not feature.min_version:
+            vstatus = "ok"
+        elif version is None:
+            vstatus = "unknown"
+        else:
+            have = _version_tuple(version)
+            want = _version_tuple(feature.min_version)
+            width = max(len(have), len(want))
+            vstatus = ("ok" if have + (0,) * (width - len(have))
+                       >= want + (0,) * (width - len(want))
+                       else "too_old")
+        report["features"].append({
                 "name": feature.name,
-                "available": is_available,
-                "version": feature_version(feature.name)
-                if is_available else None,
-                "purpose": feature.purpose,
-                "install": feature.install,
-                "fallback": feature.fallback,
-            }
-        )
-    for binary, purpose in _BINARIES.items():
+                "available": present,
+                "version": version,
+                "version_status": vstatus,
+            "min_version": feature.min_version or None,
+            "dist_name": (feature.dist_name
+                          or _DIST_NAMES.get(feature.module, "")),
+            "purpose": feature.purpose,
+            "install": feature.install,
+            "fallback": feature.fallback,
+        })
+    purpose = binaries()
+    for row in census["binaries"]:
         report["binaries"].append(
-            {"name": binary, "path": which(binary), "purpose": purpose}
-        )
-    present = sum(1 for f in report["features"] if f["available"])
-    bins_present = sum(1 for b in report["binaries"] if b["path"])
-    report["summary"] = {
-        "features_present": present,
-        "features_total": len(report["features"]),
-        "binaries_present": bins_present,
-        "binaries_total": len(report["binaries"]),
-    }
+            {"name": row["name"], "path": row.get("path"),
+             "purpose": purpose.get(row["name"], row.get("purpose", ""))})
+    report["summary"] = dict(census["summary"])
+    present = report["summary"]["features_present"]
+    bins_present = report["summary"]["binaries_present"]
     record_outcome(
         "feature_report", True,
         detail=f"features {present}/{len(report['features'])} "
@@ -819,13 +1028,17 @@ def detect_optional_dep(name: str) -> dict[str, Any]:
     treating it as a module path) with a generic ``pip install`` hint
     and no fallback claim.  Never raises.
     """
-    feature = next((f for f in FEATURES if f.name == name), None)
+    feature = _feature_named(name)
     module = feature.module if feature else name
     is_available = available(name)
+    verdict = version_status(name)
     return {
         "name": name,
         "available": is_available,
-        "version": feature_version(name) if is_available else None,
+        "version": verdict["version"],
+        "version_status": verdict["status"],
+        "min_version": verdict["min_version"],
+        "dist_name": verdict["dist_name"],
         "module": module,
         "install": feature.install if feature else f"pip install {name}",
         "fallback": feature.fallback if feature else "",

@@ -1059,3 +1059,22 @@ def control_import(tail: str, context: Any) -> str:
         lines.append(f"  …and {len(report['errors']) - len(shown)} "
                      "more errors")
     return "\n".join(lines)
+
+
+__all__ = [
+    'parse_spend_tail',
+    'control_spend',
+    'control_budget',
+    'control_spending',
+    'control_mandate',
+    'control_balances',
+    'control_alert',
+    'control_fx',
+    'control_goal',
+    'control_insights',
+    'control_recurring',
+    'perform_cancel',
+    'control_subscriptions',
+    'control_trade',
+    'control_import',
+]

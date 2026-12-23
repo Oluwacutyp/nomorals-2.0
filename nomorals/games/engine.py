@@ -34,6 +34,7 @@ from .games.base import (GAME_COMMANDS, MultiGame, Room, parse_command,
 from .players import AI_PLAYER, Leaderboard, Player, PlayerStore
 from .purse import BoundPurse, StorePurseBackend
 from .engine_failures import record_failure
+from .learning import record_outcome as _record_outcome
 
 # How long one room persist may wait on the DB writer before it
 # fails fast. A persist is a restart-restore snapshot: the live
@@ -1316,10 +1317,16 @@ class GameEngine:
         name = (game_name or "").strip().lower()
         game = self.games.get(name)
         if game is None:
+            _record_outcome("game_start", False,
+                            detail=f"unknown game {name!r}")
             raise ValueError(
                 f"unknown game {name!r}. try: {', '.join(sorted(self.games))}")
         platform = platform or chat_key.split(":", 1)[0]
         if game.needs_group and kind == "dm":
+            _record_outcome(
+                "game_start", False,
+                detail=f"game={game.name} needs group, kind=dm",
+                status="denied")
             raise ValueError(
                 f"{game.name} needs a group — start it in a group chat "
                 f"(/game {game.name} there).")
@@ -1331,6 +1338,10 @@ class GameEngine:
         with self._lock:
             existing = self._rooms.get(chat_key)
             if existing is not None and existing.status == "active":
+                _record_outcome(
+                    "game_start", False,
+                    detail=f"game={existing.game} already live",
+                    status="denied")
                 raise ValueError(
                     f"a {existing.game} is already live here — /game quit "
                     "first.")
@@ -1365,6 +1376,12 @@ class GameEngine:
                 self._rooms[chat_key] = room
                 self._by_id[room.id] = room
                 self._persist(room)
+                # A waiting lobby is pending, never a started game.
+                _record_outcome(
+                    "game_start", False,
+                    detail=f"game={game.name} lobby "
+                           f"{len(humans)}/{min_humans} humans",
+                    status="pending")
                 return room, [self._lobby_line(game, len(humans))]
             self._rooms[chat_key] = room
             self._by_id[room.id] = room
@@ -1373,19 +1390,26 @@ class GameEngine:
                                     daily=daily, timed=timed,
                                     difficulty=difficulty, variant=variant,
                                     bet=bet)
-        except Exception:  # noqa: BLE001 - a bad setup must not orphan a room
+        except Exception as exc:  # noqa: BLE001 - a bad setup must not orphan a room
             with self._lock:
                 self._rooms.pop(chat_key, None)
                 self._by_id.pop(room.id, None)
             # the first _persist already wrote an 'active' row — kill it
             # too, or the next live() resurrects this stillborn table
             self._delete_room_row(room.id)
+            _record_outcome(
+                "game_start", False,
+                detail=f"game={game.name} setup "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
             raise
         # a fresh table supersedes the rematch memory — the old finished
         # game is no longer the one to run back
         with self._lock:
             self._last_game.pop(chat_key, None)
         self._table_event(room, "started")
+        _record_outcome("game_start", True,
+                        detail=f"game={game.name} table opened")
         return room, msgs
 
     def _grant_starter_once(self, host: Any, room: Any) -> int:
@@ -2100,7 +2124,24 @@ class GameEngine:
             if room.status != "active":
                 return []  # quit/timeout closed it while we waited
             rev_before = room.revision
-            out = self._move_inner(room, game, chat_key, text, sender)
+            try:
+                out = self._move_inner(room, game, chat_key, text,
+                                       sender)
+            except Exception as exc:
+                _record_outcome(
+                    "game_move", False,
+                    detail=f"game={room.game} "
+                           f"{type(exc).__name__}: {exc}"[:200],
+                    status="errored")
+                raise
+            if room.revision != rev_before \
+                    or room.status != "active":
+                # The table actually changed (or closed): a real
+                # applied move. Status/shop reads change nothing
+                # and record nothing — no flattering filler.
+                _record_outcome(
+                    "game_move", True,
+                    detail=f"game={room.game} move applied")
             if room.status == "active" and room.revision != rev_before:
                 # A freeze belongs to the turn it was bought on: a
                 # real move by the freezing player ends that turn,
@@ -2138,18 +2179,30 @@ class GameEngine:
         cmd, _ = parse_command(text)
         if not cmd:
             if int(revision) != room.revision:
+                _record_outcome(
+                    "game_move_fenced", False,
+                    detail=f"game={room.game} stale revision",
+                    status="stale")
                 return FencedMove(
                     "stale",
                     ["that action was cut at an older table state — "
                      "nothing was played. Current table:",
                      self.describe(room)], room)
             if room.player(sender.key) is None or sender.is_ai:
+                _record_outcome(
+                    "game_move_fenced", False,
+                    detail=f"game={room.game} sender not seated",
+                    status="denied")
                 return FencedMove(
                     "not_player",
                     [f"{sender.name} isn't seated at this table."],
                     room)
             if not self._is_turn(room, sender):
                 cur = room.current
+                _record_outcome(
+                    "game_move_fenced", False,
+                    detail=f"game={room.game} out of turn",
+                    status="denied")
                 return FencedMove(
                     "not_turn",
                     [f"it's not {sender.name}'s turn — waiting on "
@@ -2950,6 +3003,8 @@ class GameEngine:
             if fair_mem is not None:
                 self._last_fair[room.chat_key] = fair_mem
         self._table_event(room, "finished")
+        _record_outcome("game_finish", True,
+                        detail=f"game={room.game} settled")
         return msgs
 
     def _finish_inner(self, room: Room,
