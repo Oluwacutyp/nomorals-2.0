@@ -31,6 +31,7 @@ from ..core.events import EventBus, global_bus
 from ..core.live_kernel import live_kernel, register_live_kernel
 from ..core.logging_setup import get_logger
 from .health import HealthMonitor
+from .learning import record_outcome as _record_outcome
 from .services import ServiceRegistry
 
 _log = get_logger(__name__)
@@ -89,8 +90,8 @@ class OSKernel:
                 return self
             self._stop_requested = False
             try:
-                return self._start_locked()
-            except Exception:
+                started_kernel = self._start_locked()
+            except Exception as exc:
                 # Partial start must not strand a half-live kernel:
                 # _started stayed False while bus/services/health were
                 # already running, and a retry double-started them.
@@ -112,7 +113,14 @@ class OSKernel:
                 self._wired_checks.clear()
                 self._started = False
                 self._ready = False
+                _record_outcome(
+                    "kernel_start", False,
+                    detail=f"{type(exc).__name__}: {exc}"[:200],
+                    status="errored")
                 raise
+            _record_outcome("kernel_start", True,
+                            detail="kernel started and ready")
+            return started_kernel
 
     def _start_locked(self) -> OSKernel:
         """start() body; caller holds the lock and owns rollback."""
@@ -200,6 +208,8 @@ class OSKernel:
             self.bus.stop()
         except Exception:  # noqa: BLE001
             _log.debug("kernel: bus stop failed", exc_info=True)
+        _record_outcome("kernel_stop", True,
+                        detail="kernel stopped")
 
     @property
     def started(self) -> bool:
@@ -405,6 +415,9 @@ class OSKernel:
                     last = self.health.last_status(check_name)
                     if last is not None and last.ok:
                         _log.info("kernel: service %r recovered", name)
+                        _record_outcome(
+                            "supervise_recovery", True,
+                            detail=f"service={name} recovered")
                         del self._episodes[name]
 
     def _handle_down(self, name: str, now: float) -> None:
@@ -451,6 +464,9 @@ class OSKernel:
 
     def _journal_death(self, name: str) -> None:
         """Record a service death in the durable failure ledger."""
+        _record_outcome("service_down", False,
+                        detail=f"service={name} down",
+                        status="errored")
         try:
             from ..console.failures import record_failure
         except Exception:  # noqa: BLE001 — journaling never breaks supervision
@@ -468,6 +484,11 @@ class OSKernel:
             _log.debug("kernel: failure ledger write failed", exc_info=True)
 
     def _journal_gave_up(self, name: str, attempts: int) -> None:
+        _record_outcome(
+            "supervise_gave_up", False,
+            detail=f"service={name} gave up after {attempts} "
+                   f"restart attempts",
+            status="stale")
         try:
             from ..console.failures import record_failure
         except Exception:  # noqa: BLE001
@@ -484,6 +505,13 @@ class OSKernel:
                         error: str) -> None:
         entry = {"service": name, "attempt": attempt, "ok": ok,
                  "error": error, "ts": time.time()}
+        # A successful supervised restart is a recovery (success);
+        # a failed one is errored. Neither is flattered or hidden.
+        _record_outcome(
+            "supervise_restart", bool(ok),
+            detail=f"service={name} attempt={attempt} "
+                   f"error={error}"[:200],
+            status=None if ok else "errored")
         self._restarts.append(entry)
         self._restarts_total += 1
         del self._restarts[:-50]

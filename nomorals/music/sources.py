@@ -747,9 +747,9 @@ def source_status() -> list[dict[str, Any]]:
         if name == "jamendo":
             configured = bool(
                 os.environ.get("NM_JAMENDO_CLIENT_ID", "").strip())
-            detail = ("live search + full download — needs "
-                      "NM_JAMENDO_CLIENT_ID (free at "
-                      "devportal.jamendo.com)" if configured else
+            detail = ("live search + full download "
+                      "(NM_JAMENDO_CLIENT_ID configured)"
+                      if configured else
                       "UNCONFIGURED — needs NM_JAMENDO_CLIENT_ID "
                       "(free at devportal.jamendo.com)")
         if name in ("itunes", "deezer"):

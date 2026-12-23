@@ -28,7 +28,10 @@ Boot wiring lives beside the other focus/review jobs in
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +52,16 @@ WEEKLY_REVIEW_TOOL = "__weekly_review_tick__"
 WEEKLY_REVIEW_SPEC = "cron 0 20 * * SUN"
 _WATERMARK_NAME = "weekly_review.json"
 
+# One tick at a time per watermark path: two scheduler lanes racing
+# the same week must publish once, not twice.
+_TICK_LOCKS: dict[str, threading.Lock] = {}
+_TICK_LOCKS_GUARD = threading.Lock()
+
+
+def _tick_lock(path: Path) -> threading.Lock:
+    with _TICK_LOCKS_GUARD:
+        return _TICK_LOCKS.setdefault(str(path), threading.Lock())
+
 
 def _home_path(context: Any) -> Path | None:
     settings = getattr(context, "settings", None)
@@ -58,7 +71,7 @@ def _home_path(context: Any) -> Path | None:
     return Path(home) if home else None
 
 
-def _read_watermark(path: Path) -> float | None:
+def _read_watermark_file(path: Path) -> float | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
@@ -71,12 +84,33 @@ def _read_watermark(path: Path) -> float | None:
         return None
 
 
+def _read_watermark(path: Path) -> float | None:
+    """Watermark, recovering from the .bak copy when the main file
+    is corrupt — a corrupt watermark must not repost a delivered
+    week (the backup is written with every watermark)."""
+    value = _read_watermark_file(path)
+    if value is not None:
+        return value
+    if path.exists():
+        return _read_watermark_file(
+            path.with_suffix(path.suffix + ".bak"))
+    return None
+
+
 def _write_watermark(path: Path, week_start: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"last_week_start": float(week_start)}),
-                   encoding="utf-8")
-    tmp.replace(path)
+    payload = json.dumps({"last_week_start": float(week_start)})
+    for target in (path, path.with_suffix(path.suffix + ".bak")):
+        tmp = target.with_name(
+            f".{target.name}.{uuid.uuid4().hex[:12]}.tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _has_substance(review: Any) -> bool:
@@ -111,7 +145,7 @@ def ensure_weekly_review_job(scheduler: Any, *,
         return None
 
 
-def run_weekly_review_tick_once(
+def _run_tick_locked(
     *,
     context: Any = None,
     notifier: Any = None,
@@ -177,3 +211,33 @@ def run_weekly_review_tick_once(
     except Exception as exc:  # noqa: BLE001 - tick must never raise
         return {"ok": False, "posted": [], "skipped": "",
                 "error": f"{type(exc).__name__}: {exc}"}
+
+
+def run_weekly_review_tick_once(
+    *,
+    context: Any = None,
+    notifier: Any = None,
+    now: float | None = None,
+    ledger: Any = None,
+    journal: Any = None,
+    timer: Any = None,
+    watermark_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """One weekly review tick, serialized per watermark. Never raises.
+
+    Publish-then-watermark is at-least-once by design (a crash
+    between the two may repost once; the reverse order could lose
+    a week silently, which is worse).  Concurrent ticks in this
+    process are exactly-once via the per-path lock.
+    """
+    if watermark_path is not None:
+        lock_key = Path(watermark_path)
+    else:
+        home = _home_path(context)
+        lock_key = (Path(home) / "data" / _WATERMARK_NAME
+                    if home is not None else Path(_WATERMARK_NAME))
+    with _tick_lock(lock_key):
+        return _run_tick_locked(
+            context=context, notifier=notifier, now=now, ledger=ledger,
+            journal=journal, timer=timer,
+            watermark_path=watermark_path)

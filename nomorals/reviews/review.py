@@ -327,11 +327,12 @@ def build_weekly_review(*, commitments: Any = None, decisions: Any = None,
             blocked.append({"kind": "decision", "decision": str(row)})
     week_start_f = float(base.get("week_start") or 0.0)
     week_end_f = float(base.get("week_end") or 0.0)
-    blocked.extend(_focus_interruptions(focus, week_start_f, week_end_f))
+    interruptions = _focus_interruptions(focus, week_start_f, week_end_f)
+    blocked.extend(interruptions)
     # If the focus source was already consumed via the builder and the
     # caller passed only a summary, fall back to by_label interruption
     # counts from the focus totals so interruptions are not lost.
-    if not _focus_interruptions(focus, week_start_f, week_end_f):
+    if not interruptions:
         for bucket in (base.get("focus_summary") or {}).get("by_label") or []:
             if bucket.get("interruptions"):
                 blocked.append({
@@ -385,16 +386,20 @@ def build_weekly_review(*, commitments: Any = None, decisions: Any = None,
 
     # ── next week: carry-overs, de-duplicated, slipped first ──
     next_week: list[str] = []
+
+    def _carry(line: str) -> None:
+        if line and line not in next_week:
+            next_week.append(line)
+
     for row in slipped:
         who = f" to {row.get('promisee')}" if row.get("promisee") else ""
         due = row.get("deadline_label") or "no deadline set"
-        next_week.append(f"Keep (overdue): {row.get('what', '')}{who} (due {due})")
+        _carry(f"Keep (overdue): {row.get('what', '')}{who} (due {due})")
     for entry in blocked:
         if entry.get("kind") == "decision":
-            next_week.append(f"Decide: {entry.get('decision', '')}")
+            _carry(f"Decide: {entry.get('decision', '')}")
     for item in base.get("next_week_plan") or []:
-        if item not in next_week:
-            next_week.append(item)
+        _carry(str(item))
 
     return WeeklyReview(
         week_start=float(base.get("week_start") or 0.0),
@@ -463,6 +468,26 @@ def _coerce_weekly(item: Any) -> WeeklyReview | None:
     if isinstance(item, dict):
         # Focus-builder dict shape.
         wins = list(item.get("wins") or [])
+        if isinstance(item.get("slipped"), list) and item.get("slipped"):
+            # Archived WeeklyReview shape: trust its own sections.
+            return WeeklyReview(
+                week_start=float(item.get("week_start") or 0.0),
+                week_end=float(item.get("week_end") or 0.0),
+                week_label=str(item.get("week_label") or ""),
+                happened=list(item.get("happened") or wins),
+                wins=wins,
+                summaries=dict(item.get("summaries") or {}),
+                slipped=[dict(r) for r in item["slipped"]
+                         if isinstance(r, dict)],
+                blocked=[dict(r) for r in item.get("blocked") or []
+                         if isinstance(r, dict)],
+                focus_totals=dict(item.get("focus_totals") or {}),
+                next_week=list(item.get("next_week") or []),
+                kept=int(item.get("kept") or 0),
+                broken=int(item.get("broken") or 0),
+                reliability=item.get("reliability"),
+                calibration_sentence=item.get("calibration_sentence"),
+                focus_review=dict(item))
         slipped: list[dict[str, Any]] = []
         for row in item.get("open_commitments") or []:
             if isinstance(row, dict):
@@ -493,7 +518,11 @@ def _coerce_weekly(item: Any) -> WeeklyReview | None:
             slipped=slipped,
             blocked=blocked,
             focus_totals=focus_totals,
-            next_week=list(item.get("next_week_plan") or []),
+            next_week=list(item.get("next_week")
+                           or item.get("next_week_plan") or []),
+            kept=int(item.get("kept") or 0),
+            broken=int(item.get("broken") or 0),
+            reliability=item.get("reliability"),
             calibration_sentence=item.get("calibration_sentence"),
             focus_review=dict(item),
         )
@@ -524,6 +553,20 @@ def build_monthly_review(*, commitments: Any = None, decisions: Any = None,
         weekly_list = [build_weekly_review(
             commitments=commitments, decisions=decisions, focus=focus,
             summarizers=summarizers, now=now, week_start=week_start)]
+    # Chronological, one entry per week: callers may pass weeks in
+    # any order or twice (archive + fresh build); period label,
+    # trend and carry-overs all assume time order, and a duplicated
+    # week must not double-count totals.
+    weekly_list.sort(key=lambda w: (w.week_start, w.week_label))
+    deduped: list[WeeklyReview] = []
+    seen_weeks: set[float] = set()
+    for week in weekly_list:
+        if week.week_start and week.week_start in seen_weeks:
+            continue
+        if week.week_start:
+            seen_weeks.add(week.week_start)
+        deduped.append(week)
+    weekly_list = deduped
 
     total_sessions = sum(int((w.focus_totals or {}).get("sessions", 0) or 0)
                          for w in weekly_list)
@@ -566,7 +609,8 @@ def build_monthly_review(*, commitments: Any = None, decisions: Any = None,
             entry = counts.setdefault(key, {"item": key, "count": 0,
                                             "example": row})
             entry["count"] += 1
-        return sorted(counts.values(), key=lambda e: e["count"], reverse=True)
+        return sorted(counts.values(),
+                      key=lambda e: (-e["count"], e["item"]))
 
     all_slipped = [r for w in weekly_list for r in w.slipped]
     all_blocked = [r for w in weekly_list for r in w.blocked]

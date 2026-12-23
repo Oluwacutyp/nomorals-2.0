@@ -40,8 +40,15 @@ _LOCKS_GUARD = threading.Lock()
 
 
 def _path_lock(path: Path) -> threading.RLock:
-    """One lock per store file, shared by every instance on it."""
-    key = str(path.resolve()) if path.exists() else str(path.absolute())
+    """One lock per store file, shared by every instance on it.
+
+    Always ``resolve(strict=False)``: keying on ``absolute()``
+    before the file exists and ``resolve()`` after minted two
+    different locks for one file whenever a path component was a
+    symlink — parallel lanes then interleaved load-modify-save
+    (wave 11B bug fix).
+    """
+    key = str(path.resolve(strict=False))
     with _LOCKS_GUARD:
         return _LOCKS.setdefault(key, threading.RLock())
 
@@ -68,6 +75,20 @@ def ticket_relay_path(settings: Any = None) -> Path:
 
 def _clean_str(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _clean_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _clean_float(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 @dataclass
@@ -123,7 +144,7 @@ class TicketLink:
         return cls(
             ref=_clean_str(data.get("ref")),
             repo=_clean_str(data.get("repo")),
-            issue_number=int(data.get("issue_number", 0) or 0),
+            issue_number=_clean_int(data.get("issue_number")),
             issue_url=_clean_str(data.get("issue_url")),
             title=_clean_str(data.get("title")),
             reporter=_clean_str(data.get("reporter")),
@@ -134,13 +155,13 @@ class TicketLink:
             origin_thread=_clean_str(data.get("origin_thread")),
             state=state,
             last_issue_state=_clean_str(data.get("last_issue_state")),
-            last_comment_count=int(data.get("last_comment_count", 0) or 0),
+            last_comment_count=_clean_int(data.get("last_comment_count")),
             seen_comment_ids=list(data.get("seen_comment_ids") or []),
             pending_posts=list(data.get("pending_posts") or []),
             failures=list(data.get("failures") or []),
-            created_at=float(data.get("created_at", 0) or 0),
-            last_synced_at=(float(data["last_synced_at"])
-                            if data.get("last_synced_at") else None),
+            created_at=_clean_float(data.get("created_at")),
+            last_synced_at=(_clean_float(data.get("last_synced_at"))
+                            or None),
         )
 
 
@@ -163,6 +184,7 @@ class TicketRelayStore:
         self._by_ref: dict[str, TicketLink] = {}
         self._by_issue: dict[tuple[str, int], TicketLink] = {}
         self._loaded = False
+        self._stamp: tuple[int, int, int] | None = None
         self._degraded = ""
         self.schema = STORE_SCHEMA
         self._lock = _path_lock(self.path)
@@ -182,10 +204,25 @@ class TicketRelayStore:
         self._by_issue = {(t.repo, t.issue_number): t
                           for t in self._tickets if t.issue_number}
 
+    def _file_stamp(self) -> tuple[int, int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
     def _load(self) -> None:
-        if self._loaded:
+        # Cross-instance freshness (wave 11B bug fix): two store
+        # objects on one file share the lock but each used to cache
+        # its ticket list forever, so instance B's save silently
+        # overwrote instance A's tickets (lost update).  Reload
+        # whenever the file changed under us; our own saves update
+        # the stamp so the common path stays cached.
+        stamp = self._file_stamp()
+        if self._loaded and stamp == self._stamp:
             return
         self._loaded = True
+        self._stamp = stamp
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -202,17 +239,25 @@ class TicketRelayStore:
             items = raw
         elif isinstance(raw, dict):
             items = raw.get("tickets")
-            self.schema = int(raw.get("schema") or 0) or STORE_SCHEMA
+            self.schema = _clean_int(raw.get("schema")) or STORE_SCHEMA
         else:
             items = []
         if not isinstance(items, list):
             items = []
         self._tickets = []
+        seen_refs: set[str] = set()
         for item in items:
             if not isinstance(item, dict):
                 continue
-            link = TicketLink.from_dict(item)
-            if link.ref:
+            # One corrupt entry never kills the whole store, and a
+            # duplicated ref keeps its first link (indexes and list
+            # can no longer disagree about which ticket is real).
+            try:
+                link = TicketLink.from_dict(item)
+            except Exception:  # noqa: BLE001 - skip the bad row
+                continue
+            if link.ref and link.ref not in seen_refs:
+                seen_refs.add(link.ref)
                 self._tickets.append(link)
         self._reindex()
 
@@ -226,6 +271,7 @@ class TicketRelayStore:
                        encoding="utf-8")
         tmp.replace(self.path)
         self.schema = STORE_SCHEMA
+        self._stamp = self._file_stamp()
         self._reindex()
 
     def mint_ref(self) -> str:
@@ -266,8 +312,9 @@ class TicketRelayStore:
             exact = self._by_ref.get(ref)
             if exact is not None:
                 return copy.deepcopy(exact)
+            lowered = ref.lower()
             matches = [t for t in self._tickets
-                       if t.ref.startswith(ref)]
+                       if t.ref.lower().startswith(lowered)]
             if len(matches) == 1:
                 return copy.deepcopy(matches[0])
             if ref.startswith("#") and ref[1:].isdigit():

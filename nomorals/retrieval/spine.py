@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import hashlib
 import math
+from functools import lru_cache
+from operator import mul as _mul
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
@@ -64,6 +67,8 @@ def _env_int(name: str, default: int) -> int:
 #: NM_RETRIEVAL_MMR_LAMBDA, NM_RETRIEVAL_RRF_K, NM_RETRIEVAL_BM25_K1/_B,
 #: NM_RETRIEVAL_HASH_DIM.
 def _overfetch(top: int) -> int:
+    if top <= 0:
+        return 1_000_000  # unlimited: fetch every candidate
     mult = _env_int("NM_RETRIEVAL_OVERFETCH", 3)
     if mult <= 0:
         return max(top, 1_000_000)
@@ -74,7 +79,11 @@ def _min_score_default() -> float:
     return _env_float("NM_RETRIEVAL_MIN_SCORE", 0.05)
 
 
-_TOKEN = re.compile(r"[a-z0-9']+")
+# Unicode word tokens (letters/digits in any script, internal
+# apostrophes kept): a universal spine must not silently drop
+# accented / CJK / Cyrillic corpora on the floor.  Underscore is a
+# separator, as before.
+_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)?", re.UNICODE)
 _STOP = frozenset(
     "the a an and or of to in on at for with is was were be been are "
     "had has have it its they them he she his her we you your this that "
@@ -95,6 +104,7 @@ _SUFFIXES = (
 )
 
 
+@lru_cache(maxsize=131072)
 def _stem(token: str) -> str:
     """Strip common English suffixes so morphological variants collide.
 
@@ -137,23 +147,29 @@ def _undouble(word: str) -> str:
 
 
 def tokenize(text: str) -> list[str]:
-    """Lowercase word tokens, stopwords removed, suffix-stemmed.
+    """Casefolded word tokens, stopwords removed, suffix-stemmed.
 
-    Stemming matches ``nomorals.memory.embeddings`` so the spine's
-    keyword lane and memory's hashing embedder tokenize identically.
+    ASCII tokens stem exactly as ``nomorals.memory.embeddings`` so
+    the spine's keyword lane and memory's hashing embedder agree on
+    English; non-ASCII tokens pass through unstemmed (the English
+    suffix rules would mangle them) instead of being dropped.
     """
-    return [_stem(t) for t in _TOKEN.findall((text or "").lower())
-            if t not in _STOP]
+    out: list[str] = []
+    for tok in _TOKEN.findall((text or "").casefold()):
+        if tok in _STOP:
+            continue
+        out.append(_stem(tok) if tok.isascii() else tok)
+    return out
 
 
 def cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
     """Cosine similarity; 0.0 on empty / zero vectors (never NaN)."""
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0.0 or nb == 0.0:
+    dot = sum(map(_mul, a, b))
+    na = math.sqrt(sum(map(_mul, a, a)))
+    nb = math.sqrt(sum(map(_mul, b, b)))
+    if na == 0.0 or nb == 0.0 or not math.isfinite(dot + na + nb):
         return 0.0
     return max(-1.0, min(1.0, dot / (na * nb)))
 
@@ -186,10 +202,22 @@ def rrf_fuse(rankings: list[list[str]], *, k: int = 60,
     Score(key) = Σ_source weight_source / (k + rank_source(key)).
     Keys absent from a source contribute 0 from that source.
     """
-    w = weights or [1.0] * len(rankings)
+    if k < 0 or not math.isfinite(k):
+        raise ValueError(f"rrf k must be finite and >= 0, got {k!r}")
+    if weights is not None and len(weights) != len(rankings):
+        raise ValueError(
+            f"weights ({len(weights)}) must match rankings "
+            f"({len(rankings)}); refusing to silently drop a source")
+    w = list(weights) if weights is not None else [1.0] * len(rankings)
     fused: dict[str, float] = {}
     for ranking, weight in zip(rankings, w):
+        if not math.isfinite(weight):
+            raise ValueError(f"rrf weight must be finite, got {weight!r}")
+        seen: set[str] = set()
         for rank, key in enumerate(ranking):
+            if key in seen:
+                continue  # one source, one vote: best rank only
+            seen.add(key)
             fused[key] = fused.get(key, 0.0) + weight / (k + rank + 1)
     return fused
 
@@ -201,12 +229,15 @@ def mmr_rerank(items: list[Hit], *, top: int = 5,
     Picks ``lambda_ * relevance - (1 - lambda_) * max_sim_to_selected``
     with token-Jaccard similarity, so near-duplicates stop crowding out
     coverage. Deterministic: ties break by original score, then key.
+    ``top <= 0`` means all items (owner-unlimited convention).
+    Duplicate keys are distinct hits (identity, not key, is tracked).
     """
-    if not items or top <= 0:
+    if not items:
         return []
     if not 0.0 <= lambda_ <= 1.0:
         raise ValueError(f"lambda_ must be in [0, 1], got {lambda_!r}")
-    token_sets = {h.key: set(tokenize(h.text)) for h in items}
+    limit = len(items) if top <= 0 else min(top, len(items))
+    token_sets = [set(tokenize(h.text)) for h in items]
 
     def _jaccard(a: set[str], b: set[str]) -> float:
         if not a or not b:
@@ -218,24 +249,27 @@ def mmr_rerank(items: list[Hit], *, top: int = 5,
     # (fused RRF ~0.03, keyword TF-IDF <<1, cosine ~1). Without this,
     # diversity swamps relevance on fused results.
     _max = max((h.score for h in items), default=0.0)
-    _rel = {h.key: (h.score / _max if _max > 0 else 0.0) for h in items}
-    remaining = sorted(items, key=lambda h: (-h.score, h.key))
-    selected: list[Hit] = [remaining.pop(0)]
-    while remaining and len(selected) < top:
-        best: Hit | None = None
+    _rel = [(h.score / _max if _max > 0 else 0.0) for h in items]
+    remaining = sorted(range(len(items)),
+                       key=lambda i: (-items[i].score, items[i].key, i))
+    selected: list[int] = [remaining.pop(0)]
+    while remaining and len(selected) < limit:
+        best_i: int | None = None
         best_val = float("-inf")
-        for cand in remaining:
-            max_sim = max(_jaccard(token_sets[cand.key],
-                                   token_sets[s.key]) for s in selected)
-            val = lambda_ * _rel[cand.key] - (1.0 - lambda_) * max_sim
-            if val > best_val or (val == best_val and best is not None
-                                  and (cand.score, cand.key)
-                                  > (best.score, best.key)):
-                best, best_val = cand, val
-        assert best is not None
-        remaining.remove(best)
-        selected.append(best)
-    return selected
+        for i in remaining:
+            max_sim = max(_jaccard(token_sets[i], token_sets[j])
+                          for j in selected)
+            val = lambda_ * _rel[i] - (1.0 - lambda_) * max_sim
+            cand = items[i]
+            if val > best_val or (
+                    val == best_val and best_i is not None
+                    and (cand.score, cand.key)
+                    > (items[best_i].score, items[best_i].key)):
+                best_i, best_val = i, val
+        assert best_i is not None
+        remaining.remove(best_i)
+        selected.append(best_i)
+    return [items[i] for i in selected]
 
 
 class HashEmbedder:
@@ -251,8 +285,14 @@ class HashEmbedder:
     """
 
     def __init__(self, dim: int | None = None) -> None:
-        self.dim = dim or _env_int("NM_RETRIEVAL_HASH_DIM", 512)
-        self.name = "hash"
+        if dim is None:
+            dim = _env_int("NM_RETRIEVAL_HASH_DIM", 512)
+            if dim <= 0:
+                dim = 512  # env 0/negative = the documented default
+        if dim <= 0:
+            raise ValueError(f"hash dim must be >= 1, got {dim!r}")
+        self.dim = int(dim)
+        self.name = f"hash:{self.dim}"
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
@@ -281,6 +321,16 @@ class _DocCorpus:
     def __init__(self, docs: list[dict[str, Any]], name: str = "docs") -> None:
         self.name = name
         self.docs = docs
+        # Unique hit keys: duplicate / missing ids must not collapse
+        # distinct documents into one fused hit.  The original id
+        # stays in provenance as ``doc_id``.
+        self._keys: list[str] = []
+        seen: dict[str, int] = {}
+        for pos, d in enumerate(docs):
+            base = str(d.get("id", "") or f"doc{pos}")
+            seen[base] = seen.get(base, 0) + 1
+            self._keys.append(
+                base if seen[base] == 1 else f"{base}#dup{seen[base]}")
         self._toks = [tokenize(d.get("text", "")) for d in docs]
         # IDF over the corpus, computed once.
         df: dict[str, int] = {}
@@ -291,6 +341,12 @@ class _DocCorpus:
         self._idf = {t: math.log(1.0 + (n - c + 0.5) / (c + 0.5))
                      for t, c in df.items()}
         self._avg_len = (sum(len(t) for t in self._toks) / n) or 1.0
+        # Sparse doc vectors per embedder backend, built once:
+        # hash embeddings are sparse by construction (~one nonzero
+        # per feature), so cosine over the sparse form is orders of
+        # magnitude cheaper than dense 512-dim dot products, with
+        # identical results (exact zeros dropped only).
+        self._sparse_cache: dict[str, list[tuple[dict[int, float], float]]] = {}
 
     def keyword(self, query: str, *, top: int) -> list[Hit]:
         """Real BM25 (tf saturation + length norm; k1/b configurable
@@ -299,7 +355,7 @@ class _DocCorpus:
         k1 = _env_float("NM_RETRIEVAL_BM25_K1", 1.2)
         b = _env_float("NM_RETRIEVAL_BM25_B", 0.75)
         scored: list[Hit] = []
-        for d, toks in zip(self.docs, self._toks):
+        for d, toks, key in zip(self.docs, self._toks, self._keys):
             counts: dict[str, int] = {}
             for t in toks:
                 if t in q:
@@ -312,19 +368,22 @@ class _DocCorpus:
                 denom = tf + k1 * (1.0 - b + b * dl / self._avg_len)
                 score += self._idf.get(t, 0.0) * tf * (k1 + 1.0) / denom
             if score > 0:
+                prov = {k: v for k, v in d.items()
+                        if k not in ("id", "text")}
+                prov.setdefault("doc_id", str(d.get("id", "")))
                 scored.append(Hit(
-                    key=str(d.get("id", "")),
+                    key=key,
                     text=d.get("text", ""), score=score,
                     source="keyword",
                     scores={"keyword": score},
-                    provenance={k: v for k, v in d.items()
-                                if k not in ("id", "text")},
+                    provenance=prov,
                 ))
         scored.sort(key=lambda h: (-h.score, h.key))
-        return scored[:top]
+        return scored if top <= 0 else scored[:top]
 
     def texts(self) -> list[tuple[str, str]]:
-        return [(str(d.get("id", "")), d.get("text", "")) for d in self.docs]
+        return list(zip(self._keys,
+                        (d.get("text", "") for d in self.docs)))
 
 
 class RetrievalSpine:
@@ -340,6 +399,10 @@ class RetrievalSpine:
     def __init__(self, embedder: Any = None) -> None:
         self._embedder = embedder  # resolved lazily
         self._embed_cache: dict[str, list[float]] = {}
+        # One spine is shared across parallel lanes (batch search);
+        # the cache is lock-guarded and vectors are copied in/out so
+        # a caller mutating a returned vector cannot poison it.
+        self._cache_lock = threading.Lock()
 
     # ── embedding ────────────────────────────────────────────────────
     def _resolve_embedder(self) -> Any:
@@ -355,50 +418,82 @@ class RetrievalSpine:
 
     def embed_docs(self, texts: list[str]) -> list[list[float]]:
         backend = self._resolve_embedder()
-        out: list[list[float]] = []
-        missing: list[int] = []
-        for i, text in enumerate(texts):
-            key = hashlib.sha256(
-                f"{getattr(backend, 'name', type(backend).__name__)}"
-                f"|{text}".encode()).hexdigest()
-            if key in self._embed_cache:
-                out.append(self._embed_cache[key])
-            else:
-                out.append([])
-                missing.append(i)
-        if missing:
-            batch = [texts[i] for i in missing]
-            if isinstance(backend, HashEmbedder):
+        backend_name = getattr(backend, "name", type(backend).__name__)
+        keys = [hashlib.sha256(f"{backend_name}|{t}".encode()).hexdigest()
+                for t in texts]
+        out: list[list[float] | None] = [None] * len(texts)
+        missing_texts: list[str] = []
+        missing_keys: list[str] = []
+        with self._cache_lock:
+            for i, key in enumerate(keys):
+                cached = self._embed_cache.get(key)
+                if cached is not None:
+                    # LRU touch: hot entries survive cap eviction.
+                    self._embed_cache[key] = self._embed_cache.pop(key)
+                    out[i] = list(cached)
+                elif key not in missing_keys:
+                    missing_keys.append(key)
+                    missing_texts.append(texts[i])
+        if missing_texts:
+            vecs = self._embed_batch(backend, missing_texts)
+            if len(vecs) != len(missing_texts):
+                raise ValueError(
+                    f"embedder {backend_name!r} returned {len(vecs)} "
+                    f"vectors for {len(missing_texts)} texts; refusing "
+                    "to silently misalign embeddings")
+            dims = {len(v) for v in vecs}
+            if len(dims) > 1:
+                raise ValueError(
+                    f"embedder {backend_name!r} returned mixed "
+                    f"dimensions {sorted(dims)}")
+            clean = [[float(x) for x in v] for v in vecs]
+            with self._cache_lock:
+                for key, vec in zip(missing_keys, clean):
+                    self._embed_cache[key] = list(vec)
+                cap = _env_int("NM_RETRIEVAL_EMBED_CACHE", 0)  # 0=unlimited
+                if cap > 0:
+                    while len(self._embed_cache) > cap:
+                        self._embed_cache.pop(
+                            next(iter(self._embed_cache)))
+            by_key = dict(zip(missing_keys, clean))
+            for i, key in enumerate(keys):
+                if out[i] is None:
+                    out[i] = list(by_key[key])
+        return [v if v is not None else [] for v in out]
+
+    @staticmethod
+    def _embed_batch(backend: Any, batch: list[str]) -> list[Any]:
+        if isinstance(backend, HashEmbedder):
+            return backend.embed(batch)
+        if hasattr(backend, "embed_many"):
+            # memory Embedder shape: embed(str) / embed_many(list)
+            return list(backend.embed_many(batch))
+        if hasattr(backend, "embed_documents"):
+            return list(backend.embed_documents(batch))
+        if hasattr(backend, "embed_query") and len(batch) == 1:
+            return [backend.embed_query(batch[0])]
+        if hasattr(backend, "embed"):
+            try:
                 vecs = backend.embed(batch)
-            elif hasattr(backend, "embed_many"):
-                # memory Embedder shape: embed(str) / embed_many(list)
-                vecs = backend.embed_many(batch)
-            elif hasattr(backend, "embed_documents"):
-                vecs = backend.embed_documents(batch)
-            elif hasattr(backend, "embed_query") and len(batch) == 1:
-                vecs = [backend.embed_query(batch[0])]
-            elif hasattr(backend, "embed"):
-                try:
-                    vecs = backend.embed(batch)
-                except TypeError:
-                    vecs = [backend.embed(t) for t in batch]
-                # Brain.embed returns (vector, meta) tuples.
-                vecs = [v[0] if isinstance(v, tuple) else v for v in vecs]
-                if vecs and isinstance(vecs[0], (int, float)):
-                    vecs = [vecs]  # single-text embedder, one missing
-            else:  # pragma: no cover - unknown backend shape
-                vecs = HashEmbedder().embed(batch)
-            for i, vec in zip(missing, vecs):
-                key = hashlib.sha256(
-                    f"{getattr(backend, 'name', type(backend).__name__)}"
-                    f"|{texts[i]}".encode()).hexdigest()
-                self._embed_cache[key] = vec
-                out[i] = vec
-            cap = _env_int("NM_RETRIEVAL_EMBED_CACHE", 0)  # 0 = unlimited
-            if cap > 0:
-                while len(self._embed_cache) > cap:
-                    self._embed_cache.pop(next(iter(self._embed_cache)))
-        return out
+            except TypeError:
+                vecs = [backend.embed(t) for t in batch]
+            # Brain.embed returns (vector, meta) tuples.
+            vecs = [v[0] if isinstance(v, tuple) else v for v in vecs]
+            if vecs and isinstance(vecs[0], (int, float)):
+                vecs = [vecs]  # single-text embedder, one missing
+            return list(vecs)
+        return HashEmbedder().embed(batch)
+
+    def cache_stats(self) -> dict[str, Any]:
+        """Embed-cache observability (entries, backend, cap)."""
+        with self._cache_lock:
+            entries = len(self._embed_cache)
+        backend = self._embedder
+        return {"entries": entries,
+                "backend": (getattr(backend, "name",
+                                    type(backend).__name__)
+                            if backend is not None else "unresolved"),
+                "cap": _env_int("NM_RETRIEVAL_EMBED_CACHE", 0)}
 
     # ── per-source search ────────────────────────────────────────────
     def keyword_search(self, corpus: Any, query: str, *,
@@ -432,8 +527,9 @@ class RetrievalSpine:
                 h.scores["keyword"] = float(overlap)
                 h.score = float(overlap)
                 h.source = "keyword"
-            return sorted([h for h in hits if h.score > 0],
-                          key=lambda h: (-h.score, h.key))[:top]
+            ranked = sorted([h for h in hits if h.score > 0],
+                            key=lambda h: (-h.score, h.key))
+            return ranked if top <= 0 else ranked[:top]
         raise TypeError(f"corpus {type(corpus).__name__!r} has no usable "
                         "keyword search (list | search() | ask() | keyword())")
 
@@ -445,8 +541,10 @@ class RetrievalSpine:
         anything'. Default floor: NM_RETRIEVAL_MIN_SCORE (0.05)."""
         if min_score is None:
             min_score = _min_score_default()
-        if not 0.0 <= min_score <= 1.0:
-            raise ValueError(f"min_score must be in [0, 1], got {min_score!r}")
+        if not -1.0 <= min_score <= 1.0:
+            raise ValueError(
+                f"min_score must be in [-1, 1] (cosine range), "
+                f"got {min_score!r}")
         if isinstance(corpus, dict):
             corpus = _DictCorpus(corpus)
         if hasattr(corpus, "semantic") and not isinstance(corpus, list):
@@ -460,20 +558,43 @@ class RetrievalSpine:
             if not adapter.docs:
                 return []
             qvec = self.embed_query(query)
-            vecs = self.embed_docs([d.get("text", "")
-                                    for d in adapter.docs])
+            backend_name = getattr(
+                self._resolve_embedder(), "name",
+                type(self._resolve_embedder()).__name__)
+            sparse_docs = adapter._sparse_cache.get(backend_name)
+            if sparse_docs is None or len(sparse_docs) != len(adapter.docs):
+                vecs = self.embed_docs([d.get("text", "")
+                                        for d in adapter.docs])
+                sparse_docs = [
+                    ({i: x for i, x in enumerate(v) if x != 0.0},
+                     math.sqrt(sum(map(_mul, v, v)))) for v in vecs]
+                adapter._sparse_cache[backend_name] = sparse_docs
+            q_sparse = {i: x for i, x in enumerate(qvec) if x != 0.0}
+            q_norm = math.sqrt(sum(map(_mul, qvec, qvec)))
             scored = []
-            for d, v in zip(adapter.docs, vecs):
-                sim = cosine_sim(qvec, v)
+            for d, (d_sparse, d_norm), key in zip(
+                    adapter.docs, sparse_docs, adapter._keys):
+                if q_norm == 0.0 or d_norm == 0.0:
+                    sim = 0.0
+                else:
+                    # Dot over the smaller side's nonzeros.
+                    if len(q_sparse) <= len(d_sparse):
+                        dot = sum(x * d_sparse.get(i, 0.0)
+                                  for i, x in q_sparse.items())
+                    else:
+                        dot = sum(x * q_sparse.get(i, 0.0)
+                                  for i, x in d_sparse.items())
+                    sim = max(-1.0, min(1.0, dot / (q_norm * d_norm)))
+                prov = {k: val for k, val in d.items()
+                        if k not in ("id", "text")}
+                prov.setdefault("doc_id", str(d.get("id", "")))
                 scored.append(Hit(
-                    key=str(d.get("id", "")), text=d.get("text", ""),
+                    key=key, text=d.get("text", ""),
                     score=sim, source="semantic",
-                    scores={"semantic": sim},
-                    provenance={k: val for k, val in d.items()
-                                if k not in ("id", "text")}))
+                    scores={"semantic": sim}, provenance=prov))
             scored = [h for h in scored if h.score >= min_score]
             scored.sort(key=lambda h: (-h.score, h.key))
-            return scored[:top]
+            return scored if top <= 0 else scored[:top]
         if hasattr(corpus, "ask"):
             ans = corpus.ask(query, top=top, mode="semantic",
                              min_score=min_score)
@@ -498,7 +619,7 @@ class RetrievalSpine:
                         source="semantic", scores={"semantic": sim},
                         provenance=dict(h.provenance)))
             scored.sort(key=lambda h: (-h.score, h.key))
-            return scored[:top]
+            return scored if top <= 0 else scored[:top]
         raise TypeError(f"corpus {type(corpus).__name__!r} has no usable "
                         "semantic search")
 
@@ -520,6 +641,13 @@ class RetrievalSpine:
             raise ValueError("search() needs a non-empty query")
         if mode not in ("keyword", "semantic", "hybrid"):
             raise ValueError(f"unknown mode {mode!r}")
+        if len(weights) != 2 or not all(
+                math.isfinite(w) for w in weights):
+            raise ValueError(
+                f"weights must be two finite numbers, got {weights!r}")
+        # top <= 0 = unlimited (owner convention, as with the caps):
+        # fetch everything, return everything that clears the floor.
+        unlimited = top <= 0
         if isinstance(corpora, (list,)) and corpora and isinstance(
                 corpora[0], dict):
             corpora = [corpora]  # a single doc-list corpus, not a list of corpora
@@ -566,7 +694,7 @@ class RetrievalSpine:
                                rrf_k=rrf_k)
         if diversify:
             fused = mmr_rerank(fused, top=top, lambda_=mmr_lambda)
-        else:
+        elif not unlimited:
             fused = fused[:top]
         for i, h in enumerate(fused, 1):
             h.rank = i

@@ -36,6 +36,7 @@ from typing import Any, Callable, Iterator
 
 from ..core.logging_setup import get_logger
 from .health import HealthCheck, as_health_check
+from .learning import record_outcome as _record_outcome
 
 _log = get_logger(__name__)
 
@@ -401,6 +402,8 @@ class ServiceRegistry:
         with self._lock:
             descriptor = self._descriptors.get(name)
             if descriptor is None:
+                _record_outcome("service_start", False,
+                                detail=f"unknown service {name!r}")
                 raise ServiceNotFound(f"unknown service {name!r}")
         for dep in descriptor.depends_on:
             self.start_service(dep)
@@ -413,12 +416,22 @@ class ServiceRegistry:
                 if name in self._started:
                     self._owner_stopped.discard(name)
                     return self._instances.get(name)
-            instance = self.lookup(name)
-            if descriptor.on_start is not None:
-                descriptor.on_start(instance)
+            try:
+                instance = self.lookup(name)
+                if descriptor.on_start is not None:
+                    descriptor.on_start(instance)
+            except Exception as exc:
+                _record_outcome(
+                    "service_start", False,
+                    detail=f"service={name} "
+                           f"{type(exc).__name__}: {exc}"[:200],
+                    status="errored")
+                raise
             with self._lock:
                 self._started.add(name)
                 self._owner_stopped.discard(name)
+            _record_outcome("service_start", True,
+                            detail=f"service={name} started")
             return instance
 
     def stop_service(self, name: str) -> bool:
@@ -457,11 +470,19 @@ class ServiceRegistry:
                     # Never silent: a failed on_stop can leave a live
                     # bridge/worker behind the registry's back.
                     _log.exception("service %r on_stop failed", name)
+                    _record_outcome(
+                        "service_stop", False,
+                        detail=f"service={name} on_stop "
+                               f"{type(exc).__name__}: {exc}"[:200],
+                        status="errored")
                     try:
                         from ..console.failures import record_failure
                         record_failure(f"services.stop.{name}", exc)
                     except Exception:  # noqa: BLE001
                         _log.debug("failure ledger unavailable", exc_info=True)
+                    return True
+            _record_outcome("service_stop", True,
+                            detail=f"service={name} stopped")
             return True
 
     def start_all(self, *, only_autostart: bool = True) -> list[str]:
@@ -511,9 +532,19 @@ class ServiceRegistry:
         if supervisor:
             descriptor = self.describe(name)
             if not descriptor.restartable:
+                # Watched-only / owner-stopped is an access-path
+                # refusal (denied), not department incompetence.
+                _record_outcome(
+                    "service_restart", False,
+                    detail=f"service={name} restartable=False",
+                    status="denied")
                 raise RuntimeError(
                     f"service {name!r} is restartable=False (watched only)")
             if self.is_owner_stopped(name):
+                _record_outcome(
+                    "service_restart", False,
+                    detail=f"service={name} stopped by operator",
+                    status="denied")
                 raise RuntimeError(
                     f"service {name!r} was stopped by the operator; "
                     "supervisor restart refused")

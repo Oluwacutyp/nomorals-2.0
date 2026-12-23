@@ -39,6 +39,15 @@ def register(registry: Any) -> None:
             or None
         result = UnifiedSearch(default_sources(context)).search(
             query, limit=limit, sources=wanted)
+        try:
+            from .department import record_music_outcome
+            record_music_outcome(
+                "search", bool(result.tracks),
+                detail=(f"tracks={len(result.tracks)} "
+                        f"errors={len(result.errors or {})}"),
+                status=None if result.tracks else "errored")
+        except Exception:  # noqa: BLE001 - learning is fail-open
+            pass
         return {"query": result.query,
                 "tracks": [t.to_dict() for t in result.tracks],
                 "per_source": result.per_source,
@@ -307,7 +316,20 @@ def register(registry: Any) -> None:
                 language=language, context=context, backend=backend,
                 max_rework=max_rework)
         except Exception as exc:  # noqa: BLE001 - honest failure
+            try:
+                from .department import record_music_outcome
+                record_music_outcome("lyric_video", False,
+                                     detail=str(exc)[:200],
+                                     status="errored")
+            except Exception:  # noqa: BLE001
+                pass
             return {"ok": False, "path": "", "reason": str(exc)}
+        try:
+            from .department import record_music_outcome
+            record_music_outcome("lyric_video", True,
+                                 detail=f"backend={backend}")
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": True, "path": path, **record}
 
     # -- endless radio (ported from feat/listening-party, 2026-12-11) --

@@ -1,0 +1,254 @@
+"""Retrieval tool + CLI surface — complete, coordinator-registerable.
+
+Two registry tools (coordinator wires ``register`` into
+``register_builtins``; nothing here edits the shared registry):
+
+* ``retrieval`` (``db.write``) — the domain verbs: hybrid/keyword/
+  semantic search over caller docs or the durable index, index
+  upsert/remove/list/stats/doctor, batch search on parallel lanes,
+  qrels evaluation (recall@k/MRR/nDCG), tokenize/embed/fuse/rerank.
+* ``retrieval_department`` (``fs.read``) — corporation verbs:
+  health/qa/speed/parallel/demo/learning/status/capabilities/
+  backends/metrics.
+
+Every dispatch returns a plain dict, records true-label department
+learning (success / ``errored``; unknown action is an honest error
+naming the action list, never a silent success), and never raises
+into the registry.  CLI: ``python -m nomorals.retrieval <action>
+[--query ...] [--json '{...}']``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from typing import Any, Optional, Sequence
+
+__all__ = ["register", "run_retrieval_tool", "main", "ACTIONS",
+           "TOOL_SPECS"]
+
+ACTIONS = (
+    "search", "batch_search", "evaluate", "index_upsert",
+    "index_upsert_many", "index_get", "index_remove", "index_list",
+    "index_stats", "index_doctor", "index_export", "index_import",
+    "index_clear", "tokenize", "embed", "fuse", "rerank",
+    "health", "qa", "speed", "parallel", "demo", "learning",
+    "status", "capabilities", "backends", "metrics",
+)
+
+TOOL_SPECS = (
+    {"name": "retrieval", "capability": "db.write",
+     "description": "Retrieval spine: hybrid keyword+semantic search "
+                    "with RRF fusion/MMR over caller docs or the "
+                    "durable index; index upsert/remove/list/doctor, "
+                    "parallel batch search, qrels evaluation "
+                    "(recall@k/MRR/nDCG), tokenize/embed/fuse/rerank. "
+                    "action=<verb> plus verb fields (query, docs, "
+                    "doc, top, mode, path, qrels)."},
+    {"name": "retrieval_department", "capability": "fs.read",
+     "description": "Retrieval department: health, QA, speed, "
+                    "parallel lanes, demo, learning, status, "
+                    "capabilities, backends, metrics. Complete "
+                    "corporation, standalone-proven, true-label "
+                    "learning."},
+)
+
+
+def _index(path: str = "") -> Any:
+    from .index import RetrievalIndex
+
+    return RetrievalIndex(path or None)
+
+
+def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
+    from . import department as dept
+
+    if action in ("health", "qa", "speed", "parallel", "demo",
+                  "learning", "status", "capabilities", "backends",
+                  "metrics"):
+        return dept.run_retrieval_department(action)
+    path = str(kw.get("path") or "")
+    if action == "search":
+        query = str(kw.get("query") or "")
+        top = int(kw.get("top") or 5)
+        mode = str(kw.get("mode") or "hybrid")
+        docs = kw.get("docs")
+        if docs is not None:
+            from .spine import RetrievalSpine
+
+            hits = RetrievalSpine().search(
+                query, docs, top=top, mode=mode,
+                min_score=kw.get("min_score"),
+                diversify=bool(kw.get("diversify")))
+            return {"ok": True, "query": query, "mode": mode,
+                    "hits": [h.to_dict() for h in hits]}
+        hits = _index(path).search(
+            query, top=top, mode=mode, min_score=kw.get("min_score"),
+            diversify=bool(kw.get("diversify")))
+        return {"ok": True, "query": query, "mode": mode, "hits": hits}
+    if action == "batch_search":
+        results = _index(path).batch_search(
+            [str(q) for q in kw.get("queries") or []],
+            top=int(kw.get("top") or 5),
+            mode=str(kw.get("mode") or "hybrid"),
+            workers=kw.get("workers"))
+        return {"ok": all(r["ok"] for r in results), "results": results}
+    if action == "evaluate":
+        return _index(path).evaluate(
+            dict(kw.get("qrels") or {}), k=int(kw.get("k") or 5),
+            mode=str(kw.get("mode") or "hybrid"),
+            workers=kw.get("workers"))
+    if action == "index_upsert":
+        doc = kw.get("doc") or {"id": kw.get("id", ""),
+                                "text": kw.get("text", "")}
+        return {"ok": True, "document": _index(path).upsert(doc)}
+    if action == "index_upsert_many":
+        return _index(path).upsert_many(
+            kw.get("docs") or [], workers=kw.get("workers"))
+    if action == "index_get":
+        doc = _index(path).get(str(kw.get("id") or ""))
+        return {"ok": doc is not None, "document": doc}
+    if action == "index_remove":
+        removed = _index(path).remove(str(kw.get("id") or ""))
+        return {"ok": removed, "removed": removed}
+    if action == "index_list":
+        docs = _index(path).list(limit=int(kw.get("limit") or 0))
+        return {"ok": True, "documents": docs, "count": len(docs)}
+    if action == "index_stats":
+        return {"ok": True, "stats": _index(path).stats()}
+    if action == "index_doctor":
+        return _index(path).doctor()
+    if action == "index_export":
+        return {"ok": True, "export": _index(path).export()}
+    if action == "index_import":
+        return _index(path).import_(
+            kw.get("payload"), replace=bool(kw.get("replace")),
+            workers=kw.get("workers"))
+    if action == "index_clear":
+        return {"ok": True, "removed": _index(path).clear()}
+    if action == "tokenize":
+        from .spine import tokenize
+
+        return {"ok": True, "tokens": tokenize(str(kw.get("text") or ""))}
+    if action == "embed":
+        from .spine import RetrievalSpine
+
+        texts = kw.get("texts") or [str(kw.get("text") or "")]
+        vecs = RetrievalSpine().embed_docs([str(t) for t in texts])
+        return {"ok": True, "dimensions": len(vecs[0]) if vecs else 0,
+                "vectors": vecs}
+    if action == "fuse":
+        from .spine import rrf_fuse
+
+        fused = rrf_fuse(kw.get("rankings") or [],
+                         k=int(kw.get("k") or 60),
+                         weights=kw.get("weights"))
+        ranked = sorted(fused.items(), key=lambda kv: (-kv[1], kv[0]))
+        return {"ok": True,
+                "fused": [{"key": k, "score": round(v, 6)}
+                          for k, v in ranked]}
+    if action == "rerank":
+        from .spine import Hit, mmr_rerank
+
+        items = [Hit(key=str(d.get("key") or d.get("id") or ""),
+                     text=str(d.get("text") or ""),
+                     score=float(d.get("score") or 0.0))
+                 for d in kw.get("items") or []]
+        out = mmr_rerank(items, top=int(kw.get("top") or 5),
+                         lambda_=float(kw.get("lambda", 0.6)))
+        return {"ok": True, "hits": [h.to_dict() for h in out]}
+    return {"ok": False, "department": "retrieval",
+            "error": f"unknown action {action!r}",
+            "actions": list(ACTIONS)}
+
+
+def run_retrieval_tool(action: str = "health",
+                       **kwargs: Any) -> dict[str, Any]:
+    """Dispatch one retrieval verb; true-label learning, never raises."""
+    verb = (action or "health").strip().lower()
+    started = time.perf_counter()
+    try:
+        result = _dispatch(verb, kwargs)
+    except Exception as exc:  # noqa: BLE001 — named failure, not a raise
+        result = {"ok": False, "department": "retrieval",
+                  "action": verb,
+                  "error": f"{type(exc).__name__}: {exc}"}
+    if verb not in ("health", "qa", "speed", "parallel", "demo",
+                    "learning", "status", "capabilities", "backends",
+                    "metrics"):
+        # Corporation verbs record inside the department; domain
+        # verbs record here (index ops also record their own detail).
+        try:
+            from .department import record_outcome
+
+            record_outcome(
+                f"tool:{verb}", bool(result.get("ok")),
+                detail=str(result.get("error") or "")[:200],
+                latency_ms=(time.perf_counter() - started) * 1000,
+                status=None if result.get("ok") else "errored")
+        except Exception:  # noqa: BLE001 — fail-open
+            pass
+    result.setdefault("department", "retrieval")
+    result.setdefault("action", verb)
+    return result
+
+
+def register(registry: Any) -> dict[str, Any]:
+    """Attach both tools. Coordinator calls this from register_builtins."""
+    tools: dict[str, Any] = {}
+    for spec in TOOL_SPECS:
+        name = spec["name"]
+
+        @registry.register(
+            name, description=spec["description"],
+            capability=spec["capability"],
+            parameters={"action": "str — " + "|".join(ACTIONS)})
+        def _tool(action: str = "health", _name: str = name,
+                  **kwargs: Any) -> dict[str, Any]:
+            return run_retrieval_tool(action, **kwargs)
+
+        tools[name] = _tool
+    return tools
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI: ``python -m nomorals.retrieval <action> [--json '{...}']``."""
+    parser = argparse.ArgumentParser(
+        prog="python -m nomorals.retrieval",
+        description="Retrieval department: search, durable index, "
+                    "evaluation, corporation proof.")
+    parser.add_argument("action", nargs="?", default="demo",
+                        help="|".join(ACTIONS) + "|doctor|json")
+    parser.add_argument("--query", default="")
+    parser.add_argument("--text", default="")
+    parser.add_argument("--id", default="")
+    parser.add_argument("--path", default="")
+    parser.add_argument("--top", type=int, default=0)
+    parser.add_argument("--mode", default="")
+    parser.add_argument("--json", default="",
+                        help="JSON object of verb fields")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    payload: dict[str, Any] = {}
+    if args.json:
+        try:
+            payload = json.loads(args.json)
+        except ValueError as exc:
+            print(json.dumps({"ok": False,
+                              "error": f"bad --json: {exc}"}))
+            return 2
+    for field in ("query", "text", "id", "path", "mode"):
+        if getattr(args, field):
+            payload[field] = getattr(args, field)
+    if args.top:
+        payload["top"] = args.top
+    action = args.action
+    if action in ("doctor", "json"):
+        action = "qa" if action == "doctor" else "demo"
+    result = run_retrieval_tool(action, **payload)
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result.get("ok", True) is not False else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

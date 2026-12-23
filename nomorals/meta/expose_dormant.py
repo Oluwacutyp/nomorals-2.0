@@ -11,7 +11,7 @@ most of them, so each entry now carries an honest ``status``:
 * ``"partial"`` — only a legacy/narrow path reaches it; the rich path
   is unwired, and ``evidence`` says which part is missing.
 
-Current census: 48 entries — 44 wired, 2 dormant (integrations
+Current census: 45 entries — 41 wired, 2 dormant (integrations
 payments, integrations MQTT), 2 partial (context engine, context
 budget). Each entry names the real module, says what it does (taken
 from that module's own docstring/header — verified by reading the
@@ -295,7 +295,6 @@ _LEGAL = "wired via runtime.py and legal.chat"
 _LEARN = "wired via runtime_memory and learn.chat"
 _CHARACTERS = "wired via tools/characters"
 _MATCHING = "wired via matching.chat, tools and runtime"
-_MESH = "wired via `nm mesh` and the hub"
 
 _STATUS_EVIDENCE: dict[str, tuple[str, str]] = {
     # health/* (11)
@@ -348,10 +347,8 @@ _STATUS_EVIDENCE: dict[str, tuple[str, str]] = {
     "goals": ("wired", "wired via tools/goalclass, cmdline and runtime_system"),
     "matching stable": ("wired", _MATCHING),
     "matching chat": ("wired", _MATCHING),
-    # mesh / hub / native / api
-    "mesh node": ("wired", _MESH),
-    "mesh tasks": ("wired", _MESH),
-    "hub server": ("wired", "wired via `nm mesh serve`"),
+    # native / api (mesh/hub entries were removed when wired; their
+    # census rows are gone too — orphan rows are a verify problem)
     "native biometric": ("wired", "wired via voice/money approval and the tool registry"),
     "api server": ("wired", "wired via `nm serve`"),
     "api MCP server": ("wired", "wired via `nm mcp`"),
@@ -404,7 +401,7 @@ def entries(status: str | None = None) -> list[Entry]:
 
 
 def status_counts() -> dict[str, int]:
-    """Catalogue size per status, e.g. {"wired": 44, "dormant": 2, ...}."""
+    """Catalogue size per status, e.g. {"wired": 41, "dormant": 2, ...}."""
     counts = {status: 0 for status in STATUSES}
     for entry in REGISTRY:
         if entry.status in counts:
@@ -439,7 +436,8 @@ def _top_level_symbols(path: Path) -> set[str] | None:
     return names
 
 
-def verify_all() -> tuple[list[Entry], list[tuple[Entry, str]]]:
+def verify_all(workers: int | None = None
+               ) -> tuple[list[Entry], list[tuple[Entry, str]]]:
     """Re-check every entry against disk. Returns (ok, problems).
 
     Beyond file existence this verifies, without importing anything:
@@ -451,7 +449,24 @@ def verify_all() -> tuple[list[Entry], list[tuple[Entry, str]]]:
     ok: list[Entry] = []
     problems: list[tuple[Entry, str]] = []
     seen_names: set[str] = set()
-    symbol_cache: dict[str, set[str] | None] = {}
+    # AST symbol extraction on parallel lanes (deterministic verdicts:
+    # results assemble in catalogue order at any width).
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .dormant_inventory import resolve_workers
+
+    _paths = sorted({(_PACKAGE_ROOT / _e(c.name, c.module, "", "").path)
+                     for c in _REGISTRY_CANDIDATES})
+    _width = resolve_workers(workers, items=max(1, len(_paths)))
+    if _width == 1 or len(_paths) <= 1:
+        _symbols = [_top_level_symbols(path) for path in _paths]
+    else:
+        with ThreadPoolExecutor(max_workers=_width,
+                                thread_name_prefix="meta-verify") as pool:
+            _symbols = list(pool.map(_top_level_symbols, _paths))
+    symbol_cache: dict[str, set[str] | None] = {
+        str(path.relative_to(_PACKAGE_ROOT)): symbols
+        for path, symbols in zip(_paths, _symbols)}
     for candidate in _REGISTRY_CANDIDATES:
         entry = _with_status(candidate)
         if entry is None:
@@ -479,9 +494,7 @@ def verify_all() -> tuple[list[Entry], list[tuple[Entry, str]]]:
         if not path.is_file():
             reasons.append(f"missing on disk: {entry.path}")
         else:
-            if entry.path not in symbol_cache:
-                symbol_cache[entry.path] = _top_level_symbols(path)
-            defined = symbol_cache[entry.path]
+            defined = symbol_cache.get(entry.path)
             if defined is None:
                 reasons.append(f"unparsable: {entry.path}")
             else:
@@ -494,6 +507,13 @@ def verify_all() -> tuple[list[Entry], list[tuple[Entry, str]]]:
             problems.append((entry, "; ".join(reasons)))
         else:
             ok.append(entry)
+    # Orphan census rows (status for an entry that no longer exists)
+    # are drift: name them instead of letting them rot silently.
+    candidate_names = {c.name for c in _REGISTRY_CANDIDATES}
+    for orphan in sorted(set(_STATUS_EVIDENCE) - candidate_names):
+        problems.append((
+            Entry(name=orphan, module="", path="", what="", invoke=""),
+            "orphan status/evidence census row (no catalogue entry)"))
     return ok, problems
 
 

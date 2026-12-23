@@ -299,6 +299,8 @@ class TopicLaneExecutor:
             started = time.monotonic()
             failed = False
             cancelled = False
+            result: Any = None
+            error: BaseException | None = None
             if not job.future.set_running_or_notify_cancel():
                 cancelled = True  # caller cancelled: not a handler failure
             else:
@@ -306,9 +308,7 @@ class TopicLaneExecutor:
                     result = job.fn(*job.args, **job.kwargs)
                 except BaseException as exc:  # noqa: BLE001 - reported
                     failed = True
-                    job.future.set_exception(exc)
-                else:
-                    job.future.set_result(result)
+                    error = exc
             run_ms = (time.monotonic() - started) * 1000.0
             with self._cond:
                 self._running -= 1
@@ -321,6 +321,15 @@ class TopicLaneExecutor:
                 self._metrics["run_ms_max"] = max(
                     self._metrics["run_ms_max"], run_ms)
                 self._cond.notify_all()
+            # Complete the future only after metrics/running state
+            # are updated: a waiter that wakes on the future must
+            # never observe stale lane metrics (completed count
+            # lagging the result it just received).
+            if not cancelled:
+                if failed and error is not None:
+                    job.future.set_exception(error)
+                else:
+                    job.future.set_result(result)
 
     # -- observability / lifecycle --------------------------------------
     def stats(self) -> dict[str, Any]:

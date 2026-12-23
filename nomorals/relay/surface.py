@@ -23,6 +23,7 @@ from .store import TicketLink, TicketRelayStore, ticket_relay_path
 
 __all__ = [
     "build_engine", "build_store", "control_ticket", "lookup_ticket",
+    "VERBS",
     "render_open_result", "render_ticket", "render_ticket_board",
     "render_ticket_board_message", "render_ticket_message",
 ]
@@ -208,6 +209,23 @@ def render_ticket_message(link: TicketLink):
     ])
 
 
+VERBS = ("list", "board", "help", "status", "open", "comment",
+         "close", "sync", "refile", "pending")
+
+
+def _learn(verb: str, success: bool, *, detail: str = "",
+           status: str | None = None) -> None:
+    """True-label learning for the chat surface (wave-12E remainder:
+    engine/department already learned; /ticket bypassed it).
+    Verb only — ticket text/reporter never recorded."""
+    try:
+        from ..core.department_learning import record_outcome
+        record_outcome("relay", f"surface_{verb or 'unknown'}",
+                       success, detail=detail, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks chat
+        pass
+
+
 _HELP_LINES = [
     "Discord tickets filed as GitHub issues, both ways.",
     "list — the board · status <ref|owner/repo#n> — one ticket",
@@ -216,6 +234,8 @@ _HELP_LINES = [
     "comment <ref> | <text> — a reply here → an issue comment",
     "close <ref> — close the issue, note it here",
     "sync [ref] — pull issue comments/state back now",
+    "refile — re-file every failed ticket under a fresh ref",
+    "pending [ref] — flush queued Discord posts now",
     "(the hourly tick does it on its own)",
 ]
 
@@ -241,6 +261,7 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
     board_btn = [_btn("🎫 Tickets", "/ticket list")]
 
     if not tail or verb in ("list", "board"):
+        _learn("list", True)
         return render_ticket_board_message(store.list_all())
     if verb in ("help", "?"):
         return _message(
@@ -250,6 +271,7 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
     if verb == "status":
         link = lookup_ticket(store, rest)
         if link is None:
+            _learn("status", False, detail="no such ticket")
             return _message(
                 _card("Ticket", [f"no ticket {rest} on record"],
                       ["/ticket list"]), board_btn)
@@ -258,6 +280,7 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
     if verb == "open":
         _f = [p.strip() for p in rest.split("|")]
         if not (_f and "/" in _f[0]) or len(_f) < 2 or not _f[1]:
+            _learn("open", False, detail="missing repo/title")
             return _message(
                 _card("Ticket",
                       ["✗ name the repo and title: "
@@ -265,6 +288,8 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
                       ["/ticket list"]), board_btn)
     engine = build_engine(context)
     if engine is None:
+        _learn(verb, False, status="denied",
+               detail="github not connected (access path)")
         return _message(
             _card("Tickets",
                   [relay_github.github_not_connected_reason()],
@@ -291,6 +316,8 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
             reporter=reporter, reporter_id=reporter_id,
             origin_platform=chat_key.split(":", 1)[0] or "discord",
             origin_chat=chat_key, ticket_type=ticket_type, labels=labels)
+        _learn("open", bool(out.get("ok")),
+               detail="" if out.get("ok") else "file failed")
         if not out.get("ok"):
             return _message(
                 _card("Ticket", [f"✗ couldn't file that ticket: "
@@ -330,6 +357,8 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
         link = lookup_ticket(store, rest)
         out = engine.close_ticket(
             store, link.ref if link else rest, by=reporter)
+        _learn("close", bool(out.get("ok")),
+               detail="" if out.get("ok") else "close failed")
         if not out.get("ok"):
             return _message(
                 _card("Ticket", [f"✗ couldn't close that: "
@@ -348,6 +377,8 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
             out = engine.sync_ticket(store, link.ref if link else rest)
         else:
             out = engine.sync_all(store)
+        _learn("sync", bool(out.get("ok")),
+               detail=f"failed={out.get('failed', 0)}")
         if not out.get("ok"):
             return _message(
                 _card("Ticket sync",
@@ -362,6 +393,47 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
             _card("Ticket sync", lines, ["/ticket list"]),
             board_btn + [_btn("🔄 Sync all", "/ticket sync")])
 
+    if verb == "refile":
+        from .department import refile_failed
+        results = refile_failed(engine, store, owner=True)
+        ok_n = sum(1 for r in results
+                   if isinstance(r, dict) and r.get("ok"))
+        _learn("refile", ok_n == len(results),
+               detail=f"refiled={ok_n} failed={len(results) - ok_n}")
+        lines = [f"✓ re-filed {ok_n} failed ticket(s)."] if results \
+            else ["no failed tickets to re-file."]
+        if len(results) - ok_n:
+            lines.append(f"⚠ {len(results) - ok_n} still failing — "
+                         "they stay on record.")
+        return _message(_card("Ticket refile", lines,
+                              ["/ticket list"]), board_btn)
+
+    if verb == "pending":
+        if rest:
+            link = lookup_ticket(store, rest)
+            out = engine.deliver_pending(
+                store, link.ref if link else rest)
+            _learn("pending", bool(out.get("ok")),
+                   detail=f"delivered={out.get('delivered', 0)} "
+                          f"remaining={out.get('remaining', 0)}")
+            lines = [f"✓ delivered {out.get('delivered', 0)} queued "
+                     f"post(s); {out.get('remaining', 0)} remaining."]
+            if not out.get("ok") and out.get("reason"):
+                lines = [f"✗ {out['reason']}"]
+            return _message(_card("Ticket pending", lines,
+                                  ["/ticket list"]), board_btn)
+        from .department import deliver_pending_many
+        out = deliver_pending_many(engine, store, owner=True)
+        _learn("pending", bool(out.get("ok")),
+               detail=f"delivered={out.get('delivered', 0)} "
+                      f"remaining={out.get('remaining', 0)}")
+        return _message(
+            _card("Ticket pending",
+                  [f"✓ delivered {out.get('delivered', 0)} queued "
+                   f"post(s); {out.get('remaining', 0)} remaining."],
+                  ["/ticket list"]), board_btn)
+
+    _learn(verb or "unknown", False, detail="unknown verb")
     return _message(
         _card("Tickets", [f"unknown verb: {verb}", *_HELP_LINES],
               ["/ticket list", "/ticket help"]), board_btn)

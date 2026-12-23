@@ -92,8 +92,17 @@ def _ensure_loaded() -> None:
                                exc_type=row["exc_type"], message=row["message"]))
     _total = max(_total, total, len(_ledger))
 
-def record_failure(site: str, exc: BaseException) -> None:
-    """Append ``exc`` to the ledger under ``site``. Never raises."""
+def record_failure(site: str, exc: BaseException, *,
+                   label: str = "errored") -> None:
+    """Append ``exc`` to the ledger under ``site``. Never raises.
+
+    Also teaches department learning under the outcome's TRUE
+    label (wave-13): default ``errored`` is a failure; a
+    protective hold passes ``label="denied"`` (access-path slice,
+    not incompetence) and a recovery passes ``label="success"``
+    — recovering must never teach that recovering is failing.
+    Learning is fail-open and never raises into the work.
+    """
     try:
         message = str(exc)
     except Exception as _err:  # noqa: BLE001 — pathological __str__; stay silent-proof
@@ -112,6 +121,12 @@ def record_failure(site: str, exc: BaseException) -> None:
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
               "message": f.message} for f in _ledger], _total)
+    try:
+        from .learning import record_failure_outcome
+        record_failure_outcome(str(site or "os"), exc,
+                               label=label)
+    except Exception:  # noqa: BLE001 - learning never breaks work
+        pass
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:

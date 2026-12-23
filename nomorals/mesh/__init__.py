@@ -20,6 +20,11 @@ the same contract rides the hub HTTP endpoints
 (``shard_wire.py``: ``HubShardService`` behind ``/mesh/shard/*``,
 ``ShardWireTransport`` as the cluster client — lease fencing,
 exactly-once ``msg_id`` dedupe and the owner lane preserved).
+Production composition (``composition.py``) discovers peers
+(explicit / ``NM_MESH_SHARD_PEERS`` / durable registry /
+``NM_HUB_URL`` candidate), probes them in parallel, boot-attaches
+the local box at hub start, and rides ``nm mesh shard
+peers|status|attach|submit|get|ownership|membership|rebalance``.
 The department corporation (``department.py``) owns
 learning/health/QA/speed.
 """
@@ -64,6 +69,17 @@ from .shard import (
     rank_nodes,
     shard_for_key,
 )
+from .composition import (
+    ShardComposition,
+    attach_shard,
+    compose_shard,
+    discover_peers,
+    parse_peers,
+    probe_peers,
+    register_peer,
+    shard_status,
+    unregister_peer,
+)
 from .shard_wire import HubShardService, ShardWireError, ShardWireTransport
 from .transport import LocalTransport, Transport
 
@@ -100,6 +116,15 @@ __all__ = [
     "rank_nodes",
     "HubShardService",
     "ShardWireTransport",
+    "ShardComposition",
+    "attach_shard",
+    "compose_shard",
+    "discover_peers",
+    "parse_peers",
+    "probe_peers",
+    "register_peer",
+    "unregister_peer",
+    "shard_status",
     "ShardWireError",
     "HttpTransport",
     "CircuitBreaker",

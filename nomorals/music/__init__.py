@@ -113,6 +113,11 @@ _LAZY: dict[str, tuple[str, str]] = {
     "HtmlCanvasDept": ("nomorals.music.lyric_video", "HtmlCanvasDept"),
     "MusicSettings": ("nomorals.music.settings", "MusicSettings"),
     "music_settings": ("nomorals.music.settings", "music_settings"),
+    "record_music_outcome": ("nomorals.music.department",
+                             "record_music_outcome"),
+    "music_health": ("nomorals.music.department", "health"),
+    "music_capability_matrix": ("nomorals.music.department",
+                                "capability_matrix"),
 }
 
 

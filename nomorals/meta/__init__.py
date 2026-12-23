@@ -10,11 +10,12 @@ Two halves, both served by ``nm organs`` (and the chat/brain surface):
   ``verify_all``).
 """
 
-from . import dormant_inventory, expose_dormant
+from . import department, dormant_inventory, expose_dormant
 from .dormant_inventory import DormantModule, ScanResult, dormant_modules, scan
 from .expose_dormant import Entry, entries, find, status_counts, verify_all
 
 __all__ = [
+    "department",
     "dormant_inventory",
     "expose_dormant",
     "DormantModule",

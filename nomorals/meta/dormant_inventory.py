@@ -81,6 +81,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import tempfile
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -92,6 +97,7 @@ __all__ = [
     "dormant_modules",
     "module_name_for",
     "clear_cache",
+    "resolve_workers",
 ]
 
 #: Directories under ``nomorals/`` treated as entry surfaces.
@@ -152,6 +158,11 @@ class ScanResult:
     entry_roots: list[str] = field(default_factory=list)
     #: True when ``limit`` stopped the scan early — partial inventory.
     truncated: bool = False
+    #: Module names claimed by two files (``foo.py`` + ``foo/__init__.py``)
+    #: — reported, never silently overwritten in the facts map.
+    duplicate_modules: list[str] = field(default_factory=list)
+    elapsed_s: float = 0.0
+    workers_used: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +175,9 @@ class ScanResult:
             "dynamic_loaders": list(self.dynamic_loaders),
             "entry_roots": list(self.entry_roots),
             "truncated": self.truncated,
+            "duplicate_modules": list(self.duplicate_modules),
+            "elapsed_s": round(self.elapsed_s, 3),
+            "workers_used": self.workers_used,
         }
 
 
@@ -281,7 +295,15 @@ def _analyse(path: Path, module: str) -> _FileFacts:
     # Public API: __all__ if present, else top-level public defs/classes.
     all_names: list[str] | None = None
     for node in tree.body:
-        if isinstance(node, ast.Assign):
+        if isinstance(node, ast.AnnAssign) and isinstance(
+                node.target, ast.Name) and node.target.id == "__all__" \
+                and node.value is not None:
+            try:
+                all_names = [str(v) for v in ast.literal_eval(node.value)]
+            except (ValueError, TypeError, SyntaxError, MemoryError,
+                    RecursionError):
+                all_names = None
+        elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "__all__":
                     try:
@@ -377,11 +399,12 @@ def _analyse(path: Path, module: str) -> _FileFacts:
         elif node_type is ast.Compare:
             # `if __name__ == "__main__":` entry guard.
             left = node.left  # type: ignore[attr-defined]
-            if (type(left) is ast.Name and left.id == "__name__"
-                    and any(isinstance(op, ast.Eq) for op in node.ops)  # type: ignore[attr-defined]
-                    and any(isinstance(c, ast.Constant)
-                            and c.value == "__main__"
-                            for c in node.comparators)):  # type: ignore[attr-defined]
+            sides = [left, *node.comparators]  # type: ignore[attr-defined]
+            if (any(isinstance(op, ast.Eq) for op in node.ops)  # type: ignore[attr-defined]
+                    and any(type(x) is ast.Name and x.id == "__name__"
+                            for x in sides)
+                    and any(isinstance(x, ast.Constant)
+                            and x.value == "__main__" for x in sides)):
                 facts.has_main_guard = True
 
         if node_type in _LEAF_TYPES or node_type in (ast.Import, ast.ImportFrom):
@@ -471,6 +494,11 @@ def _analyse(path: Path, module: str) -> _FileFacts:
     return facts
 
 
+def _analyse_star(item: tuple[Path, str]) -> _FileFacts:
+    """Process-lane entry (top-level so it pickles)."""
+    return _analyse(item[0], item[1])
+
+
 def _effective_string_refs(facts: _FileFacts, known: set[str],
                            children: dict[str, list[str]]) -> set[str]:
     """Filter raw string evidence against the known-module set."""
@@ -538,12 +566,24 @@ def _load_cache_file(cache_file: Path) -> dict[str, Any]:
 def _save_cache_file(cache_file: Path, files: dict[str, Any]) -> None:
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_suffix(cache_file.suffix + ".tmp")
-        tmp.write_text(json.dumps({
-            "version": _CACHE_VERSION,
-            "files": files,
-        }), encoding="utf-8")
-        tmp.replace(cache_file)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(cache_file.parent), prefix=".meta-cache-",
+            suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "version": _CACHE_VERSION,
+                    "files": files,
+                }))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, cache_file)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     except OSError:
         pass  # cache is an optimisation, never a failure mode
 
@@ -551,18 +591,48 @@ def _save_cache_file(cache_file: Path, files: dict[str, Any]) -> None:
 # ── scan ────────────────────────────────────────────────────────────────────
 
 
+def resolve_workers(workers: int | None = None, *,
+                    items: int | None = None) -> int:
+    """Parallel lane width for file analysis.
+
+    Precedence: explicit ``workers`` > ``NM_META_WORKERS`` owner
+    override > CPU-derived width. ``0``/negative from the owner means
+    unlimited — sized to the work. Capability is invariant: every
+    width produces the identical inventory; only speed adapts.
+    """
+    chosen = workers
+    if chosen is None:
+        raw = (os.environ.get("NM_META_WORKERS") or "").strip()
+        if raw:
+            try:
+                chosen = int(raw)
+            except ValueError:
+                chosen = None
+    if chosen is None:
+        chosen = max(4, (os.cpu_count() or 4) * 2)
+    if chosen <= 0:
+        chosen = max(8, items or 0)
+    if items is not None:
+        chosen = min(chosen, max(1, items))
+    return max(1, int(chosen))
+
+
 def scan(root: str | Path | None = None, *,
          progress: Callable[[int, int, str], None] | None = None,
          limit: int | None = None,
          cache_file: str | Path | None = None,
-         use_cache: bool = True) -> ScanResult:
+         use_cache: bool = True,
+         workers: int | None = None) -> ScanResult:
     """Mechanically scan ``root`` (default: repo containing this file).
 
     ``root`` is the directory containing the top-level ``nomorals/``
     package. Returns a :class:`ScanResult`; never raises on a single
     bad file (unparsable files are listed, not fatal).
 
-    ``progress(done, total, module)`` is called after each file.
+    ``progress(done, total, module)`` is called after each file
+    (completion order under parallel lanes; counts are exact).
+    ``workers`` sizes the parallel analysis lanes (see
+    :func:`resolve_workers`); results are identical at any width.
     ``limit`` caps the number of files analysed; the result is then
     flagged ``truncated``. ``cache_file`` optionally persists parsed
     facts (keyed by repo-relative path + mtime + size) as JSON so a
@@ -612,8 +682,15 @@ def scan(root: str | Path | None = None, *,
     prod_facts: dict[str, _FileFacts] = {}
     test_facts: dict[str, _FileFacts] = {}
     unparsable: list[str] = []
+    duplicate_modules: set[str] = set()
+    _scan_started = time.perf_counter()
+    width = resolve_workers(workers, items=max(1, len(all_files)))
+    _cache_lock = threading.Lock()
+    _progress_lock = threading.Lock()
+    _done = [0]
 
-    for index, (path, is_prod) in enumerate(all_files, start=1):
+    def _facts_for(item: tuple[Path, bool]) -> tuple[str, bool, _FileFacts]:
+        path, is_prod = item
         module = module_name_for(path, root)
         facts: _FileFacts | None = None
         rel = path.relative_to(root).as_posix()
@@ -624,7 +701,8 @@ def scan(root: str | Path | None = None, *,
                 st = path.stat()
                 mtime_ns, size = st.st_mtime_ns, st.st_size
                 stat_key = (str(path), mtime_ns, size)
-                facts = _FACTS_CACHE.get(stat_key)
+                with _cache_lock:
+                    facts = _FACTS_CACHE.get(stat_key)
                 if facts is None:
                     cached = file_cache.get(rel)
                     if (isinstance(cached, dict)
@@ -632,23 +710,106 @@ def scan(root: str | Path | None = None, *,
                             and cached.get("size") == size
                             and cached.get("module") == module):
                         facts = _facts_from_json(path, cached)
-                        _FACTS_CACHE[stat_key] = facts
+                        with _cache_lock:
+                            _FACTS_CACHE[stat_key] = facts
             except OSError:
                 facts = None
         if facts is None:
             facts = _analyse(path, module)
             if use_cache and stat_key is not None:
-                _FACTS_CACHE[stat_key] = facts
+                with _cache_lock:
+                    _FACTS_CACHE[stat_key] = facts
         if cache_path is not None and mtime_ns >= 0:
-            new_file_cache[rel] = _facts_to_json(facts, mtime_ns, size)
-        if is_prod:
-            prod_facts[module] = facts
-            if facts.unparsable:
-                unparsable.append(module)
-        else:
-            test_facts[module] = facts
+            with _cache_lock:
+                new_file_cache[rel] = _facts_to_json(facts, mtime_ns, size)
         if progress is not None:
-            progress(index, total, module)
+            with _progress_lock:
+                _done[0] += 1
+                progress(_done[0], total, module)
+        return module, is_prod, facts
+
+    # Parallel lanes, deterministic assembly: analysis runs wide, but
+    # facts land in input order so duplicates/unparsable/inventory are
+    # byte-identical at any width (no starving, no serial queue).
+    # AST analysis is CPU-bound Python: thread lanes are GIL-bound
+    # (measured slower), so large scans use process lanes; the parent
+    # resolves the facts cache first and only cache misses travel.
+    def _analyse_wide() -> list[tuple[str, bool, _FileFacts]] | None:
+        if width == 1 or len(all_files) < 64:
+            return None
+        prepared: list[tuple[str, bool, _FileFacts | None,
+                             tuple[str, int, int] | None, str, int, int,
+                             Path]] = []
+        misses: list[tuple[Path, str]] = []
+        miss_slots: list[int] = []
+        for path, is_prod in all_files:
+            module = module_name_for(path, root)
+            rel = path.relative_to(root).as_posix()
+            facts: _FileFacts | None = None
+            stat_key: tuple[str, int, int] | None = None
+            mtime_ns = size = -1
+            if use_cache:
+                try:
+                    st = path.stat()
+                    mtime_ns, size = st.st_mtime_ns, st.st_size
+                    stat_key = (str(path), mtime_ns, size)
+                    facts = _FACTS_CACHE.get(stat_key)
+                    if facts is None:
+                        cached = file_cache.get(rel)
+                        if (isinstance(cached, dict)
+                                and cached.get("mtime_ns") == mtime_ns
+                                and cached.get("size") == size
+                                and cached.get("module") == module):
+                            facts = _facts_from_json(path, cached)
+                            _FACTS_CACHE[stat_key] = facts
+                except OSError:
+                    facts = None
+            if facts is None:
+                miss_slots.append(len(prepared))
+                misses.append((path, module))
+            prepared.append((module, is_prod, facts, stat_key, rel,
+                             mtime_ns, size, path))
+        if misses:
+            try:
+                chunksize = max(1, len(misses) // (width * 8))
+                with ProcessPoolExecutor(max_workers=width) as pool:
+                    fresh = list(pool.map(_analyse_star, misses,
+                                          chunksize=chunksize))
+            except Exception:  # noqa: BLE001 — lanes degrade, never fail
+                return None
+            for slot, facts in zip(miss_slots, fresh):
+                row = prepared[slot]
+                prepared[slot] = (row[0], row[1], facts, row[3], row[4],
+                                  row[5], row[6], row[7])
+        out: list[tuple[str, bool, _FileFacts]] = []
+        for index, (module, is_prod, facts, stat_key, rel,
+                    mtime_ns, size, _path) in enumerate(prepared, 1):
+            assert facts is not None
+            if use_cache and stat_key is not None:
+                _FACTS_CACHE[stat_key] = facts
+            if cache_path is not None and mtime_ns >= 0:
+                new_file_cache[rel] = _facts_to_json(facts, mtime_ns, size)
+            if progress is not None:
+                progress(index, total, module)
+            out.append((module, is_prod, facts))
+        return out
+
+    analysed = _analyse_wide()
+    if analysed is None:
+        if width == 1 or len(all_files) <= 1:
+            analysed = [_facts_for(item) for item in all_files]
+        else:
+            with ThreadPoolExecutor(max_workers=width,
+                                    thread_name_prefix="meta-scan") as pool:
+                analysed = list(pool.map(_facts_for, all_files))
+    for module, is_prod, facts in analysed:
+        target = prod_facts if is_prod else test_facts
+        if module in target:
+            duplicate_modules.add(module)
+            continue  # first file wins; the clash is reported
+        target[module] = facts
+        if is_prod and facts.unparsable:
+            unparsable.append(module)
 
     if cache_path is not None and not truncated:
         _save_cache_file(cache_path, new_file_cache)
@@ -742,6 +903,9 @@ def scan(root: str | Path | None = None, *,
         dynamic_loaders=dynamic_loaders,
         entry_roots=sorted(entry_roots),
         truncated=truncated,
+        duplicate_modules=sorted(duplicate_modules),
+        elapsed_s=time.perf_counter() - _scan_started,
+        workers_used=width,
     )
 
 

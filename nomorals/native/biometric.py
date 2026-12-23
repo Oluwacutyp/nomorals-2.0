@@ -38,6 +38,7 @@ __all__ = [
     "BiometricResult",
     "BiometricStatus",
     "biometric_available",
+    "biometric_status",
     "request_biometric",
     "request_biometric_ex",
 ]
@@ -144,6 +145,36 @@ def biometric_available() -> tuple[bool, str]:
     return True, ""
 
 
+def biometric_status() -> dict:
+    """Department health surface: availability + lockout state.
+
+    Never prompts.  ``denials_in_window`` counts consecutive denials
+    still inside the lockout window; ``max_denials`` 0 means the
+    owner opted out of lockout entirely (unlimited)."""
+    available, reason = biometric_available()
+    now = time.monotonic()
+    with _state_lock:
+        cutoff = now - _DENIAL_WINDOW_S
+        denials = sum(1 for t in _denial_times if t >= cutoff)
+        remaining = max(0.0, _lockout_until - now)
+    return {
+        "available": available,
+        "reason": reason,
+        "locked_out": remaining > 0,
+        "lockout_remaining_s": round(remaining, 3),
+        "denials_in_window": denials,
+        "max_denials": _MAX_DENIALS,
+        "denial_window_s": _DENIAL_WINDOW_S,
+        "lockout_s": _LOCKOUT_S,
+        "backend": "termux-fingerprint" if available else "unavailable",
+        # Availability is not verification: only a shown prompt that
+        # the owner answered verifies anything, and permission alone
+        # is never recorded as success.
+        "verified": False,
+        "verification": "unverified",
+    }
+
+
 def request_biometric_ex(title: str, *,
                          timeout_s: float = 60.0) -> BiometricResult:
     """Show the fingerprint dialog and return the rich outcome.
@@ -153,7 +184,9 @@ def request_biometric_ex(title: str, *,
     ``busy`` immediately.  Logs at debug only so auth prompts don't spam
     the log (the lockout transition logs at info; it is security-relevant).
     """
-    _log.debug("biometric prompt requested: %s", title)
+    # Log-safe title: caller context must not forge log lines.
+    safe_title = " ".join(str(title).split())[:120]
+    _log.debug("biometric prompt requested: %s", safe_title)
     if _lockout_remaining() > 0:
         remaining = _lockout_remaining()
         return BiometricResult(
@@ -170,11 +203,13 @@ def request_biometric_ex(title: str, *,
         try:
             proc = subprocess.run(
                 ["termux-fingerprint"],
-                timeout=timeout_s,
+                # timeout_s <= 0 is the owner's unlimited override:
+                # wait for the dialog however long it takes.
+                timeout=timeout_s if timeout_s and timeout_s > 0 else None,
                 capture_output=True,
             )
         except subprocess.TimeoutExpired:
-            _log.debug("biometric prompt timed out: %s", title)
+            _log.debug("biometric prompt timed out: %s", safe_title)
             _record_denial()
             return BiometricResult(BiometricStatus.TIMEOUT,
                                    f"no answer within {timeout_s:g}s")
