@@ -56,8 +56,27 @@ __all__ = ["CalendarIntegration", "CalendarEvent", "format_agenda",
 _log = get_logger(__name__)
 
 #: sqlite cursors for incremental sync (syncToken per account+calendar).
-_SYNC_DB = os.path.expanduser("~/.nomorals/calendar/sync.db")
+#: None = resolve under $NM_HOME at use time (the old hardcoded
+#: ~/.nomorals ignored NM_HOME, so isolated homes leaked cursors into
+#: the real one).  Tests/operators may pin an explicit path here.
+_SYNC_DB: str | None = None
 _sync_lock = threading.Lock()
+_sync_account_locks: dict[str, threading.Lock] = {}
+
+
+def _sync_db_path() -> str:
+    if _SYNC_DB:
+        return os.path.expanduser(_SYNC_DB)
+    home = (os.environ.get("NM_HOME") or "").strip() or "~/.nomorals"
+    return os.path.join(os.path.expanduser(home), "calendar", "sync.db")
+
+
+def _account_sync_lock(account: str, calendar_id: str) -> threading.Lock:
+    """Per-(account, calendar) FIFO: concurrent syncs of the SAME
+    calendar race the syncToken; different accounts never wait."""
+    key = f"{account}\x1f{calendar_id}"
+    with _sync_lock:
+        return _sync_account_locks.setdefault(key, threading.Lock())
 
 #: The cursor store's own DDL — the native path executes it and the
 #: seam mapping is derived from it, so the two can never drift.
@@ -69,8 +88,9 @@ _DDL = ("CREATE TABLE IF NOT EXISTS sync_cursors ("
 
 
 def _sync_db() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(_SYNC_DB), exist_ok=True)
-    db = sqlite3.connect(_SYNC_DB, check_same_thread=False)
+    path = _sync_db_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path, check_same_thread=False)
     db.execute(_DDL)
     db.commit()
     return db
@@ -174,7 +194,7 @@ class CalendarIntegration:
             from ..storage.sidecars import sidecar_port
 
             port = sidecar_port("calendar-integration", _DDL,
-                                ("sync_cursors",), _SYNC_DB,
+                                ("sync_cursors",), _sync_db_path(),
                                 store=self._store_arg)
             if port is not None:
                 table = port.tables["sync_cursors"]
@@ -294,16 +314,27 @@ class CalendarIntegration:
         day = now.replace(hour=0, minute=0, second=0, microsecond=0)
         busy: list[tuple[datetime, datetime]] = []
         url = "https://www.googleapis.com/calendar/v3/freeBusy"
-        for d in range(days_ahead):
+        # Days are independent freebusy queries: fan out in parallel
+        # (off the event loop — _request is blocking sync I/O, and the
+        # old serial loop both froze the loop and paid one round-trip
+        # per day).
+        import asyncio
+
+        def _day_busy(d: int) -> list[tuple[datetime, datetime]]:
             ws = day + timedelta(days=d)
             we = day + timedelta(days=d + 1)
             payload = {"timeMin": ws.isoformat(), "timeMax": we.isoformat(),
                        "items": [{"id": calendar_id}]}
             result = self._request(account, "POST", url, payload) or {}
-            for b in result.get("calendars", {}).get(
-                    calendar_id, {}).get("busy", []):
-                busy.append((datetime.fromisoformat(b["start"]),
-                             datetime.fromisoformat(b["end"])))
+            return [(datetime.fromisoformat(b["start"]),
+                     datetime.fromisoformat(b["end"]))
+                    for b in result.get("calendars", {}).get(
+                        calendar_id, {}).get("busy", [])]
+
+        for day_busy in await asyncio.gather(
+                *(asyncio.to_thread(_day_busy, d)
+                  for d in range(max(0, days_ahead)))):
+            busy.extend(day_busy)
         slots: list[dict[str, str]] = []
         for d in range(days_ahead):
             day_start = (day + timedelta(days=d)).replace(
@@ -324,6 +355,18 @@ class CalendarIntegration:
         return slots
 
     async def sync_changes(
+        self,
+        account: str,
+        *,
+        calendar_id: str = "primary",
+    ) -> dict[str, Any]:
+        # Same-calendar syncs serialise (syncToken race); other
+        # accounts/calendars proceed in parallel.
+        with _account_sync_lock(account, calendar_id):
+            return await self._sync_changes_impl(
+                account, calendar_id=calendar_id)
+
+    async def _sync_changes_impl(
         self,
         account: str,
         *,
@@ -364,6 +407,8 @@ class CalendarIntegration:
                 result = self._request(account, "GET", url,
                                        params=params) or {}
             else:
+                if db is not None:
+                    db.close()
                 raise
         changed = [self._to_event(i, calendar_id)
                    for i in result.get("items", [])
@@ -388,8 +433,8 @@ class CalendarIntegration:
                         " updated = excluded.updated",
                         (account, calendar_id, new_token, time.time()))
                     db.commit()
-            if db is not None:
-                db.close()
+        if db is not None:
+            db.close()
         return {"changed": changed, "deleted": deleted,
                 "full_sync": token is None}
 

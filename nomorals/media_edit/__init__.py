@@ -171,3 +171,10 @@ __all__ = [
     "smart_crop_info",
     "saliency_map",
 ]
+
+from .department import capability_matrix as media_edit_capability_matrix
+from .department import health as media_edit_health
+from .department import record_media_edit_outcome
+
+__all__ += ["record_media_edit_outcome", "media_edit_health",
+            "media_edit_capability_matrix"]

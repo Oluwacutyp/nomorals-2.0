@@ -870,6 +870,28 @@ class SwarmQueue:
                     return True
         return False
 
+    def claim(self, job_id: str) -> bool:
+        """Atomically move ``queued`` → ``running`` (wave 13).
+
+        The concurrent pump dispatches several jobs at once; two
+        dispatchers listing the same queued job must not both
+        download it.  ``mark`` alone could not guarantee that (it
+        overwrites any non-cancelled status), so claiming is a
+        compare-and-set under the queue lock: exactly one caller
+        wins, everyone else sees ``False`` and moves on.
+        """
+        with self._lock:
+            self._load()
+            for job in self._jobs:
+                if job.get("id") == job_id:
+                    if job.get("status") != "queued":
+                        return False
+                    job["status"] = "running"
+                    job["updated_ts"] = time.time()
+                    self._save()
+                    return True
+            return False
+
     def cancel(self, job_id: str) -> str:
         """Cancel a queued or running job.
 
@@ -943,7 +965,8 @@ class SwarmPool:
     def __init__(self, queue: SwarmQueue, *,
                  downloader: SwarmDownloader | None = None,
                  workers: int | None = None,
-                 context: Any = None) -> None:
+                 context: Any = None,
+                 job_concurrency: int | None = None) -> None:
         self.queue = queue
         self._downloader = downloader or SwarmDownloader()
         self._workers = resolve_workers(context, workers)
@@ -951,6 +974,27 @@ class SwarmPool:
             max_workers=self._workers, thread_name_prefix="swarm")
         self._stop = threading.Event()
         self._pump: threading.Thread | None = None
+        # Wave 13 serial kill: the pump used to drain ONE job at a
+        # time, so every queued download starved behind the first
+        # file however wide the profile budget was.  Jobs now run
+        # concurrently (their segments share the executor, so
+        # total segment concurrency stays profile-sized while no
+        # job waits for another job to finish).  Width: explicit
+        # ``job_concurrency`` > ``NM_SWARM_JOB_CONCURRENCY`` >
+        # profile workers; 0 = unlimited (owner override: one
+        # dispatcher per queued job).
+        if job_concurrency is None:
+            raw = os.environ.get(
+                "NM_SWARM_JOB_CONCURRENCY", "").strip()
+            try:
+                job_concurrency = int(raw) if raw else None
+            except ValueError:
+                job_concurrency = None
+        self.job_concurrency = (self._workers
+                                if job_concurrency is None
+                                else max(0, int(job_concurrency)))
+        self._dispatchers: list[threading.Thread] = []
+        self._dispatch_lock = threading.Lock()
 
     def resume_stale(self, older_than_s: float = STALE_RUNNING_S
                      ) -> int:
@@ -976,7 +1020,12 @@ class SwarmPool:
         closes here."""
         for job in self.queue.list_jobs("queued"):
             job_id = str(job["id"])
-            if not self.queue.mark(job_id, "running"):
+            # Atomic claim: with concurrent dispatchers (wave 13)
+            # exactly one wins each job; losers try the next.
+            claim = getattr(self.queue, "claim", None)
+            won = claim(job_id) if callable(claim) else \
+                self.queue.mark(job_id, "running")
+            if not won:
                 continue
             break
         else:
@@ -1020,16 +1069,47 @@ class SwarmPool:
         return bool(job) and job.get("status") == "cancelled"
 
     def start(self) -> None:
-        """Start the daemon pump.  A second start is a no-op."""
+        """Start the daemon pump.  A second start is a no-op.
+
+        The supervisor keeps up to ``job_concurrency`` dispatcher
+        threads draining jobs concurrently (unlimited when 0):
+        a newly queued job starts as soon as a dispatcher slot
+        is free instead of waiting for the oldest download to
+        finish — no starving queue, owner lane included (a job
+        the owner queues now is claimed by the next free
+        dispatcher, and with the default width >= 2 it never
+        waits behind a single slow file).
+        """
         if self._pump is not None and self._pump.is_alive():
             return
         self.resume_stale()
 
+        def _dispatch() -> None:
+            try:
+                self.process_one()
+            except Exception as e:  # noqa: BLE001 — never dies
+                record_failure("SwarmPool.pump", e)
+
         def _pump() -> None:
             while not self._stop.is_set():
                 try:
-                    if self.process_one() is None:
-                        self._stop.wait(1.0)
+                    with self._dispatch_lock:
+                        self._dispatchers = [
+                            t for t in self._dispatchers
+                            if t.is_alive()]
+                        active = len(self._dispatchers)
+                    queued = len(self.queue.list_jobs("queued"))
+                    limit = self.job_concurrency
+                    room = queued if limit == 0 else max(
+                        0, min(queued, limit - active))
+                    for _ in range(room):
+                        t = threading.Thread(
+                            target=_dispatch,
+                            name="swarm-dispatch", daemon=True)
+                        with self._dispatch_lock:
+                            self._dispatchers.append(t)
+                        t.start()
+                    self._stop.wait(0.25 if room else 1.0)
                 except Exception as e:  # noqa: BLE001 — the pump
                     record_failure("SwarmPool.pump", e)  # never dies
                     self._stop.wait(1.0)
@@ -1045,6 +1125,12 @@ class SwarmPool:
         if self._pump is not None:
             self._pump.join(timeout=5.0)
             self._pump = None
+        with self._dispatch_lock:
+            dispatchers = list(self._dispatchers)
+            self._dispatchers = []
+        deadline = time.time() + 5.0
+        for t in dispatchers:
+            t.join(timeout=max(0.0, deadline - time.time()))
         try:
             self._executor.shutdown(wait=False)
         except Exception as e:  # noqa: BLE001 — shutdown is best-effort

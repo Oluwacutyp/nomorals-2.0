@@ -145,7 +145,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..core.failures import record_failure
+from .failures import record_failure
+from .learning import record_outcome as _record_outcome
 from ..core.limits import register_cap
 from ..location.primitives import EARTH_RADIUS_M, LatLon, haversine_m
 from .coords import BBox
@@ -1252,6 +1253,10 @@ class Router:
             from_point=(start.lat, start.lon),
             to_point=(end.lat, end.lon), pack_id=manifest.pack_id)
         if manifest.tile_format != "mvt":
+            _record_outcome(
+                "route", False,
+                detail=f"no route: {REASON_NOT_VECTOR} "
+                       f"format={manifest.tile_format}")
             return self._no_route(
                 base, manifest, REASON_NOT_VECTOR,
                 "pack " + manifest.name + " is a "
@@ -1275,6 +1280,11 @@ class Router:
             tile_count = len(corridor.tiles(zoom))
             if MAX_CORRIDOR_TILES and tile_count > MAX_CORRIDOR_TILES:
                 if step == 0:
+                    _record_outcome(
+                        "route", False,
+                        detail=f"no route: "
+                               f"{REASON_CORRIDOR_TOO_LARGE} "
+                               f"tiles={tile_count}")
                     return self._no_route(
                         base, manifest, REASON_CORRIDOR_TOO_LARGE,
                         "the route corridor spans " + str(tile_count)
@@ -1334,7 +1344,15 @@ class Router:
                              **ticket)
             receipt = self._mint(manifest, OUTCOME_OK, POSTURE_LOCAL,
                                  "local", result.detail)
+            _record_outcome(
+                "route", True,
+                detail=f"routed {result.distance_m:.0f}m in "
+                       f"{len(attempts)} attempt(s)")
             return replace(result, receipt=receipt)
+        _record_outcome(
+            "route", False,
+            detail=f"no route: {winner.result.reason} "
+                   f"attempts={len(attempts)}")
         return replace(
             self._no_route(
                 base, manifest, winner.result.reason,

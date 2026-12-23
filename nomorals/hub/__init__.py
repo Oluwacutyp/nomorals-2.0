@@ -64,6 +64,7 @@ server — no mandatory dependencies.
 
 from __future__ import annotations
 
+from . import department
 from .server import (
     DEFAULT_RATE_LIMIT,
     MAX_BODY_BYTES,
@@ -75,6 +76,7 @@ from .server import (
 )
 
 __all__ = [
+    "department",
     "HubServer",
     "serve",
     "hub_config",

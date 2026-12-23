@@ -77,3 +77,11 @@ fabricated, actions report not-executed.
 Truly free: nothing filters or moralises what the owner markets or
 sends; controls are owner sovereignty (mandates, owner-configured
 rate/warmup protection), reliability and honest reporting.
+
+- **Wave 11B**: `0` = unlimited now means a lane per item in AEO
+  fan-out, send drain and guardrail evaluation (it collapsed to
+  serial); guardrail `preview()` prefetches metrics in parallel,
+  deduplicated per adset, exactly like `evaluate()`.
+- **Wave 12E**: the `marketing` brain tool learns true-label
+  (send gate = denied, crash = errored, ok=False = failure).
+  Docs: `docs/MARKETING_DEPARTMENT.md`.

@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -58,6 +59,11 @@ NET_OUT = Capability.NET_OUT
 #: by server name. Import registers; gateway_call routes to them, so
 #: a converted API is usable without resupplying the document.
 _OPENAPI_SERVERS: dict[str, dict[str, Any]] = {}
+_OPENAPI_LOCK = threading.Lock()
+# Receipt appends are read-prev-then-insert: without a lock two
+# concurrent governed calls fork the hash chain. One process-wide
+# lock serialises only the tiny append, never the governed work.
+_RECEIPT_LOCK = threading.Lock()
 AGENT_SPAWN = Capability.AGENT_SPAWN
 DB_READ = Capability.DB_READ
 
@@ -190,6 +196,32 @@ def _openapi_param_schema(param: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _resolve_ref(doc: dict[str, Any], node: Any,
+                 _seen: frozenset[str] = frozenset()) -> Any:
+    """Resolve a local ``$ref`` (``#/components/...``) one chain deep.
+
+    Cycles and non-local refs return the node unchanged (fail honest:
+    the unresolved shape stays visible instead of looping forever).
+    """
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/") \
+            or ref in _seen:
+        return node
+    target: Any = doc
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(target, dict) or part not in target:
+            return node
+        target = target[part]
+    if isinstance(target, dict):
+        merged = {**target,
+                  **{k: v for k, v in node.items() if k != "$ref"}}
+        return _resolve_ref(doc, merged, _seen | {ref})
+    return target
+
+
 def openapi_to_mcp(doc: Any) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Convert an OpenAPI 3.x document into MCP tool definitions.
 
@@ -243,13 +275,25 @@ def openapi_to_mcp(doc: Any) -> tuple[list[dict[str, Any]], dict[str, dict[str, 
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
             continue
+        # Path-level parameters apply to every operation under the
+        # path (OpenAPI semantics); operation parameters override by
+        # (name, in). Dropping them made required path params vanish.
+        path_params = [
+            _resolve_ref(doc, param)
+            for param in path_item.get("parameters") or []
+            if isinstance(param, dict)]
         for method in _OPENAPI_METHODS:
             operation = path_item.get(method)
             if not isinstance(operation, dict):
                 continue
             name = _tool_name_from_operation(method, path, operation)
             if name in operations:
-                name = name + "_" + method.lower()
+                base_name = name + "_" + method.lower()
+                name = base_name
+                suffix = 2
+                while name in operations:
+                    name = f"{base_name}_{suffix}"
+                    suffix += 1
             description = (
                 str(operation.get("summary") or "")
                 or str(operation.get("description") or "")
@@ -258,23 +302,38 @@ def openapi_to_mcp(doc: Any) -> tuple[list[dict[str, Any]], dict[str, dict[str, 
             properties: dict[str, Any] = {}
             required: list[str] = []
             params: list[dict[str, Any]] = []
-            for param in operation.get("parameters") or []:
-                if not isinstance(param, dict) or not param.get("name"):
+            merged_params: dict[tuple[str, str], dict[str, Any]] = {}
+            for param in path_params:
+                if param.get("name"):
+                    merged_params[(str(param["name"]),
+                                   str(param.get("in") or "query"))] = param
+            for raw_param in operation.get("parameters") or []:
+                if not isinstance(raw_param, dict):
+                    continue
+                param = _resolve_ref(doc, raw_param)
+                if isinstance(param, dict) and param.get("name"):
+                    merged_params[(str(param["name"]),
+                                   str(param.get("in") or "query"))] = param
+            for param in merged_params.values():
+                if not param.get("name"):
                     continue
                 pname = str(param["name"])
                 params.append(param)
                 properties[pname] = _openapi_param_schema(param)
-                if param.get("required"):
+                if param.get("required") or param.get("in") == "path":
+                    # Path params are always required in OpenAPI.
                     required.append(pname)
             body_schema: dict[str, Any] | None = None
-            request_body = operation.get("requestBody")
+            request_body = _resolve_ref(doc, operation.get("requestBody"))
             if isinstance(request_body, dict):
                 content = request_body.get("content") or {}
                 if isinstance(content, dict):
                     json_content = content.get("application/json") or {}
                     if isinstance(json_content, dict):
-                        body_schema = json_content.get("schema") if isinstance(
-                            json_content.get("schema"), dict) else None
+                        raw_schema = _resolve_ref(
+                            doc, json_content.get("schema"))
+                        body_schema = raw_schema if isinstance(
+                            raw_schema, dict) else None
             if body_schema:
                 body_props = body_schema.get("properties") or {}
                 if isinstance(body_props, dict):
@@ -458,11 +517,33 @@ class ControlPlane:
         self._receipts_checked = True
 
     def _record(self, *, actor: str, action: str, target: str,
-                args: Any, result: str, ok: bool = True) -> dict[str, Any] | None:
-        """Append one hash-chained receipt. None when there is no db."""
+                args: Any, result: str, ok: bool = True,
+                label: str | None = None) -> dict[str, Any] | None:
+        """Append one hash-chained receipt. None when there is no db.
+
+        Also teaches department learning under the true label
+        (``label="denied"`` for a capability refusal — access path,
+        never incompetence; other failures ``errored``), fail-open.
+        """
+        try:
+            from .department import record_outcome as _learn
+
+            _learn(f"control:{action}", ok,
+                   detail=f"{target}: {result}"[:200],
+                   status=label or (None if ok else "errored"))
+        except Exception:  # noqa: BLE001 — learning never breaks control
+            pass
         if self.db is None:
             return None
         self._ensure_receipts()
+        with _RECEIPT_LOCK:
+            return self._record_locked(
+                actor=actor, action=action, target=target, args=args,
+                result=result, ok=ok)
+
+    def _record_locked(self, *, actor: str, action: str, target: str,
+                       args: Any, result: str,
+                       ok: bool = True) -> dict[str, Any]:
         prev_row = self.db.query_one(
             "SELECT hash FROM control_receipts ORDER BY rowid DESC LIMIT 1")
         prev_hash = str(prev_row["hash"]) if prev_row else ""
@@ -489,7 +570,10 @@ class ControlPlane:
         return dict(record)
 
     def list_receipts(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        if self.db is None:
+        if isinstance(limit, bool) or int(limit) < 0:
+            raise ControlError("receipt limit must be >= 0")
+        limit = int(limit)
+        if self.db is None or limit == 0:
             return []
         try:
             self._ensure_receipts()
@@ -515,14 +599,25 @@ class ControlPlane:
         return out
 
     def verify_chain(self, *, limit: int = 1000) -> dict[str, Any]:
-        """Recompute the receipt chain. A tampered row fails by id."""
+        """Recompute the receipt chain. A tampered row fails by id.
+
+        ``limit=0`` means verify the whole chain (owner-unlimited);
+        a positive limit that truncates is reported as ``truncated``
+        — a partial check never masquerades as a full verification.
+        """
+        if isinstance(limit, bool) or int(limit) < 0:
+            raise ControlError("verify limit must be >= 0 (0 = all)")
+        limit = int(limit)
         if self.db is None:
-            return {"ok": False, "checked": 0,
+            return {"ok": False, "checked": 0, "truncated": False,
                     "error": "no database, nothing to verify"}
         self._ensure_receipts()
+        total_row = self.db.query_one(
+            "SELECT COUNT(*) AS n FROM control_receipts")
+        total = int(total_row["n"]) if total_row else 0
         rows = self.db.query(
             "SELECT * FROM control_receipts ORDER BY rowid ASC LIMIT ?",
-            (int(limit),))
+            (limit if limit > 0 else -1,))
         prev_hash = ""
         broken: list[str] = []
         for row in rows:
@@ -540,7 +635,9 @@ class ControlPlane:
             if row["prev_hash"] != prev_hash or _receipt_hash(record) != str(row["hash"]):
                 broken.append(str(row["id"]))
             prev_hash = str(row["hash"])
-        return {"ok": not broken, "checked": len(rows), "broken": broken}
+        return {"ok": not broken, "checked": len(rows),
+                "total": total, "truncated": len(rows) < total,
+                "broken": broken}
 
     # ── discovery ──────────────────────────────────────────────────
 
@@ -989,7 +1086,7 @@ class ControlPlane:
             self._record(actor=who, action="route.refused", target=top["name"],
                          args={"goal": goal, "kind": top["kind"]},
                          result="missing capability " + str(top["capability"]),
-                         ok=False)
+                         ok=False, label="denied")
             return {"ok": False, "goal": goal, "executed": False,
                     "error": "top candidate " + top["kind"] + ":" + top["name"]
                     + " needs capability " + str(top["capability"]),
@@ -1168,18 +1265,35 @@ class ControlPlane:
         the document title/host unless given)."""
         defs, operations = openapi_to_mcp(doc)
         server_name = name.strip() or _openapi_server_name(doc, operations)
-        _OPENAPI_SERVERS[server_name] = {
-            "doc": doc, "defs": defs, "operations": operations}
+        with _OPENAPI_LOCK:
+            _OPENAPI_SERVERS[server_name] = {
+                "doc": doc, "defs": defs, "operations": operations}
         return {"ok": True, "count": len(defs), "tools": defs,
                 "server": server_name,
                 "servers": sorted({op["server_url"] for op in operations.values()
                                    if op.get("server_url")})}
 
+    def openapi_unregister(self, name: str) -> dict[str, Any]:
+        """Drop an imported OpenAPI server (registry is owner-managed,
+        never an unbounded append-only leak)."""
+        with _OPENAPI_LOCK:
+            removed = _OPENAPI_SERVERS.pop(str(name), None)
+        return {"ok": removed is not None, "server": str(name),
+                "servers": sorted(_OPENAPI_SERVERS)}
+
+    @staticmethod
+    def openapi_servers() -> list[str]:
+        """Names of imported OpenAPI gateway servers."""
+        with _OPENAPI_LOCK:
+            return sorted(_OPENAPI_SERVERS)
+
     def call_openapi_tool(self, doc: Any, tool_name: str,
                           args: dict[str, Any] | None = None, *,
                           auth_env: str | None = None, grant: Any = None,
                           actor: str | None = None,
-                          timeout_s: float = 30.0) -> dict[str, Any]:
+                          timeout_s: float = 30.0,
+                          max_response_bytes: int = 8 * 1024 * 1024
+                          ) -> dict[str, Any]:
         """Call one converted OpenAPI operation over HTTP.
 
         Auth comes from the env var named by ``auth_env`` — the value
@@ -1188,6 +1302,8 @@ class ControlPlane:
         is given, the call is refused naming the missing auth.
         """
         who = actor or self.actor
+        if not (timeout_s and float(timeout_s) > 0):
+            raise ControlError("timeout_s must be positive")
         if not _granted(grant, NET_OUT):
             raise ControlError(
                 "OpenAPI calls need capability net.out, which this "
@@ -1257,6 +1373,11 @@ class ControlPlane:
                 query[str(key)] = str(value)
             elif where == "header":
                 headers[str(key)] = str(value)
+            elif where == "cookie":
+                existing = headers.get("Cookie", "")
+                headers["Cookie"] = (
+                    f"{existing}; {key}={value}" if existing
+                    else f"{key}={value}")
             else:
                 body[str(key)] = value
         for key, param in by_name.items():
@@ -1276,7 +1397,17 @@ class ControlPlane:
             method=str(operation["method"]))
         try:
             with urllib.request.urlopen(request, timeout=float(timeout_s)) as resp:
-                raw = resp.read()
+                # Bounded read (0 = owner-unlimited): a hostile or
+                # runaway endpoint cannot exhaust hub memory.
+                if max_response_bytes and int(max_response_bytes) > 0:
+                    raw = resp.read(int(max_response_bytes) + 1)
+                    if len(raw) > int(max_response_bytes):
+                        raise ControlError(
+                            "OpenAPI response exceeds "
+                            f"{int(max_response_bytes)} bytes "
+                            "(max_response_bytes=0 for unlimited)")
+                else:
+                    raw = resp.read()
                 content_type = resp.headers.get("Content-Type") or ""
                 status = int(resp.status)
         except urllib.error.HTTPError as exc:

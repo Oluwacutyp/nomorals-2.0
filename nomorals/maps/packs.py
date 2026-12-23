@@ -15,6 +15,7 @@ from pathlib import Path
 from .coords import BBox
 from .manifest import PackVerification, load_manifest, verify_pack
 from .receipts import OP_PACK_VERIFY, OUTCOME_FAILED, OUTCOME_OK, MapReceipt, MapReceiptStore
+from .learning import record_outcome as _record_outcome
 from .render import FixtureRenderer, PngBackend, RenderResult
 
 __all__ = ["render_pack_preview", "verify_pack_dir"]
@@ -29,7 +30,16 @@ def verify_pack_dir(pack_dir: Path | str, *,
     and signature state included, so the evidence trail carries
     what a surface would render.
     """
-    verification = verify_pack(pack_dir)
+    try:
+        verification = verify_pack(pack_dir)
+    except Exception as exc:
+        # No manifest / unreadable pack: errored, then re-raise —
+        # callers already handle PackError; learning must not hide it.
+        _record_outcome(
+            "pack_verify", False,
+            detail=f"{type(exc).__name__}: {exc}"[:200],
+            status="errored")
+        raise
     receipt = MapReceipt.mint(
         OP_PACK_VERIFY,
         OUTCOME_OK if verification.ok else OUTCOME_FAILED,
@@ -39,6 +49,8 @@ def verify_pack_dir(pack_dir: Path | str, *,
         + " · attribution: " + verification.attribution)
     if store is not None:
         store.append(receipt)
+    _record_outcome("pack_verify", bool(verification.ok),
+                    detail=verification.summary()[:200])
     return verification, receipt
 
 

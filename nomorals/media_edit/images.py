@@ -875,10 +875,26 @@ def validate_ops(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if name not in OP_ALLOWLIST:
             raise MediaEditError(
                 f"op {name!r} is not allowed; allowed: {sorted(OP_ALLOWLIST)}")
-        if name == "convert":
-            # convert is a save-time concern, keep it out of pixel ops
-            clean.append(dict(op))
-            continue
+        # Parameter honesty: a chain that validates must be runnable.
+        # Non-finite numbers and non-positive dimensions used to pass
+        # validation and explode (or silently no-op) inside Pillow.
+        for key, value in op.items():
+            if key == "op" or isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)):
+                if not math.isfinite(float(value)):
+                    raise MediaEditError(
+                        f"op {name!r} parameter {key!r} must be "
+                        f"finite, got {value!r}")
+                if key in ("width", "height", "size", "cols",
+                           "target_w", "target_h") and value <= 0:
+                    raise MediaEditError(
+                        f"op {name!r} parameter {key!r} must be "
+                        f"positive, got {value!r}")
+                if key in ("radius", "border_width") and value < 0:
+                    raise MediaEditError(
+                        f"op {name!r} parameter {key!r} must be "
+                        f">= 0, got {value!r}")
         clean.append(dict(op))
     return clean
 

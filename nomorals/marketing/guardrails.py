@@ -920,17 +920,79 @@ def fatigue_signal(store: GuardrailStore, adset_id: str,
         return out
 
 
+def _prefetch_metrics(rules, metrics_fn, workers=None):
+    """Parallel, deduplicated metrics fetch for one guardrail pass.
+
+    One ad-platform call per distinct adset, concurrently
+    (``workers`` / ``NM_MARKETING_GUARDRAIL_WORKERS``; ``0`` =
+    unlimited, a lane per adset; ``1`` = serial).  Returns a
+    metrics_fn serving the prefetched truth and re-raising a
+    fetch's own error in that adset's slot, so rule evaluation
+    keeps exactly its serial semantics.  Shared by evaluate()
+    and preview() — preview used to fetch serially (wave 11B).
+    """
+    if metrics_fn is None or len(rules) <= 1:
+        return metrics_fn
+    adsets = list(dict.fromkeys(r.adset_id for r in rules))
+    if len(adsets) <= 1:
+        return metrics_fn
+    width = workers
+    if width is None:
+        import os as _os
+
+        raw = (_os.environ.get("NM_MARKETING_GUARDRAIL_WORKERS")
+               or "").strip()
+        try:
+            width = int(raw) if raw else 8
+        except ValueError:
+            width = 8
+    width = (len(adsets) if int(width) <= 0
+             else max(1, min(int(width), len(adsets))))
+    if width <= 1:
+        return metrics_fn
+    cache: dict[str, Any] = {}
+    errors: dict[str, BaseException] = {}
+
+    def _fetch(adset_id: str) -> None:
+        try:
+            cache[adset_id] = metrics_fn(adset_id)
+        except BaseException as exc:  # noqa: BLE001
+            errors[adset_id] = exc
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(
+            max_workers=width,
+            thread_name_prefix="nm-guardrails") as pool:
+        list(pool.map(_fetch, adsets))
+    live_fn = metrics_fn
+
+    def cached(adset_id: str, _cache=cache, _errors=errors,
+               _live=live_fn):
+        if adset_id in _errors:
+            raise _errors[adset_id]
+        if adset_id in _cache:
+            return _cache[adset_id]
+        return _live(adset_id)
+
+    return cached
+
+
 # ── dry-run preview ───────────────────────────────────────────────────────
 
 def preview(store: GuardrailStore,
-            metrics_fn: MetricsFn | None = None) -> list[dict]:
+            metrics_fn: MetricsFn | None = None,
+            workers: int | None = None) -> list[dict]:
     """'What would fire right now' — no streak changes, no firing, no audit.
-    Never raises."""
+    Never raises.  Metrics prefetch in parallel (deduped per
+    adset) exactly like evaluate(); rows stay in rule order."""
     out: list[dict] = []
     try:
         if store is None:
             return out
-        for rule in store.list_rules(active_only=True):
+        rules = store.list_rules(active_only=True)
+        metrics_fn = _prefetch_metrics(rules, metrics_fn, workers)
+        for rule in rules:
             try:
                 info: dict = {"rule_id": rule.rule_id,
                               "adset_id": rule.adset_id,
@@ -1018,45 +1080,7 @@ def evaluate(store: GuardrailStore, metrics_fn: MetricsFn | None = None,
         if store is None:
             return fired
         rules = store.list_rules(active_only=True)
-        if metrics_fn is not None and len(rules) > 1:
-            adsets = list(dict.fromkeys(r.adset_id for r in rules))
-            width = workers
-            if width is None:
-                import os as _os
-
-                raw = (_os.environ.get("NM_MARKETING_GUARDRAIL_WORKERS")
-                       or "").strip()
-                try:
-                    width = int(raw) if raw else 8
-                except ValueError:
-                    width = 8
-            width = max(1, min(int(width), len(adsets)))
-            if width > 1 and len(adsets) > 1:
-                cache: dict[str, Any] = {}
-                errors: dict[str, BaseException] = {}
-
-                def _fetch(adset_id: str) -> None:
-                    try:
-                        cache[adset_id] = metrics_fn(adset_id)
-                    except BaseException as exc:  # noqa: BLE001
-                        errors[adset_id] = exc
-
-                from concurrent.futures import ThreadPoolExecutor
-
-                with ThreadPoolExecutor(
-                        max_workers=width,
-                        thread_name_prefix="nm-guardrails") as pool:
-                    list(pool.map(_fetch, adsets))
-                live_fn = metrics_fn
-
-                def metrics_fn(adset_id: str, _cache=cache,
-                               _errors=errors, _live=live_fn):  # noqa: F811
-                    if adset_id in _errors:
-                        raise _errors[adset_id]
-                    if adset_id in _cache:
-                        return _cache[adset_id]
-                    return _live(adset_id)
-
+        metrics_fn = _prefetch_metrics(rules, metrics_fn, workers)
         for rule in rules:
             try:
                 fa = _evaluate_rule(store, rule, metrics_fn, executor_fn)
@@ -1591,3 +1615,29 @@ def control_guardrails(tail: str, context=None, chat=None, **kwargs: Any) -> str
     except Exception as e:
         record_failure("guardrails.control_guardrails", e)
         return "guardrails hit a snag — try again."
+
+
+__all__ = [
+    'Rule',
+    'FiredAction',
+    'parse_naira_kobo',
+    'format_naira',
+    'GuardrailStore',
+    'parse_rule',
+    'RULE_PRESETS',
+    'add_preset',
+    'record_metrics',
+    'fatigue_signal',
+    'preview',
+    'evaluate',
+    'execute_override',
+    'GUARDRAILS_JOB',
+    'GUARDRAILS_CRON',
+    'GUARDRAILS_TICK_TOOL',
+    'run_guardrails_once',
+    'recorded_metrics_fn',
+    'ensure_schedule',
+    'format_rule',
+    'format_fired',
+    'control_guardrails',
+]

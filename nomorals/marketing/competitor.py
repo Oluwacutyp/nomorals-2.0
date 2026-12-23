@@ -1159,3 +1159,27 @@ def control_competitor(tail: str, context=None, chat=None,
     except Exception as e:
         record_failure("competitor.control_competitor", e)
         return "competitor intel hit a snag — try again."
+
+
+__all__ = [
+    'Post',
+    'Pillar',
+    'Cadence',
+    'Engagement',
+    'CompetitorReport',
+    'analyze_pillars',
+    'analyze_cadence',
+    'analyze_engagement',
+    'top_posts',
+    'viral_posts',
+    'best_times',
+    'analyze_hashtags',
+    'key_insights',
+    'benchmark',
+    'content_gaps',
+    'to_briefs',
+    'CompetitorStore',
+    'aeo_compare',
+    'competitor_buttons',
+    'control_competitor',
+]

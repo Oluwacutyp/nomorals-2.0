@@ -46,6 +46,7 @@ from .cadence import maintenance_status as _maintenance_cadence_status
 from .cadence import status as _cadence_status
 from .embeddings import Embedder
 from .failures import record_failure
+from .learning import record_outcome as _record_outcome
 from .scopes import normalize_scope, record_matches_scope, scope_tag
 from .vector_backends import VectorBackend, select_vector_backend
 
@@ -614,6 +615,8 @@ class MemoryManager:
         """
         content = (content or "").strip()
         if not content:
+            _record_outcome("remember", False,
+                            detail="empty content: nothing stored")
             return ""
         now = time.time()
         record_id = new_id()
@@ -681,6 +684,8 @@ class MemoryManager:
                 )
                 self._index_text(record_id, content)
         self.stats["remembered"] += 1
+        _record_outcome("remember", True,
+                        detail=f"stored kind={kind} indexed={index}")
         if self.repo.count() >= self.consolidate_every and (now - self._last_consolidation) > 60:
             # ADDITIVE only: the destructive consolidate() (simhash dedupe
             # + forget_below) deletes memories, so it stays explicit and
@@ -701,6 +706,8 @@ class MemoryManager:
         """
         materialized = [(c.strip(), k) for c, k in items if c and c.strip()]
         if not materialized:
+            _record_outcome("remember_many", False,
+                            detail="empty batch: nothing stored")
             return []
         now = time.time()
         ids = [new_id() for _ in materialized]
@@ -723,13 +730,20 @@ class MemoryManager:
             }
             for i, (content, kind) in enumerate(materialized)
         ]
-        vectors = self.embedder.embed_many([c for c, _ in materialized])
+        # ``index=False`` means what it means in remember(): no
+        # embedding, no vector/lexical index (wave-13: it was
+        # silently ignored here, so bulk imports paid the embed
+        # cost and landed in recall anyway).
+        index = bool(kw.get("index", True))
+        vectors = (self.embedder.embed_many(
+            [c for c, _ in materialized]) if index else [])
         with self.db.transaction():
             self.repo.create_many(rows)
-            self.semantic.put_many(
-                [(vectors[i], ids[i]) for i in range(len(ids))],
-                space=self._embed_space(),
-            )
+            if index:
+                self.semantic.put_many(
+                    [(vectors[i], ids[i]) for i in range(len(ids))],
+                    space=self._embed_space(),
+                )
             # NB: embedding_id is intentionally not written back here. The
             # VectorBackend.put_many contract returns one id per input but
             # does NOT guarantee input order (usearch groups by dimension),
@@ -737,10 +751,15 @@ class MemoryManager:
             # backends. The column is informational only — nothing reads it
             # functionally — and repair_embeddings() sets it correctly via
             # the single-put path, which is per-owner by contract.
-            self.fts.put_many(
-                (self._rowid(ids[i]), [materialized[i][0]]) for i in range(len(ids))
-            )
+            if index:
+                self.fts.put_many(
+                    (self._rowid(ids[i]), [materialized[i][0]])
+                    for i in range(len(ids))
+                )
         self.stats["remembered"] += len(ids)
+        _record_outcome("remember_many", True,
+                        detail=f"stored {len(ids)} records "
+                               f"indexed={index}")
         return ids
 
     def _index_text(self, record_id: str, content: str) -> None:
@@ -1023,7 +1042,14 @@ class MemoryManager:
         normalize_scores(top)
         if top:
             self._touch([r.id for r in top])
-        return RecallResult(records=top, query=query, elapsed_ms=(time.perf_counter() - started) * 1000)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        # Found = success; an empty recall is the miss it is.
+        _record_outcome(
+            "recall", bool(top),
+            detail=(f"{len(top)} hits" if top
+                    else "no hits for query"),
+            latency_ms=elapsed_ms)
+        return RecallResult(records=top, query=query, elapsed_ms=elapsed_ms)
 
     def _mmr_diversify(self, query: str, candidates: list[MemoryRecord],
                        limit: int, diversity: float, *,
@@ -1267,6 +1293,8 @@ class MemoryManager:
         mode = self._tombstone_mode(tombstone_mode)
         record = self.get(record_id)
         if record is None:
+            _record_outcome("forget", False,
+                            detail="record not found")
             return 0
         if mode == "quarantine":
             md = dict(record.metadata or {})
@@ -1275,10 +1303,16 @@ class MemoryManager:
             n = self.update(record_id, metadata=md)
             if n:
                 self.stats["forgotten"] += 1
+            _record_outcome("forget", bool(n),
+                            detail=f"quarantine updated={n}")
             return int(bool(n))
         if mode != "none" and not self._write_tombstone(
                 record, reason=reason, actor=actor,
                 superseded_by=superseded_by, mode=mode):
+            _record_outcome(
+                "forget", False,
+                detail="tombstone write failed: record kept",
+                status="errored")
             return 0  # no deletion without its undo copy
         self.semantic.delete_owner(record_id)
         rowid = self._rowid(record_id)
@@ -1286,6 +1320,8 @@ class MemoryManager:
             self.fts.delete(rowid)
         removed = self.repo.delete(record_id)
         self.stats["forgotten"] += removed
+        _record_outcome("forget", bool(removed),
+                        detail=f"mode={mode} removed={removed}")
         return removed
 
     def tombstones(self, *, limit: int = 0) -> list[dict[str, Any]]:
@@ -1688,6 +1724,16 @@ class MemoryManager:
         report["tombstone_mode"] = self._tombstone_mode()
         report["seconds"] = round(time.perf_counter() - started, 3)
         report["remaining"] = self.repo.count()
+        _record_outcome(
+            "consolidate", not report.get("forget_failed"),
+            detail=(f"episodes={report['episodes']} "
+                    f"merged={report['merged']} "
+                    f"summaries={report['summaries']} "
+                    f"forgotten={report['forgotten']} "
+                    f"dry_run={dry_run}"),
+            latency_ms=report["seconds"] * 1000,
+            status=("errored" if report.get("forget_failed")
+                    else None))
         self._last_consolidation_report = dict(report)
         _log.debug("consolidation: %s", report)
         return report

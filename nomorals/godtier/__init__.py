@@ -1,10 +1,13 @@
 """God-tier organ: the completeness scorecard studio.
 
-A standalone audit corporation (direction, inventory, grading
-specialists, aggregation, QA, reporting) that also composes into the
-whole system via the tool registry, CLI ``main``, and a versioned
-JSON work queue. See :mod:`nomorals.godtier.scorecard`. Signals are
-proxies, not proof; the scorecard advises and never gates the owner.
+A standalone audit corporation whose departments are real
+submodules — direction/studio (parallel parsing lanes, incremental
+cache), inventory, grading specialists, aggregation, QA, reporting,
+records, plus the department-contract studio — composing into the
+whole system via the tool registry, CLI ``main``, department
+learning, and a versioned JSON work queue.  See
+:mod:`nomorals.godtier.scorecard`.  Signals are proxies, not proof;
+the scorecard advises and never gates the owner.
 """
 
 from .departments import (
@@ -33,14 +36,21 @@ from .scorecard import (
     ScorecardStudio,
     SignalGrade,
     build_scorecard,
+    cache_stats,
+    clear_caches,
     default_root,
     grade_for,
+    health,
     layer_for,
+    learning_stats,
     main,
+    metrics,
     render_module,
     render_package,
     render_summary,
     render_weakest,
+    resolve_workers,
+    self_proof,
 )
 
 __all__ = [
@@ -67,12 +77,19 @@ __all__ = [
     "ScorecardStudio",
     "SignalGrade",
     "build_scorecard",
+    "cache_stats",
+    "clear_caches",
     "default_root",
     "grade_for",
+    "health",
     "layer_for",
+    "learning_stats",
     "main",
+    "metrics",
     "render_module",
     "render_package",
     "render_summary",
     "render_weakest",
+    "resolve_workers",
+    "self_proof",
 ]

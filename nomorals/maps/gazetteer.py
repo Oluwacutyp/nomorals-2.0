@@ -90,7 +90,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ..core.failures import record_failure
+from .failures import record_failure
+from .learning import record_outcome as _record_outcome
 from ..core.limits import register_cap
 from ..location.primitives import LatLon, haversine_m
 from .manifest import PackManifest
@@ -1065,6 +1066,13 @@ class Gazetteer:
                 total = int(row[0]) if row else 0
             finally:
                 conn.close()
+        corrupt = sum(len(r.corrupt_tiles) for r in results)
+        _record_outcome(
+            "index_build", corrupt == 0,
+            detail=(f"{len(results)} packs, {total} entries, "
+                    f"built_any={built_any}, "
+                    f"corrupt_tiles={corrupt}"),
+            status=None if corrupt == 0 else "errored")
         return IndexBuildResult(
             packs=tuple(results), total_entries=total,
             built_any=built_any, receipt=receipt)
@@ -1132,6 +1140,14 @@ class Gazetteer:
             pack_ids, outcome, quiet)
         if isinstance(candidates, list):
             candidates = tuple(candidates)
+        # Department learning (wave-13): found = success; an honest
+        # empty/unavailable answer is the miss it is, reason named.
+        _record_outcome(
+            "geocode", bool(candidates),
+            detail=(f"{len(candidates)} candidates via {provider}"
+                    if candidates else
+                    f"no candidates: outcome={outcome} "
+                    f"provider={provider} note={note or 'empty'}"))
         return GeocodeResult(
             query=query, candidates=tuple(candidates),
             posture=posture, provider=provider, note=note,
@@ -1264,6 +1280,12 @@ class Gazetteer:
             + format(point.lon, ".4f"), candidates, posture,
             provider, pack_ids, outcome, quiet,
             nearest_first=True)
+        _record_outcome(
+            "reverse_geocode", bool(candidates),
+            detail=(f"{len(candidates)} candidates via {provider}"
+                    if candidates else
+                    f"no candidates: outcome={outcome} "
+                    f"provider={provider} note={note or 'empty'}"))
         return ReverseResult(
             lat=point.lat, lon=point.lon,
             candidates=tuple(candidates), searched_km=widest,

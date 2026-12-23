@@ -189,6 +189,7 @@ class MQTTBridge:
         self._connected = False
         self._thread: threading.Thread | None = None
         self._wake = threading.Event()
+        self._state_cond = threading.Condition()
         self._backoff_s = _BACKOFF_START
         _log.info("MQTT bridge configured for %s:%d (prefix %s)",
                   self._host, self._port, self._prefix)
@@ -319,12 +320,20 @@ class MQTTBridge:
         confirmation after a command). Returns False on timeout."""
         want = str(state)
         deadline = self._clock() + max(0.1, timeout)
-        while self._clock() < deadline:
-            cached = self._state_cache.get(str(device), {})
-            if str(cached.get("state")) == want:
-                return True
-            time.sleep(poll_interval)
-        return False
+        # Condition wait, not a sleep-poll: _handle_message notifies
+        # on every state change, so confirmation is instant and an
+        # idle waiter costs nothing.  poll_interval remains only as
+        # the wake-up granularity for injected fake clocks.
+        with self._state_cond:
+            while True:
+                cached = self._state_cache.get(str(device), {})
+                if str(cached.get("state")) == want:
+                    return True
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    return False
+                self._state_cond.wait(
+                    timeout=min(max(0.01, poll_interval), remaining))
 
     def set_state_wait(self, device: str, state: Any, *,
                        timeout: float = 10.0) -> bool:
@@ -349,8 +358,16 @@ class MQTTBridge:
         return self.publish(get_topic(device, prefix=self._prefix), "")
 
     def device_state(self, device: str) -> dict[str, Any] | None:
-        """Last-known state from the retained cache (no broker needed)."""
-        return self._state_cache.get(str(device))
+        """Last-known state from the retained cache (no broker needed).
+
+        A copy: callers used to receive the live cache dict and could
+        corrupt the bridge's truth (or race its writer) by mutating
+        what they were handed."""
+        cached = self._state_cache.get(str(device))
+        if cached is None:
+            return None
+        return {**cached,
+                "attributes": dict(cached.get("attributes") or {})}
 
     def availability(self, device: str) -> str | None:
         """``"online"`` / ``"offline"`` / ``None`` (never seen)."""
@@ -497,12 +514,14 @@ class MQTTBridge:
             attributes = {}
         old = self._state_cache.get(device, {})
         old_state = old.get("state")
-        self._state_cache[device] = {
-            "state": new_state,
-            "attributes": attributes,
-            "raw": payload,
-            "last_changed": self._clock(),
-        }
+        with self._state_cond:
+            self._state_cache[device] = {
+                "state": new_state,
+                "attributes": attributes,
+                "raw": payload,
+                "last_changed": self._clock(),
+            }
+            self._state_cond.notify_all()
         self._route_trigger(device, old_state, new_state, attributes)
         self._dispatch_raw(topic, payload)
 
@@ -523,7 +542,7 @@ class MQTTBridge:
         i = 0
         while i < len(sp):
             if sp[i] == "#":
-                return True
+                return i == len(sp) - 1  # '#' is only valid last
             if i >= len(tp) or (sp[i] != "+" and sp[i] != tp[i]):
                 return False
             i += 1

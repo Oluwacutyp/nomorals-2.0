@@ -701,8 +701,10 @@ _DDL = (
 def _aeo_workers(workers: int | None, pairs: int) -> int:
     """Fan-out width: explicit arg > NM_MARKETING_AEO_WORKERS > 8.
 
-    Owner override unlimited (any positive width); 1 forces the old
-    serial path. Never wider than the work itself.
+    Owner override unlimited: ``0``/negative = a lane per pair
+    (the system-wide convention — it used to collapse to serial,
+    wave 11B bug fix); 1 forces the old serial path. Never wider
+    than the work itself.
     """
     width = workers
     if width is None:
@@ -711,6 +713,8 @@ def _aeo_workers(workers: int | None, pairs: int) -> int:
             width = int(raw) if raw else 8
         except ValueError:
             width = 8
+    if int(width) <= 0:
+        return max(1, pairs)
     return max(1, min(int(width), max(1, pairs)))
 
 
@@ -1214,3 +1218,30 @@ def control_aeo(tail: str, context=None, chat=None, **kwargs) -> str:
     except Exception:  # noqa: BLE001
         _log.warning("aeo control failed", exc_info=True)
         return "aeo hit a snag — try again."
+
+
+__all__ = [
+    'ENGINES',
+    'ENGINE_NAMES',
+    'COST_PER_PAIR_USD',
+    'default_prompts',
+    'EngineResponse',
+    'Mention',
+    'VisibilityReport',
+    'parse_citations',
+    'find_mentions',
+    'classify_positioning',
+    'sentiment_score',
+    'expand_prompts',
+    'citation_quality',
+    'sparkline',
+    'AI_CRAWLER_TOKENS',
+    'site_readiness_check',
+    'cross_check',
+    'AEOTracker',
+    'estimate_cost',
+    'AEO_CRON',
+    'AEO_WEEKLY_ACTION',
+    'ensure_weekly',
+    'control_aeo',
+]

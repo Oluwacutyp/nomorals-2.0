@@ -1169,14 +1169,17 @@ class SendEngine:
     def _drain_width(self, workers: int | None, rows: int) -> int:
         """Parallel drain width: arg > NM_MARKETING_SEND_WORKERS > 8.
 
-        Owner override unlimited; 1 = serial. An in-memory queue
+        Owner override unlimited (``0``/negative = a lane per row;
+        it used to collapse to serial, wave 11B); 1 = serial.
+        An in-memory queue
         cannot clone per-worker connections, so it stays serial
         (honest degradation, capability unchanged).
         """
         width = workers
         if width is None:
             width = env_int("NM_MARKETING_SEND_WORKERS", 8)
-        width = max(1, min(int(width), max(1, rows)))
+        width = (max(1, rows) if int(width) <= 0
+                 else max(1, min(int(width), max(1, rows))))
         if width > 1 and (not self._db_path
                           or self._db_path == ":memory:"):
             return 1
@@ -2559,3 +2562,31 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
     except Exception:  # noqa: BLE001
         _log.warning("send control failed", exc_info=True)
         return "send hit a snag — try again."
+
+
+__all__ = [
+    'PROFILE_BATCH',
+    'COST_PER_MSG_KOBO',
+    'MAX_ATTEMPTS',
+    'BACKOFF_BASE_S',
+    'max_attempts',
+    'backoff_base_s',
+    'batch_limit',
+    'default_rate_per_minute',
+    'BACKEND_ENV',
+    'backend_status',
+    'render_template',
+    'Provider',
+    'QueuedSend',
+    'BUILTIN_PROVIDERS',
+    'HARD_BOUNCE_CLASSES',
+    'parse_dsn',
+    'CLAIM_TTL',
+    'spam_score',
+    'warmup_plan',
+    'deliverability_check',
+    'SendEngine',
+    'get_engine',
+    'SEND_CRON_ACTION',
+    'control_send',
+]

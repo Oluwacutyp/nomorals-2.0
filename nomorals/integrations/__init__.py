@@ -15,6 +15,11 @@ This package provides integrations with various external services:
 - Payments (crypto wallets, payment processors, virtual cards)
 - Voice (TTS/STT, voice messages)
 
+The corporation around the specialists (catalog + honest backends,
+parallel batch lanes, metrics, department learning, QA, standalone
+proof) lives in :mod:`nomorals.integrations.department`; standalone:
+``python -m nomorals.integrations demo|doctor|health|json``.
+
 Each integration supports multiple methods where possible:
 - API-based (fastest, most reliable)
 - Browser automation (most flexible, works with any web interface)
@@ -98,6 +103,14 @@ __all__ = [
     "ControlNotEnabledError",
     "WemoBackend",
     "RazberryBackend",
+    # department corporation (lazy)
+    "department",
+    "integrations_health",
+    "integrations_doctor",
+    "integrations_catalog",
+    "integrations_dispatch_batch",
+    "integrations_learning_stats",
+    "integrations_self_proof",
 ]
 
 # module-name → real module, attr → attribute inside it. Resolved on first
@@ -124,6 +137,13 @@ _LAZY = {
     "ControlNotEnabledError": (".home", "ControlNotEnabledError"),
     "WemoBackend": (".home", "WemoBackend"),
     "RazberryBackend": (".home", "RazberryBackend"),
+    "department": (".department", None),
+    "integrations_health": (".department", "integrations_health"),
+    "integrations_doctor": (".department", "doctor"),
+    "integrations_catalog": (".department", "catalog"),
+    "integrations_dispatch_batch": (".department", "dispatch_batch"),
+    "integrations_learning_stats": (".department", "learning_stats"),
+    "integrations_self_proof": (".department", "self_proof"),
 }
 
 _LAZY_CACHE: dict[str, object] = {}

@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.failures import record_failure
+from .failures import record_failure
 from ..core.logging_setup import get_logger
 from .definitions import (
     BUILDER_NE_RASTER,

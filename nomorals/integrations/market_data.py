@@ -2577,15 +2577,59 @@ def order_book(symbol: str, market: str = "crypto",
 
 
 def batch_quotes(symbols: list[str],
-                 market: str = "crypto") -> list[dict[str, Any]]:
-    """Quotes for many symbols; each failure degrades to None-safe skip."""
-    out = []
-    for sym in symbols or []:
+                 market: str = "crypto", *,
+                 workers: int | None = None,
+                 owner: bool = False) -> list[dict[str, Any]]:
+    """Quotes for many symbols, in input order; failures skip.
+
+    Symbols are independent network fetches: they run in parallel on
+    priority lanes (per-symbol FIFO so a duplicated symbol never
+    overlaps itself, reserved owner-interactive lane, profile-aware
+    width, owner ``workers=`` override unlimited).  The old serial
+    loop paid one full provider-chain latency per symbol — a watchlist
+    of 20 was 20 sequential timeouts on a bad day."""
+    items = list(symbols or [])
+    if not items:
+        return []
+    if len(items) == 1:
         try:
-            out.append(quote(sym, market=market))
+            return [quote(items[0], market=market)]
+        except MarketDataError as exc:
+            _log.debug("batch quote failed for %s: %s", items[0], exc)
+            return []
+    results: list[dict[str, Any] | None] = [None] * len(items)
+
+    def _one(index: int, sym: str) -> None:
+        try:
+            results[index] = quote(sym, market=market)
         except MarketDataError as exc:
             _log.debug("batch quote failed for %s: %s", sym, exc)
-    return out
+        except Exception as exc:  # noqa: BLE001 - isolate per symbol
+            _log.debug("batch quote error for %s: %s", sym, exc)
+
+    try:
+        from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
+
+        lanes = PriorityLaneExecutor(
+            workers=workers, thread_name_prefix="market-quotes")
+        try:
+            futures = [lanes.submit(
+                _one, i, sym,
+                priority=INTERACTIVE if owner else BACKGROUND,
+                key=f"quote:{market}:{str(sym).upper()}")
+                for i, sym in enumerate(items)]
+            for future in futures:
+                future.result()
+        finally:
+            lanes.shutdown(wait=True)
+    except Exception:  # noqa: BLE001 - lanes unavailable: still parallel
+        from concurrent.futures import ThreadPoolExecutor
+
+        width = workers or min(16, len(items))
+        with ThreadPoolExecutor(max_workers=max(1, width),
+                                thread_name_prefix="market-quotes") as pool:
+            list(pool.map(lambda pair: _one(*pair), enumerate(items)))
+    return [r for r in results if r is not None]
 
 
 async def stream_quotes(symbols: list[str], market: str = "crypto",
@@ -2615,11 +2659,17 @@ async def stream_quotes(symbols: list[str], market: str = "crypto",
         finally:
             await ex.close()
         return
-    # REST poll fallback
+    # REST poll fallback.  batch_quotes is blocking network I/O:
+    # running it inline froze the event loop (every other task on it
+    # starved for the whole poll).  Offload to a thread; the quotes
+    # themselves already fan out on lanes inside batch_quotes.
+    import asyncio
+
     while True:
-        for q in batch_quotes(symbols, market=market):
+        quotes = await asyncio.to_thread(
+            batch_quotes, symbols, market=market)
+        for q in quotes:
             yield dict(q, ts=time.time())
-        import asyncio
         await asyncio.sleep(max(1.0, interval))
 
 

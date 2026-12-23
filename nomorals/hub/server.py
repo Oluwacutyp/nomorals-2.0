@@ -95,6 +95,18 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    """A finite float env var, or ``default`` when unset/unparseable."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return default
+    return value if math.isfinite(value) else default
+
+
 def hub_config() -> dict[str, Any]:
     """The hub's effective limits, after env overrides.
 
@@ -105,8 +117,8 @@ def hub_config() -> dict[str, Any]:
     return {
         "max_body_bytes": _env_int("NM_HUB_MAX_BODY_BYTES", MAX_BODY_BYTES),
         "pull_max_limit": _env_int("NM_HUB_PULL_MAX_LIMIT", PULL_MAX_LIMIT),
-        "max_wait_seconds": float(
-            os.environ.get("NM_HUB_MAX_WAIT_SECONDS") or MAX_WAIT_SECONDS),
+        "max_wait_seconds": max(0.0, _env_float(
+            "NM_HUB_MAX_WAIT_SECONDS", MAX_WAIT_SECONDS)),
     }
 
 #: Default per-IP request budget: 600 requests per 60s window. Generous
@@ -253,6 +265,14 @@ class _RateLimiter:
             tokens = min(self.capacity, tokens + (now - last) * self._refill)
             if tokens >= 1.0:
                 self._buckets[key] = [tokens - 1.0, now]
+                if len(self._buckets) > 10_000:
+                    # Prune on the allowed path too: a scan of distinct
+                    # IPs that never hits the limit must not grow the
+                    # bucket map without bound.
+                    self._buckets = {
+                        k: v for k, v in self._buckets.items()
+                        if now - v[1] < self.window * 2
+                    }
                 return True, 0.0
             retry_after = ((1.0 - tokens) / self._refill
                            if self._refill > 0 else self.window)
@@ -292,10 +312,63 @@ def _qfloat(query: dict[str, list[str]], name: str, default: float) -> float:
     if raw == "":
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         raise _HttpError(400, "bad_request",
                          f"bad {name}: {raw!r}") from None
+    if not math.isfinite(value):
+        raise _HttpError(400, "bad_request",
+                         f"bad {name}: {raw!r} (not finite)")
+    return value
+
+
+def _body_float(body: dict[str, Any], name: str,
+                default: float = 0.0) -> float:
+    """Finite float body field; bool/NaN/inf/junk fail as 400."""
+    raw = body.get(name)
+    if raw in (None, ""):
+        return default
+    if isinstance(raw, bool):
+        raise _HttpError(400, "bad_request", f"bad {name}: {raw!r}")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise _HttpError(400, "bad_request",
+                         f"bad {name}: {raw!r}") from None
+    if not math.isfinite(value):
+        raise _HttpError(400, "bad_request",
+                         f"bad {name}: {raw!r} (not finite)")
+    return value
+
+
+def _body_int(body: dict[str, Any], name: str,
+              default: int = 0) -> int:
+    """Integer body field; bool/float-drift/junk fail as 400."""
+    raw = body.get(name)
+    if raw in (None, ""):
+        return default
+    if isinstance(raw, bool):
+        raise _HttpError(400, "bad_request", f"bad {name}: {raw!r}")
+    try:
+        if isinstance(raw, float) and not raw.is_integer():
+            raise ValueError
+        return int(raw)
+    except (TypeError, ValueError):
+        raise _HttpError(400, "bad_request",
+                         f"bad {name}: {raw!r}") from None
+
+
+def _body_str_list(body: dict[str, Any], name: str) -> list[str]:
+    """List-of-strings body field. A bare string is a 400, never
+    silently iterated character-by-character into capabilities."""
+    raw = body.get(name)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(
+            isinstance(v, str) for v in raw):
+        raise _HttpError(400, "bad_request",
+                         f"{name} must be a list of strings")
+    return list(raw)
 
 
 def _emit(topic: str, data: dict[str, Any]) -> None:
@@ -337,6 +410,16 @@ class HubServer:
       ``NM_HUB_SHARD_DB`` overrides; in-memory hub → in-memory box).
       ``NM_HUB_SHARD=0`` disables the shard endpoints honestly
       (503 ``shard_disabled``), never a silent 404.
+    * ``shard_peers`` — peer hubs for production shard composition
+      (``node=url,...`` / mapping / JSON; unset: discovered from
+      ``NM_MESH_SHARD_PEERS`` / the durable registry under
+      ``$NM_HOME`` / an ``NM_HUB_URL`` candidate).  When peers are
+      configured, ``start()`` boot-attaches this hub's shard box
+      to them (parallel probe, heartbeat gossip, outbox recovery)
+      via :mod:`nomorals.mesh.composition`; a dead peer is
+      reported in status, never boot-blocking.  No peers: the
+      lazy behaviour above, zero cost.  ``shard_sender`` injects
+      the wire sender (tests: in-process fakes, no sockets).
 
     Plain-argument config wins; when an argument is left at its default
     the matching ``NM_HUB_*`` env var (``TOKEN``, ``HOST``, ``PORT``,
@@ -363,13 +446,28 @@ class HubServer:
         shard_box: Any = None,
         shard_node_id: str = "",
         shard_db_path: str = "",
+        shard_peers: Any = None,
+        shard_sender: Any = None,
+        shard_home: Any = None,
     ) -> None:
         if db is None:
             raise ValueError("db is required")
         if host == "127.0.0.1":
             host = os.environ.get("NM_HUB_HOST") or host
         if port == 8861:
-            port = int(os.environ.get("NM_HUB_PORT") or port)
+            port = _env_int("NM_HUB_PORT", port)
+        if isinstance(port, bool) or not (0 <= int(port) <= 65535):
+            raise ValueError(f"hub port out of range: {port!r}")
+        port = int(port)
+        if not str(host or "").strip():
+            raise ValueError("hub host must be non-empty")
+        if not math.isfinite(float(request_timeout)) \
+                or float(request_timeout) <= 0:
+            raise ValueError("request_timeout must be positive")
+        if not math.isfinite(float(rate_window)) or float(rate_window) <= 0:
+            raise ValueError("rate_window must be positive")
+        if not math.isfinite(float(max_wait)) or float(max_wait) < 0:
+            raise ValueError("max_wait must be >= 0 (0 = uncapped)")
         token = token or os.environ.get("NM_HUB_TOKEN") or ""
         if certfile is None:
             certfile = os.environ.get("NM_HUB_CERT") or None
@@ -380,8 +478,7 @@ class HubServer:
                 "certfile and keyfile must be given together "
                 "(NM_HUB_CERT / NM_HUB_KEY)")
         if rate_limit is None:
-            rate_limit = int(os.environ.get("NM_HUB_RATE_LIMIT")
-                             or DEFAULT_RATE_LIMIT)
+            rate_limit = _env_int("NM_HUB_RATE_LIMIT", DEFAULT_RATE_LIMIT)
         if cors_origins is None:
             raw = os.environ.get("NM_HUB_CORS_ORIGINS") or ""
             cors_origins = tuple(
@@ -427,9 +524,15 @@ class HubServer:
         self.shard_enabled = (
             os.environ.get("NM_HUB_SHARD", "1").strip().lower()
             not in ("0", "false", "no", "off"))
+        self._shard_peers = shard_peers
+        self._shard_sender = shard_sender
+        self._shard_home = shard_home
+        self._shard_composition: Any = None
+        self._shard_attach_error = ""
         self._started_at = time.time()
         self._metrics_lock = threading.Lock()
         self._req_total: dict[tuple[str, str], int] = {}
+        self._req_latency: dict[str, list[float]] = {}
         self._scrape_errors: dict[str, int] = {}
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -469,6 +572,13 @@ class HubServer:
                 "enabled": self.shard_enabled,
                 "node_id": self.shard_node_id,
                 "serving": self._shard_service is not None,
+                "attached": self._shard_composition is not None,
+                "peers": (self._shard_composition.peers
+                          if self._shard_composition else {}),
+                "probe": (self._shard_composition.report.get(
+                    "probe", []) if self._shard_composition
+                    else []),
+                "attach_error": self._shard_attach_error,
                 "routes": [r for r in ROUTE_INDEX
                            if "/mesh/shard/" in r],
             },
@@ -501,6 +611,48 @@ class HubServer:
     def shard_box(self) -> Any:
         """The box behind the shard endpoints (creates it lazily)."""
         return self.shard_service.box
+
+    @property
+    def shard_composition(self) -> Any:
+        """The boot-attached shard composition, or None."""
+        return self._shard_composition
+
+    def _boot_attach_shard(self) -> None:
+        """Attach this hub's shard box to its peers at start().
+
+        Only when peers are actually configured (explicit /
+        ``NM_MESH_SHARD_PEERS`` / durable registry / ``NM_HUB_URL``
+        candidate); otherwise the lazy shard service stays lazy
+        and boot pays nothing.  Fail-open: an attach failure is
+        recorded in status and the hub still serves mesh/sync —
+        recovery is ``nm mesh shard attach``, not a dead hub.
+        """
+        if not self.shard_enabled or self._shard_composition:
+            return
+        try:
+            from ..mesh.composition import attach_shard, discover_peers
+            discovery = discover_peers(self._shard_peers,
+                                       home=self._shard_home)
+            if not discovery["peers"] and not discovery["candidates"]:
+                return
+            self._shard_composition = attach_shard(
+                box=self.shard_box, peers=self._shard_peers,
+                home=self._shard_home, token=self.token,
+                sender=self._shard_sender)
+            self._shard_attach_error = ""
+            _log.info("hub shard boot-attached: node=%s peers=%s",
+                      self.shard_node_id,
+                      sorted(self._shard_composition.peers))
+        except Exception as exc:  # noqa: BLE001 - fail-open boot
+            self._shard_attach_error = f"{type(exc).__name__}: {exc}"
+            _log.warning("hub shard boot-attach failed: %s", exc)
+
+    def _cap_wait(self, wait: float) -> float:
+        """Clamp a long-poll wait. ``max_wait == 0`` is owner-uncapped
+        (documented), NOT zero wait — the old ``min(wait, 0)`` silently
+        disabled every long-poll on an uncapped hub."""
+        wait = max(0.0, float(wait))
+        return wait if self.max_wait == 0 else min(wait, self.max_wait)
 
     # ── auth / limits ────────────────────────────────────────────────────
 
@@ -599,11 +751,54 @@ class HubServer:
         if raw:
             handler.wfile.write(raw)
 
-    def _record(self, path: str, status: int) -> None:
+    _KNOWN_ROUTES = frozenset(
+        route.split(None, 1)[1] for route in ROUTE_INDEX)
+
+    def _record(self, path: str, status: int,
+                elapsed_ms: float | None = None) -> None:
+        # Label cardinality is bounded: unknown paths (scans, typos)
+        # aggregate under /other instead of growing the metrics map
+        # (and the Prometheus exposition) without bound.
+        route = path if path in self._KNOWN_ROUTES else "/other"
         bucket = f"{status // 100}xx"
         with self._metrics_lock:
-            key = (path, bucket)
+            key = (route, bucket)
             self._req_total[key] = self._req_total.get(key, 0) + 1
+            if elapsed_ms is not None:
+                row = self._req_latency.setdefault(route, [0, 0.0, 0.0])
+                row[0] += 1
+                row[1] += float(elapsed_ms)
+                row[2] = max(row[2], float(elapsed_ms))
+
+    _LEARN_ROUTES = frozenset({
+        "/mesh/register", "/mesh/dispatch", "/mesh/dispatch-many",
+        "/mesh/complete", "/mesh/fail", "/mesh/cancel",
+        "/mesh/retry-dead", "/sync/push"})
+
+    def _learn(self, path: str, status: int,
+               elapsed_ms: float) -> None:
+        """Department-learning wiring, true labels, fail-open.
+
+        Mutating successes teach success; 5xx teaches errored;
+        401/429 teach denied (access path — never hub incompetence,
+        never success). Probes/polls/reads do not flood the journal.
+        """
+        try:
+            from .department import record_outcome
+
+            if status >= 500:
+                record_outcome(f"route:{path}", False,
+                               detail=f"HTTP {status}", status="errored",
+                               latency_ms=elapsed_ms)
+            elif status in (401, 429):
+                record_outcome(f"route:{path}", False,
+                               detail=f"HTTP {status} (access path)",
+                               status="denied", latency_ms=elapsed_ms)
+            elif path in self._LEARN_ROUTES and status < 300:
+                record_outcome(f"route:{path}", True,
+                               latency_ms=elapsed_ms)
+        except Exception:  # noqa: BLE001 — learning never breaks serving
+            _log.debug("hub learning record failed", exc_info=True)
 
     def _note_scrape_error(self, source: str) -> None:
         """Count a failed metrics source (tail-74 follow-up feature):
@@ -637,8 +832,7 @@ class HubServer:
             node = self.transport.nodes.register(
                 str(body.get("name") or ""),
                 platform=str(body.get("platform") or ""),
-                capabilities=[str(c) for c in (body.get("capabilities")
-                                               or [])],
+                capabilities=_body_str_list(body, "capabilities"),
                 node_id=body.get("node_id"),
                 labels=({str(k): str(v) for k, v in labels.items()}
                         if isinstance(labels, dict) else None),
@@ -673,11 +867,10 @@ class HubServer:
         if method == "POST" and path == "/mesh/dispatch-many":
             return {"ok": True, "job_ids": self._dispatch_many(body)}
         if method == "POST" and path == "/mesh/poll":
-            wait = min(max(float(body.get("wait") or 0.0), 0.0),
-                       self.max_wait)
+            wait = self._cap_wait(_body_float(body, "wait", 0.0))
             tasks = self.transport.poll(
                 str(body.get("node_id") or ""),
-                batch=int(body.get("batch") or 5),
+                batch=max(1, _body_int(body, "batch", 5)),
                 wait=wait,
             )
             return {"ok": True, "waited": wait > 0,
@@ -720,7 +913,7 @@ class HubServer:
             return {"ok": True, "jobs": [t.to_dict() for t in dead]}
         if method == "POST" and path == "/mesh/retry-dead":
             job_id = str(body.get("job_id") or "")
-            delay = float(body.get("delay") or 0.0)
+            delay = max(0.0, _body_float(body, "delay", 0.0))
             replayed = self.transport.tasks.retry_dead(job_id, delay=delay)
             return {"ok": True, "replayed": bool(replayed)}
         if method == "POST" and path == "/mesh/reclaim":
@@ -763,7 +956,7 @@ class HubServer:
         if not isinstance(payload, dict):
             raise _HttpError(400, "bad_request",
                              "dispatch payload must be an object")
-        caps = [str(c) for c in (body.get("target_capabilities") or [])]
+        caps = _body_str_list(body, "target_capabilities")
         labels = body.get("target_labels")
         expire_after = body.get("expire_after")
         return {
@@ -771,12 +964,12 @@ class HubServer:
             "payload": payload,
             "origin_node": str(body.get("origin_node") or ""),
             "target_node": body.get("target_node"),
-            "priority": int(body.get("priority") or 0),
+            "priority": _body_int(body, "priority", 0),
             "dedupe_key": (str(body["dedupe_key"])
                            if body.get("dedupe_key") else None),
-            "delay": float(body.get("delay") or 0.0),
-            "max_attempts": int(body.get("max_attempts") or 5),
-            "expire_after": (float(expire_after)
+            "delay": max(0.0, _body_float(body, "delay", 0.0)),
+            "max_attempts": max(1, _body_int(body, "max_attempts", 5)),
+            "expire_after": (_body_float(body, "expire_after", 0.0)
                              if expire_after not in (None, "") else None),
             "target_capabilities": caps or None,
             "target_labels": ({str(k): str(v) for k, v in labels.items()}
@@ -822,8 +1015,7 @@ class HubServer:
         job_id = _q(query, "job_id")
         if not job_id:
             raise _HttpError(400, "bad_request", "job_id is required")
-        timeout = min(max(_qfloat(query, "timeout", 30.0), 0.0),
-                      self.max_wait)
+        timeout = self._cap_wait(_qfloat(query, "timeout", 30.0))
         try:
             result = self.transport.tasks.wait_for_result(
                 job_id, timeout=timeout)
@@ -870,8 +1062,7 @@ class HubServer:
     def _sync_pull(self, query: dict[str, list[str]]) -> dict[str, Any]:
         limit = self._pull_limit(query, hi=self.pull_max_limit)
         store = self.sync_peer.store
-        timeout = min(max(_qfloat(query, "timeout", 0.0), 0.0),
-                      self.max_wait)
+        timeout = self._cap_wait(_qfloat(query, "timeout", 0.0))
         if "since_seq" in query:
             seq = _qint(query, "since_seq", 0)
             recs = self._pull_wait_seq(store, seq, limit, timeout)
@@ -951,6 +1142,9 @@ class HubServer:
             "status": "SERVING" if self.shard_enabled else "DISABLED",
             "node_id": self.shard_node_id,
             "serving": self._shard_service is not None,
+            "attached": self._shard_composition is not None,
+            "peers": (sorted(self._shard_composition.peers)
+                      if self._shard_composition else []),
         }
         return comps
 
@@ -999,10 +1193,25 @@ class HubServer:
         ]
         with self._metrics_lock:
             items = sorted(self._req_total.items())
+        def _esc(value: str) -> str:
+            return (value.replace("\\", "\\\\")
+                    .replace('"', '\\"').replace("\n", "\\n"))
+
         for (route, status), count in items:
             lines.append(
-                f'nomorals_hub_requests_total{{route="{route}",'
-                f'status="{status}"}} {count}')
+                f'nomorals_hub_requests_total{{route="{_esc(route)}",'
+                f'status="{_esc(status)}"}} {count}')
+        lines += [
+            "# HELP nomorals_hub_request_latency_ms_mean Mean request "
+            "latency by route.",
+            "# TYPE nomorals_hub_request_latency_ms_mean gauge",
+        ]
+        with self._metrics_lock:
+            latency_items = sorted(self._req_latency.items())
+        for route, (count, total_ms, _max_ms) in latency_items:
+            lines.append(
+                f'nomorals_hub_request_latency_ms_mean'
+                f'{{route="{_esc(route)}"}} {total_ms / max(count, 1):.3f}')
         lines += [
             "# HELP nomorals_hub_uptime_seconds Hub uptime.",
             "# TYPE nomorals_hub_uptime_seconds gauge",
@@ -1076,7 +1285,9 @@ class HubServer:
                     500, "application/json; charset=utf-8", b"{}", {})
                 try:
                     (status, content_type, raw,
-                     extra) = server._dispatch(self, method, path, query)
+                     extra) = server._dispatch(
+                         self, "GET" if method == "HEAD" else method,
+                         path, query)
                 except _HttpError as exc:
                     status = exc.status
                     raw = json.dumps({
@@ -1123,9 +1334,18 @@ class HubServer:
                         "ok": False, "code": "internal",
                         "error": "internal",
                         "detail": str(exc)}).encode("utf-8")
-                server._send(self, status, content_type, raw, extra)
+                try:
+                    server._send(self, status, content_type,
+                                 b"" if method == "HEAD" else raw, extra)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    # A client that hung up mid-response is not a hub
+                    # failure and must not kill the handler thread
+                    # noisily or skip metrics/learning.
+                    _log.debug("hub client disconnected on %s %s",
+                               method, path)
                 elapsed_ms = (time.monotonic() - started) * 1000.0
-                server._record(path, status)
+                server._record(path, status, elapsed_ms)
+                server._learn(path, status, elapsed_ms)
                 _log.debug("hub %s %s -> %d (%.1f ms)", method, path,
                            status, elapsed_ms)
 
@@ -1138,19 +1358,31 @@ class HubServer:
             def do_OPTIONS(self) -> None:  # noqa: N802
                 self._handle("OPTIONS")
 
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._handle("HEAD")
+
         Handler.timeout = self.request_timeout
+        self._started_at = time.time()
         self._server = ThreadingHTTPServer((self.host, self.port), Handler)
         # Handler threads must never block interpreter shutdown; a
         # bounded long-poll (max_wait) is the worst case a stop() waits out.
         self._server.daemon_threads = True
         if self.certfile:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            if hasattr(ssl, "TLSVersion"):
-                context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(self.certfile, self.keyfile)
-            self._server.socket = context.wrap_socket(
-                self._server.socket, server_side=True)
+            try:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                if hasattr(ssl, "TLSVersion"):
+                    context.minimum_version = ssl.TLSVersion.TLSv1_2
+                context.load_cert_chain(self.certfile, self.keyfile)
+                self._server.socket = context.wrap_socket(
+                    self._server.socket, server_side=True)
+            except BaseException:
+                # A bad cert must not leak the bound socket or leave
+                # the server half-started and un-retryable.
+                self._server.server_close()
+                self._server = None
+                raise
         self.port = self._server.server_address[1]  # port=0 → real port
+        self._boot_attach_shard()
         _emit("hub.started", {"host": self.host, "port": self.port,
                               "url": self.url, "tls": self.tls})
         if background:
@@ -1174,8 +1406,21 @@ class HubServer:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
+        if self._shard_composition is not None:
+            # Leave + gossip; the box is hub-owned (a restart
+            # re-serves it), so composition must not close it.
+            try:
+                self._shard_composition.close(close_box=False)
+            except Exception:  # noqa: BLE001 — stop must finish
+                _log.warning("hub shard composition close failed",
+                             exc_info=True)
+            self._shard_composition = None
         if self._shard_service is not None:
-            self._shard_service.close()
+            try:
+                self._shard_service.close()
+            except Exception:  # noqa: BLE001 — stop must finish
+                _log.warning("hub shard service close failed",
+                             exc_info=True)
             self._shard_service = None
         if was_running:
             _emit("hub.stopped", {"host": self.host, "port": self.port,
@@ -1201,6 +1446,9 @@ def serve(
     shard_box: Any = None,
     shard_node_id: str = "",
     shard_db_path: str = "",
+    shard_peers: Any = None,
+    shard_sender: Any = None,
+    shard_home: Any = None,
     background: bool = True,
 ) -> HubServer:
     """Start the hub server. Returns the server instance.
@@ -1222,6 +1470,9 @@ def serve(
                        pull_max_limit=pull_max_limit,
                        shard_box=shard_box,
                        shard_node_id=shard_node_id,
-                       shard_db_path=shard_db_path)
+                       shard_db_path=shard_db_path,
+                       shard_peers=shard_peers,
+                       shard_sender=shard_sender,
+                       shard_home=shard_home)
     server.start(background=background)
     return server

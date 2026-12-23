@@ -27,6 +27,7 @@ registers it in ``tools/registry.py`` exactly like matching:
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from ..core.policy import Capability
@@ -66,10 +67,53 @@ def _send_gate() -> dict[str, Any] | None:
     }
 
 
+def _learn(act: str, success: bool, *, detail: str = "",
+           status: str | None = None,
+           started: float | None = None) -> None:
+    """True-label learning for the brain tool (wave-12E remainder:
+    department pipelines learned, the front door did not). Action
+    name only — args/content never recorded."""
+    try:
+        from ..core.department_learning import record_outcome
+        record_outcome(
+            "marketing", f"tool_{act or 'unknown'}", success,
+            detail=detail, status=status,
+            latency_ms=((time.perf_counter() - started) * 1000
+                        if started is not None else None))
+    except Exception:  # noqa: BLE001 — learning never breaks a send
+        pass
+
+
 def marketing_action(action: str, args: str = "",
                      context: Any = None) -> dict[str, Any]:
-    """Dispatch one marketing action. Never raises for known actions;
-    unknown actions raise ValueError (registry convention)."""
+    """Dispatch one marketing action, learning under its true label:
+    ok=False is failure, the no-backend send gate is ``denied``
+    (access path, never success), a crash is ``errored`` and
+    re-raises, an unknown action is failure and raises ValueError
+    (registry convention)."""
+    started = time.perf_counter()
+    act = (action or "").strip().lower().replace("_", "-")
+    try:
+        result = _marketing_action_inner(action, args, context=context)
+    except ValueError:
+        _learn(act, False, detail="unknown action", started=started)
+        raise
+    except Exception as exc:
+        _learn(act, False, status="errored",
+               detail=f"errored: {type(exc).__name__}", started=started)
+        raise
+    ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
+    gate = (not ok and "no send backend" in str(
+        result.get("error", ""))) if isinstance(result, dict) else False
+    _learn(act, ok, status="denied" if gate else None,
+           detail="send gate: no backend (access path)" if gate
+           else ("" if ok else "action reported not-ok"),
+           started=started)
+    return result
+
+
+def _marketing_action_inner(action: str, args: str = "",
+                            context: Any = None) -> dict[str, Any]:
     act = (action or "").strip().lower().replace("_", "-")
     rest = (args or "").strip()
     if act not in ACTIONS:

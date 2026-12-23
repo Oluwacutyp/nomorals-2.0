@@ -1,9 +1,18 @@
-"""Background job model for media editing.
+"""Background job model for media editing — parallel lanes, no starving.
 
-Images edit synchronously (fast). Video ops enqueue a :class:`MediaJob` and
-run on a worker thread; :func:`job_status` polls, and completion records the
-artifact path plus any error. Artifacts live under an ``edited/`` directory
-next to the source — originals are never overwritten.
+Images edit synchronously (fast). Video/render ops enqueue a
+:class:`MediaJob` and run on a parallel worker pool (machine-sized,
+owner-pinnable via ``NM_MEDIA_EDIT_JOB_WORKERS``): independent jobs
+never queue serially behind one long render.  Lanes: ``interactive``
+(owner work — jumps the queue and may use every worker),
+``standard``, ``background`` (may never occupy the last worker, so
+the owner always has a lane; aging promotes waiting work so
+background is delayed under load, never starved forever).
+Completion records the artifact path plus any error, and every
+terminal job teaches the department under its true label
+(done=success, failed=errored, cancelled=stale).  Artifacts live
+under an ``edited/`` directory next to the source — originals are
+never overwritten.
 
 When the manager is given a database, every job also lands in the
 durable ``media_job_records`` table (:class:`MediaJobRecordStore`,
@@ -16,6 +25,7 @@ via :func:`record_failure` and the job proceeds unchanged.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -112,6 +122,7 @@ class MediaJob:
     input_ref: str = ""
     output_ref: str = ""
     backend: str = ""  # "" = current behavior; "comfy"|"auto" = gen routing hint
+    priority: str = "standard"  # interactive | standard | background
     result: dict[str, Any] = field(default_factory=dict)
     error: str = ""
     created_at: float = field(default_factory=time.time)
@@ -128,6 +139,7 @@ class MediaJob:
             "input_ref": self.input_ref,
             "output_ref": self.output_ref,
             "backend": self.backend,
+            "priority": self.priority,
             "result": self.result,
             "error": self.error,
             "created_at": self.created_at,
@@ -139,24 +151,69 @@ class MediaJob:
         }
 
 
-class JobManager:
-    """Tiny in-process background runner. One worker thread, FIFO queue,
-    thread-safe status reads. Process-scoped: the live job objects do
-    not survive restarts (the artifact files do; re-submit to redo) —
-    but with a database attached, each job's durable record does
-    (:class:`MediaJobRecordStore`)."""
+LANES = {"interactive": 0, "standard": 10, "background": 20}
 
-    def __init__(self, db: Any = None) -> None:
+
+def resolve_job_workers(explicit: int | None = None) -> int:
+    """Worker lanes: owner pin (arg/env) wins exactly; else adaptive
+    machine sizing (>=4).  Sizing adapts, capability never does."""
+    if explicit is not None and int(explicit) > 0:
+        return int(explicit)
+    raw = os.environ.get("NM_MEDIA_EDIT_JOB_WORKERS", "").strip()
+    if raw:
+        try:
+            value = int(float(raw))
+        except (ValueError, OverflowError):
+            value = 0
+        if value > 0:
+            return value
+    return max(4, min(16, (os.cpu_count() or 4) * 2))
+
+
+class JobManager:
+    """In-process parallel job runner with owner lanes.
+
+    Process-scoped: the live job objects do not survive restarts
+    (the artifact files do; re-submit to redo) — but with a database
+    attached, each job's durable record does
+    (:class:`MediaJobRecordStore`).  ``workers=1`` remains available
+    as an explicit owner pin (strict serial), never the default."""
+
+    def __init__(self, db: Any = None,
+                 workers: int | None = None) -> None:
         self._jobs: dict[str, MediaJob] = {}
         self._queue: list[str] = []
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._records: MediaJobRecordStore | None = None
+        self.workers = resolve_job_workers(workers)
+        self._running = 0
+        self._running_background = 0
+        self._counts = {"done": 0, "failed": 0, "cancelled": 0}
         if db is not None:
             self.attach_db(db)
-        self._worker = threading.Thread(target=self._run, daemon=True,
-                                        name="media-jobs")
-        self._worker.start()
+        self._worker_threads = [
+            threading.Thread(target=self._run, daemon=True,
+                             name=f"media-jobs-{i}")
+            for i in range(self.workers)]
+        for thread in self._worker_threads:
+            thread.start()
+        # Back-compat handle (first worker).
+        self._worker = self._worker_threads[0]
+
+    def metrics(self) -> dict[str, Any]:
+        with self._lock:
+            queued = {}
+            for job_id in self._queue:
+                lane = self._jobs[job_id].priority
+                queued[lane] = queued.get(lane, 0) + 1
+            return {"workers": self.workers,
+                    "running": self._running,
+                    "running_background": self._running_background,
+                    "queued": queued,
+                    "queued_total": len(self._queue),
+                    "terminal": dict(self._counts),
+                    "jobs_total": len(self._jobs)}
 
     def attach_db(self, db: Any) -> None:
         """Attach the durable record store (first db wins). Fail-open:
@@ -199,25 +256,29 @@ class JobManager:
     # -- public API ---------------------------------------------------------
     def submit(self, kind: str, label: str,
                fn: Callable[[Callable[[float], None]], dict[str, Any]],
-               *, input_ref: str = "", backend: str = "") -> str:
+               *, input_ref: str = "", backend: str = "",
+               priority: str = "standard") -> str:
         """Enqueue ``fn``. ``fn`` receives a progress callback and returns the
         op result dict (must include an ``output`` path on success).
         ``backend`` is a routing hint recorded on the job ("" = current
         behavior)."""
+        lane = priority if priority in LANES else "standard"
         job = MediaJob(id=new_id("mjob"), kind=kind, label=label,
-                       input_ref=input_ref, backend=backend)
+                       input_ref=input_ref, backend=backend,
+                       priority=lane)
         job._fn = fn  # worker picks this up; not part of the dataclass state
         with self._lock:
             self._jobs[job.id] = job
             self._queue.append(job.id)
             self._record(job)
-            self._cond.notify()
+            self._cond.notify_all()
         _log.info("media job %s queued: %s", job.id, label)
         return job.id
 
     def submit_gen(self, label: str, op: str, params: dict[str, Any],
                    *, input_ref: str = "",
-                   backend: str = "auto") -> str:
+                   backend: str = "auto",
+                   priority: str = "standard") -> str:
         """Enqueue a generative image job.
 
         ``op``: "txt2img" | "img2img" | "inpaint" | "generative_edit".
@@ -267,7 +328,7 @@ class JobManager:
                     "op": op}
 
         job_id = self.submit("image", label, _run, input_ref=input_ref,
-                             backend=backend)
+                             backend=backend, priority=priority)
         cell["id"] = job_id
         return job_id
 
@@ -298,12 +359,20 @@ class JobManager:
         if timeout is None:
             timeout = job_wait_timeout_s()
         deadline = time.time() + timeout if timeout else None
-        while deadline is None or time.time() < deadline:
-            info = self.status(job_id)
-            if info["status"] in ("done", "failed", "cancelled"):
-                return info
-            time.sleep(0.25)
-        raise MediaEditError(f"timed out waiting for job {job_id}")
+        with self._cond:
+            while True:
+                job = self._jobs.get(job_id)
+                if job is None:
+                    raise MediaEditError(
+                        f"unknown media job {job_id!r}")
+                if job.status in ("done", "failed", "cancelled"):
+                    return job.as_dict()
+                remaining = (None if deadline is None
+                             else deadline - time.time())
+                if remaining is not None and remaining <= 0:
+                    raise MediaEditError(
+                        f"timed out waiting for job {job_id}")
+                self._cond.wait(remaining)
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         """Cancel a queued or running job.
@@ -320,9 +389,7 @@ class JobManager:
             if job.status == "queued":
                 if job_id in self._queue:
                     self._queue.remove(job_id)
-                job.status = "cancelled"
-                job.finished_at = time.time()
-                self._record(job)
+                self._finish_locked(job, "cancelled")
                 _log.info("media job %s cancelled while queued", job_id)
             elif job.status == "running":
                 job._cancel_requested = True  # worker notices at progress
@@ -364,58 +431,111 @@ class JobManager:
                 delattr(job, "_cancel_requested_at")
             self._record(job)
             self._queue.append(job_id)
-            self._cond.notify()
+            self._cond.notify_all()
             _log.info("media job %s retried", job_id)
             return job_id
 
     # -- worker -------------------------------------------------------------
+    def _pick_locked(self) -> MediaJob | None:
+        """Best eligible queued job.  Interactive jumps everything;
+        background may not take the last worker (owner reserve) —
+        unless it has aged past 60s, so it is never starved forever.
+        Aging: every 10s waited promotes effective priority by 5."""
+        now = time.time()
+        best: MediaJob | None = None
+        best_key: tuple[float, float] | None = None
+        for job_id in self._queue:
+            job = self._jobs[job_id]
+            waited = max(0.0, now - job.created_at)
+            if (job.priority == "background" and self.workers > 1
+                    and self._running >= self.workers - 1
+                    and waited < 60.0):
+                continue  # keep one lane free for the owner
+            effective = LANES[job.priority] - min(15.0, waited / 2.0)
+            key = (effective, job.created_at)
+            if best_key is None or key < best_key:
+                best, best_key = job, key
+        if best is not None:
+            self._queue.remove(best.id)
+        return best
+
+    def _finish_locked(self, job: MediaJob, status: str) -> None:
+        """Terminal transition (lock held): record, count, wake
+        waiters, and teach the department under the true label."""
+        job.status = status
+        job.finished_at = time.time()
+        self._counts[status] = self._counts.get(status, 0) + 1
+        self._record(job)
+        self._cond.notify_all()
+        latency = ((job.finished_at - job.started_at) * 1000
+                   if job.started_at else None)
+        label = {"done": (True, None),
+                 "failed": (False, "errored"),
+                 "cancelled": (False, "stale")}[status]
+        try:
+            from .department import record_media_edit_outcome
+            record_media_edit_outcome(
+                f"job:{job.kind}", label[0],
+                detail=job.error[:200] if status == "failed" else
+                f"job {job.id} {status}",
+                latency_ms=latency, status=label[1])
+        except Exception:  # noqa: BLE001 - learning is fail-open
+            pass
+
     def _run(self) -> None:
         while True:
-            with self._lock:
-                while not self._queue:
-                    self._cond.wait()
-                job_id = self._queue.pop(0)
-                job = self._jobs[job_id]
+            with self._cond:
+                job = None
+                while job is None:
+                    job = self._pick_locked()
+                    if job is None:
+                        # Wake periodically so aging/reserve expiry
+                        # is honoured even with no new submissions.
+                        self._cond.wait(0.5 if self._queue else None)
                 if getattr(job, "_cancel_requested", False):
-                    job.status = "cancelled"
-                    job.finished_at = time.time()
-                    self._record(job)
+                    self._finish_locked(job, "cancelled")
                     continue
                 job.status = "running"
                 job.started_at = time.time()
+                self._running += 1
+                if job.priority == "background":
+                    self._running_background += 1
                 self._record(job)
+                self._cond.notify_all()
 
-            def _progress(p: float, _job: MediaJob = job,
-                          _jid: str = job_id) -> None:
+            def _progress(p: float, _job: MediaJob = job) -> None:
                 if getattr(_job, "_cancel_requested", False):
-                    raise _JobCancelled(f"job {_jid} cancelled")
-                self._set_progress(_jid, p)
+                    raise _JobCancelled(f"job {_job.id} cancelled")
+                self._set_progress(_job.id, p)
 
             fn = getattr(job, "_fn", None)
             try:
                 assert fn is not None
                 result = fn(_progress)
                 with self._lock:
-                    job.status = "done"
                     job.progress = 1.0
                     job.result = result or {}
-                    job.output_ref = str((result or {}).get("output", ""))
-                    job.finished_at = time.time()
-                    self._record(job)
-                _log.info("media job %s done: %s", job_id, job.output_ref)
+                    out = (result or {}).get("output", "")
+                    job.output_ref = (out if isinstance(out, str)
+                                      else str(out))
+                    self._finish_locked(job, "done")
+                _log.info("media job %s done: %s", job.id,
+                          job.output_ref)
             except _JobCancelled:
-                _log.info("media job %s cancelled mid-run", job_id)
+                _log.info("media job %s cancelled mid-run", job.id)
                 with self._lock:
-                    job.status = "cancelled"
-                    job.finished_at = time.time()
-                    self._record(job)
+                    self._finish_locked(job, "cancelled")
             except Exception as exc:  # noqa: BLE001 - job failure is data
-                _log.warning("media job %s failed: %s", job_id, exc)
+                _log.warning("media job %s failed: %s", job.id, exc)
                 with self._lock:
-                    job.status = "failed"
                     job.error = str(exc)
-                    job.finished_at = time.time()
-                    self._record(job)
+                    self._finish_locked(job, "failed")
+            finally:
+                with self._lock:
+                    self._running -= 1
+                    if job.priority == "background":
+                        self._running_background -= 1
+                    self._cond.notify_all()
 
     def _set_progress(self, job_id: str, value: float) -> None:
         with self._lock:

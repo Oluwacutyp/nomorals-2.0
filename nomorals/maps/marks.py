@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.failures import record_failure
+from .failures import record_failure
 from ..core.logging_setup import get_logger
 from .coords import validate_lat, validate_lon
 
