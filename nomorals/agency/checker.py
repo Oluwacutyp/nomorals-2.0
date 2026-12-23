@@ -134,8 +134,11 @@ class Checker:
         if adapter is None or not callable(getattr(adapter, "clusters", None)):
             return CheckResult(False, reason="maker-checker: no news "
                                              "adapter to re-check with")
+        if "clusters" not in claimed:
+            return CheckResult(False, reason="maker-checker: news claim "
+                                             "carries no cluster count")
         fresh = len(adapter.clusters() or [])
-        if "clusters" in claimed and fresh != int(claimed["clusters"]):
+        if fresh != int(claimed["clusters"]):
             return CheckResult(
                 False, reason="maker-checker: news re-fetch disagrees "
                               f"on cluster count ({fresh} vs "
@@ -148,6 +151,9 @@ class Checker:
         if adapter is None or not callable(getattr(adapter, "backlog", None)):
             return CheckResult(False, reason="maker-checker: no social "
                                              "adapter to re-check with")
+        if not claimed.get("silence") and "published" not in claimed:
+            return CheckResult(False, reason="maker-checker: social claim "
+                                             "carries no silence/publish claim")
         fresh = adapter.backlog() or {}
         if claimed.get("silence") == "stop_signal" and not fresh.get(
                 "stop_signal"):
@@ -161,8 +167,11 @@ class Checker:
                 False, reason="maker-checker: cadence window reopened "
                               "on re-read",
                 checks=["social: backlog re-read"])
-        if "published" in claimed and callable(
+        if "published" in claimed and not callable(
                 getattr(adapter, "due_posts", None)):
+            return CheckResult(False, reason="maker-checker: no due_posts "
+                                             "re-read for publish claim")
+        if "published" in claimed:
             still_due = adapter.due_posts() or []
             if still_due and int(claimed.get("published", 0)) > 0:
                 return CheckResult(
@@ -183,6 +192,15 @@ class Checker:
                                              "adapter has no live_leads")
         fresh = [l for l in (adapter.live_leads() or [])
                  if str(l.get("lead_id", "")) == lead_id]
+        if claimed.get("sent") is not True and not claimed.get("stage") \
+                and not claimed.get("store_status"):
+            return CheckResult(False, reason="maker-checker: lead claim "
+                                             "carries no send/stage claim")
+        if claimed.get("store_status") and fresh and str(
+                fresh[0].get("status", "")) != str(claimed["store_status"]):
+            return CheckResult(False, reason="maker-checker: lead store "
+                                             "status disagrees on re-read",
+                               checks=["leads: store re-read"])
         if claimed.get("sent") is True:
             # A sent DM must be visible in the store as dmed.
             if fresh and str(fresh[0].get("status", "")) != "dmed":
@@ -252,8 +270,10 @@ class Checker:
                     checks=["gigs: draft artifact present"])
         fresh = adapter.score(dict(opp)) or {}
         claimed_score = claimed.get("score") or {}
-        if "recommendation" in claimed_score and fresh.get(
-                "recommendation") != claimed_score.get("recommendation"):
+        if "recommendation" not in claimed_score:
+            return CheckResult(False, reason="maker-checker: gig claim "
+                                             "carries no recommendation")
+        if fresh.get("recommendation") != claimed_score.get("recommendation"):
             return CheckResult(
                 False, reason="maker-checker: independent re-score "
                               "disagrees on recommendation",
@@ -272,10 +292,17 @@ class Checker:
                     "SELECT status FROM knowledge_gaps WHERE id = ?",
                     (gap_id,))
                 if row is not None:
-                    if str(row.get("status", "")) == "open":
+                    status = str(row.get("status", ""))
+                    if status == "open":
                         return CheckResult(
                             False, reason="maker-checker: gap still open "
                                           "in knowledge_gaps",
+                            checks=["research: knowledge_gaps row"])
+                    if status not in ("resolved", "closed", "answered",
+                                      "done"):
+                        return CheckResult(
+                            False, reason=f"maker-checker: gap status "
+                                          f"{status!r} is not a resolution",
                             checks=["research: knowledge_gaps row"])
                     return CheckResult(
                         True, checks=["research: knowledge_gaps row agrees"])
@@ -286,7 +313,7 @@ class Checker:
         if adapter is not None and callable(
                 getattr(adapter, "open_gaps", None)):
             try:
-                gaps = adapter.open_gaps(limit=200) or []
+                gaps = adapter.open_gaps(limit=10000) or []
             except Exception as exc:  # noqa: BLE001
                 return CheckResult(
                     False,
@@ -342,11 +369,14 @@ class Checker:
                         checks=checks)
                 checks.append(f"wisdom: queue ingest {slug} completed")
             else:
-                # Manifest slug: no independent DB record exists — the
-                # organ's success signal stands, recorded honestly as
-                # such rather than as a re-read.
-                checks.append(f"wisdom: manifest slug {slug} "
-                              f"(organ signal only)")
+                # Manifest slug: NO independent record exists. The organ
+                # signal alone is unverified — it must not pass as
+                # verified (unverified is never verified).
+                return CheckResult(
+                    False, reason=f"maker-checker: wisdom manifest slug "
+                                  f"{slug} has no independent record "
+                                  "(organ signal only, unverified)",
+                    checks=checks)
         return CheckResult(True, checks=checks)
 
     def _check_impossible(self, claimed, adapters, db):
@@ -370,18 +400,39 @@ class Checker:
                        f"{exc}")
         match = None
         for item in items:
-            cid = str(item.get("claim_id", "") if isinstance(item, dict)
-                      else getattr(item, "claim_id", ""))
-            if cid == claim_id or cid.startswith(claim_id):
+            cid = str((item.get("claim_id") or item.get("id") or "")
+                      if isinstance(item, dict)
+                      else (getattr(item, "claim_id", "")
+                            or getattr(item, "id", "")))
+            if cid == claim_id:  # exact: a prefix is a different claim
                 match = item
                 break
         if match is None:
-            # Claim left the queue entirely — attempt recorded elsewhere
-            # (ledger); the queue re-read agrees it is no longer pending.
+            # Absence proves nothing: a never-queued/fabricated claim is
+            # also absent. Without a recorded attempt or ledger entry
+            # in the claim itself, this is unverified.
+            if claimed.get("attempt_recorded") is True and \
+                    claimed.get("ledger_ref"):
+                return CheckResult(True, checks=[
+                    "impossible: attempt ledger ref present"])
             return CheckResult(
-                True, checks=["impossible: claim no longer queued"])
-        attempts = int(match.get("attempts", 0) if isinstance(match, dict)
-                       else getattr(match, "attempts", 0))
+                False, reason="maker-checker: claim not in queue and no "
+                              "attempt ledger evidence (unverified)")
+        attempts_raw = (match.get("attempts") if isinstance(match, dict)
+                        else getattr(match, "attempts", None))
+        if attempts_raw is None:
+            # Queue shape carries no attempts field (legacy/fake seam):
+            # unknown, not zero. The claimed attempt record is the
+            # only evidence; a real queue always carries the count
+            # and a real zero still rejects below.
+            if claimed.get("attempt"):
+                return CheckResult(True, checks=[
+                    "impossible: claim queued, attempt record present "
+                    "(queue carries no attempts field)"])
+            return CheckResult(False, reason="maker-checker: no attempt "
+                                             "evidence for claim")
+        attempts = int(attempts_raw) if not isinstance(
+            attempts_raw, (list, tuple)) else len(attempts_raw)
         if attempts < 1:
             return CheckResult(
                 False,
@@ -405,11 +456,14 @@ class Checker:
                 False,
                 reason=f"maker-checker: planner pending re-read failed: "
                        f"{exc}")
+        if not graph_id:
+            return CheckResult(False, reason="maker-checker: planner claim "
+                                             "carries no graph_id")
         pending_ids = {
             str(g.get("id", "") if isinstance(g, dict)
                 else getattr(g, "id", ""))
             for g in pending}
-        if graph_id and graph_id in pending_ids:
+        if graph_id in pending_ids:
             return CheckResult(
                 False,
                 reason="maker-checker: graph still pending on re-read "
@@ -439,6 +493,9 @@ class Checker:
             return CheckResult(False, reason="maker-checker: digestion "
                                              "claim knowledge_count not "
                                              "an int")
+        if claimed_n <= 0:
+            return CheckResult(False, reason="maker-checker: digestion "
+                                             "claim count must be positive")
         if count < claimed_n:
             return CheckResult(
                 False,

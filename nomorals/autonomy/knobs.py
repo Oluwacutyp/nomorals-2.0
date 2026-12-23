@@ -13,6 +13,7 @@ Convention across the cluster: ``0`` means unlimited / no cap.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
@@ -52,17 +53,20 @@ def knob(context_or_settings: Any, name: str, default: Any = None) -> Any:
 
 def knob_int(context_or_settings: Any, name: str, default: int) -> int:
     try:
-        return int(float(knob(context_or_settings, name, default)))
+        value = float(knob(context_or_settings, name, default))
     except (TypeError, ValueError):
         return int(default)
+    # NaN/inf knobs poison every comparison downstream; fall back.
+    return int(value) if math.isfinite(value) else int(default)
 
 
 def knob_float(context_or_settings: Any, name: str,
                default: float) -> float:
     try:
-        return float(knob(context_or_settings, name, default))
+        value = float(knob(context_or_settings, name, default))
     except (TypeError, ValueError):
         return float(default)
+    return value if math.isfinite(value) else float(default)
 
 
 def knob_str(context_or_settings: Any, name: str, default: str) -> str:

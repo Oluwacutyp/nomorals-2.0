@@ -1402,6 +1402,9 @@ class ActiveSystems:
                         if n not in exhausted and self.has_work(n)}
             nxt = self.scheduler.next_system(runnable=runnable,
                                              urgent=urgent, now=now)
+            # Urgency preempts ONCE to surface the critical work; it
+            # must not hold every remaining turn of the cycle hostage.
+            urgent = set()
             if nxt is None:
                 break
             # Per-turn claim key: repeat turns in one cycle are real

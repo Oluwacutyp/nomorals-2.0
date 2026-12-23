@@ -246,6 +246,8 @@ def record_fix(db: Any, weakness_id: str, fix: str) -> bool:
     unverified fix.
     """
     ensure_schema(db)
+    if not str(fix or "").strip():
+        return False  # an empty "verified fix" is no fix at all
     row = db.execute(
         "SELECT kind, subject FROM weaknesses WHERE id = ?",
         (weakness_id,)).fetchone()
@@ -344,20 +346,21 @@ def report_weakness(db: Any, kind: str, subject: str,
         (now - 30 * 86400,))
 
     if new_occ >= FAILURE_THRESHOLD and status == "open":
-        # Fixed-weakness memory first: known problem → one-step resolve.
+        # Fixed-weakness memory first: a previously verified fix is
+        # the leading proposal — but recurrence means the fix is
+        # NOT currently applied/working, so resolving here would
+        # record an unverified success. Land it as a proposal for
+        # approval + re-verification instead (measured evidence
+        # only; owner may force-resolve explicitly).
         fix = recall_fix(db, kind, clustered)
         if fix and fix.get("fix"):
-            resolve_weakness(
+            record_proposal(
                 db, wid,
-                f"one-step resolve from fixed-weakness memory: "
-                f"{fix['fix'][:200]}")
-            _log.info("weakness %s resolved from memory (no re-diagnosis)",
-                      wid)
+                f"previously verified fix (re-apply + re-verify): "
+                f"{fix['fix'][:500]}")
+            _log.info("weakness %s: memorized fix proposed for "
+                      "re-verification (not auto-resolved)", wid)
             return wid
-        db.execute(
-            "UPDATE weaknesses SET status = 'researching' WHERE id = ?",
-            (wid,),
-        )
         sev = severity(db, wid)
         _log.info("weakness detected: %s %s (%d occurrences, %s)",
                   kind, clustered, new_occ, sev["level"])
@@ -367,7 +370,10 @@ def report_weakness(db: Any, kind: str, subject: str,
                 metadata={"kind": kind, "subject": clustered,
                           "occurrences": new_occ,
                           "severity": sev["level"]})
-        investigate_weakness(db, wid)
+        if investigate_weakness(db, wid):
+            db.execute(
+                "UPDATE weaknesses SET status = 'researching' "
+                "WHERE id = ?", (wid,))
     return wid
 
 
@@ -646,20 +652,26 @@ def idle_tick(db: Any) -> dict[str, Any]:
         ).fetchall()
         report["open"] = len(rows)
         for wid, status in rows:
-            if status in ("open",):
-                # Thresholded but never routed (e.g. crashed before).
+            if status in ("open", "researching"):
+                # Thresholded but never routed, or routed and the
+                # handoff died (researching forever is starvation):
+                # (re-)route. Status flips to researching ONLY when
+                # the handoff actually queued.
                 occurrences = db.execute(
                     "SELECT occurrences FROM weaknesses WHERE id = ?",
                     (wid,)).fetchone()
                 if occurrences and int(occurrences[0]) >= FAILURE_THRESHOLD:
-                    db.execute(
-                        "UPDATE weaknesses SET status = 'researching' "
-                        "WHERE id = ?", (wid,))
                     if investigate_weakness(db, wid):
+                        db.execute(
+                            "UPDATE weaknesses SET status = "
+                            "'researching' WHERE id = ?", (wid,))
                         report["routed"] += 1
-            elif status == "researching":
-                # Still researching — the research organ owns it now.
-                pass
+                    elif status == "researching":
+                        db.execute(
+                            "UPDATE weaknesses SET status = 'open' "
+                            "WHERE id = ?", (wid,))
+                        report["reroute_failed"] = (
+                            report.get("reroute_failed", 0) + 1)
     except Exception as exc:  # noqa: BLE001
         _log.warning("weakness idle_tick failed: %s", exc, exc_info=True)
         report["error"] = str(exc)[:200]
@@ -693,14 +705,33 @@ def expire_stale(db: Any,
         return 0
 
 
-def record_proposal(db: Any, weakness_id: str, proposal: str) -> None:
-    """Record a fix proposal for a weakness. Owner approves via chat."""
+def record_proposal(db: Any, weakness_id: str, proposal: str,
+                    *, force: bool = False) -> bool:
+    """Record a fix proposal for a weakness. Owner approves via chat.
+
+    A resolved/dismissed case is never silently resurrected into
+    ``proposed`` (that rewrites history); ``force=True`` is the
+    owner's explicit reopen. Returns whether the proposal landed.
+    """
     ensure_schema(db)
-    db.execute(
+    if not force:
+        row = db.execute(
+            "SELECT status FROM weaknesses WHERE id = ?",
+            (weakness_id,)).fetchone()
+        status = ""
+        if row is not None:
+            status = str(row[0] if not isinstance(row, dict)
+                         else row.get("status") or "")
+        if status in ("resolved", "dismissed"):
+            _log.warning("proposal for %s refused (%s case; "
+                         "force=True reopens)", weakness_id, status)
+            return False
+    cur = db.execute(
         "UPDATE weaknesses SET status = 'proposed', proposal = ? "
         "WHERE id = ?",
         (proposal, weakness_id),
     )
+    landed = bool(getattr(cur, "rowcount", 0))
     _log.info("weakness proposal recorded: %s", weakness_id)
     _ledger(db, "proposed", weakness_id,
             f"fix proposal recorded for {weakness_id}",
@@ -713,6 +744,7 @@ def record_proposal(db: Any, weakness_id: str, proposal: str) -> None:
         ))
     except Exception as exc:  # noqa: BLE001
         record_failure("weakness.record_proposal_publish", exc)
+    return landed
 
 
 def approve_weakness(db: Any, weakness_id: str) -> bool:
@@ -748,7 +780,15 @@ def approve_weakness(db: Any, weakness_id: str) -> bool:
         _organs.emit(db, src="autonomy.weakness", dst="scheduler",
                      kind="weakness.sandbox_build", payload=payload)
     except Exception:  # noqa: BLE001
+        # Approval without a queued build is a false claim: revert
+        # to proposed so the owner can retry, and say so.
         _log.warning("weakness→scheduler handoff failed", exc_info=True)
+        db.execute(
+            "UPDATE weaknesses SET status = 'proposed' WHERE id = ? "
+            "AND status = 'approved'", (weakness_id,))
+        record_failure("weakness.approve_handoff",
+                       RuntimeError("sandbox build handoff failed"))
+        return False
     try:
         global_bus.publish(Event(
             topic="weakness.approved",
@@ -761,11 +801,17 @@ def approve_weakness(db: Any, weakness_id: str) -> bool:
 
 
 def resolve_weakness(db: Any, weakness_id: str, how: str = "",
-                     fix: str = "") -> bool:
+                     fix: str = "", *, verified: bool = False,
+                     evidence: str = "", force: bool = False) -> bool:
     """Mark a weakness resolved (fixed, recovered, or obsolete).
 
-    Pass ``fix`` with the verified fix text to also memorize it in the
-    fixed-weakness memory — the next recurrence one-step resolves.
+    Honesty gate: a ``fix`` is memorized as *verified* only when
+    ``verified=True`` with measured ``evidence`` (a recovery streak,
+    a passing eval, owner confirmation), or when the owner forces
+    it (``force=True`` — owner sovereignty, labeled as such).
+    An unverified fix text is recorded in the ledger as a claim,
+    never promoted into fixed-weakness memory where it would
+    masquerade as proven knowledge.
     """
     ensure_schema(db)
     cur = db.execute(
@@ -774,13 +820,31 @@ def resolve_weakness(db: Any, weakness_id: str, how: str = "",
         (weakness_id,),
     )
     if cur.rowcount:
-        if fix:
+        memorized = False
+        if fix and (force or (verified and evidence)):
             try:
-                record_fix(db, weakness_id, fix)
+                memorized = record_fix(db, weakness_id, fix)
             except Exception:  # noqa: BLE001
                 _log.debug("record_fix failed", exc_info=True)
         _ledger(db, "resolved", weakness_id,
-                f"weakness resolved: {how or 'no reason given'}")
+                f"weakness resolved: {how or 'no reason given'}"
+                + (f" [evidence: {evidence[:200]}]" if evidence else "")
+                + (" [owner-forced]" if force else "")
+                + ("" if memorized or not fix else
+                   " [fix claim unverified — not memorized]"),
+                metadata={"verified": bool(verified and evidence),
+                          "force": bool(force),
+                          "fix_memorized": memorized})
+        try:
+            from .department import record_autonomy_outcome
+            record_autonomy_outcome(
+                "weakness_resolve", True,
+                detail=f"{weakness_id}: {how[:160]}"
+                + (" (verified)" if verified and evidence
+                   else " (owner-forced)" if force
+                   else " (unverified claim)"))
+        except Exception:  # noqa: BLE001 - fail-open learning
+            pass
         try:
             global_bus.publish(Event(
                 topic="weakness.resolved",
@@ -842,9 +906,12 @@ def record_tool_result(db: Any, tool: str, ok: bool,
                 "('resolved', 'dismissed')",
                 (tool,)).fetchone()
             if row:
-                resolve_weakness(db, row[0],
-                                 f"auto-resolved: {ok_streak} consecutive "
-                                 "successes")
+                resolve_weakness(
+                    db, row[0],
+                    f"auto-resolved: {ok_streak} consecutive successes",
+                    verified=True,
+                    evidence=f"{ok_streak} consecutive tool successes "
+                             f"(recovery streak >= {RECOVERY_STREAK})")
                 out["auto_resolved"] = row[0]
     else:
         db.execute(

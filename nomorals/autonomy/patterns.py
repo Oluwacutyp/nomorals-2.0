@@ -691,13 +691,26 @@ def export_models(db: Any) -> dict[str, Any]:
     }
 
 
-def import_models(db: Any, data: dict[str, Any]) -> dict[str, int]:
-    """Merge an exported model dump back in (additive, never deletes)."""
+def import_models(db: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """Merge an exported model dump back in (additive, never deletes).
+
+    Rows are validated (hour/dow ranges, non-negative finite
+    counts/scores): a corrupt or hostile dump must not poison the
+    learned model with negative counts. Invalid rows are skipped
+    and counted in ``rejected``; a mid-import failure reports
+    ``error`` instead of returning partial counts as success.
+    """
     ensure_schema(db)
-    counts = {"routine": 0, "interests": 0, "patterns": 0,
-              "cooccur": 0}
+    counts: dict[str, Any] = {"routine": 0, "interests": 0,
+                              "patterns": 0, "cooccur": 0,
+                              "rejected": 0}
     try:
         for cell in (data or {}).get("routine_activity", []):
+            if not (0 <= int(cell["hour"]) <= 23
+                    and 0 <= int(cell["dow"]) <= 6
+                    and int(cell["count"]) >= 0):
+                counts["rejected"] += 1
+                continue
             db.execute(
                 "INSERT INTO routine_activity (hour, dow, count) "
                 "VALUES (?, ?, ?) ON CONFLICT (hour, dow) DO UPDATE "
@@ -706,6 +719,11 @@ def import_models(db: Any, data: dict[str, Any]) -> dict[str, int]:
                  int(cell["count"])))
             counts["routine"] += 1
         for item in (data or {}).get("interests", []):
+            if not (math.isfinite(float(item["score"]))
+                    and float(item["score"]) >= 0
+                    and int(item["sightings"]) >= 0):
+                counts["rejected"] += 1
+                continue
             db.execute(
                 "INSERT INTO interests (topic, score, last_seen, "
                 "sightings) VALUES (?, ?, ?, ?) ON CONFLICT (topic) "
@@ -716,6 +734,9 @@ def import_models(db: Any, data: dict[str, Any]) -> dict[str, int]:
                  float(item["last_seen"]), int(item["sightings"])))
             counts["interests"] += 1
         for pat in (data or {}).get("patterns", []):
+            if int(pat["count"]) < 0:
+                counts["rejected"] += 1
+                continue
             db.execute(
                 "INSERT INTO patterns (trigger_sig, action_sig, count, "
                 "last_seen) VALUES (?, ?, ?, ?) "
@@ -726,6 +747,9 @@ def import_models(db: Any, data: dict[str, Any]) -> dict[str, int]:
                  int(pat["count"]), float(pat["last_seen"])))
             counts["patterns"] += 1
         for pair in (data or {}).get("topic_cooccur", []):
+            if int(pair["count"]) < 0:
+                counts["rejected"] += 1
+                continue
             db.execute(
                 "INSERT INTO topic_cooccur (a, b, count) VALUES (?, ?, ?) "
                 "ON CONFLICT (a, b) DO UPDATE SET "
@@ -735,6 +759,7 @@ def import_models(db: Any, data: dict[str, Any]) -> dict[str, int]:
         db.commit()
     except Exception as exc:  # noqa: BLE001
         _log.warning("import_models failed: %s", exc, exc_info=True)
+        counts["error"] = f"{type(exc).__name__}: {exc}"[:300]
     return counts
 
 

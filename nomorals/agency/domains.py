@@ -80,6 +80,14 @@ def score_gig(*, advertised_payout: float, win_probability: float,
     payout × win_prob − costs. A suspicious unlock fee is an automatic
     reject — never pay to unlock promised earnings.
     """
+    import math as _math
+    if not all(_math.isfinite(float(v)) for v in
+               (advertised_payout, win_probability, costs, hours)):
+        return {"expected_net": float("-inf"),
+                "advertised_payout": advertised_payout,
+                "uncertainty": "rejected: non-finite gig economics",
+                "scam_indicators": list(scam_indicators or []),
+                "recommendation": "reject"}
     scams = list(scam_indicators or [])
     if any("unlock fee" in s.lower() or "upfront fee" in s.lower()
            for s in scams):
@@ -120,7 +128,13 @@ def evaluate_deal(*, needed: bool, discount_pct: float, price: float,
     if not fresh:
         return {"is_saving": False, "action": "recheck",
                 "reason": "stale listing: verify freshness before acting"}
-    if landed_price < historical_low:
+    import math as _math
+    if not all(_math.isfinite(float(v)) for v in
+               (price, landed_price, historical_low)) \
+            or min(price, landed_price, historical_low) < 0:
+        return {"is_saving": False, "action": "recheck",
+                "reason": "invalid price figures; cannot call it a saving"}
+    if historical_low > 0 and landed_price < historical_low:
         return {"is_saving": True, "action": "alert_or_buy_within_authority",
                 "reason": f"landed {landed_price} below historical low "
                           f"{historical_low} (discount {discount_pct}%)"}
@@ -158,7 +172,8 @@ def classify_weather_item(*, kind: str, region: str, text: str) -> dict[str, Any
 
 # ── News ───────────────────────────────────────────────────────────
 def _norm_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
+    from .knowledge import _normalize
+    return _normalize(title or "")
 
 
 def cluster_news(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -168,8 +183,8 @@ def cluster_news(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     clusters: list[dict[str, Any]] = []
     by_key: dict[str, dict[str, Any]] = {}
-    for item in items:
-        key = _norm_title(item.get("title", ""))
+    for idx, item in enumerate(items):
+        key = _norm_title(item.get("title", "")) or f"__untitled_{idx}"
         if key in by_key:
             by_key[key]["items"].append(item)
         else:

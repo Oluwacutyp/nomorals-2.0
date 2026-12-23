@@ -53,8 +53,10 @@ of the due list still runs.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -169,10 +171,62 @@ def normalize_mission(mission: Any, *, now: float | None = None) -> dict[str, An
         "attempts": int(data.get("attempts") or 0),
         "error": str(data.get("error") or ""),
         "metadata": metadata,
+        # Lease fencing + honest completion bookkeeping. These survive
+        # a restart: a fresh claim token fences a stale executor, and
+        # completed_at is when work finished (not when it was created).
+        "claim_token": str(data.get("claim_token") or ""),
+        "claimed_at": float(data.get("claimed_at") or 0.0),
+        "completed_at": float(data.get("completed_at") or 0.0),
+        "cancel_requested": bool(data.get("cancel_requested")),
+        "verification": str(data.get("verification") or ""),
     }
-    if record["status"] not in {"pending", "running", "done", "failed", "cancelled"}:
+    if record["status"] not in {"pending", "running", "done", "failed",
+                                "cancelled", "not_verified"}:
         record["status"] = "pending"
+    # Never silently drop caller fields (verification criteria, retry
+    # policy, owner force flags ride here): unknown keys are preserved.
+    for key, value in data.items():
+        record.setdefault(str(key), value)
     return record
+
+
+def _outcome_failed(outcome: Any) -> str:
+    """Failure reason when a handler outcome *declares* failure.
+
+    A handler returning ``False`` or ``{"ok": False, ...}`` /
+    ``{"status": "failed"}`` has failed — recording it as success
+    would teach the loop a lie. ``None`` is no verdict (legacy
+    handlers return None on success) and stays success.
+    """
+    if outcome is False:
+        return "handler returned False"
+    if isinstance(outcome, dict):
+        if outcome.get("ok") is False:
+            return str(outcome.get("error") or outcome.get("reason")
+                       or "handler reported ok=False")[:300]
+        status = str(outcome.get("status") or "").strip().lower()
+        if status in ("failed", "error", "denied", "not_verified"):
+            return str(outcome.get("error") or outcome.get("reason")
+                       or f"handler reported status={status}")[:300]
+    return ""
+
+
+_OWNER_PRIORITIES = frozenset(
+    {"safety", "owner-direct", "owner_direct", "owner", "urgent",
+     "critical"})
+
+
+def _owner_forced(priority: str, metadata: dict[str, Any] | None,
+                  force: bool = False) -> bool:
+    """Owner sovereignty: owner-direct/safety work and explicit owner
+    force are never deferred by rhythm/budget gates."""
+    if force:
+        return True
+    if str(priority or "").strip().lower() in _OWNER_PRIORITIES:
+        return True
+    meta = metadata or {}
+    return bool(meta.get("force") or meta.get("owner_override")
+                or meta.get("owner_direct"))
 
 
 class UnifiedScheduler:
@@ -183,19 +237,110 @@ class UnifiedScheduler:
                  rhythm: Any = None,
                  budget: Any = None,
                  preemption: Any = None,
-                 clock: Callable[[], float] | None = None) -> None:
+                 clock: Callable[[], float] | None = None,
+                 workers: int | None = None,
+                 owner_reserve: int | None = None,
+                 claim_ttl_s: float = 300.0,
+                 aging_s: float = 300.0) -> None:
         self.queue_path = Path(queue_path)
         self.why_store = why_store
         self.rhythm = rhythm
         self.budget = budget
         self.preemption = preemption
         self._clock = clock or time.time
+        #: Parallel dispatch width (None = profile-aware lane default;
+        #: owner may pin any width, no cap). A hung mission/tick wedges
+        #: only its own lane — never the whole due list.
+        self.workers = workers
+        self.owner_reserve = owner_reserve
+        #: A running mission's claim lease: another stack may reclaim
+        #: only after this long without completion (at-least-once).
+        self.claim_ttl_s = max(0.0, float(claim_ttl_s))
+        #: Fairness aging: each aging_s of waiting promotes a firing
+        #: one priority rank (never above owner-direct).
+        self.aging_s = max(0.0, float(aging_s))
+        self._instance_id = _new_id("stack")
+        self._lock = threading.RLock()
+        self._lanes: Any = None
+        self._lanes_lock = threading.Lock()
+        #: mission ids / tick names executing on THIS stack right now
+        #: (overlap guard: a concurrent run_due never double-fires).
+        self._in_flight: set[str] = set()
+        self.load_error: str | None = None
+        self.quarantined_path: Path | None = None
         #: name -> {fn, interval, priority, organ, next_due}
         self._ticks: dict[str, dict[str, Any]] = {}
         #: handler name -> callable (mission plan steps)
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._missions: list[dict[str, Any]] = []
         self._load()
+
+    # ── locking / lanes ──────────────────────────────────────────
+
+    @contextlib.contextmanager
+    def _file_lock(self):
+        """Cross-process lock on the queue file (claim fencing).
+
+        Two stacks sharing one queue file must not both claim the
+        same mission. flock on a sidecar lock file; where flock is
+        unavailable the in-process lock still applies and claim
+        tokens fence completion writes.
+        """
+        self.queue_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.queue_path.with_suffix(
+            self.queue_path.suffix + ".lock")
+        fh = None
+        try:
+            fh = open(lock_path, "a+")
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except Exception:  # noqa: BLE001 - token fencing remains
+                pass
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:  # noqa: BLE001
+                    pass
+                fh.close()
+
+    def _get_lanes(self) -> Any:
+        with self._lanes_lock:
+            if self._lanes is None:
+                from ..core.lanes import PriorityLaneExecutor
+                self._lanes = PriorityLaneExecutor(
+                    workers=self.workers,
+                    interactive_reserve=self.owner_reserve,
+                    thread_name_prefix="nm-autonomy")
+            return self._lanes
+
+    def dispatch_stats(self) -> dict[str, Any]:
+        """Lane stats (width, reserve, waits) or not-yet-started."""
+        if self._lanes is None:
+            return {"started": False, "workers": self.workers,
+                    "owner_reserve": self.owner_reserve}
+        return {"started": True, **self._lanes.stats()}
+
+    def close(self) -> None:
+        """Shut the dispatch lanes down (idempotent)."""
+        with self._lanes_lock:
+            lanes, self._lanes = self._lanes, None
+        if lanes is not None:
+            lanes.shutdown(wait=False)
+
+    def _record_learning(self, action: str, success: bool, *,
+                         detail: str = "",
+                         status: str | None = None) -> None:
+        """Feed the shared department-learning contract (fail-open)."""
+        try:
+            from .department import record_autonomy_outcome
+            record_autonomy_outcome(action, success, detail=detail,
+                                    status=status)
+        except Exception:  # noqa: BLE001 - learning never breaks firing
+            _log.debug("autonomy learning record failed", exc_info=True)
 
     # ── persistence ──────────────────────────────────────────────
 
@@ -208,8 +353,23 @@ class UnifiedScheduler:
             missions = raw.get("missions", []) if isinstance(raw, dict) else raw
             self._missions = [normalize_mission(m) for m in missions or []]
         except (json.JSONDecodeError, OSError, ValueError) as exc:
+            # Quarantine, never overwrite: the corrupt queue is the
+            # only record of owed work; starting empty and persisting
+            # over it would silently delete every mission.
+            self.load_error = f"{type(exc).__name__}: {exc}"
+            record_failure("unified.load", exc)
+            stamp = time.strftime("%Y%m%d%H%M%S")
+            target = self.queue_path.with_name(
+                f"{self.queue_path.name}.corrupt-{stamp}-"
+                f"{uuid.uuid4().hex[:6]}")
+            try:
+                os.replace(self.queue_path, target)
+                self.quarantined_path = target
+            except OSError as exc2:  # noqa: BLE001
+                record_failure("unified.quarantine", exc2)
             _log.warning("unified scheduler queue unreadable (%s) — "
-                         "starting empty rather than inventing state", exc)
+                         "quarantined to %s, starting empty rather "
+                         "than inventing state", exc, target)
             self._missions = []
 
     def _persist(self) -> None:
@@ -243,14 +403,16 @@ class UnifiedScheduler:
         if interval <= 0:
             raise ValueError(f"organ tick {name!r} needs interval > 0")
         now = self._clock()
-        self._ticks[str(name)] = {
-            "fn": fn,
-            "interval": float(interval),
-            "priority": str(priority or "ambient").lower(),
-            "organ": str(organ or name),
-            "next_due": float((start_now if start_now is not None
-                              else now) + interval),
-        }
+        with self._lock:
+            self._ticks[str(name)] = {
+                "fn": fn,
+                "interval": float(interval),
+                "priority": str(priority or "ambient").lower(),
+                "organ": str(organ or name),
+                "next_due": float((start_now if start_now is not None
+                                  else now) + interval),
+                "failures": 0,
+            }
         return str(name)
 
     def register_handler(self, name: str, fn: Callable[..., Any]) -> str:
@@ -297,12 +459,31 @@ class UnifiedScheduler:
         """Persist a mission (write-ahead) and return its id.
 
         The mission is durable *before* this returns — a kill-9
-        immediately after scheduling loses nothing.
+        immediately after scheduling loses nothing. Scheduling
+        refreshes from disk under the queue lock first, so a second
+        stack's missions are never clobbered by this stack's stale
+        snapshot; a duplicate id is refused by name instead of
+        creating two missions one cancel cannot tell apart. A
+        persist failure rolls the in-memory append back — the
+        caller never hears success for a mission that is not durable.
         """
         record = normalize_mission(mission, now=self._clock())
         record["status"] = "pending"
-        self._missions.append(record)
-        self._persist()
+        record["claim_token"] = ""
+        record["claimed_at"] = 0.0
+        record["cancel_requested"] = False
+        with self._lock, self._file_lock():
+            self._load()
+            if any(m["id"] == record["id"] for m in self._missions):
+                raise ValueError(
+                    f"mission id {record['id']!r} already scheduled")
+            self._missions.append(record)
+            try:
+                self._persist()
+            except Exception:
+                self._missions = [m for m in self._missions
+                                  if m["id"] != record["id"]]
+                raise
         _log.info("unified scheduler: mission %s scheduled (%s)",
                   record["id"], record["goal"][:60])
         return record["id"]
@@ -321,19 +502,40 @@ class UnifiedScheduler:
         return [dict(m) for m in self._missions]
 
     def cancel_mission(self, mission_id: str) -> bool:
-        for mission in self._missions:
-            if mission["id"] == mission_id and mission["status"] in (
-                    "pending", "running"):
-                mission["status"] = "cancelled"
-                self._persist()
-                return True
+        """Cancel a mission. Pending cancels outright; running sets
+        ``cancel_requested`` — the executor's completion write is
+        fenced by its claim token and lands as ``cancelled``, never
+        overwriting the owner's cancel with ``done``."""
+        with self._lock, self._file_lock():
+            self._load()
+            for mission in self._missions:
+                if mission["id"] != mission_id:
+                    continue
+                if mission["status"] == "pending":
+                    mission["status"] = "cancelled"
+                    mission["completed_at"] = self._clock()
+                    self._persist()
+                    return True
+                if mission["status"] == "running":
+                    mission["cancel_requested"] = True
+                    self._persist()
+                    return True
+                return False
         return False
 
     # ── execution ────────────────────────────────────────────────
 
     def _gated(self, *, priority: str, organ: str, kind: str,
-               now: float) -> tuple[bool, str]:
-        """Rhythm + budget gates. Returns (allowed, reason)."""
+               now: float, metadata: dict[str, Any] | None = None,
+               force: bool = False) -> tuple[bool, str]:
+        """Rhythm + budget gates. Returns (allowed, reason).
+
+        Owner-direct / safety work and explicit owner force are
+        never gated — gates pace ambient autonomy, they do not
+        outrank the owner.
+        """
+        if _owner_forced(priority, metadata, force):
+            return True, ""
         if self.rhythm is not None:
             try:
                 if not self.rhythm.should_fire(
@@ -344,7 +546,11 @@ class UnifiedScheduler:
                 return False, f"rhythm gate error: {exc}"
         if self.budget is not None:
             try:
-                verdict = self.budget.check(organ or "scheduler")
+                try:
+                    verdict = self.budget.check(
+                        organ or "scheduler", priority=priority)
+                except TypeError:
+                    verdict = self.budget.check(organ or "scheduler")
                 if isinstance(verdict, dict) and not verdict.get("allowed", True):
                     return False, str(verdict.get("reason") or "budget deferred")
                 if verdict is False:
@@ -365,21 +571,153 @@ class UnifiedScheduler:
         except Exception:  # noqa: BLE001 - explanation never breaks execution
             _log.debug("why record failed", exc_info=True)
 
+    def _claim_mission(self, mission_id: str,
+                       now: float) -> dict[str, Any] | None:
+        """Claim one due mission under the queue lock (lease fencing).
+
+        Refreshes from disk, then CASes pending -> running with a
+        fresh claim token (persisted before any step runs). A running
+        mission with a live claim (younger than ``claim_ttl_s``) is
+        owned by another stack and returns None; a stale claim is
+        reclaimed (at-least-once after a crash). Returns the claimed
+        snapshot, or None when another stack owns it / it resolved.
+        """
+        token = f"{self._instance_id}:{uuid.uuid4().hex[:12]}"
+        with self._lock, self._file_lock():
+            self._load()
+            for mission in self._missions:
+                if mission["id"] != mission_id:
+                    continue
+                if mission["status"] == "running":
+                    claimed_at = float(mission.get("claimed_at") or 0.0)
+                    if (mission.get("claim_token")
+                            and self.claim_ttl_s > 0
+                            and now - claimed_at < self.claim_ttl_s):
+                        return None  # live lease elsewhere
+                elif mission["status"] != "pending":
+                    return None
+                mission["status"] = "running"
+                mission["claim_token"] = token
+                mission["claimed_at"] = now
+                mission["attempts"] = int(mission.get("attempts") or 0) + 1
+                self._persist()
+                return dict(mission)
+        return None
+
+    def _claim_missions(self, mission_ids: list[str],
+                        now: float) -> dict[str, dict[str, Any]]:
+        """Batch form of :meth:`_claim_mission`: one load, one persist.
+
+        Same lease fencing per mission (live claim elsewhere or a
+        resolved status simply omits that id); claiming N due
+        missions costs one fsync'd queue write, not N.
+        """
+        claimed: dict[str, dict[str, Any]] = {}
+        if not mission_ids:
+            return claimed
+        wanted = set(mission_ids)
+        with self._lock, self._file_lock():
+            self._load()
+            for mission in self._missions:
+                if mission["id"] not in wanted:
+                    continue
+                if mission["status"] == "running":
+                    claimed_at = float(mission.get("claimed_at") or 0.0)
+                    if (mission.get("claim_token")
+                            and self.claim_ttl_s > 0
+                            and now - claimed_at < self.claim_ttl_s):
+                        continue  # live lease elsewhere
+                elif mission["status"] != "pending":
+                    continue
+                mission["status"] = "running"
+                mission["claim_token"] = _new_id("claim")
+                mission["claimed_at"] = now
+                mission["attempts"] = int(mission.get("attempts") or 0) + 1
+                claimed[mission["id"]] = dict(mission)
+            if claimed:
+                self._persist()
+        return claimed
+
+    def _finish_mission(self, claimed: dict[str, Any], *,
+                        status: str, error: str = "",
+                        verification: str = "",
+                        due_at: float | None = None,
+                        now: float) -> str:
+        """Persist a mission outcome, fenced by the claim token.
+
+        Re-reads the queue under lock: if the token no longer
+        matches, a newer executor owns the mission and this stale
+        completion writes nothing (``fencing_lost``). An owner cancel
+        requested mid-run lands as ``cancelled``. Returns the status
+        actually persisted.
+        """
+        token = str(claimed.get("claim_token") or "")
+        with self._lock, self._file_lock():
+            self._load()
+            for mission in self._missions:
+                if mission["id"] != claimed["id"]:
+                    continue
+                if token and mission.get("claim_token") != token:
+                    return "fencing_lost"
+                if mission.get("cancel_requested") and status != "pending":
+                    status = "cancelled"
+                    error = error or "cancelled by owner during run"
+                mission["status"] = status
+                mission["error"] = error[:500]
+                mission["verification"] = verification
+                mission["claim_token"] = ""
+                mission["claimed_at"] = 0.0
+                if due_at is not None:
+                    mission["due_at"] = float(due_at)
+                if status in ("done", "failed", "cancelled",
+                              "not_verified"):
+                    mission["completed_at"] = now
+                self._persist()
+                return status
+        return "fencing_lost"
+
     def _run_mission(self, mission: dict[str, Any],
                      now: float) -> dict[str, Any]:
+        """Execute one claimed mission's plan steps in order.
+
+        Honesty rules: a step whose handler declares failure
+        (``False`` / ``ok=False`` / ``status=failed``) fails the
+        mission; an empty plan, or a mission carrying verification
+        criteria no step verified, lands as ``not_verified`` —
+        never ``done``. Failures retry with backoff when the
+        mission declares ``max_attempts`` > 1 (owner-set; default
+        one attempt, terminal ``failed``). Every outcome records
+        into department learning under its true label.
+        """
+        meta = mission.get("metadata") or {}
         missing = [str(step.get("handler") or step.get("name") or "")
                    for step in mission.get("plan") or []
-                   if str(step.get("handler") or step.get("name") or "")
+                   if str(step.get("handler")
+                          or step.get("name") or "")
                    not in self._handlers]
         if missing:
             # Never mark a handler-less mission done/skipped: it
             # stays pending for a runtime that registers the handler.
-            mission["status"] = "pending"
-            mission["error"] = (
-                "no handler registered for "
-                + ", ".join(repr(m) for m in missing)
-                + " — left pending, not done")
-            self._persist()
+            # The claim attempt is refunded — it never ran.
+            claimed = dict(mission)
+            with self._lock, self._file_lock():
+                self._load()
+                for row in self._missions:
+                    if row["id"] == mission["id"] and (
+                            not claimed.get("claim_token")
+                            or row.get("claim_token")
+                            == claimed.get("claim_token")):
+                        row["status"] = "pending"
+                        row["attempts"] = max(
+                            0, int(row.get("attempts") or 1) - 1)
+                        row["claim_token"] = ""
+                        row["claimed_at"] = 0.0
+                        row["error"] = (
+                            "no handler registered for "
+                            + ", ".join(repr(m) for m in missing)
+                            + " — left pending, not done")
+                        self._persist()
+                        break
             self._explain(
                 what_fired=f"mission:{mission['id']}",
                 evidence={"goal": mission["goal"],
@@ -387,26 +725,27 @@ class UnifiedScheduler:
                 did=f"refused mission {mission['name']!r}: handlers "
                     "not registered on this stack",
                 happened="left pending (not marked done)")
+            self._record_learning(
+                "mission", False, status="denied",
+                detail=f"missing handlers {missing}")
             return {"kind": "mission", "id": mission["id"],
                     "status": "deferred",
-                    "reason": mission["error"],
+                    "reason": ("no handler registered for "
+                               + ", ".join(repr(m) for m in missing)
+                               + " — left pending, not done"),
                     "missing_handlers": missing}
-        mission["status"] = "running"
-        mission["attempts"] = int(mission.get("attempts") or 0) + 1
-        self._persist()  # running is durable before any step executes
         step_results: list[dict[str, Any]] = []
         failure = ""
+        verified = bool(meta.get("verified_evidence"))
         for step in mission.get("plan") or []:
             handler_name = str(step.get("handler") or step.get("name") or "")
             fn = self._handlers.get(handler_name)
-            if fn is None:
+            if fn is None:  # raced unregister: honest skip, not done
+                failure = f"handler {handler_name!r} unregistered mid-run"
                 step_results.append({
                     "step": step.get("name", handler_name),
-                    "status": "skipped",
-                    "reason": f"no handler registered for {handler_name!r} — "
-                              "re-register handlers after restart",
-                })
-                continue
+                    "status": "failed", "error": failure})
+                break
             try:
                 outcome = fn(mission, step)
             except Exception as exc:  # noqa: BLE001 - one bad step fails the mission, not run_due
@@ -414,19 +753,89 @@ class UnifiedScheduler:
                 step_results.append({"step": step.get("name", handler_name),
                                      "status": "failed", "error": failure[:300]})
                 break
+            declared = _outcome_failed(outcome)
+            if declared:
+                failure = f"step {step.get('name')!r} failed: {declared}"
+                step_results.append({"step": step.get("name", handler_name),
+                                     "status": "failed",
+                                     "error": failure[:300]})
+                break
+            if isinstance(outcome, dict) and outcome.get("verified"):
+                verified = True
             step_results.append({"step": step.get("name", handler_name),
                                  "status": "ok",
                                  "outcome": outcome if isinstance(outcome, (str, int, float, bool)) else str(outcome)[:300]})
-        if failure:
-            mission["status"] = "failed"
-            mission["error"] = failure[:500]
+        attempts = int(mission.get("attempts") or 1)
+        try:
+            max_attempts = max(1, int(meta.get("max_attempts") or 1))
+        except (TypeError, ValueError):
+            max_attempts = 1
+        criteria = (meta.get("verification_criteria")
+                    or meta.get("requires_verification")
+                    or mission.get("verification_criteria")
+                    or mission.get("requires_verification"))
+        if failure and attempts < max_attempts:
+            try:
+                base_delay = max(0.0, float(
+                    meta.get("retry_delay_s") or 60.0))
+            except (TypeError, ValueError):
+                base_delay = 60.0
+            delay = base_delay * (2.0 ** (attempts - 1))
+            status = self._finish_mission(
+                mission, status="pending", error=failure,
+                due_at=now + delay, now=now)
+            happened = (f"failed attempt {attempts}/{max_attempts}: "
+                        f"{failure[:160]} — retry in {delay:.0f}s")
+            result_status = ("retry_scheduled" if status == "pending"
+                             else status)
+            self._record_learning("mission", False, status="errored",
+                                  detail=happened)
+        elif failure:
+            status = self._finish_mission(
+                mission, status="failed", error=failure, now=now)
             happened = f"failed: {failure[:200]}"
+            result_status = status
+            self._record_learning("mission", False, status="errored",
+                                  detail=happened)
+        elif not step_results and not (
+                meta.get("allow_empty") or meta.get("force")
+                or meta.get("owner_override") or verified):
+            # No work ran: completion is unverified, never "done".
+            status = self._finish_mission(
+                mission, status="not_verified",
+                error="plan was empty — no work executed, "
+                      "completion unverified",
+                verification="unverified: empty plan", now=now)
+            happened = "not verified: plan was empty, nothing ran"
+            result_status = status
+            self._record_learning("mission", False, status="stale",
+                                  detail=happened)
+        elif criteria and not verified:
+            status = self._finish_mission(
+                mission, status="not_verified",
+                error="steps ran but verification criteria were "
+                      "not verified by any step outcome",
+                verification=f"unverified: criteria {criteria!r}"[:300],
+                now=now)
+            happened = ("not verified: steps ran, criteria "
+                        "unverified — not recorded done")
+            result_status = status
+            self._record_learning("mission", False, status="stale",
+                                  detail=happened)
         else:
-            mission["status"] = "done"
-            mission["error"] = ""
+            status = self._finish_mission(
+                mission, status="done", error="",
+                verification=("verified" if verified
+                              else "executed; no criteria declared"),
+                now=now)
             happened = (f"completed {len(step_results)} plan step(s)"
-                        if step_results else "completed (plan was empty)")
-        self._persist()
+                        if step_results else "completed (empty plan, "
+                        "owner-allowed)")
+            result_status = status
+            self._record_learning(
+                "mission", status == "done",
+                detail=happened,
+                status=None if status == "done" else "errored")
         self._explain(
             what_fired=f"mission:{mission['id']}",
             evidence={"goal": mission["goal"], "name": mission["name"],
@@ -437,14 +846,25 @@ class UnifiedScheduler:
                 f"{', '.join(s['step'] + ':' + s['status'] for s in step_results)})",
             happened=happened)
         return {"kind": "mission", "id": mission["id"],
-                "status": mission["status"], "steps": step_results,
-                "error": mission["error"]}
+                "status": result_status, "steps": step_results,
+                "error": failure[:500] if failure else
+                ("" if result_status == "done" else happened),
+                "attempts": attempts}
 
     def _run_tick(self, name: str, tick: dict[str, Any],
                   now: float) -> dict[str, Any]:
+        """Run one organ tick. Declared-failure outcomes count as
+        failures; consecutive failures back the tick off
+        exponentially (interval x 2^failures, capped x32) instead
+        of hammering every interval; success resets the streak."""
         try:
             outcome = tick["fn"]()
-            tick["next_due"] = now + tick["interval"]
+            declared = _outcome_failed(outcome)
+            if declared:
+                raise RuntimeError(declared)
+            with self._lock:
+                tick["failures"] = 0
+                tick["next_due"] = now + tick["interval"]
             self._explain(
                 what_fired=f"organ-tick:{name}",
                 evidence={"organ": tick["organ"], "priority": tick["priority"],
@@ -459,16 +879,27 @@ class UnifiedScheduler:
                             "model_calls"):
                     if outcome.get(key) is not None:
                         result[key] = outcome[key]
+            self._record_learning("organ_tick", True,
+                                  detail=f"tick {name} ok")
             return result
         except Exception as exc:  # noqa: BLE001 - a failing tick never kills run_due
-            tick["next_due"] = now + tick["interval"]
+            with self._lock:
+                tick["failures"] = int(tick.get("failures") or 0) + 1
+                backoff = tick["interval"] * min(
+                    2.0 ** tick["failures"], 32.0)
+                tick["next_due"] = now + backoff
+                failures = tick["failures"]
             self._explain(
                 what_fired=f"organ-tick:{name}",
                 evidence={"organ": tick["organ"], "priority": tick["priority"]},
                 did=f"ran organ tick {name!r}",
                 happened=f"failed: {type(exc).__name__}: {exc}")
+            self._record_learning(
+                "organ_tick", False, status="errored",
+                detail=f"tick {name} failed x{failures}: {exc}")
             return {"kind": "tick", "name": name, "status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}"[:300]}
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                    "failures": failures, "backoff_s": backoff}
 
     def _log_deferral(self, *, victim: str, priority: str,
                       reason: str) -> None:
@@ -514,60 +945,202 @@ class UnifiedScheduler:
         except Exception:  # noqa: BLE001
             _log.debug("budget track_spend failed", exc_info=True)
 
-    def run_due(self, now: Any = None) -> list[dict[str, Any]]:
-        """Run every due mission and tick. Returns one result per firing
-        (including deferred ones — deferral is a result, not silence)."""
-        now_ts = _to_ts(now) if now is not None else self._clock()
-        results: list[dict[str, Any]] = []
+    def _effective_rank(self, priority: str, due_at: float,
+                        now: float) -> float:
+        """Priority rank with fairness aging: waiting promotes a
+        firing one rank per ``aging_s``, floored just below
+        owner-direct so aged background work runs but never jumps
+        the owner. No starvation, no owner displacement."""
+        rank = float(_priority_rank(priority))
+        if self.aging_s > 0 and rank > 1:
+            waited = max(0.0, now - float(due_at or now))
+            rank = max(1.0, rank - waited / self.aging_s)
+        return rank
 
-        due_missions = [m for m in self._missions
+    def run_due(self, now: Any = None, *,
+                force: bool = False) -> list[dict[str, Any]]:
+        """Run every due mission and tick, in parallel on lanes.
+
+        Independent firings dispatch concurrently (per-mission /
+        per-tick FIFO keys, owner-direct on the reserved
+        interactive lane, aging so background never starves); a
+        hung firing wedges only its own lane. Results come back
+        in deterministic order (missions by aged priority then due
+        time, then ticks likewise) regardless of completion order.
+        One result per firing, including deferred / already-running
+        ones — deferral is a result, not silence. ``force`` is the
+        owner's override: gates do not defer forced work.
+        """
+        from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
+
+        now_ts = _to_ts(now) if now is not None else self._clock()
+        with self._lock, self._file_lock():
+            self._load()
+            snapshot = [dict(m) for m in self._missions]
+            ticks_snapshot = [(n, t) for n, t in self._ticks.items()]
+        due_missions = [m for m in snapshot
                         if m["status"] in ("pending", "running")
                         and float(m.get("due_at") or 0) <= now_ts]
-        due_missions.sort(key=lambda m: (_priority_rank(m.get("priority")),
-                                         float(m.get("due_at") or 0)))
+        due_missions.sort(key=lambda m: (
+            self._effective_rank(m.get("priority", "scheduled"),
+                                 float(m.get("due_at") or 0), now_ts),
+            float(m.get("due_at") or 0)))
+        due_ticks = [(n, t) for n, t in ticks_snapshot
+                     if float(t.get("next_due") or 0) <= now_ts]
+        due_ticks.sort(key=lambda kv: (
+            self._effective_rank(kv[1].get("priority", "ambient"),
+                                 float(kv[1].get("next_due") or 0),
+                                 now_ts),
+            float(kv[1].get("next_due") or 0)))
+
+        # Gate + claim phase (serial, cheap): deferrals and claims
+        # are decided before dispatch so parallel executors never
+        # race the queue file or double-fire.
+        plan: list[tuple[str, Any, dict[str, Any] | None]] = []
+        pending_claims: list[tuple[int, dict[str, Any]]] = []
         for mission in due_missions:
+            key = f"mission:{mission['id']}"
+            with self._lock:
+                already = key in self._in_flight
+            if already:
+                plan.append(("mission", mission, {
+                    "kind": "mission", "id": mission["id"],
+                    "status": "deferred",
+                    "reason": "already running on this stack "
+                              "(overlap guard)"}))
+                continue
             allowed, reason = self._gated(
                 priority=mission.get("priority", "scheduled"),
                 organ=mission.get("organ") or mission.get("name", ""),
-                kind="mission", now=now_ts)
+                kind="mission", now=now_ts,
+                metadata=mission.get("metadata") or {}, force=force)
             if not allowed:
                 self._log_deferral(
                     victim=f"mission:{mission['id']}",
                     priority=mission.get("priority", "scheduled"),
                     reason=reason)
-                results.append({"kind": "mission", "id": mission["id"],
-                                "status": "deferred", "reason": reason})
+                self._record_learning("mission", False, status="denied",
+                                      detail=f"deferred: {reason}")
+                plan.append(("mission", mission, {
+                    "kind": "mission", "id": mission["id"],
+                    "status": "deferred", "reason": reason}))
                 continue
-            started = time.monotonic()
-            result = self._run_mission(mission, now_ts)
-            if result.get("status") in ("done", "failed"):
-                self._track_spend(
-                    mission.get("organ") or mission.get("name", ""),
-                    started=started, outcome=result)
-            results.append(result)
-
-        due_ticks = [(n, t) for n, t in self._ticks.items()
-                     if float(t.get("next_due") or 0) <= now_ts]
-        due_ticks.sort(key=lambda kv: _priority_rank(kv[1].get("priority")))
+            pending_claims.append((len(plan), mission))
+            plan.append(("mission", mission, None))
+        if pending_claims:
+            claimed_by_id = self._claim_missions(
+                [m["id"] for _i, m in pending_claims], now_ts)
+            for index, mission in pending_claims:
+                claimed = claimed_by_id.get(mission["id"])
+                if claimed is None:
+                    plan[index] = ("mission", mission, {
+                        "kind": "mission", "id": mission["id"],
+                        "status": "deferred",
+                        "reason": "claimed by another stack (live lease)"})
+                else:
+                    plan[index] = ("mission", claimed, None)
         for name, tick in due_ticks:
+            key = f"tick:{name}"
+            with self._lock:
+                already = key in self._in_flight
+            if already:
+                plan.append(("tick", (name, tick), {
+                    "kind": "tick", "name": name, "status": "deferred",
+                    "reason": "already running on this stack "
+                              "(overlap guard)"}))
+                continue
             allowed, reason = self._gated(
                 priority=tick.get("priority", "ambient"),
                 organ=tick.get("organ") or name,
-                kind="tick", now=now_ts)
+                kind="tick", now=now_ts, force=force)
             if not allowed:
                 self._log_deferral(victim=f"organ-tick:{name}",
                                    priority=tick.get("priority",
                                                      "ambient"),
                                    reason=reason)
-                results.append({"kind": "tick", "name": name,
-                                "status": "deferred", "reason": reason})
+                self._record_learning("organ_tick", False,
+                                      status="denied",
+                                      detail=f"deferred: {reason}")
+                plan.append(("tick", (name, tick), {
+                    "kind": "tick", "name": name,
+                    "status": "deferred", "reason": reason}))
                 continue
+            plan.append(("tick", (name, tick), None))
+
+        runnable = [(kind, item) for kind, item, pre in plan
+                    if pre is None]
+        results: dict[int, dict[str, Any]] = {
+            i: pre for i, (_k, _item, pre) in enumerate(plan)
+            if pre is not None}
+        if not runnable:
+            return [results[i] for i in range(len(plan))]
+
+        def _lane_priority(priority: str) -> int:
+            rank = _priority_rank(priority)
+            if rank <= 1:
+                return INTERACTIVE
+            if rank >= 4:
+                return BACKGROUND
+            return STANDARD
+
+        def _execute(kind: str, item: Any) -> dict[str, Any]:
+            if kind == "mission":
+                key = f"mission:{item['id']}"
+                organ = item.get("organ") or item.get("name", "")
+            else:
+                key = f"tick:{item[0]}"
+                organ = item[1].get("organ") or item[0]
+            with self._lock:
+                self._in_flight.add(key)
             started = time.monotonic()
-            result = self._run_tick(name, tick, now_ts)
-            self._track_spend(tick.get("organ") or name,
-                              started=started, outcome=result)
-            results.append(result)
-        return results
+            try:
+                if kind == "mission":
+                    result = self._run_mission(item, now_ts)
+                else:
+                    result = self._run_tick(item[0], item[1], now_ts)
+            except Exception as exc:  # noqa: BLE001 - isolation
+                record_failure(f"unified.run_due.{kind}", exc)
+                result = ({"kind": "mission", "id": item["id"],
+                           "status": "failed",
+                           "error": f"{type(exc).__name__}: {exc}"[:300]}
+                          if kind == "mission" else
+                          {"kind": "tick", "name": item[0],
+                           "status": "failed",
+                           "error": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                with self._lock:
+                    self._in_flight.discard(key)
+            if result.get("status") in ("done", "failed", "ok",
+                                        "not_verified",
+                                        "retry_scheduled"):
+                self._track_spend(organ, started=started,
+                                  outcome=result)
+            return result
+
+        if len(runnable) == 1:
+            # Single firing: run inline, no lane spin-up cost.
+            kind, item = runnable[0]
+            idx = next(i for i, (_k, _it, pre) in enumerate(plan)
+                       if pre is None)
+            results[idx] = _execute(kind, item)
+            return [results[i] for i in range(len(plan))]
+
+        lanes = self._get_lanes()
+        futures: dict[int, Any] = {}
+        for i, (kind, item, pre) in enumerate(plan):
+            if pre is not None:
+                continue
+            if kind == "mission":
+                prio = _lane_priority(item.get("priority", "scheduled"))
+                key = f"mission:{item['id']}"
+            else:
+                prio = _lane_priority(item[1].get("priority", "ambient"))
+                key = f"tick:{item[0]}"
+            futures[i] = lanes.submit(_execute, kind, item,
+                                      priority=prio, key=key)
+        for i, future in futures.items():
+            results[i] = future.result()
+        return [results[i] for i in range(len(plan))]
 
 
 def run_unified_scheduler_tick_once(
@@ -586,8 +1159,11 @@ def run_unified_scheduler_tick_once(
     fired = sum(1 for r in results
                 if r.get("status") in ("ok", "done"))
     deferred = sum(1 for r in results
-                   if r.get("status") == "deferred")
-    failed = sum(1 for r in results if r.get("status") == "failed")
+                   if r.get("status") in ("deferred",
+                                          "retry_scheduled"))
+    failed = sum(1 for r in results
+                 if r.get("status") in ("failed", "not_verified",
+                                        "fencing_lost"))
     return {"ok": True, "fired": fired, "deferred": deferred,
             "failed": failed, "results": results}
 

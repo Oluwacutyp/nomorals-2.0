@@ -93,11 +93,15 @@ def digest(source: str, claims: list[Claim], *,
            relevance: Callable[[Claim], bool] | None = None,
            consequence: Callable[[Claim], str | None] | None = None
            ) -> ThreeDeltas:
-    known = {c.key: c for c in (known_claims or [])}
+    known = {c.key: c for c in (known_claims or []) if c.key}
+    seen_batch: set[str] = set()
     knowledge: list[Claim] = []
     decisions: list[str] = []
     actions: list[str] = []
     for claim in claims:
+        if not claim.key or claim.key in seen_batch:
+            continue
+        seen_batch.add(claim.key)
         if relevance is not None and not relevance(claim):
             continue
         # Novelty: exact-normalized duplicate of known state → nothing
@@ -109,7 +113,9 @@ def digest(source: str, claims: list[Claim], *,
         if prior is not None and not _is_stale(prior, now):
             continue
         # Conflict: explicit contradiction of a known claim.
-        if claim.contradicts and _normalize(claim.contradicts) in known:
+        if claim.contradicts and (_normalize(claim.contradicts) in known
+                                  or _normalize(claim.contradicts)
+                                  in seen_batch):
             decisions.append(
                 f"assumption revised: {claim.contradicts!r} contradicted "
                 f"by {claim.source} ({claim.text[:160]})")
@@ -136,8 +142,16 @@ def record_outcome(outcome: dict[str, Any]) -> dict[str, Any]:
     source, note}. Returns the calibration adjustment the caller
     should apply to its estimates — never silently rewrites history.
     """
-    expected = float(outcome.get("expected", 0) or 0)
-    actual = float(outcome.get("actual", 0) or 0)
+    import math as _math
+    try:
+        expected = float(outcome.get("expected", 0) or 0)
+        actual = float(outcome.get("actual", 0) or 0)
+    except (TypeError, ValueError):
+        expected = actual = 0.0
+    if not (_math.isfinite(expected) and _math.isfinite(actual)):
+        return {"source": outcome.get("source", ""),
+                "adjustment": "none: non-finite outcome ignored",
+                "ratio": 1.0}
     kind = outcome.get("kind", "")
     if kind == "gig" and expected:
         return {"source": outcome.get("source", ""),

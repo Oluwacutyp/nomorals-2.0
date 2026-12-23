@@ -213,18 +213,35 @@ class _HouseCandidate:
 def _call_bounded(fn: Any, timeout: float) -> Any:
     """Run ``fn()`` with a hard wall-clock bound (the worker thread is
     abandoned, not joined, on timeout — a hung provider must not hang
-    the chat command)."""
-    from concurrent.futures import ThreadPoolExecutor
-    from concurrent.futures import TimeoutError as _FutureTimeout
+    the chat command).
 
-    pool = ThreadPoolExecutor(max_workers=1,
-                              thread_name_prefix="house-provision")
+    Wave-9: a daemon thread, not a per-call ThreadPoolExecutor.
+    Executor threads are joined by concurrent.futures' atexit hook,
+    so one abandoned hung provider call hung process EXIT forever;
+    a daemon thread is abandoned for real. Each call still gets its
+    own thread, so a hung call can never starve the next one behind
+    a shared single worker."""
+    import queue as _queue
+    import threading as _threading
+
+    box: _queue.Queue = _queue.Queue(maxsize=1)
+
+    def _target() -> None:
+        try:
+            box.put((True, fn()))
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            box.put((False, exc))
+
+    thread = _threading.Thread(target=_target, daemon=True,
+                               name="house-provision")
+    thread.start()
     try:
-        return pool.submit(fn).result(timeout=timeout)
-    except _FutureTimeout:
+        ok, value = box.get(timeout=timeout)
+    except _queue.Empty:
         raise TimeoutError(f"timed out after {timeout:.0f}s") from None
-    finally:
-        pool.shutdown(wait=False)
+    if not ok:
+        raise value
+    return value
 
 
 class DevonHouseProvisioner:

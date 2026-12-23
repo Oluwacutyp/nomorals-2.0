@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import math
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -280,6 +282,11 @@ class SessionManager:
     def __init__(self, vault: CredentialVault) -> None:
         self.vault = vault
         self._sessions: dict[str, Session] = {}  # key: "service/username"
+        # Per-account refresh locks (singleflight): parallel callers
+        # used to refresh the same account concurrently and rotate
+        # tokens over each other, invalidating the loser's token.
+        self._refresh_locks: dict[str, threading.Lock] = {}
+        self._refresh_locks_guard = threading.Lock()
         self._ensure_schema()
         _log.info("Session manager initialized")
     
@@ -297,6 +304,19 @@ class SessionManager:
                 )
             """)
     
+    def _refresh_lock(self, service: str,
+                      username: str) -> threading.Lock:
+        """The singleflight lock for one account's token refresh."""
+        key = self._session_key(service, username)
+        # Lazy-init: some callers/tests build SessionManager via
+        # __new__ without __init__; the lock must still work.
+        guard = getattr(self, "_refresh_locks_guard", None)
+        if guard is None:
+            guard = self._refresh_locks_guard = threading.Lock()
+            self._refresh_locks = {}
+        with guard:
+            return self._refresh_locks.setdefault(key, threading.Lock())
+
     def _session_key(self, service: str, username: str) -> str:
         """Generate session cache key."""
         return f"{service}/{username}"
@@ -721,6 +741,42 @@ class SessionManager:
         skew_s: float = 60.0,
         retry: int = 1,
     ) -> OAuthToken:
+        """Refresh an OAuth token, singleflight per account.
+
+        Concurrent refreshes for the same account serialise on a
+        per-account lock; a caller whose refresh token was already
+        rotated by the winner gets the stored fresh token back with
+        no second network call. Different accounts refresh in
+        parallel — the lock is per account, never global.
+        """
+        with self._refresh_lock(service, username):
+            try:
+                session = self.peek_session(service, username)
+            except Exception:  # noqa: BLE001 - peek is best-effort
+                session = None
+            stored = session.oauth_token if session else None
+            if (stored is not None and not stored.is_expired()
+                    and stored.refresh_token
+                    and stored.refresh_token != refresh_token):
+                _log.info("OAuth refresh for %s/%s already rotated; "
+                          "returning stored token", service, username)
+                return stored
+            return self._refresh_oauth_token_once(
+                service, username, refresh_token, client_id,
+                client_secret, token_url, skew_s=skew_s, retry=retry)
+
+    def _refresh_oauth_token_once(
+        self,
+        service: str,
+        username: str,
+        refresh_token: str,
+        client_id: str,
+        client_secret: str,
+        token_url: str,
+        *,
+        skew_s: float = 60.0,
+        retry: int = 1,
+    ) -> OAuthToken:
         """Refresh an expired OAuth token (rotation-safe).
 
         Follows the field-tested rules:
@@ -753,6 +809,13 @@ class SessionManager:
                 makes sense. Transport failures re-raise the original
                 ``OSError`` after retries are exhausted.
         """
+        retry = max(0, int(retry)) if str(retry).strip().lstrip("-").isdigit() else 1
+        try:
+            skew_s = float(skew_s)
+        except (TypeError, ValueError):
+            skew_s = 60.0
+        if not math.isfinite(skew_s):
+            skew_s = 60.0
         data = urllib.parse.urlencode({
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
@@ -798,7 +861,19 @@ class SessionManager:
 
         # Parse the complete token response (Authlib rule: never drop
         # fields — expires_in, rotated refresh token, scope all survive).
-        expires_in = result.get("expires_in", 3600)
+        if not isinstance(result, dict) or not result.get("access_token"):
+            raise TokenRefreshError(
+                f"OAuth refresh for {service}/{username} returned no "
+                "access_token", recoverable=False)
+        # Providers send expires_in as int, float, or string; a
+        # string used to crash here AFTER a successful refresh,
+        # discarding the rotated token.
+        try:
+            expires_in = float(result.get("expires_in", 3600))
+        except (TypeError, ValueError):
+            expires_in = 3600.0
+        if not math.isfinite(expires_in) or expires_in < 0:
+            expires_in = 3600.0
         new_token = OAuthToken(
             access_token=result.get("access_token", ""),
             token_type=result.get("token_type", "Bearer"),

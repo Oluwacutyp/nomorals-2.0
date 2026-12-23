@@ -37,6 +37,8 @@ runs, never WHAT the work means. Tick callables live in
 """
 from __future__ import annotations
 
+import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -82,11 +84,38 @@ class RotationScheduler:
         self._done_work: dict[str, float] = {}
         self.dedupe_ttl_s = dedupe_ttl_s
         self.claim_ttl_s = claim_ttl_s
+        #: Parallel execution lanes share one scheduler: every mutation
+        #: below is lock-guarded (the old scheduler was single-thread
+        #: only, so parallel ticks raced virtual time and work claims).
+        self._lock = threading.RLock()
+        self._consecutive_preemptions = 0
+        #: Urgency may jump the queue, but not forever: after this many
+        #: consecutive preemptions one fair-rotation pick runs, so a
+        #: permanently-urgent system cannot starve the rest.
+        self.max_consecutive_preemptions = 3
 
     # ── registration ───────────────────────────────────────────────
     def register(self, slot: SystemSlot) -> None:
-        self._apply_shares(slot)
-        self._slots[slot.name] = slot
+        with self._lock:
+            self._apply_shares(slot)
+            existing = self._slots.get(slot.name)
+            if existing is not None:
+                # Re-registration (config reload) must not reset fairness
+                # state — that handed the system a fresh lowest vt.
+                slot.virtual_time = existing.virtual_time
+                slot.empty_streak = existing.empty_streak
+                slot.cooldown_until = existing.cooldown_until
+                slot.last_run = existing.last_run
+            elif self._slots:
+                # WFQ newcomer joins at the current minimum virtual
+                # time, not 0: starting at 0 monopolised the rotation
+                # until it "caught up" with long-running incumbents.
+                slot.virtual_time = max(
+                    slot.virtual_time,
+                    min(s.virtual_time for s in self._slots.values()))
+            if not math.isfinite(slot.weight) or slot.weight <= 0:
+                slot.weight = 1.0
+            self._slots[slot.name] = slot
 
     def _apply_shares(self, slot: SystemSlot) -> None:
         if self._share_settings is None:
@@ -119,22 +148,35 @@ class RotationScheduler:
                     urgent: set[str] | frozenset[str] | None = None,
                     now: float | None = None) -> str | None:
         now = time.time() if now is None else now
-        for name in self._slots:
-            if name not in runnable:
-                self._stand_downs[name] = self._stand_downs.get(name, 0) + 1
-        candidates = [self._slots[n] for n in runnable
-                      if n in self._slots and self._slots[n].cooldown_until <= now]
-        if not candidates:
-            return None
-        urgent_set = set(urgent or set()) & {c.name for c in candidates}
-        if urgent_set:
-            self._preemptions += 1
-            return min((c for c in candidates if c.name in urgent_set),
-                       key=lambda c: c.virtual_time).name
-        return min(candidates, key=lambda c: c.virtual_time).name
+        with self._lock:
+            for name in self._slots:
+                if name not in runnable:
+                    self._stand_downs[name] = \
+                        self._stand_downs.get(name, 0) + 1
+            urgent_set = set(urgent or set())
+            # Urgent work bypasses empty-run cooldown (a cooldown must
+            # not starve a deadline); ordinary work respects it.
+            candidates = [self._slots[n] for n in runnable
+                          if n in self._slots
+                          and (self._slots[n].cooldown_until <= now
+                               or n in urgent_set)]
+            if not candidates:
+                return None
+            urgent_c = [c for c in candidates if c.name in urgent_set]
+            if urgent_c and self._consecutive_preemptions \
+                    < self.max_consecutive_preemptions:
+                self._preemptions += 1
+                self._consecutive_preemptions += 1
+                return min(urgent_c, key=lambda c: c.virtual_time).name
+            self._consecutive_preemptions = 0
+            return min(candidates, key=lambda c: c.virtual_time).name
 
     def yield_slot(self, name: str, *, reason: str = "") -> None:
         """Voluntary yield: hand the rest of this slice to the next system."""
+        with self._lock:
+            return self._yield_locked(name)
+
+    def _yield_locked(self, name: str) -> None:
         slot = self._slots.get(name)
         if slot is None:
             return
@@ -156,11 +198,16 @@ class RotationScheduler:
     def record_result(self, name: str, result: WorkResult, *,
                       now: float | None = None) -> None:
         now = time.time() if now is None else now
+        with self._lock:
+            self._record_locked(name, result, now)
+
+    def _record_locked(self, name, result, now):
         slot = self._slots.get(name)
         if slot is None:
             return
         slot.last_run = now
-        slot.virtual_time += max(0.0, result.cost) / max(0.1, slot.weight)
+        cost = result.cost if math.isfinite(result.cost) else 1.0
+        slot.virtual_time += max(0.0, cost) / max(0.1, slot.weight)
         if result.useful:
             slot.empty_streak = 0
             slot.cooldown_until = 0.0
@@ -171,40 +218,95 @@ class RotationScheduler:
 
     # ── capacity sharing ───────────────────────────────────────────
     def allocate_cycle(self, *, total_budget: float) -> dict[str, float]:
-        total_w = sum(s.weight for s in self._slots.values()) or 1.0
-        alloc: dict[str, float] = {}
-        for name, s in self._slots.items():
-            raw = total_budget * s.weight / total_w
-            alloc[name] = min(max(raw, total_budget * s.min_share),
-                              total_budget * s.max_share)
-        over = sum(alloc.values()) - total_budget
-        if over > 0:
-            # Scale down only the above-minimum portion, preserving floors.
-            floors = {n: total_budget * self._slots[n].min_share for n in alloc}
-            headroom = sum(alloc[n] - floors[n] for n in alloc) or 1.0
-            for n in alloc:
-                alloc[n] = floors[n] + (alloc[n] - floors[n]) * max(
-                    0.0, (headroom - over) / headroom)
+        """Split one cycle budget by weight within [min,max] shares.
+
+        Invariants the old version broke: allocations never exceed the
+        budget (floors alone could), and never strand budget idle when
+        every system is capped (a lone system got max_share=50% of its
+        own cycle). Caps/floors govern COMPETITION; with no competitor
+        left to protect, the remainder is distributed by weight.
+        """
+        if not math.isfinite(total_budget) or total_budget <= 0 \
+                or not self._slots:
+            return {n: 0.0 for n in self._slots}
+        with self._lock:
+            slots = dict(self._slots)
+        total_w = sum(max(0.0, s.weight) for s in slots.values()) or 1.0
+        alloc, floors, caps = {}, {}, {}
+        for name, sl in slots.items():
+            lo = total_budget * min(max(sl.min_share, 0.0), 1.0)
+            hi = total_budget * min(max(sl.max_share, 0.0), 1.0)
+            if hi < lo:
+                hi = lo  # contradictory knobs: floor wins, named here
+            floors[name], caps[name] = lo, hi
+            alloc[name] = min(max(total_budget * sl.weight / total_w, lo), hi)
+        total = sum(alloc.values())
+        if total > total_budget:
+            # Scale the above-floor portion; if floors alone exceed the
+            # budget, scale floors proportionally (sum == budget).
+            floor_total = sum(floors.values())
+            if floor_total >= total_budget:
+                return {n: total_budget * floors[n] / floor_total
+                        if floor_total else 0.0 for n in alloc}
+            headroom = total - floor_total
+            keep = (total_budget - floor_total) / headroom if headroom else 0
+            return {n: floors[n] + (alloc[n] - floors[n]) * keep
+                    for n in alloc}
+        if total < total_budget:
+            remainder = total_budget - total
+            uncapped = [n for n in alloc if alloc[n] < caps[n] - 1e-12]
+            pool = uncapped or list(alloc)
+            pool_w = sum(max(0.0, slots[n].weight) for n in pool) or 1.0
+            for n in pool:
+                alloc[n] += remainder * max(0.0, slots[n].weight) / pool_w
         return alloc
 
     # ── duplicate-work prevention ──────────────────────────────────
     def claim_work(self, key: str, *, owner: str, now: float) -> bool:
-        active = self._active_work.get(key)
-        if active is not None:
-            _owner, ts = active
-            if now - ts < self.claim_ttl_s:
+        with self._lock:
+            # Prune expired bookkeeping so the maps cannot grow forever.
+            for k in [k for k, (_o, ts) in self._active_work.items()
+                      if now - ts >= self.claim_ttl_s]:
+                del self._active_work[k]
+            for k in [k for k, ts in self._done_work.items()
+                      if now - ts >= self.dedupe_ttl_s]:
+                del self._done_work[k]
+            active = self._active_work.get(key)
+            if active is not None:
+                if active[0] == owner:
+                    self._active_work[key] = (owner, now)  # renew own claim
+                    return True
                 return False  # already running elsewhere
-            del self._active_work[key]  # stale claim: owner died
-        done_at = self._done_work.get(key)
-        if done_at is not None and now - done_at < self.dedupe_ttl_s:
-            return False  # completed recently: do not blindly redo
-        self._active_work[key] = (owner, now)
-        return True
+            if key in self._done_work:
+                return False  # completed recently: do not blindly redo
+            self._active_work[key] = (owner, now)
+            return True
 
     def complete_work(self, key: str, *, owner: str, now: float) -> bool:
-        active = self._active_work.get(key)
-        if active is None or active[0] != owner:
-            return False
-        del self._active_work[key]
-        self._done_work[key] = now
-        return True
+        with self._lock:
+            active = self._active_work.get(key)
+            if active is None or active[0] != owner:
+                return False
+            if now - active[1] >= self.claim_ttl_s:
+                # Stale generation: the claim lapsed (owner presumed
+                # dead); a late completion must not mark work done
+                # that a new owner may already be redoing.
+                del self._active_work[key]
+                return False
+            del self._active_work[key]
+            self._done_work[key] = now
+            return True
+
+    def fairness_stats(self) -> dict[str, Any]:
+        """Virtual-time spread + counters: the no-starvation evidence."""
+        with self._lock:
+            vts = {n: round(s.virtual_time, 4)
+                   for n, s in self._slots.items()}
+            return {"virtual_time": vts,
+                    "spread": (max(vts.values()) - min(vts.values()))
+                    if vts else 0.0,
+                    "preemptions": self._preemptions,
+                    "yields": dict(self._yields),
+                    "stand_downs": dict(self._stand_downs),
+                    "active_work": len(self._active_work),
+                    "done_work": len(self._done_work)}

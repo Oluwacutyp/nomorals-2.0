@@ -17,6 +17,7 @@ model weaknesses live in the same ledger as every other weakness.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -89,8 +90,21 @@ def rank_uncertainty(
         gap = store.calibration_gap(task, model)
         if empirical is None:
             continue
-        # Uncertainty = failure rate + overconfidence gap (clamped).
-        uncertainty = (1.0 - empirical) + max(0.0, gap or 0.0)
+        # Uncertainty = failure rate + overconfidence gap, shrunk
+        # by evidence mass: 0/3 must not outrank 60/100 failures —
+        # self-improvement effort follows measured evidence, and a
+        # Wilson-style lower bound on the failure rate is the
+        # honest ranking statistic. n/(n+10) shrinkage keeps small
+        # slices visible but below proven-bad ones.
+        n = len(rows)
+        fail_rate = 1.0 - empirical
+        z = 1.96
+        denom = 1.0 + z * z / n
+        centre = (fail_rate + z * z / (2 * n)) / denom
+        margin = (z * math.sqrt(fail_rate * (1 - fail_rate) / n
+                                + z * z / (4 * n * n)) / denom)
+        fail_lower = max(0.0, centre - margin)
+        uncertainty = fail_lower + max(0.0, gap or 0.0) * (n / (n + 10.0))
         uncertainty = min(1.5, max(0.0, uncertainty))
         targets.append(ModelLearningTarget(
             task=task, model=model, uncertainty=uncertainty,

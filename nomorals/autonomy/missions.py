@@ -129,8 +129,22 @@ def _nudge_blocked(existing: list[dict[str, Any]], commitment_id: str,
         if status in ("pending", "running"):
             return True
         if status == "done":
-            created = float(mission.get("created_at") or 0.0)
-            if now - created < NUDGE_REPEAT_AFTER_S:
+            # Repeat window runs from COMPLETION, not creation: a
+            # mission created days before it fired must not repeat
+            # the moment it lands.
+            done_at = float(mission.get("completed_at")
+                            or mission.get("created_at") or 0.0)
+            if now - done_at < NUDGE_REPEAT_AFTER_S:
+                return True
+        if status in ("failed", "not_verified"):
+            # A failed nudge retries after a backoff, not on every
+            # hourly producer scan forever (retry storm).
+            done_at = float(mission.get("completed_at")
+                            or mission.get("created_at") or 0.0)
+            attempts = int(mission.get("attempts") or 1)
+            backoff = min(3600.0 * (2.0 ** max(0, attempts - 1)),
+                          NUDGE_REPEAT_AFTER_S)
+            if now - done_at < backoff:
                 return True
     return False
 
@@ -192,7 +206,14 @@ def notify_owner_handler(
         title = str(step.get("title")
                     or mission.get("name") or "mission")
         body = str(step.get("body") or mission.get("goal") or "")
-        return notify_fn(kind, title, body)
+        outcome = notify_fn(kind, title, body)
+        # A notify seam reporting failure (False / ok=False) must
+        # fail the step — never record an undelivered nudge done.
+        if outcome is False or (isinstance(outcome, dict)
+                                and outcome.get("ok") is False):
+            raise RuntimeError(
+                f"notify_owner delivery failed: {outcome!r}"[:300])
+        return outcome
 
     return _handle
 
@@ -240,10 +261,44 @@ def make_wal_checkpoint_tick(db: Any, *, marker_path: str | Path,
                                f"{now - last:.0f}s ago on this home; "
                                "next in "
                                f"{WAL_TICK_INTERVAL_S - (now - last):.0f}s")}
-        report = db.checkpoint_maintenance()
-        _write_marker(marker, now)
-        return {"ok": True, **(report if isinstance(report, dict)
-                               else {"result": report})}
+        # Claim BEFORE running, atomically (O_EXCL claim file): the
+        # old check-then-run-then-mark let two runtimes both pass
+        # the marker check and both checkpoint. The claim holder
+        # runs; losers skip honestly. A stale claim (crashed
+        # holder) expires with the interval.
+        import os as _os
+        import uuid as _uuid
+        claim = marker.with_suffix(marker.suffix + ".claim")
+        claim.parent.mkdir(parents=True, exist_ok=True)
+        token = _uuid.uuid4().hex
+        try:
+            fd = _os.open(str(claim),
+                          _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = now - claim.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age < WAL_TICK_INTERVAL_S:
+                return {"ok": True, "skipped": True,
+                        "reason": "checkpoint claimed by another "
+                                  "runtime on this home"}
+            with contextlib.suppress(OSError):
+                claim.unlink()
+            return _tick()
+        try:
+            with _os.fdopen(fd, "w") as fh:
+                fh.write(token)
+            report = db.checkpoint_maintenance()
+            _write_marker(marker, now)
+            if isinstance(report, dict) and report.get("ok") is False:
+                return {"ok": False, **report}
+            return {"ok": True, **(report if isinstance(report, dict)
+                                   else {"result": report})}
+        finally:
+            with contextlib.suppress(OSError):
+                if claim.read_text(encoding="utf-8") == token:
+                    claim.unlink()
 
     return _tick
 

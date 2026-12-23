@@ -215,17 +215,20 @@ def _nudge_due(db: Any, key: str, cooldown: float | None = None,
     if cooldown is None:
         cooldown = nudge_cooldown()
     now = ts if ts is not None else time.time()
-    row = db.execute(
-        "SELECT last_nudged FROM presence_nudge WHERE key = ?",
-        (key,)).fetchone()
-    last = float(row[0]) if row else 0.0
-    if now - last < cooldown:
-        return False
-    db.execute(
+    # Atomic claim: the conditional upsert only lands when the
+    # cooldown has actually elapsed, so two concurrent heartbeats
+    # cannot both read "due" and double-emit (the old
+    # select-then-upsert claimed claim-style semantics it did not
+    # have). rowcount says who won.
+    cur = db.execute(
         "INSERT INTO presence_nudge (key, last_nudged) VALUES (?, ?) "
-        "ON CONFLICT (key) DO UPDATE SET last_nudged = excluded.last_nudged",
-        (key, now),
+        "ON CONFLICT (key) DO UPDATE SET "
+        "last_nudged = excluded.last_nudged "
+        "WHERE presence_nudge.last_nudged <= ?",
+        (key, now, now - float(cooldown)),
     )
+    if not getattr(cur, "rowcount", 0):
+        return False
     try:
         db.commit()
     except Exception as exc:  # noqa: BLE001
@@ -338,6 +341,15 @@ def queue_candidate(db: Any, kind: str, title: str, detail: str = "",
     now = ts if ts is not None else time.time()
     if priority not in _PRIORITY_RANK:
         priority = "normal"
+    # Dedupe: the same candidate re-queued every heartbeat (held
+    # auto-candidates do exactly this) must not grow the queue
+    # unboundedly or surface N copies later.
+    existing = db.execute(
+        "SELECT id FROM presence_candidates WHERE status = 'queued' "
+        "AND kind = ? AND title = ? ORDER BY id LIMIT 1",
+        (kind, title)).fetchone()
+    if existing:
+        return int(existing[0])
     cur = db.execute(
         "INSERT INTO presence_candidates "
         "(ts, kind, title, detail, priority, deadline_ts, status) "
@@ -364,9 +376,14 @@ def due_candidates(db: Any, ts: float | None = None,
     """
     ensure_schema(db)
     now = ts if ts is not None else time.time()
+    # Order by priority then deadline in SQL: fetching the oldest
+    # 2*limit rows starved a fresh urgent candidate behind a wall
+    # of old background rows.
     rows = db.execute(
         "SELECT id, ts, kind, title, detail, priority, deadline_ts FROM "
-        "presence_candidates WHERE status = 'queued' ORDER BY id "
+        "presence_candidates WHERE status = 'queued' ORDER BY "
+        "CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 "
+        "ELSE 2 END, deadline_ts ASC, id ASC "
         "LIMIT ?", (max(1, int(limit)) * 2,)).fetchall()
     scored = []
     for r in rows:
@@ -777,6 +794,8 @@ def heartbeat(db: Any, context: Any = None,
                           "surfaced": did["surfaced"][:3]})
     except Exception as exc:  # noqa: BLE001
         _log.warning("presence heartbeat failed: %s", exc, exc_info=True)
+        did["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        record_failure("presence.heartbeat", exc)
     return did
 
 
@@ -893,13 +912,30 @@ def pending_surfaces(db: Any, limit: int = 20) -> list[dict[str, Any]]:
              "detail": r[4], "status": r[5]} for r in rows]
 
 
-def mark_surface(db: Any, surface_id: int, status: str) -> bool:
-    """Mark a surface delivered/dismissed by the delivery owner."""
+def mark_surface(db: Any, surface_id: int, status: str,
+                 *, force: bool = False) -> bool:
+    """Mark a surface delivered/dismissed by the delivery owner.
+
+    Transitions are fenced: only a pending/delivering surface can
+    be decided, so a delivered surface cannot be resurrected to
+    pending and re-sent. ``force`` is the owner's explicit reset.
+    """
     ensure_schema(db)
-    cur = db.execute(
-        "UPDATE presence_surface SET status = ? WHERE id = ?",
-        (str(status or "pending"), int(surface_id)),
-    )
+    status = str(status or "pending")
+    if status not in ("pending", "delivering", "delivered",
+                      "dismissed", "suppressed", "audited"):
+        return False
+    if force:
+        cur = db.execute(
+            "UPDATE presence_surface SET status = ? WHERE id = ?",
+            (status, int(surface_id)),
+        )
+    else:
+        cur = db.execute(
+            "UPDATE presence_surface SET status = ? WHERE id = ? "
+            "AND status IN ('pending', 'delivering')",
+            (status, int(surface_id)),
+        )
     try:
         db.commit()
     except Exception as exc:  # noqa: BLE001
@@ -962,19 +998,26 @@ def deliver_pending_surfaces(db: Any, *, notify_fn: Any = None,
         result["reason"] = "no notifier seam (no notify_fn/context)"
         return result
     for surf in pending:
+        # Claim before sending: two deliverers racing the same
+        # pending list must not double-send. Loser skips.
+        if not mark_surface(db, surf["id"], "delivering"):
+            continue
         try:
             outcome = notify_fn(surf["kind"], surf["title"],
                                 surf["detail"])
         except Exception as exc:  # noqa: BLE001 - one bad surface
             _log.warning("presence delivery failed #%s: %s",
                          surf["id"], exc)
+            mark_surface(db, surf["id"], "pending")
             result["failed"] += 1
             continue
         if isinstance(outcome, dict) and outcome.get("suppressed"):
             mark_surface(db, surf["id"], "suppressed")
             result["suppressed"] += 1
             continue
-        delivered = (outcome is True or outcome is None
+        # None is no verdict, not a delivery: unverified never
+        # records delivered. The surface returns to pending.
+        delivered = (outcome is True
                      or (isinstance(outcome, dict)
                          and (outcome.get("delivered")
                               or outcome.get("deduped")
@@ -984,7 +1027,10 @@ def deliver_pending_surfaces(db: Any, *, notify_fn: Any = None,
             result["delivered"] += 1
             result["surface_ids"].append(surf["id"])
         else:
+            mark_surface(db, surf["id"], "pending")
             result["failed"] += 1
+            if outcome is None:
+                result["unverified"] = result.get("unverified", 0) + 1
     return result
 
 
@@ -1064,7 +1110,7 @@ def digest(db: Any, tz_offset: float = 0.0,
     try:
         db.execute(
             "INSERT INTO presence_surface (ts, kind, title, detail, "
-            "status) VALUES (?, 'digest', ?, ?, 'pending')",
+            "status) VALUES (?, 'digest', ?, ?, 'audited')",
             (time.time(), f"{title} ({len(items)} items)",
              text[:500]),
         )

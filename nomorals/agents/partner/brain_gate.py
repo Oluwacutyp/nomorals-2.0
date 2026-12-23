@@ -188,7 +188,8 @@ class BrainGate:
         record_failure(SITE, BrainGateHeld(
             "personal replies held — brain degraded, no model rung "
             f"served (first hold on {platform} in {chat_key}{detail}); "
-            "personal surfaces are observe-only until a model answers"))
+            "personal surfaces are observe-only until a model answers"),
+            label="denied")
         return True
 
     def note_healthy(self) -> bool:
@@ -212,5 +213,6 @@ class BrainGate:
         record_failure(SITE, BrainGateRecovered(
             "brain recovered — a model rung answered again; personal "
             f"replies resumed ({held} held during the episode opened "
-            f"on {platform}, {max(0.0, time.time() - opened_at):.0f}s)"))
+            f"on {platform}, {max(0.0, time.time() - opened_at):.0f}s)"),
+            label="success")
         return True

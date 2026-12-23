@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -84,6 +85,8 @@ class PreemptionLog:
                  clock: Callable[[], float] | None = None) -> None:
         self.path = Path(path) if path is not None else None
         self._clock = clock or time.time
+        self._lock = threading.RLock()
+        self.last_append_error: str | None = None
         self._entries: list[dict[str, Any]] = []
         if self.path is not None and self.path.exists():
             self._load()
@@ -125,13 +128,23 @@ class PreemptionLog:
             "victim_priority": normalize_priority(victim_priority) if victim_priority else "",
             "incoming_priority": normalize_priority(incoming_priority) if incoming_priority else "",
         }
-        self._entries.append(record)
-        if self.path is not None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
+        with self._lock:
+            self._entries.append(record)
+            if self.path is not None:
+                try:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(self.path, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(
+                            record, ensure_ascii=False,
+                            default=str) + "\n")
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    self.last_append_error = None
+                except OSError as exc:
+                    # The in-memory record stands; the durable gap
+                    # is named, never silently claimed as logged.
+                    self.last_append_error = (
+                        f"{type(exc).__name__}: {exc}")
         return dict(record)
 
     #: Alias — ``log(...)`` reads naturally at call sites.

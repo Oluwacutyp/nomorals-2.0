@@ -30,13 +30,19 @@ work, and the outbox drains on the next run.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .errors import BackupError, DiskFullError
+from .errors import (
+    BackupError,
+    DiskFullError,
+    TokenExpiredError,
+    TokenScopeError,
+)
 from .manifest import build_manifest, write_manifest
 from .plan import REPO_NAME
 from .policy import prune_github_releases, prune_local, select_keepers
@@ -65,6 +71,31 @@ __all__ = [
 ]
 
 _log = get_logger(__name__)
+
+#: Generations currently being produced/shipped in this process.
+#: Retention spares them exactly like outbox-queued generations: a
+#: concurrent run's prune must never delete a generation another run
+#: is still sealing or shipping.
+_INFLIGHT: set[str] = set()
+_INFLIGHT_LOCK = threading.Lock()
+
+
+def _learn(action: str, success: bool, detail: str = "",
+           latency_ms: float | None = None,
+           status: str | None = None) -> None:
+    """Record a backup outcome into department learning, fail-open.
+
+    True labels: shipped = success, queued/cancelled = pending
+    (owed, not done — never success), errored = failure, token
+    refusal = denied (access-path). Learning never breaks a backup.
+    """
+    try:
+        from .department import record_outcome
+
+        record_outcome("backup", action, success, detail=detail,
+                       latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        _log.debug("backup learning record failed", exc_info=True)
 
 DAILY_CRON = "0 2 * * *"
 MONTHLY_DRILL_CRON = "0 3 1 * *"
@@ -294,12 +325,28 @@ class BackupCoordinator:
             except Exception:  # noqa: BLE001 - a broken cancel check never stops a backup
                 return False
 
+        started = time.perf_counter()
         # Fail fast on the precondition: no key, no snapshot.
-        key = self._key()
+        try:
+            key = self._key()
+        except Exception as exc:  # noqa: BLE001 - recorded, re-raised
+            _learn("run_backup", False,
+                   detail=f"errored before snapshot: "
+                          f"{type(exc).__name__}: {exc}",
+                   latency_ms=(time.perf_counter() - started) * 1000)
+            raise
         _note("backup: taking the snapshot…")
         snapshot = take_snapshot(self.root, self.work_dir, label=label)
         backup_id = snapshot.backup_id
+        with _INFLIGHT_LOCK:
+            _INFLIGHT.add(backup_id)
         if _stop_requested():
+            with _INFLIGHT_LOCK:
+                _INFLIGHT.discard(backup_id)
+            _learn("run_backup", False, status="pending",
+                   detail=f"cancelled after snapshot {backup_id}; "
+                          f"generation on disk without manifest",
+                   latency_ms=(time.perf_counter() - started) * 1000)
             return {"backup_id": backup_id, "cancelled": True,
                     "stopped_after": "snapshot",
                     "reason": "stopped after the snapshot — the "
@@ -329,11 +376,27 @@ class BackupCoordinator:
                 "manifest_pushed": False,
             }
             if _stop_requested():
-                result["cancelled"] = True
-                result["stopped_after"] = "manifest"
+                # Recovery, not orphaning: a sealed generation queued
+                # in the outbox ships on the next run and is spared
+                # by retention until it does. The old return left it
+                # unqueued — retention could prune the only copy.
+                entry = Outbox(Path(self.work_dir) / "outbox").enqueue({
+                    "backup_id": backup_id, "manifest": manifest,
+                    "blob_files": [str(p) for p in blob_files],
+                    "error": "cancelled after manifest — queued for "
+                             "recovery ship on next run",
+                })
+                result.update({"cancelled": True, "queued": True,
+                               "outbox_entry": entry,
+                               "stopped_after": "manifest"})
                 result["reason"] = ("stopped after the manifest — the "
-                                    "generation is sealed on disk but not "
-                                    "shipped; re-run /backup run to ship it")
+                                    "sealed generation is queued in "
+                                    "the outbox and ships on the next "
+                                    "run; retention spares it until then")
+                _learn("run_backup", False, status="pending",
+                       detail=f"cancelled after manifest {backup_id}; "
+                              f"queued for recovery",
+                       latency_ms=(time.perf_counter() - started) * 1000)
                 return result
             # The sealed WhatsApp session copy rides this generation:
             # refreshed in place every run, reported only when one
@@ -343,14 +406,15 @@ class BackupCoordinator:
             if self.connector is not None:
                 _note("backup: shipping (outbox first, then this generation)…")
                 outbox = Outbox(Path(self.work_dir) / "outbox")
-                for queued in outbox.pending():
-                    try:
-                        self._ship_queued(queued, outbox)
-                    except Exception as exc:  # noqa: BLE001 - one bad
-                        # queued item must not kill the current generation
-                        _log.warning("outbox drain failed for %s: %s",
-                                     queued.get("backup_id"), exc)
-                        outbox.mark_failed(str(queued.get("backup_id")))
+                # Parallel drain: queued generations ship concurrently
+                # on lanes (repo ensured once, per-generation failure
+                # isolation + backoff). The one-at-a-time loop let one slow
+                # upload starve every generation behind it — and the
+                # current generation behind all of them.
+                from .department import drain_outbox_parallel
+
+                result["outbox_drain"] = drain_outbox_parallel(
+                    self, outbox)
                 shipped = self._ship_current(manifest, blob_files)
                 result.update(shipped)
             else:
@@ -362,7 +426,11 @@ class BackupCoordinator:
                 })
                 result.update({"queued": True, "outbox_entry": entry,
                                "reason": "no GitHub connector — queued"})
-            if self.s3_store is not None and not result.get("queued"):
+            # The 4th copy is independent of GitHub: queueing for
+            # GitHub (offline/no connector) must not skip a reachable
+            # blob store — that was one copy fewer exactly when the
+            # primary offsite path was down.
+            if self.s3_store is not None:
                 try:
                     _note("backup: copying to the blob store…")
                     result["s3"] = ship_to_blob_store(
@@ -378,18 +446,55 @@ class BackupCoordinator:
                     result["reason"] = ("stopped after shipping — the "
                                         "generation is shipped; only the "
                                         "retention prune was skipped")
+                    _learn("run_backup", bool(result.get("shipped")),
+                           status=None if result.get("shipped")
+                           else "pending",
+                           detail=f"{backup_id} stopped after ship; "
+                                  f"shipped={result.get('shipped')} "
+                                  f"queued={result.get('queued')}",
+                           latency_ms=(time.perf_counter() - started)
+                           * 1000)
                     return result
                 _note("backup: pruning old generations…")
                 self._prune_local()
             report_backup_result(self.notifier, result)
             clear_backup_failure_streak(self.work_dir)
+            if result.get("shipped"):
+                _learn("run_backup", True,
+                       detail=f"{backup_id} shipped "
+                              f"({result.get('total_encrypted_bytes')} "
+                              f"encrypted bytes)",
+                       latency_ms=(time.perf_counter() - started) * 1000)
+            else:
+                # Queued is owed, not done: pending, never success.
+                _learn("run_backup", False, status="pending",
+                       detail=f"{backup_id} queued in outbox: "
+                              f"{result.get('reason', '')}",
+                       latency_ms=(time.perf_counter() - started) * 1000)
             return result
-        except DiskFullError:
+        except DiskFullError as exc:
+            # Disk-full used to bypass the failure report entirely —
+            # the owner heard nothing about the most actionable
+            # backup failure there is. Report + learn, then re-raise.
+            report_backup_failure(self.notifier, backup_id, exc,
+                                  state_dir=self.work_dir)
+            _learn("run_backup", False,
+                   detail=f"errored: DiskFullError: {exc}",
+                   latency_ms=(time.perf_counter() - started) * 1000)
             raise
         except Exception as exc:  # noqa: BLE001 - report, then re-raise typed
             report_backup_failure(self.notifier, backup_id, exc,
                                   state_dir=self.work_dir)
+            _learn("run_backup", False,
+                   detail=f"errored: {type(exc).__name__}: {exc}",
+                   latency_ms=(time.perf_counter() - started) * 1000,
+                   status="denied" if isinstance(
+                       exc, (TokenScopeError, TokenExpiredError))
+                   else None)
             raise
+        finally:
+            with _INFLIGHT_LOCK:
+                _INFLIGHT.discard(backup_id)
 
     def _ship_current(
         self, manifest: dict[str, Any], blob_files: list[str]
@@ -409,22 +514,31 @@ class BackupCoordinator:
             shipped["tag"] = shipped.get("tag") or manifest.get("backup_id")
         return shipped
 
-    def _ship_queued(self, queued: dict[str, Any], outbox: Outbox) -> None:
-        ensured = ensure_repo(self.connector, self.repo_name)
+    def _ship_queued(self, queued: dict[str, Any], outbox: Outbox,
+                     *, full_name: str = "") -> None:
+        # full_name is ensured once per drain by the parallel drainer;
+        # re-ensuring per queued generation was N repo API calls and
+        # a serialisation point. Direct callers still ensure here.
+        if not full_name:
+            ensured = ensure_repo(self.connector, self.repo_name)
+            full_name = str(ensured["full_name"])
         shipped = ship_snapshot(
-            self.connector, str(ensured["full_name"]),
+            self.connector, full_name,
             queued["manifest"], queued["blob_files"],
             outbox_dir=Path(self.work_dir) / "outbox",
         )
         if shipped.get("shipped"):
             outbox.mark_sent(str(queued.get("backup_id")))
             ship_manifest_to_repo(
-                self.connector, str(ensured["full_name"]),
+                self.connector, full_name,
                 queued["manifest"], work_dir=Path(self.work_dir),
             )
 
     def _prune_local(self) -> dict[str, Any]:
         work = Path(self.work_dir)
+        if not work.is_dir():
+            return {"kept": [], "pruned": [],
+                    "note": "no backup work dir — nothing to prune"}
         entries: list[dict[str, Any]] = []
         for child in sorted(work.iterdir()):
             if not child.is_dir() or not child.name.startswith("backup-"):
@@ -447,6 +561,8 @@ class BackupCoordinator:
         # delete it, however old it is; unqueued generations prune
         # under the normal policy.
         queued_ids = Outbox(work / "outbox").queued_ids()
+        with _INFLIGHT_LOCK:
+            queued_ids = queued_ids | set(_INFLIGHT)
         if queued_ids:
             spared = [e["backup_id"] for e in entries
                       if e["backup_id"] in queued_ids]
@@ -500,7 +616,7 @@ class BackupCoordinator:
             (d for d in work.iterdir()
              if d.is_dir() and d.name.startswith("backup-")),
             key=lambda d: d.stat().st_mtime, reverse=True,
-        )
+        ) if work.is_dir() else []
         if backup_id:
             candidates = [d for d in candidates if d.name == backup_id]
         if not candidates:
@@ -513,9 +629,20 @@ class BackupCoordinator:
                 f"started — nothing was verified")
         key = _load_key(self.vault) if self.vault is not None else self._key()
         blobs = target / "protected"
-        return run_monthly_drill(
-            target / "manifest.json", blobs, key, report=self.notifier
-        )
+        started = time.perf_counter()
+        try:
+            report = run_monthly_drill(
+                target / "manifest.json", blobs, key,
+                report=self.notifier)
+        except Exception as exc:  # noqa: BLE001 - recorded, re-raised
+            _learn("run_drill", False,
+                   detail=f"errored: {type(exc).__name__}: {exc}",
+                   latency_ms=(time.perf_counter() - started) * 1000)
+            raise
+        _learn("run_drill", bool(report.ok),
+               detail=report.summary(),
+               latency_ms=(time.perf_counter() - started) * 1000)
+        return report
 
 
 def run_scheduled_backup(coordinator: BackupCoordinator) -> dict[str, Any]:

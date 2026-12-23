@@ -435,18 +435,32 @@ class SourceHealth:
             notes=row["notes"])
 
     def all_records(self) -> list[SourceRecord]:
+        # One query (was N+1: a record() round-trip per row).
         rows = self.db.query(
             "SELECT * FROM agency_source_health ORDER BY category, name") or []
-        out = []
-        for row in rows:
-            rec = self.record(row["key"])
-            if rec is not None:
-                out.append(rec)
-        return out
+        return [SourceRecord(
+            key=r["key"], category=r["category"], name=r["name"],
+            url=r["url"], kind=r["kind"], status=r["status"],
+            http=int(r["http"]), items=int(r["items"]), ms=int(r["ms"]),
+            fail_count=int(r["fail_count"]),
+            consecutive_failures=int(r["consecutive_failures"]),
+            last_checked=float(r["last_checked"]),
+            last_ok=float(r["last_ok"]), last_error=r["last_error"],
+            etag=r["etag"], last_modified=r["last_modified"],
+            notes=r["notes"]) for r in rows]
 
-    def active_sources(self) -> list[SourceRecord]:
-        """Only verified-live sources belong in an active chain."""
-        return [r for r in self.all_records() if r.status == "verified-live"]
+    def active_sources(self, *, now: float | None = None,
+                       max_age_s: float | None = None) -> list[SourceRecord]:
+        """Only verified-live sources belong in an active chain.
+
+        ``max_age_s`` optionally bounds verification freshness: a
+        source verified long ago is stale evidence, not live proof.
+        """
+        now = time.time() if now is None else now
+        return [r for r in self.all_records()
+                if r.status == "verified-live"
+                and (max_age_s is None
+                     or (r.last_ok and now - r.last_ok <= max_age_s))]
 
     # ── verification ─────────────────────────────────────────────
     def verify(self, spec: SourceSpec,
@@ -491,6 +505,12 @@ class SourceHealth:
             rec.last_modified = prior.last_modified
         rec.last_checked = now
         rec.http = http
+        if ok and items <= 0 and http != 304:
+            # A fetch that returned nothing usable is not verified-live
+            # (check_one calls HTTP-200-empty dead; note_result must
+            # not label the same shape verified).
+            ok = False
+            error = error or "fetch ok but zero usable items"
         if ok:
             rec.status = "verified-live"
             rec.consecutive_failures = 0
@@ -551,9 +571,25 @@ class SourceHealth:
         effective = self.verify_limit if limit is None else limit
         chosen = ordered if not effective else ordered[:effective]
         summary["deferred"] = len(specs) - len(chosen)
-        for spec in chosen:
-            before = self.record(spec.key)
-            rec = self.verify(spec, fetcher=fetcher, now=now)
+        # Parallel fetches (network waits overlap), serial saves:
+        # check_one is pure given prior; persistence stays ordered.
+        from concurrent.futures import ThreadPoolExecutor
+        priors = {spec.key: self.record(spec.key) for spec in chosen}
+        def _check(spec):
+            return check_one(spec, fetcher or self._fetcher, now=now,
+                             prior=priors[spec.key],
+                             stand_down_after=self.stand_down_after,
+                             disable_after=self.disable_after)
+        if len(chosen) > 1:
+            with ThreadPoolExecutor(
+                    max_workers=min(8, len(chosen)),
+                    thread_name_prefix="nm-sourcehealth") as pool:
+                checked = list(pool.map(_check, chosen))
+        else:
+            checked = [_check(spec) for spec in chosen]
+        for spec, rec in zip(chosen, checked):
+            before = priors[spec.key]
+            self._save(rec)
             summary["checked"] += 1
             bucket = {"verified-live": "verified_live", "dead": "dead",
                       "bot-blocked": "bot_blocked",

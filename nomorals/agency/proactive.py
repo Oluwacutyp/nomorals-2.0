@@ -57,18 +57,30 @@ Trigger = AgencyTrigger
 
 def fire_triggers(store: InitiativeStore, triggers: list[AgencyTrigger],
                   now: float) -> list[Initiative]:
-    """Turn triggers into initiatives (dedupe via store merge)."""
+    """Turn triggers into initiatives (dedupe via store merge).
+
+    One malformed trigger must not abort the rest of the scan, and a
+    duplicate dedupe_key inside one batch fires once.
+    """
     out = []
+    seen_keys: set[str] = set()
     for t in triggers:
-        out.append(store.create(Initiative(
-            outcome=f"{t.system}: {t.kind} — {t.evidence[:200]}",
-            kind="evidence_opportunity",
-            objective=t.system,
-            evidence=t.evidence,
-            next_action=t.next_action or f"work {t.system} trigger {t.kind}",
-            next_review_at=now + 3600,
-            dedupe_key=t.dedupe_key,
-            priority=t.priority)))
+        if t.dedupe_key and t.dedupe_key in seen_keys:
+            continue
+        seen_keys.add(t.dedupe_key)
+        try:
+            out.append(store.create(Initiative(
+                outcome=f"{t.system}: {t.kind} — {t.evidence[:200]}",
+                kind="evidence_opportunity",
+                objective=t.system,
+                evidence=t.evidence,
+                next_action=t.next_action
+                or f"work {t.system} trigger {t.kind}",
+                next_review_at=now + 3600,
+                dedupe_key=t.dedupe_key,
+                priority=t.priority)))
+        except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+            record_failure("proactive.fire_trigger", exc)
     return out
 
 

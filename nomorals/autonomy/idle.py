@@ -177,11 +177,18 @@ def note_activity(db: Any, ts: float | None = None,
     it is stored on the session record, not on the hot row.
     """
     ensure_schema(db)
-    now = ts if ts is not None else time.time()
+    wall = time.time()
+    now = ts if ts is not None else wall
+    # A future timestamp (clock skew / bad caller) must not
+    # suppress idle detection until that future arrives; an
+    # out-of-order older timestamp must not rewind the clock and
+    # trigger premature idle. Activity time is monotonic.
+    now = min(float(now), wall) if ts is not None else wall
     prev = db.execute(
         "SELECT last_activity_ts FROM autonomy_activity WHERE id = 1"
     ).fetchone()
     prev_ts = float(prev[0]) if prev and prev[0] else 0.0
+    now = max(now, prev_ts) if prev_ts else now
     db.execute(
         "UPDATE autonomy_activity SET last_activity_ts = ?, idle_state = 0 "
         "WHERE id = 1",
@@ -328,9 +335,23 @@ def release_idle(db: Any, name: str) -> bool:
     return released
 
 
-def inhibitors(db: Any) -> list[dict[str, Any]]:
-    """Currently held idle inhibitors."""
+def inhibitors(db: Any, *,
+               max_age: float | None = 7200.0) -> list[dict[str, Any]]:
+    """Currently held idle inhibitors.
+
+    Inhibitors are leases, not permanent locks: one older than
+    ``max_age`` (default 2h, matching prune_stale_inhibitors) is a
+    crashed holder and is pruned on read, so maintenance cannot be
+    blocked forever by a dead organ. Long legitimate holders
+    refresh (re-inhibit, or idle_inhibited_scope's heartbeat).
+    ``max_age=None``/0 reads raw rows (owner override).
+    """
     ensure_schema(db)
+    if max_age:
+        try:
+            prune_stale_inhibitors(db, max_age=float(max_age))
+        except Exception:  # noqa: BLE001 - read must not crash
+            pass
     rows = db.execute(
         "SELECT name, reason, ts FROM autonomy_inhibitors "
         "ORDER BY ts DESC").fetchall()
@@ -344,12 +365,31 @@ def idle_inhibited(db: Any) -> bool:
 
 @contextlib.contextmanager
 def idle_inhibited_scope(db: Any, name: str,
-                         reason: str = "") -> Iterator[None]:
-    """Context manager: hold an inhibitor for the block's duration."""
+                         reason: str = "",
+                         heartbeat_s: float = 600.0) -> Iterator[None]:
+    """Context manager: hold an inhibitor for the block's duration.
+
+    A heartbeat thread refreshes the lease so a legitimate
+    multi-hour holder is never pruned as "crashed" mid-work; if
+    the holder dies, refresh stops and the lease expires.
+    """
     inhibit_idle(db, name, reason)
+    stop = threading.Event()
+
+    def _heartbeat() -> None:
+        while not stop.wait(max(1.0, float(heartbeat_s))):
+            try:
+                inhibit_idle(db, name, reason)
+            except Exception:  # noqa: BLE001 - lease expiry is fallback
+                pass
+
+    thread = threading.Thread(target=_heartbeat, daemon=True,
+                              name=f"idle-inhibitor-{name}")
+    thread.start()
     try:
         yield
     finally:
+        stop.set()
         release_idle(db, name)
 
 
@@ -450,7 +490,11 @@ class IdleMonitor:
             from .knobs import knob_float
             idle_seconds = knob_float(
                 settings, "idle_threshold_s", float(idle_seconds))
-        self.idle_seconds = idle_seconds
+        # A non-positive threshold would declare idle instantly and
+        # forever; fall back to the default fuse.
+        self.idle_seconds = (float(idle_seconds)
+                             if idle_seconds and float(idle_seconds) > 0
+                             else float(DEFAULT_IDLE_SECONDS))
         #: When True, the threshold is learned from inter-activity gaps.
         self.adaptive = adaptive
         self.on_idle = on_idle

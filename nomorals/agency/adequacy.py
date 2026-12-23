@@ -54,15 +54,27 @@ class AdequacyVerdict:
     distinct_domains: int = 0
 
 
+_MULTI_SUFFIX = frozenset({"co.uk", "org.uk", "com.ng", "co.ke",
+                           "com.au", "co.za", "com.br", "co.in"})
+
 def _domains(findings: Any) -> set[str]:
+    # Distinct REGISTRABLE domains: a.example.com + b.example.com are
+    # one source, not independent confirmation. Dict findings count too.
     out = set()
     for f in findings or []:
-        url = getattr(f, "url", "") or ""
-        host = urlparse(url).netloc.lower()
+        url = (f.get("url", "") if isinstance(f, dict)
+               else getattr(f, "url", "")) or ""
+        host = urlparse(url).netloc.lower().split("@")[-1].split(":")[0]
         if host.startswith("www."):
             host = host[4:]
-        if host:
-            out.add(host)
+        if not host:
+            continue
+        labels = host.split(".")
+        if len(labels) > 2 and ".".join(labels[-2:]) in _MULTI_SUFFIX:
+            host = ".".join(labels[-3:])
+        elif len(labels) > 2:
+            host = ".".join(labels[-2:])
+        out.add(host)
     return out
 
 
@@ -72,6 +84,8 @@ def _subquestions(gap: Any) -> list[str]:
         parsed = json.loads(ctx or "{}")
     except Exception as exc:
         record_failure("adequacy._subquestions", exc)
+        return []
+    if not isinstance(parsed, dict):
         return []
     sq = parsed.get("subquestions") or []
     return [str(s) for s in sq]
@@ -93,7 +107,8 @@ def _covered(subq: str, deep: Any) -> bool:
     terms = [t for t in subq.lower().split() if len(t) > 3]
     if not terms:
         return subq.lower() in hay
-    hits = sum(1 for t in terms if t in hay)
+    words = set(re.findall(r"[^\W_]+", hay, flags=re.UNICODE))
+    hits = sum(1 for t in terms if t.strip(".,;:!?") in words)
     return hits * 2 >= len(terms)
 
 

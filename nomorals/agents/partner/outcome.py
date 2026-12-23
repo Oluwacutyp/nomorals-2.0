@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from ...partner.presence import Presence
 
+__all__ = ["PresenceOutcome"]
+
 @dataclass
 class PresenceOutcome:
     """What one inbound message produced, presence decisions included.

@@ -129,9 +129,12 @@ def in_quiet_hours(now_ts: float, quiet_hours: Any,
     if quiet_hours is None:
         return False
     dt = datetime.fromtimestamp(now_ts, tz=timezone.utc)
-    hour = (dt.hour + int(tz_offset)) % 24
-    minute = dt.minute
-    now_minutes = hour * 60 + minute
+    # Fractional offsets (UTC+5:30 etc.) shift minutes too — int()
+    # truncation put quiet hours half an hour wrong for half the
+    # planet's timezones.
+    offset_min = int(round(float(tz_offset or 0.0) * 60))
+    now_minutes = (dt.hour * 60 + dt.minute + offset_min) % (24 * 60)
+    hour = now_minutes // 60
     if isinstance(quiet_hours, (list, tuple, set, frozenset)):
         items = list(quiet_hours)
         if items and all(isinstance(i, (int, float)) for i in items):
@@ -206,9 +209,12 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 def _clamp01(value: Any, default: float = 0.5) -> float:
     try:
-        return max(0.0, min(1.0, float(value)))
+        out = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(out):
+        return default
+    return max(0.0, min(1.0, out))
 
 
 def assess_worth(interruption: Any, context: Any = None) -> dict[str, Any]:
@@ -223,8 +229,13 @@ def assess_worth(interruption: Any, context: Any = None) -> dict[str, Any]:
     """
     intr = _as_dict(interruption)
     ctx = _as_dict(context)
-    now = float(ctx.get("now") or time.time())
+    # now=0 is a legitimate deterministic instant, not "unset".
+    now = float(ctx["now"]) if ctx.get("now") is not None else time.time()
     tz_offset = float(ctx.get("tz_offset") or 0.0)
+    if not math.isfinite(now):
+        now = time.time()
+    if not math.isfinite(tz_offset):
+        tz_offset = 0.0
     priority = normalize_priority(intr.get("priority", "normal"))
     urgency = _clamp01(intr.get("urgency", 0.5))
     importance = _clamp01(intr.get("importance", 0.5))

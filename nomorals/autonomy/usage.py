@@ -20,6 +20,8 @@ given; without a path the tracker is in-memory.
 
 from __future__ import annotations
 
+import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -42,6 +44,9 @@ class UsageTracker:
                  clock: Callable[[], float] | None = None) -> None:
         self.path = Path(path) if path is not None else None
         self._clock = clock or time.time
+        self._lock = threading.RLock()
+        self.load_error: str | None = None
+        self.quarantined_path: Path | None = None
         self._items: dict[str, dict[str, Any]] = {}
         if self.path is not None and self.path.exists():
             self._load()
@@ -54,7 +59,19 @@ class UsageTracker:
             for item in items or []:
                 if isinstance(item, dict) and item.get("id"):
                     self._items[str(item["id"])] = dict(item)
-        except (json.JSONDecodeError, OSError, ValueError):
+        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            # Quarantine instead of overwriting the only record of
+            # prepared/used verdicts on the next persist.
+            self.load_error = f"{type(exc).__name__}: {exc}"
+            target = self.path.with_name(
+                f"{self.path.name}.corrupt-"
+                f"{time.strftime('%Y%m%d%H%M%S')}-"
+                f"{uuid.uuid4().hex[:6]}")
+            try:
+                os.replace(self.path, target)
+                self.quarantined_path = target
+            except OSError:
+                pass
             self._items = {}
 
     def _persist(self) -> None:
@@ -86,19 +103,30 @@ class UsageTracker:
             "decided_ts": None,
             "note": "",
         }
-        self._items[record["id"]] = record
-        self._persist()
+        with self._lock:
+            self._items[record["id"]] = record
+            try:
+                self._persist()
+            except Exception:
+                self._items.pop(record["id"], None)
+                raise
         return record["id"]
 
     def _decide(self, item_id: str, status: str, note: str = "") -> bool:
-        record = self._items.get(str(item_id))
-        if record is None or record["status"] != "pending":
-            return False
-        record["status"] = status
-        record["decided_ts"] = self._clock()
-        record["note"] = str(note or "")
-        self._persist()
-        return True
+        with self._lock:
+            record = self._items.get(str(item_id))
+            if record is None or record["status"] != "pending":
+                return False
+            prior = dict(record)
+            record["status"] = status
+            record["decided_ts"] = self._clock()
+            record["note"] = str(note or "")
+            try:
+                self._persist()
+            except Exception:
+                record.update(prior)
+                raise
+            return True
 
     def mark_used(self, item_id: str, note: str = "") -> bool:
         """Mark a prep item used. False when unknown / already decided."""

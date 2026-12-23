@@ -140,6 +140,8 @@ class PowerAwareGate:
         self,
         organ: str,
         tier: str = "background",
+        *,
+        force: bool = False,
     ) -> tuple[bool, str, str]:
         """Return ``(allowed, reason, shed_level)`` for an organ tick.
 
@@ -152,6 +154,14 @@ class PowerAwareGate:
             raise ValueError(
                 f"unknown tier {tier!r}; expected {TIERS}")
         status = self.check_power()
+        if force:
+            # Owner sovereignty / power mode: the owner explicitly
+            # ordered this tick; power shedding paces ambient work,
+            # it never outranks the owner.
+            return (True,
+                    f"owner force: {organ} ({tier}) ticks regardless "
+                    "of power shed",
+                    self.shed_level(status))
         shed = shed_level_for(status)
         if self.heavy_shed(status):
             if tier != "critical":
@@ -189,6 +199,7 @@ class PowerAwareGate:
         fn: Callable[..., Any],
         *args: Any,
         tier: str = "background",
+        force: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Run ``fn(*args, **kwargs)`` only if the gate allows the tick.
@@ -198,7 +209,8 @@ class PowerAwareGate:
         "result": ...}`` when it ran. ``fn``'s own exceptions propagate —
         the gate decides admission, it does not swallow organ errors.
         """
-        allowed, reason, shed = self.should_tick(organ, tier=tier)
+        allowed, reason, shed = self.should_tick(
+            organ, tier=tier, force=force)
         if not allowed:
             _log.info("power gate: skipping %s tick: %s", organ, reason)
             return {"skipped": True, "organ": organ, "reason": reason,
@@ -216,9 +228,12 @@ def should_tick(
     organ: str,
     tier: str = "background",
     monitor: Any | None = None,
+    *,
+    force: bool = False,
 ) -> tuple[bool, str, str]:
     """Module-level helper: ``(allowed, reason, shed_level)`` for a tick."""
-    return PowerAwareGate(monitor).should_tick(organ, tier=tier)
+    return PowerAwareGate(monitor).should_tick(
+        organ, tier=tier, force=force)
 
 
 register_promotion()

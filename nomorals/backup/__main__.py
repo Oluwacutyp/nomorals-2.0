@@ -66,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     from .snapshot import take_snapshot
     from .verify import drill
 
+    # Department verbs (demo/doctor/health/json) delegate to the
+    # corporation organ; the generation verbs below are unchanged.
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in ("demo", "doctor", "health", "json"):
+        from .department import main as _department_main
+
+        return _department_main(list(argv))
     parser = argparse.ArgumentParser(prog="nomorals.backup")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("plan", help="show what a snapshot would contain")
@@ -82,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         "ship to GitHub Releases or queue in the outbox when offline)")
     p_ship.add_argument("--work-dir", default="backups")
     p_ship.add_argument("--label", default="manual")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(list(argv))
 
     root = Path.cwd()
     if args.cmd == "plan":

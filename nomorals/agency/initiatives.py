@@ -28,6 +28,7 @@ Invariants
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -37,6 +38,7 @@ __all__ = ["Initiative", "InitiativeStore", "StaleInitiativeLease"]
 
 #: Terminal statuses — nothing further is owed.
 TERMINAL = ("completed", "cancelled")
+STATUSES = ("active",) + TERMINAL
 
 
 class StaleInitiativeLease(RuntimeError):
@@ -84,6 +86,25 @@ class Initiative:
     def validate(self, now: float | None = None) -> None:
         if self.kind not in KINDS:
             raise ValueError(f"unknown initiative kind {self.kind!r}")
+        if self.status not in STATUSES:
+            raise ValueError(f"unknown initiative status {self.status!r}")
+        if not (self.outcome or "").strip():
+            raise ValueError("initiative outcome must be non-empty")
+        for name in ("next_review_at", "benefit", "uncertainty", "effort",
+                     "cost", "deadline", "priority"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) \
+                    or not math.isfinite(float(value)):
+                raise ValueError(f"initiative {name} must be finite, got {value!r}")
+        if self.effort < 0 or self.cost < 0:
+            raise ValueError("initiative effort/cost must be >= 0")
+        # Dependencies are initiative ids, never self / duplicates / blanks:
+        # deliberation gates on them, so a malformed list must not slip in.
+        deps = [str(d).strip() for d in (self.dependencies or [])]
+        if any(not d for d in deps) or len(set(deps)) != len(deps) \
+                or (self.id and self.id in deps):
+            raise ValueError(f"invalid initiative dependencies {self.dependencies!r}")
+        self.dependencies = deps
         if self.status not in TERMINAL:
             now = _now() if now is None else now
             has_next = bool((self.next_action or "").strip())
@@ -201,10 +222,25 @@ class InitiativeStore:
                 (it.dedupe_key,))
             if row:
                 existing = self._from_row(row)
+                snap = self._lease_snapshot(existing)
                 if it.evidence and it.evidence not in existing.evidence:
-                    existing.evidence = (existing.evidence + "\n" + it.evidence)[:4000]
+                    # Keep the NEWEST evidence: truncating the head of the
+                    # concatenation dropped the fresh sighting entirely.
+                    existing.evidence = (existing.evidence + "\n" + it.evidence)[-4000:]
+                # A repeat signal may raise urgency/value or bring an
+                # earlier deadline/wake — merging must not discard that.
+                existing.priority = max(existing.priority, it.priority)
+                existing.benefit = max(existing.benefit, it.benefit)
+                if it.deadline and (not existing.deadline
+                                    or it.deadline < existing.deadline):
+                    existing.deadline = it.deadline
+                if it.next_action and not existing.next_action:
+                    existing.next_action = it.next_action
+                for dep in it.dependencies:
+                    if dep not in existing.dependencies and dep != existing.id:
+                        existing.dependencies.append(dep)
                 existing.updated_at = now
-                self._save(existing)
+                self._save(existing, snapshot=snap)
                 self._event(existing.id, "merged",
                             f"duplicate signal merged: {it.evidence[:200]}")
                 return existing
@@ -219,17 +255,38 @@ class InitiativeStore:
             self._event(it.id, "lineage", f"parent={it.parent_id}")
         return it
 
-    def _save(self, it: Initiative) -> None:
+    @staticmethod
+    def _lease_snapshot(it: Initiative) -> tuple:
+        return (it.lease_owner, float(it.lease_until or 0), it.lease_token or "")
+
+    def _save(self, it: Initiative, *, snapshot: tuple | None = None) -> None:
+        """Persist, fenced on the lease snapshot the caller read.
+
+        The old unconditional UPDATE was a read-check-save race: a claim
+        landing between ``get`` and ``_save`` was silently overwritten by
+        the stale row (lease owner/token clobbered). With a snapshot the
+        UPDATE only lands if the lease fields are exactly as read; a
+        lost race raises :class:`StaleInitiativeLease` instead.
+        """
         it.updated_at = _now()
-        self.db.execute(
-            "UPDATE agency_initiatives SET outcome=?, kind=?, objective=?,"
-            " evidence=?, next_action=?, next_review_at=?, blocker=?,"
-            " benefit=?, uncertainty=?, effort=?, cost=?, deadline=?,"
-            " priority=?, dedupe_key=?, parent_id=?, dependencies=?,"
-            " verification=?, stop_reason=?, status=?, owner=?,"
-            " lease_owner=?, lease_until=?, lease_token=?,"
-            " last_action_at=?, created_at=?, updated_at=? WHERE id=?",
-            self._row(it)[1:] + (it.id,))
+        sql = ("UPDATE agency_initiatives SET outcome=?, kind=?, objective=?,"
+               " evidence=?, next_action=?, next_review_at=?, blocker=?,"
+               " benefit=?, uncertainty=?, effort=?, cost=?, deadline=?,"
+               " priority=?, dedupe_key=?, parent_id=?, dependencies=?,"
+               " verification=?, stop_reason=?, status=?, owner=?,"
+               " lease_owner=?, lease_until=?, lease_token=?,"
+               " last_action_at=?, created_at=?, updated_at=? WHERE id=?")
+        params: tuple = self._row(it)[1:] + (it.id,)
+        if snapshot is not None:
+            owner, until, token = snapshot
+            sql += (" AND COALESCE(lease_owner,'') = COALESCE(?,'')"
+                    " AND lease_until = ? AND lease_token = ?")
+            params = params + (owner, until, token)
+        cursor = self.db.execute(sql, params)
+        if snapshot is not None and (not cursor or not cursor.rowcount):
+            raise StaleInitiativeLease(
+                f"initiative {it.id} changed under the caller "
+                "(lease generation moved); re-read and retry")
 
     def get(self, initiative_id: str) -> Initiative | None:
         row = self.db.query_one(
@@ -246,12 +303,35 @@ class InitiativeStore:
         return [self._from_row(r) for r in self.db.query(
             "SELECT * FROM agency_initiatives ORDER BY created_at ASC")]
 
-    def events(self, initiative_id: str = "") -> list[dict[str, Any]]:
+    def events(self, initiative_id: str = "", *,
+               since_ts: float | None = None,
+               limit: int | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM agency_events"
+        clauses, params = [], []
         if initiative_id:
-            return self.db.query(
-                "SELECT * FROM agency_events WHERE initiative_id = ?"
-                " ORDER BY id ASC", (initiative_id,))
-        return self.db.query("SELECT * FROM agency_events ORDER BY id ASC")
+            clauses.append("initiative_id = ?"); params.append(initiative_id)
+        if since_ts is not None:
+            clauses.append("ts >= ?"); params.append(float(since_ts))
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id ASC"
+        if limit is not None:
+            sql += " LIMIT ?"; params.append(max(0, int(limit)))
+        return self.db.query(sql, tuple(params))
+
+    def record_events(self, rows: list[tuple[str, str, str]]) -> None:
+        """Bulk-append lineage events in ONE statement batch.
+
+        Deliberation records a decision per active initiative; one
+        INSERT per initiative made choose() O(n) write round-trips.
+        """
+        if not rows:
+            return
+        ts = _now()
+        self.db.executemany(
+            "INSERT INTO agency_events (initiative_id, ts, kind, detail)"
+            " VALUES (?, ?, ?, ?)",
+            [(i, ts, k, d[:2000]) for i, k, d in rows])
 
     def lineage(self, initiative_id: str) -> list[Initiative]:
         """Chain of ancestors, oldest first (durable cross-domain lineage)."""
@@ -280,6 +360,10 @@ class InitiativeStore:
         to :meth:`advance` / :meth:`complete` / :meth:`cancel`, or
         None when the claim was lost.
         """
+        if not (owner or "").strip():
+            raise ValueError("lease owner must be non-empty")
+        if not math.isfinite(float(lease_s)) or lease_s <= 0:
+            raise ValueError(f"lease_s must be positive, got {lease_s!r}")
         now = _now() if now is None else now
         token = uuid.uuid4().hex
         cursor = self.db.execute(
@@ -295,6 +379,39 @@ class InitiativeStore:
             return None
         self._event(initiative_id, "claimed", f"owner={owner}")
         return token
+
+    def claim_many(self, initiative_ids: list[str], *, owner: str,
+                   lease_s: float = 300,
+                   now: float | None = None) -> dict[str, str]:
+        """Claim many leases in ONE conditional UPDATE (one generation
+        token for the batch; fencing is per-row token equality, so a
+        shared batch token fences exactly as well). Returns
+        {id: token} for rows actually claimed."""
+        if not initiative_ids:
+            return {}
+        if not (owner or "").strip() or lease_s <= 0:
+            raise ValueError("claim_many needs owner and positive lease_s")
+        now = _now() if now is None else now
+        token = uuid.uuid4().hex
+        marks = ",".join("?" for _ in initiative_ids)
+        cursor = self.db.execute(
+            "UPDATE agency_initiatives SET lease_owner=?, lease_until=?,"
+            " lease_token=?, updated_at=?"
+            f" WHERE id IN ({marks})"
+            " AND status NOT IN ('completed','cancelled')"
+            " AND (lease_owner IS NULL OR lease_owner=''"
+            "      OR lease_until <= ? OR lease_owner = ?)",
+            (owner, now + lease_s, token, now,
+             *initiative_ids, now, owner))
+        if not cursor or not cursor.rowcount:
+            return {}
+        rows = self.db.query(
+            "SELECT id FROM agency_initiatives WHERE lease_token = ?",
+            (token,))
+        claimed = {r["id"]: token for r in rows}
+        self.record_events([(i, "claimed", f"owner={owner}")
+                            for i in claimed])
+        return claimed
 
     def release(self, initiative_id: str, *, owner: str,
                 lease_token: str | None = None) -> bool:
@@ -329,27 +446,32 @@ class InitiativeStore:
                     "generation does not hold it")
 
     # ── advance / complete ─────────────────────────────────────────
-    def advance(self, initiative_id: str, *, next_action: str = "",
+    def advance(self, initiative_id: str, *, next_action: str | None = None,
                 next_review_at: float | None = None, blocker: str | None = None,
                 evidence: str = "", now: float | None = None,
                 lease_token: str | None = None) -> Initiative:
         it = self.get(initiative_id)
         if it is None:
             raise KeyError(initiative_id)
+        if it.status in TERMINAL:
+            raise ValueError(f"initiative {it.id} is {it.status}; "
+                             "terminal initiatives cannot advance")
+        snap = self._lease_snapshot(it)
         ts = _now() if now is None else now
         self._check_lease(it, lease_token, now=ts)
-        if next_action != "":
+        if next_action is not None:  # "" explicitly clears the action
             it.next_action = next_action
         if next_review_at is not None:
             it.next_review_at = next_review_at
         if blocker is not None:
             it.blocker = blocker
         if evidence:
-            it.evidence = (it.evidence + "\n" + evidence)[:4000]
+            it.evidence = (it.evidence + "\n" + evidence)[-4000:]
         it.last_action_at = ts
         it.validate(now=it.last_action_at)
-        self._save(it)
-        self._event(it.id, "advanced", f"next={it.next_action[:200]}")
+        self._save(it, snapshot=snap)
+        self._event(it.id, "advanced",
+                    f"next={it.next_action[:200]} blocker={it.blocker[:200]}")
         return it
 
     def complete(self, initiative_id: str, *, stop_reason: str,
@@ -358,14 +480,27 @@ class InitiativeStore:
         it = self.get(initiative_id)
         if it is None:
             raise KeyError(initiative_id)
+        if it.status in TERMINAL:
+            raise ValueError(f"initiative {it.id} already {it.status}; "
+                             "completion is not repeatable/overwritable")
+        if not (stop_reason or "").strip():
+            raise ValueError("complete requires a stop_reason")
+        snap = self._lease_snapshot(it)
         self._check_lease(it, lease_token, now=_now())
         it.status = "completed"
         it.stop_reason = stop_reason
         if verification is not None:
-            it.verification = verification
+            it.verification = dict(verification)
+        # Unverified is never verified: only a maker-checker pass (or an
+        # explicit verified flag from a checker path) earns the label.
+        mc = it.verification.get("maker_checker") or {}
+        verified = bool(it.verification.get("verified")
+                        or (isinstance(mc, dict) and mc.get("passed")))
+        it.verification["verification_status"] = (
+            "verified" if verified else "unverified")
         it.lease_owner, it.lease_until = None, 0.0
         it.lease_token = ""
-        self._save(it)
+        self._save(it, snapshot=snap)
         self._event(it.id, "completed",
                     f"stop={stop_reason} verification={json.dumps(it.verification)[:500]}")
         return it
@@ -375,12 +510,18 @@ class InitiativeStore:
         it = self.get(initiative_id)
         if it is None:
             raise KeyError(initiative_id)
+        if it.status in TERMINAL:
+            raise ValueError(f"initiative {it.id} already {it.status}; "
+                             "terminal state cannot flip")
+        if not (stop_reason or "").strip():
+            raise ValueError("cancel requires a stop_reason")
+        snap = self._lease_snapshot(it)
         self._check_lease(it, lease_token, now=_now())
         it.status = "cancelled"
         it.stop_reason = stop_reason
         it.lease_owner, it.lease_until = None, 0.0
         it.lease_token = ""
-        self._save(it)
+        self._save(it, snapshot=snap)
         self._event(it.id, "cancelled", f"stop={stop_reason}")
         return it
 
@@ -395,13 +536,22 @@ class InitiativeStore:
         """
         now = _now() if now is None else now
         recovered = 0
-        for it in self.list_active():
+        active = self.list_active()
+        for it in active:
             if it.lease_owner and it.lease_until <= now:
-                it.lease_owner, it.lease_until = None, 0.0
-                it.lease_token = ""
-                self._save(it)
-                self._event(it.id, "lease_recovered",
-                            "expired lease released on boot")
-                recovered += 1
-        return {"leases_recovered": recovered,
-                "active": len(self.list_active())}
+                # Conditional on the exact expired lease read: a fresh
+                # claim landing meanwhile must never be cleared by boot.
+                cursor = self.db.execute(
+                    "UPDATE agency_initiatives SET lease_owner=NULL,"
+                    " lease_until=0, lease_token=''"
+                    " WHERE id=? AND lease_owner=? AND lease_until=?",
+                    (it.id, it.lease_owner, it.lease_until))
+                if cursor and cursor.rowcount:
+                    self._event(it.id, "lease_recovered",
+                                "expired lease released on boot")
+                    recovered += 1
+        due = sum(1 for i in active if i.next_review_at
+                  and i.next_review_at <= now)
+        blocked = sum(1 for i in active if i.blocker)
+        return {"leases_recovered": recovered, "active": len(active),
+                "due": due, "blocked": blocked}

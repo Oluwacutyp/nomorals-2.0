@@ -117,13 +117,14 @@ class IdleCoordinator:
         return self._organ_health.setdefault(organ, {
             "failures": 0, "last_ok_ts": 0.0, "last_err": "",
             "avg_seconds": 0.0, "samples": 0, "last_cycle": "",
-            "skipped_cycles": 0,
+            "skipped_cycles": 0, "skip_remaining": 0,
         })
 
     def _record_ok(self, organ: str, seconds: float,
                    cycle_id: str) -> None:
         h = self._health(organ)
         h["failures"] = 0
+        h["skip_remaining"] = 0
         h["last_ok_ts"] = time.time()
         h["last_err"] = ""
         h["last_cycle"] = cycle_id
@@ -136,18 +137,34 @@ class IdleCoordinator:
         h["failures"] += 1
         h["last_err"] = str(err)[:200]
         h["last_cycle"] = cycle_id
+        # Arm the backoff countdown: the organ is skipped for this
+        # many cycles, then RETRIED. (The old code recomputed the
+        # skip from the failure count every cycle and never counted
+        # down — once an organ failed 3x it was skipped forever,
+        # permanent starvation dressed as backoff.)
+        if h["failures"] >= 3:
+            h["skip_remaining"] = min(2 ** (h["failures"] - 3), 8)
 
     def _backoff_skip(self, organ: str) -> int:
-        """Cycles to skip for a failing organ (0 = run it).
+        """Cycles still to skip for a failing organ (0 = run it).
 
         Exponential backoff: after 3 consecutive failures, skip
-        2^(failures-3) cycles, capped at 8. The skip is journaled —
-        visible, never silent.
+        2^(failures-3) cycles, capped at 8 — then the organ runs
+        again (a probe). Success resets; another failure re-arms a
+        longer skip. The skip is journaled — visible, never silent,
+        and never permanent.
         """
-        failures = self._health(organ)["failures"]
-        if failures < 3:
-            return 0
-        return min(2 ** (failures - 3), 8)
+        return int(self._health(organ).get("skip_remaining") or 0)
+
+    def _consume_backoff_skip(self, organ: str) -> int:
+        """Count one skipped cycle down. Returns cycles remaining
+        after this skip."""
+        h = self._health(organ)
+        remaining = int(h.get("skip_remaining") or 0)
+        if remaining > 0:
+            h["skip_remaining"] = remaining - 1
+            h["skipped_cycles"] = int(h.get("skipped_cycles") or 0) + 1
+        return int(h.get("skip_remaining") or 0)
 
     def coordinator_status(self) -> dict[str, Any]:
         """Machine-readable coordinator + per-organ health."""
@@ -226,6 +243,14 @@ class IdleCoordinator:
             if adj_total > 0:
                 for o in adjustable:
                     plan[o] -= over * (adjustable[o] / adj_total)
+            over = sum(plan.values()) - total
+            if over > 0:
+                # Minimums alone overflow the cycle budget: scale
+                # every slice proportionally so the plan sums to
+                # the budget it claims (fair shares, honest total)
+                # instead of promising 6x20s inside a 60s cycle.
+                scale = total / sum(plan.values())
+                plan = {o: v * scale for o, v in plan.items()}
         return {o: round(v, 1) for o, v in plan.items()}
 
     # ── subscription ───────────────────────────────────────────────
@@ -312,6 +337,10 @@ class IdleCoordinator:
                 self._last_cycle = stats
                 return
 
+            # Stand-down only bites a cycle that STARTED idle and
+            # saw the owner return mid-cycle; a directly-invoked
+            # cycle (tests, operator) runs as ordered.
+            started_idle = self._idle
             plan = self._budget_plan(db)
             stats["budget_plan"] = plan
             self._ledger(db, "cycle_start", cycle_id,
@@ -328,14 +357,24 @@ class IdleCoordinator:
                 "patterns": self._tick_patterns,
             }
             for organ in TICK_ORDER:
+                if started_idle and not self._idle:
+                    # Owner is active again: stand down between
+                    # organs (the running tick finished; no new
+                    # tick starts). Remaining organs are deferred,
+                    # named — never silently dropped.
+                    stats["steps"][organ] = {
+                        "ok": False, "skipped": "stand-down",
+                        "reason": "owner active again"}
+                    continue
                 skip = self._backoff_skip(organ)
                 if skip:
                     h = self._health(organ)
-                    h["skipped_cycles"] = skip
+                    remaining = self._consume_backoff_skip(organ)
                     stats["steps"][organ] = {
                         "ok": False, "skipped": "backoff",
                         "consecutive_failures": h["failures"],
                         "skip_cycles": skip,
+                        "skip_remaining": remaining,
                     }
                     _log.warning(
                         "cycle %s: skipping %s tick (backoff, %d failures)",
@@ -346,8 +385,23 @@ class IdleCoordinator:
                                  metadata={"organ": organ,
                                            "failures": h["failures"]})
                     continue
-                step = self._run_tick(tickers[organ], db, started,
-                                      plan.get(organ, min_organ_slice(self.settings)))
+                try:
+                    step = self._run_tick(
+                        tickers[organ], db, started,
+                        plan.get(organ,
+                                 min_organ_slice(self.settings)))
+                except Exception as exc:  # noqa: BLE001 - isolate organ
+                    step = {"ok": False,
+                            "error": f"{type(exc).__name__}: {exc}"[:200]}
+                if not isinstance(step, dict):
+                    step = {"ok": False,
+                            "error": f"tick returned {type(step).__name__}, "
+                                     "not a verdict dict"}
+                # A report carrying an error is a failure even when
+                # it also claims ok (weakness/patterns reports do
+                # this) — the cycle must not learn a lie.
+                if step.get("error") and step.get("ok"):
+                    step = {**step, "ok": False}
                 stats["steps"][organ] = step
                 if step.get("ok"):
                     self._record_ok(organ, float(step.get("seconds", 0)),
@@ -356,6 +410,18 @@ class IdleCoordinator:
                     self._record_fail(organ,
                                       str(step.get("error", "unknown")),
                                       cycle_id)
+                try:
+                    from .department import record_autonomy_outcome
+                    record_autonomy_outcome(
+                        f"coordinator_tick:{organ}",
+                        bool(step.get("ok")),
+                        detail=str(step.get("error")
+                                   or step.get("skipped") or "ok"),
+                        status=("denied" if step.get("skipped")
+                                else None if step.get("ok")
+                                else "errored"))
+                except Exception:  # noqa: BLE001 - fail-open learning
+                    pass
 
             elapsed = time.time() - started
             stats["seconds"] = round(elapsed, 1)
@@ -577,7 +643,9 @@ class IdleCoordinator:
             delivery = deliver_pending_surfaces(
                 db, context=self.context, settings=self.settings)
             did = {**did, "delivery": delivery}
-            out.update({"ok": True,
+            out.update({"ok": not did.get("error"),
+                        **({"error": did["error"]}
+                           if did.get("error") else {}),
                         "seconds": round(time.time() - t0, 1),
                         "noticed": len(did.get("noticed", [])),
                         "prepared": len(did.get("prepared", [])),
@@ -598,7 +666,7 @@ class IdleCoordinator:
         try:
             from .weakness import idle_tick
             report = idle_tick(db)
-            out.update({"ok": True,
+            out.update({"ok": not report.get("error"),
                         "seconds": round(time.time() - t0, 1),
                         **report})
             if report.get("open"):
@@ -618,7 +686,7 @@ class IdleCoordinator:
         try:
             from .patterns import prune
             report = prune(db)
-            out.update({"ok": True,
+            out.update({"ok": not report.get("error"),
                         "seconds": round(time.time() - t0, 1),
                         **report})
         except Exception as exc:  # noqa: BLE001

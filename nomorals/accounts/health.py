@@ -304,8 +304,17 @@ def check_all_health(
     probe_urls: dict[str, str] | None = None,
     ok_markers: dict[str, list[str]] | None = None,
     timeout: float = 15.0,
+    workers: int | None = None,
+    owner_reserve: int | None = None,
 ) -> dict[str, Any]:
     """Sweep every stored account and roll up a summary.
+
+    Parallel on priority lanes (wave 10: the serial sweep probed
+    each account at up to ``timeout`` seconds one after another —
+    fifty accounts could take twelve minutes). Per-account FIFO
+    keys, a reserved owner lane background sweeps cannot starve,
+    input order preserved, one account's crash isolated to its own
+    row. ``workers=1`` restores the old serial behaviour explicitly.
 
     Args:
         manager: AccountManager (duck-typed)
@@ -313,6 +322,8 @@ def check_all_health(
         probe_urls: Optional mapping service -> logged-in-only probe URL
         ok_markers: Optional mapping service -> required page markers
         timeout: Probe HTTP timeout in seconds
+        workers: Lane width (default: sized to the account count)
+        owner_reserve: Reserved owner-interactive workers
 
     Returns:
         ``{"checked_at", "accounts": [AccountHealth.to_dict() ...],
@@ -322,9 +333,9 @@ def check_all_health(
     probe_urls = probe_urls or {}
     ok_markers = ok_markers or {}
     checked_at = time.time()
+    infos = list(manager.list_accounts(active_only=False))
 
-    accounts: list[dict[str, Any]] = []
-    for info in manager.list_accounts(active_only=False):
+    def _check(info: Any) -> dict[str, Any]:
         probe_url = probe_urls.get(info.service, "")
         markers = list(ok_markers.get(info.service, ()))
         if not probe_url:
@@ -346,7 +357,24 @@ def check_all_health(
             report = AccountHealth(
                 service=info.service, username=info.username,
                 status="unknown", issues=[f"check crashed: {exc}"])
-        accounts.append(report.to_dict())
+        return report.to_dict()
+
+    if workers == 1 or len(infos) <= 1:
+        accounts = [_check(info) for info in infos]
+    else:
+        from ..core.lanes import PriorityLaneExecutor
+        width = workers or min(32, max(4, len(infos)))
+        reserve = owner_reserve if owner_reserve is not None else 2
+        with PriorityLaneExecutor(
+                workers=width,
+                interactive_reserve=max(0, min(reserve, width - 1)),
+                aging_s=5.0,
+                thread_name_prefix="nm-accounts-health") as pool:
+            futures = [pool.submit(
+                _check, info,
+                key=f"{info.service}/{info.username}")
+                for info in infos]
+            accounts = [f.result() for f in futures]
 
     summary: dict[str, int] = {}
     needs_attention: list[dict[str, Any]] = []

@@ -132,11 +132,16 @@ class AgencyAuthority:
                 reason="no authority gradient injected — fail closed "
                        "(defaults deny)",
                 capability=capability, actor=self.actor)
-        return self.gradient.check(
-            capability, actor=self.actor, grant=self.grant,
-            autonomous=not explicit_override,
-            explicit_override=explicit_override,
-            draft=draft, context=context)
+        try:
+            return self.gradient.check(
+                capability, actor=self.actor, grant=self.grant,
+                autonomous=not explicit_override,
+                explicit_override=explicit_override,
+                draft=draft, context=context)
+        except Exception as exc:  # noqa: BLE001 - never raises, fail closed
+            return _DeniedDecision(
+                reason=f"authority gradient errored — fail closed: {exc}",
+                capability=capability, actor=self.actor)
 
     def may_post(self, *, draft: str = "") -> Any:
         """Autonomous post decision (gradient: propose unless allowed)."""
@@ -239,13 +244,18 @@ class AgencyAuthority:
         """
         if self.mandate_check is None:
             return None
+        import math as _math
+        if not _math.isfinite(float(amount)) or float(amount) < 0:
+            return _DeniedDecision(
+                reason=f"invalid spend amount {amount!r} — denied",
+                capability=self.CAP_PURCHASE, actor=self.actor)
         amount_kobo = int(round(float(amount) * 100))
         return self.mandate_check(self.principal, scope or self.spend_scope,
                                   amount_kobo, ledger=self.ledger)
 
     def can_spend(self, amount: float, *, scope: str | None = None) -> bool:
         decision = self.spend_decision(amount, scope=scope)
-        return bool(decision is not None and decision.ok)
+        return bool(decision is not None and getattr(decision, 'ok', False))
 
     def spend_reason(self, amount: float, *,
                      scope: str | None = None) -> str:
@@ -253,7 +263,7 @@ class AgencyAuthority:
         if decision is None:
             return ("no payment mandate — the owner must issue one with "
                     "/mandate issue before money can move")
-        return decision.reason or "mandate covers this spend"
+        return getattr(decision, "reason", "") or "mandate covers this spend"
 
 
 # ── Deals ──────────────────────────────────────────────────────────

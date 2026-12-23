@@ -426,6 +426,15 @@ def _partner_failures_status(limit: int = 5) -> dict[str, Any]:
     }
 
 
+def _partner_department_status() -> dict[str, Any]:
+    """Department-organ snapshot for status; never raises."""
+    try:
+        from .department import department_status
+        return department_status()
+    except Exception as exc:  # noqa: BLE001 - status never breaks
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 
 _BUTTON_CLAIM_RE = re.compile(
     r"tap (?:a )?(?:button|tool) below|buttons? (?:are|on each screen)"
@@ -764,17 +773,23 @@ class PartnerRuntime(
             max_workers=max(1, int(max_chats)),
             thread_name_prefix="partner-chat",
         )
-        # Owner-priority lane (2026-11-16): one worker reserved for the
-        # owner's own chats. The main pool above caps how many chats run
-        # at once, so when every worker is busy answering groups the
-        # owner's own command would queue behind them; this pool is the
-        # guarantee it never does. Fixed at 1 on purpose: the owner is
-        # one person, so one dedicated worker is exactly the guarantee,
-        # and a bigger reservation would just be main-pool workers by
-        # another name on a box where RAM is the wall. Routing is in
-        # _is_owner_pump; shutdown is in stop().
+        # Owner-priority lane (2026-11-16, widened wave-9): workers
+        # reserved for the owner's own chats. The main pool above caps
+        # how many chats run at once, so when every worker is busy
+        # answering groups the owner's own command would queue behind
+        # them; this pool is the guarantee it never does. It was fixed
+        # at 1 ("the owner is one person") — but the owner is one
+        # person with MANY surfaces (multiple Telegram groups, multiple
+        # WhatsApp groups, DMs, console), so one slow owner turn
+        # starved every other owner chat/command behind it: the owner
+        # lane itself was a serial queue. Width now comes from the
+        # department sizing (profile-aware, floor 2, owner pin
+        # NM_PARTNER_OWNER_WORKERS unlimited; a pin of 1 is honoured).
+        # Capability never adapts, only scheduling width. Routing is
+        # in _is_owner_pump; shutdown is in stop().
+        from .department import owner_workers as _owner_workers
         self._owner_pool = ThreadPoolExecutor(
-            max_workers=1,
+            max_workers=_owner_workers(max_chats),
             thread_name_prefix="partner-owner",
         )
         #: Conversation router (vCPU-spawn round, phase 2): routes chat
@@ -7969,6 +7984,9 @@ class PartnerRuntime(
             # Wave D: how many interactive replies hit the reply budget and
             # fell back instead of stalling the chat.
             "reply_timeouts": self.brain.responder.reply_timeouts,
+            # Wave-9 department organ: roster/sizing/learning verdict
+            # in one additive key; never breaks status.
+            "department": _partner_department_status(),
         }
 
     def _degradation_status(self) -> dict[str, Any]:

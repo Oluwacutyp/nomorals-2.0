@@ -57,6 +57,11 @@ class PlanTracker:
 
     # ── waiting ────────────────────────────────────────────────────
     def wait_for(self, record: WaitRecord, *, now: float | None = None) -> WaitRecord:
+        if not (record.correlation_id or "").strip() \
+                or not (record.trigger or "").strip():
+            raise ValueError("wait needs correlation_id and trigger")
+        if record.expires_at < record.next_review_at:
+            raise ValueError("wait expires before its next review")
         record.created_at = time.time() if now is None else now
         self._waits[record.correlation_id] = record
         return record
@@ -69,7 +74,8 @@ class PlanTracker:
         return rec
 
     def due_waits(self, now: float) -> list[WaitRecord]:
-        return [w for w in self._waits.values() if w.is_due(now)]
+        return [w for w in self._waits.values()
+                if w.is_due(now) and not w.is_expired(now)]
 
     def expired_waits(self, now: float) -> list[WaitRecord]:
         return [w for w in self._waits.values() if w.is_expired(now)]
@@ -99,4 +105,7 @@ class PlanTracker:
     # ── authority gate ─────────────────────────────────────────────
     def may_act(self, action: str, ctx: dict[str, Any] | None = None) -> bool:
         """Standing authority check. Default-deny: no silent widening."""
-        return bool(self._authority(action, ctx or {}))
+        try:
+            return bool(self._authority(action, ctx or {}))
+        except Exception:  # noqa: BLE001 - authority failure = deny
+            return False

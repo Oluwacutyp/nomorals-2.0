@@ -89,12 +89,14 @@ class BootSupervisor:
     def coalesce_missed(missed: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """N missed firings of one watch → one catch-up run."""
         seen: dict[str, dict[str, Any]] = {}
-        for m in missed:
-            key = m.get("watch_id") or m.get("id", "")
+        for idx, m in enumerate(missed):
+            key = m.get("watch_id") or m.get("id", "") or f"__anon_{idx}"
             if key not in seen:
                 seen[key] = {**m, "missed_count": 1}
             else:
-                seen[key]["missed_count"] += 1
+                # Latest firing wins the catch-up payload.
+                count = seen[key]["missed_count"] + 1
+                seen[key] = {**m, "missed_count": count}
         return list(seen.values())
 
     def reconcile(self, *, now: float | None = None,
@@ -102,9 +104,14 @@ class BootSupervisor:
         now = time.time() if now is None else now
         recovered = self.store.boot_reconcile(now=now)
         rereg = self.reregister_watches(watches)
-        due = [i for i in self.store.list_active()
-               if i.next_review_at and i.next_review_at <= now and not i.blocker]
+        active = self.store.list_active()
+        due = [i for i in active if i.next_review_at
+               and i.next_review_at <= now and not i.blocker
+               and not (i.lease_owner and i.lease_until > now)]
+        blocked_due = [i for i in active if i.blocker
+                       and i.next_review_at and i.next_review_at <= now]
         return {"leases_recovered": recovered["leases_recovered"],
                 "watches_reregistered": rereg,
                 "due_on_boot": len(due),
+                "blocked_due_on_boot": len(blocked_due),
                 "active": recovered["active"]}

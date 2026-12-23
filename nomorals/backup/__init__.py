@@ -93,3 +93,40 @@ __all__ = [
     "take_snapshot",
     "write_manifest",
 ]
+
+# Corporation organ: pipeline departments, durable ledger, metrics,
+# health, learning/evolution, parallel outbox drain, QA, proof.
+from .department import (
+    PIPELINE as BACKUP_PIPELINE,
+)
+from .department import (
+    SPECIALISTS as BACKUP_SPECIALISTS,
+)
+from .department import (
+    drain_outbox_parallel,
+    generations_inventory,
+    run_backup_department,
+)
+from .department import (
+    health as backup_department_health,
+)
+from .department import (
+    learning_stats as backup_learning_stats,
+)
+from .department import (
+    metrics as backup_department_metrics,
+)
+from .department import (
+    qa_self_check as backup_qa_self_check,
+)
+from .department import (
+    self_proof as backup_self_proof,
+)
+
+__all__ += [
+    "BACKUP_PIPELINE", "BACKUP_SPECIALISTS", "backup_department_health",
+    "backup_department_metrics", "backup_learning_stats",
+    "backup_qa_self_check", "backup_self_proof",
+    "drain_outbox_parallel", "generations_inventory",
+    "run_backup_department",
+]

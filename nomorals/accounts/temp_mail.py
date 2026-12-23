@@ -1239,25 +1239,56 @@ def grab_address(provider: str = "1secmail") -> TempAddress:
     return get_provider(provider).grab_address()
 
 
-def grab_address_cascade(providers: list[str] | None = None) -> TempAddress:
-    """Try providers in order until one yields a usable address.
+def _probe_providers(names: list[str]) -> list[tuple[str, Any, bool]]:
+    """Instantiate + probe providers in parallel, order preserved.
 
-    Providers whose ``probe()`` fails are skipped silently — a down
-    provider is "skip me", never an exception to the caller.
+    Probing serially meant a dead first provider's full timeout was
+    paid before the second was even asked. Probes are health checks;
+    the *grab* still happens in preference order, so which provider
+    wins (and any cost) is unchanged — only the waiting is parallel.
+    Returns ``[(name, provider_or_None, probe_ok)]``.
     """
-    last: Exception | None = None
-    for name in providers or CASCADE_PROVIDERS:
+    def _one(name: str) -> tuple[str, Any, bool]:
         try:
             prov = get_provider(name)
         except Exception as exc:  # noqa: BLE001
             _log.debug("temp-mail provider %s unavailable: %s", name, exc)
-            last = exc
-            continue
+            return name, None, False
         try:
-            if not prov.probe():
+            return name, prov, bool(prov.probe())
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("temp-mail provider %s probe failed: %s", name, exc)
+            return name, prov, False
+
+    if len(names) <= 1:
+        return [_one(n) for n in names]
+    from ..core.lanes import PriorityLaneExecutor
+    with PriorityLaneExecutor(
+            workers=min(8, len(names)),
+            interactive_reserve=1,
+            aging_s=5.0,
+            thread_name_prefix="nm-accounts-temp-mail") as pool:
+        futures = [pool.submit(_one, n, key=n) for n in names]
+        return [f.result() for f in futures]
+
+
+def grab_address_cascade(providers: list[str] | None = None) -> TempAddress:
+    """Try providers in order until one yields a usable address.
+
+    Providers are probed in parallel (see :func:`_probe_providers`);
+    grabbing stays in preference order. Providers whose ``probe()``
+    fails are skipped silently — a down provider is "skip me",
+    never an exception to the caller.
+    """
+    last: Exception | None = None
+    names = list(providers or CASCADE_PROVIDERS)
+    for name, prov, probe_ok in _probe_providers(names):
+        if prov is None or not probe_ok:
+            if prov is not None:
                 _log.debug("temp-mail provider %s probe failed — skipping",
                            name)
-                continue
+            continue
+        try:
             addr = prov.grab_address()
             if addr.address:
                 _log.info("temp-mail: got %s via %s", addr.address, name)

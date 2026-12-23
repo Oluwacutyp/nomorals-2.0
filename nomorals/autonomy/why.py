@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -47,6 +48,10 @@ class WhyStore:
                  clock: Callable[[], float] | None = None) -> None:
         self.path = Path(path) if path is not None else None
         self._clock = clock or time.time
+        self._lock = threading.RLock()
+        #: Last durable-append failure (record() never claims a
+        #: durability it did not achieve — this names the gap).
+        self.last_append_error: str | None = None
         self._records: list[dict[str, Any]] = []
         if self.path is not None and self.path.exists():
             self._load()
@@ -96,12 +101,15 @@ class WhyStore:
         }
         for key, value in extra.items():
             record.setdefault(key, value)
-        self._records.append(record)
-        if self.path is not None:
-            try:
-                self._append_file(record)
-            except OSError as exc:
-                _log.warning("why store append failed: %s", exc)
+        with self._lock:
+            self._records.append(record)
+            if self.path is not None:
+                try:
+                    self._append_file(record)
+                    self.last_append_error = None
+                except OSError as exc:
+                    self.last_append_error = f"{type(exc).__name__}: {exc}"
+                    _log.warning("why store append failed: %s", exc)
         return record["id"]
 
     def why_last(self) -> dict[str, Any]:

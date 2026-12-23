@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1118 tools, each capability-gated (census 2026-12-19 on slices 170-181 merged onto main 64b86549; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1150 tools, each capability-gated (census 2026-12-19 on slices 170-181 merged onto main 64b86549; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**55,187 test functions across 2,652 test files** (measured 2026-12-19 on
+**55,622 test functions across 2,668 test files** (measured 2026-12-19 on
 `tmp/slice241-rebase` (rebase of `feat/games-classes-improve-slice241` onto main 64b86549)); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -118,7 +118,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 554-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(82 of 1118 tools). The gate never consults a pasted table; the classification
+(82 of 1150 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -230,8 +230,8 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,408,271 non-blank, non-comment lines of Python across 6,194 files
-(1,581,752 lines in `nomorals/` across 3,505 files), with 55,187 test functions in 2,652 test files. Measured 2026-12-19 on `tmp/slice241-rebase` (rebase of `feat/games-classes-improve-slice241` onto main 64b86549) with
+around. 2,455,926 non-blank, non-comment lines of Python across 6,295 files
+(1,622,249 lines in `nomorals/` across 3,590 files), with 55,622 test functions in 2,668 test files. Measured 2026-12-19 on `tmp/slice241-rebase` (rebase of `feat/games-classes-improve-slice241` onto main 64b86549) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -258,7 +258,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 55,187 test functions (measured 2026-12-19 on `tmp/slice241-rebase` (rebase of `feat/games-classes-improve-slice241` onto main 64b86549)); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 55,622 test functions (measured 2026-12-19 on `tmp/slice241-rebase` (rebase of `feat/games-classes-improve-slice241` onto main 64b86549)); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

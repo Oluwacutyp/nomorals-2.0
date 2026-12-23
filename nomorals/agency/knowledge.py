@@ -79,6 +79,8 @@ class KnowledgeStore:
         sightings of one fact stay one fact *with ten witnesses*.
         """
         now = time.time() if now is None else now
+        if ttl_s and ttl_s < 0:
+            raise ValueError("ttl_s must be >= 0 (0 = no expiry)")
         key = _normalize(text)
         if not key:
             return False
@@ -124,6 +126,8 @@ class KnowledgeStore:
         Expired entries (expires_at passed) are never served as fresh —
         use prune_expired() to reclaim the space.
         """
+        if limit <= 0:
+            return []
         terms = [t for t in _normalize(query).split() if t]
         if not terms:
             return []

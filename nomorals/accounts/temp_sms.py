@@ -449,21 +449,41 @@ def grab_number_cascade(
     "genuinely stuck" and hands to the owner.
     """
     notes: list[str] = []
-    for prov_name in providers:
+    # Probe every provider in parallel first (a dead provider's
+    # timeout no longer delays asking the next); listing/grabbing
+    # still happens in preference order, so the winner is unchanged.
+    def _probe_one(prov_name: str) -> tuple[str, Any, str]:
         try:
             prov = get_provider(prov_name)
         except ValueError as exc:
-            notes.append(str(exc))
-            continue
+            return prov_name, None, str(exc)
         probe = getattr(prov, "probe", None)
         if callable(probe):
             try:
                 if not probe():
-                    notes.append(f"{prov_name}: probe failed, skipped")
-                    continue
+                    return prov_name, None, \
+                        f"{prov_name}: probe failed, skipped"
             except Exception as exc:  # noqa: BLE001
-                notes.append(f"{prov_name}: probe error {exc}")
-                continue
+                return prov_name, None, f"{prov_name}: probe error {exc}"
+        return prov_name, prov, ""
+
+    names = list(providers)
+    if len(names) <= 1:
+        probed = [_probe_one(n) for n in names]
+    else:
+        from ..core.lanes import PriorityLaneExecutor
+        with PriorityLaneExecutor(
+                workers=min(8, len(names)),
+                interactive_reserve=1,
+            aging_s=5.0,
+                thread_name_prefix="nm-accounts-temp-sms") as pool:
+            futures = [pool.submit(_probe_one, n, key=n) for n in names]
+            probed = [f.result() for f in futures]
+    for prov_name, prov, note in probed:
+        if prov is None:
+            if note:
+                notes.append(note)
+            continue
         for ctry in (country,) + tuple(
                 c for c in extra_countries if c != country):
             try:

@@ -82,8 +82,18 @@ def _ensure_loaded() -> None:
     _trim_ledger()
     _total = max(_total, total, len(_ledger))
 
-def record_failure(site: str, exc: BaseException) -> None:
-    """Append ``exc`` to the ledger under ``site``. Never raises."""
+def record_failure(site: str, exc: BaseException, *,
+                   label: str = "errored") -> None:
+    """Append ``exc`` to the ledger under ``site``. Never raises.
+
+    Also teaches department learning under the outcome's TRUE
+    label (wave-9): the default ``errored`` is a failure; callers
+    journaling a protective hold pass ``label="denied"`` (an
+    access-path slice, not incompetence) and callers journaling a
+    recovery pass ``label="success"`` — recovery recorded through
+    this ledger must never teach the system that recovering is
+    failing. Learning is fail-open and never raises into a turn.
+    """
     try:
         message = str(exc)
     except Exception as _err:  # noqa: BLE001 — pathological __str__; stay silent-proof
@@ -99,6 +109,19 @@ def record_failure(site: str, exc: BaseException) -> None:
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
               "message": f.message} for f in _ledger], _total)
+    try:
+        from nomorals.core.department_learning import record_outcome
+        if label == "success":
+            record_outcome("partner", str(site or "partner"), True,
+                           detail=message[:200])
+        elif label in ("denied", "stale", "permission", "pending"):
+            record_outcome("partner", str(site or "partner"), False,
+                           detail=message[:200], status=label)
+        else:
+            record_outcome("partner", str(site or "partner"), False,
+                           detail=message[:200], status="errored")
+    except Exception:  # noqa: BLE001 - learning never breaks a turn
+        pass
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:

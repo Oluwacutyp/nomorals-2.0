@@ -18,12 +18,13 @@ Guards:
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
 from .initiatives import Initiative, InitiativeStore
 
-__all__ = ["DeliberationLoop", "score"]
+__all__ = ["DeliberationLoop", "score", "waiting_since"]
 
 #: Max share of a deliberation batch that may be exploration.
 EXPLORATION_SHARE = 0.20
@@ -31,7 +32,22 @@ EXPLORATION_SHARE = 0.20
 OVERDUE_CRITICAL_S = 3600.0
 
 
+def waiting_since(it: Initiative) -> float:
+    """When this initiative last made progress (or was created)."""
+    return float(it.last_action_at or it.created_at or 0)
+
+
 def score(it: Initiative, *, now: float) -> float:
+    """Ranking score with UNBOUNDED (log) aging.
+
+    The old age bonus capped at 1.0 and only counted overdue reviews:
+    an initiative with a next action but no review time aged by zero
+    forever and starved behind every fresh high-benefit arrival.
+    Waiting now counts from last progress/creation, grows without a
+    cap (logarithmically), and choose() additionally reserves a slot
+    for the longest-waiting executable initiative past the starvation
+    threshold — a queue-discipline guarantee, not just a score hope.
+    """
     overdue = max(0.0, now - it.next_review_at) if it.next_review_at else 0.0
     urgency = 0.0
     if it.deadline:
@@ -39,11 +55,12 @@ def score(it: Initiative, *, now: float) -> float:
         urgency = min(2.0, 86400.0 / remaining)
     if overdue:
         urgency += min(2.0, overdue / 3600.0)
-    expected = it.benefit * (1.0 - it.uncertainty) * max(0.1, it.priority)
+    uncertainty = min(1.0, max(0.0, it.uncertainty))
+    expected = it.benefit * (1.0 - uncertainty) * max(0.1, it.priority)
     info_value = 0.3 if it.kind == "exploration" else 0.0
-    cost = it.effort * 0.2 + it.cost * 0.1
-    # Ageing: waiting items gain score so nothing starves silently.
-    age_bonus = min(1.0, overdue / 86400.0)
+    cost = max(0.0, it.effort) * 0.2 + max(0.0, it.cost) * 0.1
+    wait_s = max(0.0, now - waiting_since(it)) if waiting_since(it) else 0.0
+    age_bonus = math.log1p(wait_s / 3600.0) + min(2.0, overdue / 86400.0)
     return expected + urgency + info_value + age_bonus - cost
 
 
@@ -51,9 +68,63 @@ class DeliberationLoop:
     """Chooses what to start / continue / defer / stop this cycle."""
 
     def __init__(self, store: InitiativeStore,
-                 exploration_share: float = EXPLORATION_SHARE) -> None:
+                 exploration_share: float = EXPLORATION_SHARE,
+                 starvation_s: float = 86400.0) -> None:
         self.store = store
-        self.exploration_share = exploration_share
+        # Owner-set share, clamped to a share (0..1); 1 = all exploration.
+        self.exploration_share = min(1.0, max(0.0, float(exploration_share)))
+        #: Executable work waiting longer than this is guaranteed a slot
+        #: (oldest first) regardless of score. 0 disables the reservation.
+        self.starvation_s = max(0.0, float(starvation_s))
+
+    def _dependency_state(self, active):
+        """id -> unmet dependency ids. Dependencies were stored but
+        never consulted: deliberation could start work whose
+        prerequisites were incomplete, missing, or in a cycle."""
+        by_id = {it.id: it for it in active}
+        # Completed deps are not in the active set; one list_all read
+        # only when some initiative actually declares dependencies.
+        completed = set()
+        if any(it.dependencies for it in active):
+            completed = {it.id for it in self.store.list_all()
+                         if it.status == "completed"}
+        unmet = {}
+        for it in active:
+            missing = [d for d in it.dependencies if d not in completed]
+            if missing:
+                unmet[it.id] = missing
+        return unmet
+
+    def explain(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        """Ranked deliberation table: score, wait, eligibility, reason.
+
+        The honest surface behind choose(): every active initiative
+        with why it is/isn't executable — estimates labelled estimates.
+        """
+        now = time.time() if now is None else now
+        active = self.store.list_active()
+        unmet = self._dependency_state(active)
+        rows = []
+        for it in active:
+            if it.blocker:
+                reason = f"blocked: {it.blocker}"
+            elif it.id in unmet:
+                reason = f"waiting on dependencies {unmet[it.id]}"
+            elif it.lease_owner and it.lease_until > now:
+                reason = f"leased to {it.lease_owner}"
+            elif not (it.next_action or "").strip() and it.next_review_at > now:
+                reason = "future wake-up, nothing to start yet"
+            else:
+                reason = "executable"
+            rows.append({
+                "id": it.id, "outcome": it.outcome, "kind": it.kind,
+                "score_estimate": round(score(it, now=now), 4),
+                "waiting_s": max(0.0, now - waiting_since(it))
+                if waiting_since(it) else 0.0,
+                "executable": reason == "executable", "reason": reason})
+        rows.sort(key=lambda r: (not r["executable"], -r["score_estimate"],
+                                 -r["waiting_s"], r["id"]))
+        return rows
 
     def choose(self, *, now: float | None = None,
                capacity: int = 3) -> list[Initiative]:
@@ -61,83 +132,97 @@ class DeliberationLoop:
         if capacity <= 0:
             return []
         active = self.store.list_active()
-        # Blocked initiatives are not executable — but they stay visible
-        # with their wake-up; deliberation never drops them. Neither
-        # are initiatives under a live lease: another entrypoint owns
-        # them this cycle (F03), so choosing them would double-work.
-        # Nor is a FUTURE WAIT executable (F12): an initiative with no
-        # next action whose only plan is a wake-up in the future has
-        # nothing to start yet — selecting it early starts nothing and
-        # crowds out work that is actually due. (An initiative WITH a
-        # next action is workable now even if its review is future.)
+        unmet = self._dependency_state(active)
         executable = [it for it in active if not it.blocker
+                      and it.id not in unmet
                       and not (it.lease_owner and it.lease_until > now)
                       and not (not (it.next_action or "").strip()
                                and it.next_review_at
                                and it.next_review_at > now)]
-        blocked = [it for it in active if it.blocker]
-        # Starvation guard: overdue-critical first — but capacity is a
-        # CONTRACT ("never start more commitments than capacity
-        # allows", this module's own header), not a suggestion the
-        # critical lane may override (F12: five critical initiatives
-        # were returned for capacity=1). Critical work wins the slots
-        # by score; the overflow is deferred with its event, like
-        # everything else, and its overdue score keeps it first next
-        # cycle.
-        critical = [it for it in executable
-                    if it.next_review_at and now - it.next_review_at > OVERDUE_CRITICAL_S
-                    and it.priority >= 0.8]
-        critical.sort(key=lambda it: score(it, now=now), reverse=True)
-        rest = [it for it in executable if it not in critical]
-        rest.sort(key=lambda it: score(it, now=now), reverse=True)
+        def rank(it):
+            # Deterministic: score, then longest waiting, then id.
+            return (-score(it, now=now), waiting_since(it), it.id)
+        critical = sorted(
+            (it for it in executable if it.next_review_at
+             and now - it.next_review_at > OVERDUE_CRITICAL_S
+             and it.priority >= 0.8), key=rank)
+        chosen: list[Initiative] = []
+        chosen_ids: set[str] = set()
+        def take(candidates, limit):
+            for it in candidates:
+                if len(chosen) >= capacity or limit <= 0:
+                    break
+                if it.id not in chosen_ids:
+                    chosen.append(it); chosen_ids.add(it.id); limit -= 1
+        take(critical, capacity)
+        # Starvation reservation: the longest-waiting executable
+        # initiative past the threshold gets a slot even if fresh
+        # high-benefit work outscores it — nobody waits forever.
+        if self.starvation_s and len(chosen) < capacity:
+            starved = sorted(
+                (it for it in executable if it.id not in chosen_ids
+                 and waiting_since(it)
+                 and now - waiting_since(it) > self.starvation_s),
+                key=lambda it: (waiting_since(it), it.id))
+            take(starved, 1)
+        rest = sorted((it for it in executable if it.id not in chosen_ids),
+                      key=rank)
         explore = [it for it in rest if it.kind == "exploration"]
         exploit = [it for it in rest if it.kind != "exploration"]
-        chosen: list[Initiative] = critical[:capacity]
-        room = max(0, capacity - len(chosen))
-        # Exploration's bounded share (F12): the share is a RESERVATION,
-        # not a remainder — exploit must not consume the whole batch
-        # first and leave exploration with the int() truncation of a
-        # small capacity (capacity=3 × 20% truncated to 0, so a lone
-        # exploration candidate was selected zero times). When
-        # exploration candidates exist and the share is positive, at
-        # least one slot is reserved for them; the share still bounds
-        # exploration when both lanes compete for a large batch.
+        room = capacity - len(chosen)
         max_explore = int(capacity * self.exploration_share)
         if explore and self.exploration_share > 0:
             max_explore = max(1, max_explore)
-        max_explore = min(max_explore, len(explore), room)
-        explore_pick = explore[:max_explore]
-        room -= len(explore_pick)
-        chosen += exploit[:room]
-        chosen += explore_pick
-        # Any remaining room stays unfilled: the share is a bound, and
-        # an under-filled batch is honest — capacity is a ceiling on
-        # commitments started, not a quota to fill.
-        # Deferred set is implicit: everything active not chosen. Record
-        # the decision cheaply so "Why?" can explain it — and record the
-        # SELECTIONS too. Before this, only deferrals were logged: the
-        # choice itself evaporated, so a deliberation that changed nothing
-        # else was indistinguishable from one that never ran.
-        for it in chosen:
-            self.store._event(it.id, "selected",
-                              f"deliberation chose for this cycle "
-                              f"(capacity={capacity})")
+        explore_pick = explore[:min(max_explore, room)]
+        take(explore_pick, len(explore_pick))
+        take(exploit, capacity - len(chosen))
+        # The exploration share bounds exploration only UNDER
+        # COMPETITION. If exploit ran out, idle capacity goes to the
+        # remaining exploration instead of starving it beside an
+        # empty lane (the old under-filled batch).
+        take(explore, capacity - len(chosen))
+        take(exploit, capacity - len(chosen))
+        # One bulk lineage write, not one INSERT per initiative.
+        rows = [(it.id, "selected",
+                 f"deliberation chose for this cycle (capacity={capacity})")
+                for it in chosen]
         for it in active:
-            if it not in chosen:
-                self.store._event(it.id, "deferred",
-                                  f"not chosen this cycle; blocked={bool(it.blocker)}")
+            if it.id not in chosen_ids:
+                why = (f"blocked={bool(it.blocker)}"
+                       + (f" unmet_deps={unmet[it.id]}" if it.id in unmet
+                          else ""))
+                rows.append((it.id, "deferred",
+                             f"not chosen this cycle; {why}"))
+        self.store.record_events(rows)
         return chosen
 
     def stop_stale(self, *, now: float | None = None,
                    max_age_s: float = 30 * 86400) -> list[Initiative]:
-        """Cancel plans whose deadline passed or whose value expired."""
+        """Cancel plans whose deadline passed or whose value expired.
+
+        Leased initiatives are skipped (another generation owns them —
+        cancelling raised StaleInitiativeLease and aborted the whole
+        sweep). Age is measured from last progress, not creation, and
+        explicit goals / standing responsibilities are never silently
+        cancelled for age alone: only their own deadline expires them.
+        One failure never aborts the rest.
+        """
         now = time.time() if now is None else now
         stopped = []
         for it in self.store.list_active():
+            if it.lease_owner and it.lease_until > now:
+                continue
+            reason = ""
             if it.deadline and it.deadline < now:
-                stopped.append(self.store.cancel(
-                    it.id, stop_reason="expired: deadline passed"))
-            elif it.created_at and now - it.created_at > max_age_s:
-                stopped.append(self.store.cancel(
-                    it.id, stop_reason="expired: stale, no progress"))
+                reason = "expired: deadline passed"
+            elif it.kind not in ("explicit_goal", "standing") \
+                    and waiting_since(it) \
+                    and now - waiting_since(it) > max_age_s:
+                reason = "expired: stale, no progress"
+            if not reason:
+                continue
+            try:
+                stopped.append(self.store.cancel(it.id, stop_reason=reason))
+            except Exception:  # noqa: BLE001 - one bad row, sweep continues
+                continue
         return stopped

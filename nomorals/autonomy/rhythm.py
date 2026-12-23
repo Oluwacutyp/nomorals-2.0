@@ -142,6 +142,9 @@ class OwnerRhythm:
     def hold_serendipity(self, item: Any) -> dict[str, Any]:
         """Queue a serendipity item held for the morning. Returns the
         queued entry."""
+        for existing in self._held:
+            if existing.get("item") == item:
+                return dict(existing)  # already held; no duplicate
         entry = {"item": item, "held_at": self._clock()}
         self._held.append(entry)
         return dict(entry)
