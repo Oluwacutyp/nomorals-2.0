@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
@@ -39,6 +40,25 @@ __all__ = [
 ]
 
 _log = get_logger(__name__)
+
+
+def _finite(value: Any, default: float) -> float:
+    """Float(value) if finite, else ``default``.
+
+    ``max(lo, min(hi, nan))`` silently returns ``hi`` in Python, so a
+    NaN delta/intensity/baseline used to max a dimension instead of
+    being ignored. Every clamp in this module goes through here.
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
+def _clamp(value: Any, lo: float, hi: float, default: float) -> float:
+    """Finite-guarded clamp: non-finite input becomes ``default``."""
+    return max(lo, min(hi, _finite(value, default)))
 
 #: The ten dimensions. All 0..100. Keep them orthogonal-ish: a dimension that
 #: is mostly a weighted sum of others makes the label space degenerate.
@@ -89,7 +109,7 @@ class MoodState:
     updated_at: float = 0.0
 
     def get(self, dim: str, default: float = 50.0) -> float:
-        return float(self.values.get(dim, default))
+        return _finite(self.values.get(dim, default), default)
 
     def to_dict(self) -> dict[str, Any]:
         return {"values": dict(self.values), "label": self.label, "updated_at": self.updated_at}
@@ -97,9 +117,11 @@ class MoodState:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "MoodState":
         return cls(
-            values={str(k): float(v) for k, v in (data.get("values") or {}).items()},
+            values={str(k): _finite(v, 50.0)
+                    for k, v in (data.get("values") or {}).items()
+                    if _finite(v, float("nan")) == _finite(v, float("nan"))},
             label=str(data.get("label", "calm")),
-            updated_at=float(data.get("updated_at", 0.0)),
+            updated_at=_finite(data.get("updated_at", 0.0), 0.0),
         )
 
 
@@ -113,7 +135,7 @@ class MoodEvent:
     ts: float = field(default_factory=time.time)
 
     def __post_init__(self) -> None:
-        self.intensity = max(0.0, min(1.0, float(self.intensity)))
+        self.intensity = _clamp(self.intensity, 0.0, 1.0, 0.5)
 
 
 #: PAD (Pleasure-Arousal-Dominance) coordinates per mood label, -1..1.
@@ -160,10 +182,15 @@ class EmotionSpike:
     ts: float = field(default_factory=time.time)
     half_life_s: float = 20 * 60.0
 
+    def __post_init__(self) -> None:
+        self.intensity = _clamp(self.intensity, 0.0, 1.0, 0.0)
+        self.half_life_s = max(1.0, _finite(self.half_life_s, 20 * 60.0))
+        self.ts = _finite(self.ts, time.time())
+
     def strength(self, now: float | None = None) -> float:
         """Current strength after exponential decay."""
         now = time.time() if now is None else now
-        age = max(0.0, now - self.ts)
+        age = max(0.0, _finite(now, self.ts) - self.ts)
         return self.intensity * math.exp(-math.log(2.0) * age / self.half_life_s)
 
     def to_dict(self) -> dict[str, Any]:
@@ -240,14 +267,16 @@ class MoodEngine:
         decay_half_life_hours: float = 8.0,
         now: float | None = None,
     ) -> None:
-        self.baselines = {k: float(v) for k, v in baselines.items()}
+        self._lock = threading.RLock()
+        self.baselines = {k: _clamp(v, 0.0, 100.0, 50.0)
+                          for k, v in baselines.items()}
         missing = set(DIMENSIONS) - set(self.baselines)
         if missing:
             self.baselines.update({k: 50.0 for k in missing})
         self.db = db
         self.clock = clock
-        self.decay_half_life_hours = max(0.1, float(decay_half_life_hours))
-        self._now = now if now is not None else clock()
+        self.decay_half_life_hours = max(0.1, _finite(decay_half_life_hours, 8.0))
+        self._now = _finite(now, clock()) if now is not None else clock()
         self._last_decay_ts: float | None = None  # set by _load
         self._state = self._load()
         self._last_history_ts = 0.0
@@ -311,10 +340,24 @@ class MoodEngine:
 
     # ── accessors ────────────────────────────────────────────────────────────
     def current(self) -> MoodState:
-        return self._state
+        """A snapshot copy — callers can never mutate live state.
+
+        Parallel group turns read mood while another turn applies an
+        event; handing out the live object let readers observe (or
+        cause) torn state bypassing the apply funnel.
+        """
+        return self.snapshot()
+
+    def snapshot(self) -> MoodState:
+        """Thread-safe copy of the current state."""
+        with self._lock:
+            return MoodState(values=dict(self._state.values),
+                             label=self._state.label,
+                             updated_at=self._state.updated_at)
 
     def value(self, dim: str) -> float:
-        return self._state.get(dim, float(self.baselines.get(dim, 50.0)))
+        with self._lock:
+            return self.snapshot().get(dim, float(self.baselines.get(dim, 50.0)))
 
     @staticmethod
     def sanitize(values: Mapping[str, float], baselines: Mapping[str, float]) -> dict[str, float]:
@@ -335,27 +378,33 @@ class MoodEngine:
 
     # ── the one funnel ───────────────────────────────────────────────────────
     def apply(self, deltas: Mapping[str, float], reason: str = "") -> MoodState:
-        """Apply a set of dimension deltas. The only mutation path."""
-        if not deltas:
-            return self._state
-        clean: dict[str, float] = {}
-        for key, delta in deltas.items():
-            if key not in DIMENSIONS:
-                continue  # unknown dimensions are ignored, never crash on
-            try:
-                d = float(delta)
-            except (TypeError, ValueError):
-                continue
-            clean[key] = max(-100.0, min(100.0, d))
-        if not clean:
-            return self._state
-        values = self._state.values
-        for dim, delta in clean.items():
-            values[dim] = max(0.0, min(100.0, values.get(dim, 50.0) + delta))
-        self._enforce_invariants(values)
-        self._relabel(reason)
-        self._save(reason)
-        return self._state
+        """Apply a set of dimension deltas. The only mutation path.
+
+        Atomic under the engine lock: parallel group turns can never
+        interleave half-applied deltas or race the save. Non-finite
+        deltas are ignored (they used to clamp to +100).
+        """
+        with self._lock:
+            if not deltas:
+                return self.snapshot()
+            clean: dict[str, float] = {}
+            for key, delta in deltas.items():
+                if key not in DIMENSIONS:
+                    continue  # unknown dimensions ignored, never crash
+                d = _finite(delta, float("nan"))
+                if d != d:  # NaN sentinel: unparseable/non-finite
+                    continue
+                clean[key] = max(-100.0, min(100.0, d))
+            if not clean:
+                return self.snapshot()
+            values = self._state.values
+            for dim, delta in clean.items():
+                values[dim] = max(0.0, min(
+                    100.0, _finite(values.get(dim, 50.0), 50.0) + delta))
+            self._enforce_invariants(values)
+            self._relabel(reason)
+            self._save(reason)
+            return self.snapshot()
 
     def valence(self) -> float:
         """Current emotional valence, -1..1.
@@ -423,15 +472,19 @@ class MoodEngine:
         leaves a mark.
         """
         label = (label or "moved").strip().lower()
-        intensity = max(0.0, min(1.0, float(intensity)))
-        sp = EmotionSpike(label=label, intensity=intensity, cause=cause,
-                          ts=self._now, half_life_s=max(60.0, float(half_life_s)))
-        self.spikes.append(sp)
-        self.spikes = self.spikes[-8:]  # keep the recent weather, not the climate
-        if intensity >= 0.8:
-            # A real flare leaves a mark on the medium-term mood too.
-            self.apply({"happiness": 4.0 * intensity, "affection": 3.0 * intensity},
-                       reason=f"spike:{label}")
+        intensity = _clamp(intensity, 0.0, 1.0, 0.0)
+        sp = EmotionSpike(
+            label=label, intensity=intensity, cause=cause,
+            ts=self._now,
+            half_life_s=max(60.0, _finite(half_life_s, 20 * 60.0)))
+        with self._lock:
+            self.spikes.append(sp)
+            self.spikes = self.spikes[-8:]  # recent weather, not climate
+            if intensity >= 0.8:
+                # A real flare leaves a mark on the medium-term mood too.
+                self.apply({"happiness": 4.0 * intensity,
+                            "affection": 3.0 * intensity},
+                           reason=f"spike:{label}")
         return sp
 
     def _prune_spikes(self) -> None:
@@ -496,7 +549,8 @@ class MoodEngine:
         """
         base = EVENT_TABLE.get(kind)
         if not base:
-            return self._state
+            return self.snapshot()
+        intensity = _finite(intensity, 0.0)
         raw = {dim: delta * intensity for dim, delta in base.items()}
         scaled = self._congruency_scale(raw)
         ratios = [abs(s) / abs(r) for r, s in
@@ -514,16 +568,19 @@ class MoodEngine:
         """
         base = EVENT_TABLE.get(kind)
         if not base:
-            return self._state
+            return self.snapshot()
+        intensity = _finite(intensity, 0.0)
         deltas = {dim: delta * intensity for dim, delta in base.items()}
         reason = f"event:{kind}" + (f":{note}" if note else "")
-        if kind == "fight_start":
-            self.open_fight = {"reason": note, "opened_at": self._now}
-        if kind == "jealousy_trigger" and note:
-            self.grudges.append({"kind": "jealousy", "note": note, "ts": self._now})
-        if len(self.grudges) > 5:
-            self.grudges = self.grudges[-5:]
-        return self.apply(deltas, reason)
+        with self._lock:
+            if kind == "fight_start":
+                self.open_fight = {"reason": note, "opened_at": self._now}
+            if kind == "jealousy_trigger" and note:
+                self.grudges.append(
+                    {"kind": "jealousy", "note": note, "ts": self._now})
+            if len(self.grudges) > 5:
+                self.grudges = self.grudges[-5:]
+            return self.apply(deltas, reason)
 
     # ── owner overrides (control commands) ───────────────────────────────────
     def set_label(self, label: str) -> MoodState:
@@ -544,14 +601,14 @@ class MoodEngine:
         if not deltas:
             self._state.label = label  # already at the profile; just hold the label
             self._save(f"forced:{label}")
-            return self._state
+            return self.snapshot()
         state = self.apply(deltas, reason=f"forced:{label}")
         # A forced label must actually stick, even with hysteresis: if the
         # proximity search picked a different one, nudge until it holds.
         if state.label != label:
             self._state.label = label
             self._save(f"forced:{label}")
-        return self._state
+        return self.snapshot()
 
     def set_dimensions(self, dims: Mapping[str, float]) -> MoodState:
         """Force absolute values for specific dimensions (``energy=20`` style)."""
@@ -559,12 +616,15 @@ class MoodEngine:
         for dim, value in dims.items():
             if dim not in DIMENSIONS:
                 raise ValueError(f"unknown mood dimension: {dim!r}")
-            target = max(0.0, min(100.0, float(value)))
+            raw_target = _finite(value, float("nan"))
+            if raw_target != raw_target:
+                continue  # non-finite override ignored, never maxed
+            target = max(0.0, min(100.0, raw_target))
             current = self._state.values.get(dim, 50.0)
             if abs(target - current) >= 0.5:
                 clean[dim] = target - current
         if not clean:
-            return self._state
+            return self.snapshot()
         return self.apply(clean, reason="forced:dimensions")
 
     # ── time dynamics ────────────────────────────────────────────────────────
@@ -574,13 +634,14 @@ class MoodEngine:
         Call on every message; it is a no-op within the same minute.
         """
         if now is not None:
-            self._now = now
-        self._prune_spikes()
+            self._now = _finite(now, self._now)
+        with self._lock:
+            self._prune_spikes()
         last = self._last_decay_ts if self._last_decay_ts is not None else self._now
         dt_hours = max(0.0, (self._now - last) / 3600.0)
         if dt_hours < 60.0 / 3600.0:
             self._last_decay_ts = self._now
-            return self._state
+            return self.snapshot()
         decay = math.exp(-math.log(2.0) * dt_hours / self.decay_half_life_hours)
         deltas: dict[str, float] = {}
         for dim in DIMENSIONS:
@@ -600,9 +661,9 @@ class MoodEngine:
 
     def note_silence(self, hours_idle: float) -> MoodState:
         """The partner has been quiet for a while. It shows."""
-        hours_idle = max(0.0, float(hours_idle))
+        hours_idle = max(0.0, _finite(hours_idle, 0.0))
         if hours_idle < 1.0:
-            return self._state
+            return self.snapshot()
         # High trust makes silence less dangerous — a real relationship detail.
         trust = self.value("trust")
         fear = max(0.0, 1.0 - trust / 100.0)
@@ -616,7 +677,7 @@ class MoodEngine:
             },
             reason=f"silence:{hours_idle:.1f}h",
         )
-        return self._state
+        return self.snapshot()
 
     # ── fights ───────────────────────────────────────────────────────────────
     def open_fight_now(self, reason: str) -> MoodState:
@@ -630,7 +691,7 @@ class MoodEngine:
         addressed what was wrong; a cold end leaves a grudge."""
         fight, self.open_fight = self.open_fight, None
         if fight is None:
-            return self._state
+            return self.snapshot()
         if repaired:
             self.apply(
                 {"trust": 8, "frustration": -20, "affection": 6, "happiness": 5},
@@ -647,7 +708,7 @@ class MoodEngine:
             )
             if len(self.grudges) > 5:
                 self.grudges = self.grudges[-5:]
-        return self._state
+        return self.snapshot()
 
     # ── invariants & labeling ────────────────────────────────────────────────
     @staticmethod
@@ -679,7 +740,7 @@ class MoodEngine:
         for name, profile in MOOD_LABELS.items():
             total = 0.0
             for dim, ideal in profile.items():
-                total += 1.0 - abs(float(values.get(dim, 50.0)) - ideal) / 100.0
+                total += 1.0 - abs(_finite(values.get(dim, 50.0), 50.0) - ideal) / 100.0
             scores.append((name, total / len(profile)))
         scores.sort(key=lambda item: item[1], reverse=True)
         best, best_score = scores[0]
@@ -697,12 +758,14 @@ class MoodEngine:
             self._save(f"label:{new_label}" + (f"/{reason}" if reason else ""))
 
     def reset(self) -> MoodState:
-        self._state = MoodState(values=dict(self.baselines), label="calm", updated_at=self._now)
-        self.open_fight = None
-        self.grudges = []
-        self.spikes = []
-        self._save("reset")
-        return self._state
+        with self._lock:
+            self._state = MoodState(values=dict(self.baselines),
+                                    label="calm", updated_at=self._now)
+            self.open_fight = None
+            self.grudges = []
+            self.spikes = []
+            self._save("reset")
+            return self.snapshot()
 
     # ── language for the prompt ──────────────────────────────────────────────
     def describe(self, grudges: list[dict[str, Any]] | None = None) -> str:

@@ -39,6 +39,8 @@ from __future__ import annotations
 
 import json
 import re
+import stat
+import uuid
 import shutil
 import time
 import zipfile
@@ -199,7 +201,8 @@ def _check_artifact_paths(root: Path, artifacts: dict[str, Any]) -> None:
                     f"artifacts[{kind!r}] path escapes the plugin dir: "
                     f"{entry['path']!r}")
             target = (root_resolved / rel).resolve()
-            if not str(target).startswith(str(root_resolved) + os_sep()):
+            if target != root_resolved and not str(target).startswith(
+                    str(root_resolved) + os_sep()):
                 raise ManifestError(
                     f"artifacts[{kind!r}] path escapes the plugin dir: "
                     f"{entry['path']!r}")
@@ -233,24 +236,49 @@ def _load_manifest_from_dir(root: Path) -> dict[str, Any]:
 def _extract_zip(path: Path, dest: Path) -> Path:
     """Extract a plugin zip to ``dest``; returns the plugin root dir.
 
-    Refuses zip bombs (total unpacked size cap) and traversal entries.
+    Refuses zip bombs, traversal entries, duplicate entries, and
+    symlink/hardlink/device entries (a symlink entry followed by a
+    file through it escapes any pre-extraction path check).
+    Extraction is a manual stream copy, never extractall.
     A zip may contain the plugin at its root, or one top-level dir.
     """
     total = 0
+    seen: set[str] = set()
+    cap = max_plugin_bytes()
+    dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        for info in infos:
             total += info.file_size
-            cap = max_plugin_bytes()
             if cap and total > cap:
                 raise ManifestError(
                     f"plugin zip exceeds {cap} bytes "
                     f"(NM_PLUGIN_MAX_BYTES; 0 = unlimited)")
+            if info.filename in seen:
+                raise ManifestError(
+                    f"duplicate zip entry: {info.filename!r}")
+            seen.add(info.filename)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            kind = stat.S_IFMT(mode) if mode else 0
+            if kind and kind not in (stat.S_IFREG, stat.S_IFDIR):
+                raise ManifestError(
+                    f"unsafe zip entry type: {info.filename!r} "
+                    f"(symlink/device/fifo)")
             member = Path(info.filename)
             if member.is_absolute() or ".." in member.parts:
                 raise ManifestError(
                     f"zip entry escapes the plugin dir: {info.filename!r}")
-        zf.extractall(dest)
-    # One top-level dir → that is the root; else dest itself.
+        for info in infos:
+            target = dest / Path(info.filename)
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink():
+                raise ManifestError(
+                    f"unsafe zip entry: {info.filename!r}")
+            with zf.open(info) as src, open(target, "wb") as fh:
+                shutil.copyfileobj(src, fh, 65536)
     children = [p for p in dest.iterdir() if p.is_dir()]
     files = [p for p in dest.iterdir() if p.is_file()]
     if len(children) == 1 and not files:
@@ -318,17 +346,19 @@ def install_plugin(path: str | Path, *,
                 raise ManifestError(
                     f"plugin is {total} bytes, over the {cap}-byte cap "
                     f"(NM_PLUGIN_MAX_BYTES; 0 = unlimited)")
+        # Symlinks escaping the source tree would copy outside
+        # content in under the plugin's name — refuse them.
+        root_resolved = root.resolve()
+        for link in root.rglob("*"):
+            if link.is_symlink() and not link.resolve().is_relative_to(
+                    root_resolved):
+                raise ManifestError(
+                    f"symlink escapes the plugin dir: "
+                    f"{link.relative_to(root)}")
         dest = dest_base / f"{shipping.name}-{shipping.version}"
-        if dest.exists():
-            if not overwrite:
-                raise AlreadyInstalled(
-                    f"{shipping.name} {shipping.version} already installed")
-            shutil.rmtree(dest)
-        # Copy from the validated root (for a zip, the extracted copy).
-        if root == src:
-            shutil.copytree(src, dest)
-        else:
-            shutil.copytree(root, dest)
+        if (dest.exists() or dest.is_symlink()) and not overwrite:
+            raise AlreadyInstalled(
+                f"{shipping.name} {shipping.version} already installed")
         receipt = {
             "name": shipping.name,
             "version": shipping.version,
@@ -337,9 +367,30 @@ def install_plugin(path: str | Path, *,
             "path": str(dest),
             "installed_at": time.time(),
         }
-        (dest / "installed.json").write_text(
-            json.dumps(receipt, indent=2, sort_keys=True),
-            encoding="utf-8")
+        # Atomic swap: stage beside dest, rename in; overwrite keeps
+        # the old install until the new one is fully landed, and a
+        # failure restores it (rollback).
+        staging = dest_base / f".staging-{uuid.uuid4().hex}"
+        previous: Path | None = None
+        try:
+            shutil.copytree(root, staging, symlinks=True)
+            (staging / "installed.json").write_text(
+                json.dumps(receipt, indent=2, sort_keys=True),
+                encoding="utf-8")
+            if dest.exists() or dest.is_symlink():
+                previous = dest_base / f".previous-{uuid.uuid4().hex}"
+                dest.rename(previous)
+            try:
+                staging.rename(dest)
+            except BaseException:
+                if previous is not None and previous.exists():
+                    previous.rename(dest)
+                raise
+            if previous is not None:
+                shutil.rmtree(previous, ignore_errors=True)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
     _log.info("installed shipped plugin %s %s (perms=%s)",
               shipping.name, shipping.version, shipping.permissions)
     return receipt
@@ -363,9 +414,12 @@ def list_plugins(plugins_dir: str | Path | None = None) -> list[dict[str, Any]]:
         if not receipt_path.is_file():
             continue
         try:
-            out.append(json.loads(receipt_path.read_text(encoding="utf-8")))
-        except ValueError:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             continue
+        if isinstance(receipt, dict) and receipt.get("name") \
+                and receipt.get("version"):
+            out.append(receipt)
     return out
 
 
@@ -389,13 +443,21 @@ def uninstall(name: str, *,
         raise ManifestError(
             f"multiple versions of {name!r} installed — pass version="
             f"{sorted(c['version'] for c in candidates)}")
-    target = Path(candidates[0]["path"]).resolve()
-    base_resolved = base.resolve()
-    if not str(target).startswith(str(base_resolved) + os_sep()):
+    # The receipt path must be exactly <base>/<name>-<version> —
+    # a forged receipt pointing at a sibling plugin (still inside
+    # the base) must not delete that plugin.
+    expected = (base / f"{candidates[0]['name']}-"
+                f"{candidates[0]['version']}").resolve()
+    target = Path(str(candidates[0].get("path", ""))).resolve()
+    if target != expected:
         raise ManifestError(
-            f"refusing to remove path outside plugins dir: {target}")
+            f"refusing to remove {target}: receipt path does not "
+            f"match its name-version directory {expected}")
     if purge:
-        shutil.rmtree(target)
+        if target.is_symlink():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)
     return True
 
 
@@ -424,6 +486,14 @@ def list_skill_packs(plugins_dir: str | Path | None = None
         for entry in entries:
             rel = str((entry or {}).get("path", ""))
             target = root / rel
+            try:
+                inside = target.resolve().is_relative_to(
+                    root.resolve())
+            except OSError:
+                inside = False
+            if not rel or Path(rel).is_absolute() or not inside:
+                missing.append(rel)
+                continue
             if target.is_dir():
                 skill_files.extend(
                     str(f) for f in sorted(target.rglob("*.md")))

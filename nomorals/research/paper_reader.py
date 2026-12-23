@@ -173,7 +173,8 @@ _ENTITY_RE = re.compile(r"\b[A-Z][a-z]{2,}\b|\b[A-Z]{2,}\b")
 def _default_home(home: str | Path | None) -> Path:
     if home:
         return Path(home)
-    return Path("~/.nomorals").expanduser()
+    from ..core.paths import nm_home
+    return nm_home()
 
 
 def _norm_doi(value: str) -> str:

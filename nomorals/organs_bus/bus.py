@@ -78,6 +78,7 @@ from typing import Any, Callable, Iterable
 from ..tier0_rollback import record_promotion
 from .department import record_outcome, resolve_workers
 from .lanes import LaneFull, TopicLaneExecutor
+from .specialists.routing import TopicRouter
 
 _log = logging.getLogger(__name__)
 
@@ -128,6 +129,32 @@ def _signature(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
+def _coerce_priority(value: Any) -> float:
+    """Finite float priority; junk/NaN/inf become 0 (never crash
+    dispatch, never starve other topics via broken comparisons)."""
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number == number and abs(number) != float("inf") else 0.0
+
+
+def _coerce_owner(value: Any, dst: Any) -> bool:
+    """Owner flag: explicit booleans/owner dst; the string "false"
+    is not owner work."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "owner")
+    return bool(value) or dst == "owner"
+
+
+def _depths(pending: list[dict[str, Any]]) -> dict[str, int]:
+    depths: dict[str, int] = {}
+    for event in pending:
+        key = str(event.get("dst"))
+        depths[key] = depths.get(key, 0) + 1
+    return depths
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, "") or default)
@@ -167,7 +194,7 @@ class PersistedBus:
         self.retry_backoff_s = max(0.0, float(retry_backoff_s))
         self._lock = threading.RLock()
         self._closed = False
-        self._subscribers: dict[str, list[Callable[[dict], Any]]] = {}
+        self._router = TopicRouter()
         self._log_cache: list[dict[str, Any]] | None = None
         self._log_sig: tuple[int, int] | None = None
         self._state_cache: dict[str, Any] | None = None
@@ -176,7 +203,7 @@ class PersistedBus:
         self._counters: dict[str, int] = {
             "published": 0, "drained": 0, "delivered": 0,
             "dead_lettered": 0, "retried": 0, "replayed": 0,
-            "rejected_backpressure": 0, "compactions": 0,
+            "rejected_backpressure": 0, "compactions": 0, "duplicates": 0,
             "state_recoveries": 0, "dispatches": 0,
         }
         self._last_lane_stats: dict[str, Any] = {}
@@ -194,11 +221,19 @@ class PersistedBus:
         stored.setdefault("dst", "broadcast")
         stored.setdefault("payload", {})
         stored.setdefault("topic", stored["dst"])
-        stored.setdefault("priority", 0)
-        stored.setdefault("owner", stored["dst"] == "owner")
+        stored["priority"] = _coerce_priority(stored.get("priority", 0))
+        stored["owner"] = _coerce_owner(stored.get("owner"),
+                                         stored["dst"])
         # Global + per-topic sequence: ordering evidence that
         # survives reopen; derived from the log if state was reset
         # (corrupt-state recovery must not reuse sequences).
+        if "_seq" in stored:
+            try:
+                supplied = int(stored["_seq"])
+            except (TypeError, ValueError):
+                supplied = 0
+            if supplied > int(state.get("seq") or 0):
+                state["seq"] = supplied
         if "_seq" not in stored:
             seq = int(state.get("seq") or 0)
             if seq == 0:
@@ -260,21 +295,44 @@ class PersistedBus:
             return []
         started = time.perf_counter()
         with self._lock:
-            owner = all(e.get("owner") or e.get("dst") == "owner"
-                        for e in batch)
-            self._check_backpressure_locked(len(batch), owner)
+            # Idempotent publish: an explicit id already in the log
+            # (or earlier in this batch) returns the stored event
+            # instead of appending a duplicate that drain/dispatch
+            # would collapse by id and silently lose.
+            existing = {e["id"]: e for e in self._read_log()}
+            fresh: list[dict[str, Any]] = []
+            results: list[dict[str, Any] | None] = []
+            seen: dict[Any, dict[str, Any]] = {}
+            for event in batch:
+                eid = event.get("id")
+                if eid is not None and (eid in existing or eid in seen):
+                    results.append(dict(existing.get(eid) or seen[eid]))
+                    self._counters["duplicates"] = \
+                        self._counters.get("duplicates", 0) + 1
+                else:
+                    results.append(None)
+                    fresh.append(event)
+                    if eid is not None:
+                        seen[eid] = event
+            owner = all(_coerce_owner(e.get("owner"), e.get("dst"))
+                        for e in fresh) if fresh else True
+            self._check_backpressure_locked(len(fresh), owner)
             state = self._load_state()
-            stored = [self._prepare(e, {}, state) for e in batch]
-            with open(self.path, "a", encoding="utf-8") as fh:
-                for event in stored:
-                    fh.write(json.dumps(event, default=str) + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            if self._log_cache is not None:
-                self._log_cache.extend(dict(e) for e in stored)
-                self._log_sig = _signature(self.path)
-            self._save_state(state)
-            self._counters["published"] += len(stored)
+            stored = [self._prepare(e, {}, state) for e in fresh]
+            if stored:
+                with open(self.path, "a", encoding="utf-8") as fh:
+                    for event in stored:
+                        fh.write(json.dumps(event, default=str) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if self._log_cache is not None:
+                    self._log_cache.extend(dict(e) for e in stored)
+                    self._log_sig = _signature(self.path)
+                self._save_state(state)
+                self._counters["published"] += len(stored)
+            stored_iter = iter(stored)
+            stored = [result if result is not None
+                      else next(stored_iter) for result in results]
         record_outcome(
             "organs_bus", "publish", True,
             detail=f"published {len(stored)} event(s)",
@@ -330,8 +388,9 @@ class PersistedBus:
         return copied
 
     def _save_state(self, state: dict[str, Any]) -> None:
-        tmp = self.state_path.with_suffix(
-            self.state_path.suffix + ".tmp")
+        tmp = self.state_path.with_name(
+            f".{self.state_path.name}.tmp-{os.getpid()}-"
+            f"{uuid.uuid4().hex[:8]}")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(state, fh, sort_keys=True)
             fh.flush()
@@ -424,6 +483,12 @@ class PersistedBus:
         attempts across calls.  For parallel topics use
         :meth:`dispatch`.
 
+        The handler runs OUTSIDE the bus lock: a slow handler never
+        blocks publish/owner work or other topics (no head-of-line
+        blocking through the store lock).  Outcomes merge into the
+        current state at the end, so publishes during handling are
+        never clobbered.
+
         Returns ``{"delivered": n, "dead_lettered": n,
         "retried": n}`` where ``retried`` counts events that failed
         but still have attempts left (pending for the next call).
@@ -432,33 +497,49 @@ class PersistedBus:
             raise RuntimeError("PersistedBus is closed")
         if not callable(handler):
             raise TypeError("handler must be callable")
-        delivered = dead = retried = 0
-        last_error = ""
         with self._lock:
             state = self._load_state()
             pending = self._pending(dst, state)[:max(0, limit)]
+            attempts_snapshot = dict(state.get("attempts") or {})
+        outcomes: dict[Any, tuple[str, str, int]] = {}
+        last_error = ""
+        for event in pending:
+            try:
+                handler(dict(event))
+            except Exception as exc:  # noqa: BLE001 - poison path
+                last_error = f"{type(exc).__name__}: {exc}"
+                n = int(attempts_snapshot.get(event["id"], 0)) + 1
+                outcomes[event["id"]] = (
+                    "dead" if n >= self.max_attempts else "retried",
+                    last_error, n)
+            else:
+                outcomes[event["id"]] = ("delivered", "", 0)
+        delivered = dead = retried = 0
+        with self._lock:
+            state = self._load_state()
             consumed = set(state.get("consumed") or [])
             attempts = dict(state.get("attempts") or {})
-            for event in pending:
-                try:
-                    handler(dict(event))
-                except Exception as exc:  # noqa: BLE001 - poison path
-                    last_error = f"{type(exc).__name__}: {exc}"
-                    n = int(attempts.get(event["id"], 0)) + 1
-                    attempts[event["id"]] = n
-                    if n >= self.max_attempts:
-                        self._dead_letter_locked(
-                            event,
-                            f"{last_error} (failed {n}/"
-                            f"{self.max_attempts} attempts)")
-                        consumed.add(event["id"])
-                        dead += 1
-                    else:
-                        retried += 1
-                else:
-                    consumed.add(event["id"])
-                    attempts.pop(event["id"], None)
+            by_id = {e["id"]: e for e in pending}
+            for event_id, (status, error, n) in outcomes.items():
+                if event_id in consumed and status != "dead":
+                    continue  # another drain completed it meanwhile
+                if status == "delivered":
+                    consumed.add(event_id)
+                    attempts.pop(event_id, None)
                     delivered += 1
+                elif status == "dead":
+                    if event_id not in consumed:
+                        self._dead_letter_locked(
+                            by_id[event_id],
+                            f"{error} (failed {n}/"
+                            f"{self.max_attempts} attempts)")
+                    consumed.add(event_id)
+                    attempts[event_id] = n
+                    dead += 1
+                else:
+                    attempts[event_id] = max(
+                        n, int(attempts.get(event_id, 0)))
+                    retried += 1
             state["consumed"] = sorted(consumed, key=str)
             state["attempts"] = attempts
             self._save_state(state)
@@ -483,32 +564,14 @@ class PersistedBus:
                   kind: str | None = None) -> Callable[[], None]:
         """Register a subscriber handler for ``dst`` (or ``"*"``),
         optionally only one ``kind``.  Returns an unsubscribe
-        callable.  Subscribers are the pub/sub surface
-        :meth:`dispatch` drives when no handler is passed."""
-        if not callable(handler):
-            raise TypeError("handler must be callable")
-        key = f"{dst}:{kind or '*'}"
-        with self._lock:
-            self._subscribers.setdefault(key, []).append(handler)
-
-        def unsubscribe() -> None:
-            with self._lock:
-                handlers = self._subscribers.get(key) or []
-                if handler in handlers:
-                    handlers.remove(handler)
-
-        return unsubscribe
+        callable.  Routing rules live in the routing specialist
+        (:mod:`nomorals.organs_bus.specialists.routing`)."""
+        return self._router.subscribe(dst, handler, kind=kind)
 
     def _handlers_for(self, event: dict[str, Any],
                       explicit: Callable | None) -> list[Callable]:
-        if explicit is not None:
-            return [explicit]
-        handlers: list[Callable] = []
-        for key in (f"{event.get('dst')}:{event.get('kind')}",
-                    f"{event.get('dst')}:*", "*:*",
-                    f"*:{event.get('kind')}"):
-            handlers.extend(self._subscribers.get(key) or [])
-        return handlers
+        """Handlers for ``event`` via the routing specialist."""
+        return self._router.handlers_for(event, explicit)
 
     def dispatch(
         self,
@@ -542,8 +605,7 @@ class PersistedBus:
             state = self._load_state()
             pending = self._pending(dst, state, kinds)[:max(0, limit)]
             attempts_snapshot = dict(state.get("attempts") or {})
-            subscribers_snapshot = {
-                k: list(v) for k, v in self._subscribers.items()}
+            subscribers_snapshot = self._router.snapshot()
         if not pending:
             return {"delivered": 0, "dead_lettered": 0, "retried": 0,
                     "unrouted": 0, "pending": 0, "topics": 0,
@@ -556,12 +618,8 @@ class PersistedBus:
         outcomes_lock = threading.Lock()
 
         def run_event(event: dict[str, Any]) -> None:
-            handlers = self._handlers_for(event, handler) \
-                if handler is not None else [
-                    h for key in (f"{event.get('dst')}:{event.get('kind')}",
-                                  f"{event.get('dst')}:*", "*:*",
-                                  f"*:{event.get('kind')}")
-                    for h in subscribers_snapshot.get(key) or []]
+            handlers = self._router.handlers_for(
+                event, handler, snapshot=subscribers_snapshot)
             if not handlers:
                 with outcomes_lock:
                     outcomes[event["id"]] = {"status": "unrouted"}
@@ -596,8 +654,9 @@ class PersistedBus:
             futures = [
                 lanes.submit(
                     str(event.get("dst")), run_event, event,
-                    priority=float(event.get("priority") or 0),
-                    owner=bool(event.get("owner")))
+                    priority=_coerce_priority(event.get("priority")),
+                    owner=_coerce_owner(event.get("owner"),
+                                        event.get("dst")))
                 for event in pending
             ]
             for fut in futures:
@@ -746,20 +805,37 @@ class PersistedBus:
             log_ids = {e["id"] for e in self._read_log()}
             kept: list[dict[str, Any]] = []
             replayed = 0
+            reappend: list[dict[str, Any]] = []
             for entry in dead:
                 event = entry.get("event") or {}
                 eid = event.get("id")
                 wanted = event_id is None or eid == event_id
-                if (wanted and eid in log_ids
+                if (wanted and eid is not None
                         and (limit <= 0 or replayed < limit)):
+                    if eid not in log_ids:
+                        # Compaction removed the log line; replay
+                        # re-appends the dead-lettered event itself
+                        # instead of leaving it unreplayable forever.
+                        reappend.append(dict(event))
+                        log_ids.add(eid)
                     consumed.discard(eid)
                     attempts.pop(eid, None)
                     replayed += 1
                 else:
                     kept.append(entry)
+            if reappend:
+                with open(self.path, "a", encoding="utf-8") as fh:
+                    for event in reappend:
+                        fh.write(json.dumps(event, default=str) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if self._log_cache is not None:
+                    self._log_cache.extend(dict(e) for e in reappend)
+                    self._log_sig = _signature(self.path)
             if replayed:
-                tmp = self.dead_path.with_suffix(
-                    self.dead_path.suffix + ".tmp")
+                tmp = self.dead_path.with_name(
+                    f".{self.dead_path.name}.tmp-{os.getpid()}-"
+                    f"{uuid.uuid4().hex[:8]}")
                 with open(tmp, "w", encoding="utf-8") as fh:
                     for entry in kept:
                         fh.write(json.dumps(entry, default=str) + "\n")
@@ -790,8 +866,20 @@ class PersistedBus:
             state = self._load_state()
             log = self._read_log()
             pending = self._pending(None, state)
+            # Prune consumed ids whose events leave the log, except
+            # dead-lettered ids (replay still needs their marker
+            # until re-driven).  State cannot grow without bound.
+            kept_ids = {e["id"] for e in pending}
+            dead_ids = {d.get("event", {}).get("id")
+                        for d in self._read_dead()}
+            state["consumed"] = sorted(
+                (cid for cid in (state.get("consumed") or [])
+                 if cid in kept_ids or cid in dead_ids), key=str)
+            self._save_state(state)
             before = self.path.stat().st_size if self.path.exists() else 0
-            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            tmp = self.path.with_name(
+                f".{self.path.name}.tmp-{os.getpid()}-"
+                f"{uuid.uuid4().hex[:8]}")
             with open(tmp, "w", encoding="utf-8") as fh:
                 for event in pending:
                     fh.write(json.dumps(event, default=str) + "\n")
@@ -835,7 +923,7 @@ class PersistedBus:
                 "path": str(self.path),
                 "events_logged": len(log),
                 "pending": len(pending),
-                "pending_by_topic": self.pending_by_topic(),
+                "pending_by_topic": _depths(pending),
                 "consumed": len(state.get("consumed") or []),
                 "dead_lettered": len(dead),
                 "max_attempts": self.max_attempts,
@@ -843,8 +931,8 @@ class PersistedBus:
                 "unlimited": self.max_pending == 0,
                 "seq": int(state.get("seq") or 0),
                 "counters": dict(self._counters),
-                "subscribers": {k: len(v) for k, v in
-                                self._subscribers.items()},
+                "subscribers": self._router.subscriptions(),
+                "routing": self._router.stats(),
                 "last_dispatch_lanes": self._last_lane_stats,
                 "closed": self._closed,
             }
@@ -881,9 +969,25 @@ class PersistedBus:
             return True
 
     def attempts_for(self, event_id: Any) -> int:
+        """Persisted attempt count for one event id."""
         with self._lock:
             return int((self._load_state().get("attempts") or {})
                        .get(event_id, 0))
+
+    def audit(self) -> dict[str, Any]:
+        """Integrity audit via the audit specialist (read-only)."""
+        from .specialists.audit import audit_bus
+        return audit_bus(self)
+
+    def retention_plan(self) -> dict[str, Any]:
+        """Compaction plan via the retention specialist."""
+        from .specialists.retention import plan_compaction
+        return plan_compaction(self)
+
+    def triage_dead_letters(self) -> dict[str, Any]:
+        """Dead-letter triage via the recovery specialist."""
+        from .specialists.recovery import triage_dead_letters
+        return triage_dead_letters(self)
 
     def close(self) -> None:
         """Mark closed. Files stay on disk — the bus reopens by path."""

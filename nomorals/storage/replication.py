@@ -539,13 +539,30 @@ class SqliteReplicator:
             return None
         return max(0.0, time.time() - latest.created_at)
 
-    def verify_all(self) -> dict[str, list[str]]:
-        """Integrity-check every snapshot generation. ``{}`` = all healthy."""
+    def verify_all(self, *, workers: int = 8) -> dict[str, list[str]]:
+        """Integrity-check every snapshot generation. ``{}`` = all healthy.
+
+        Generations hash/probe in parallel (wave 9); a verifier raising
+        is that generation's problem, reported, never fatal."""
+        snapshots = self.list_snapshots()
+        if not snapshots:
+            return {}
+        from concurrent.futures import ThreadPoolExecutor
+
+        def check(info: Any) -> tuple[str, list[str]]:
+            try:
+                return info.name, self._verify_snapshot(info)
+            except Exception as exc:  # noqa: BLE001
+                return info.name, [f"verify raised: "
+                                   f"{type(exc).__name__}: {exc}"]
+
         report: dict[str, list[str]] = {}
-        for info in self.list_snapshots():
-            problems = self._verify_snapshot(info)
-            if problems:
-                report[info.name] = problems
+        with ThreadPoolExecutor(
+                max_workers=max(1, min(int(workers), len(snapshots))),
+                thread_name_prefix="nm-replica-verify") as pool:
+            for name, problems in pool.map(check, snapshots):
+                if problems:
+                    report[name] = problems
         return report
 
     def _verify_snapshot(self, info: SnapshotInfo) -> list[str]:

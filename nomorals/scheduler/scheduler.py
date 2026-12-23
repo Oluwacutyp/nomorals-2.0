@@ -880,6 +880,9 @@ class Scheduler:
         self._dispatched: dict[str, Any] = {}
         self._dispatched_lock = threading.Lock()
         self._instance_id = new_id("sched")
+        #: claim token -> stop event for lease-renewal heartbeats.
+        self._lease_stops: dict[str, threading.Event] = {}
+        self._lease_lock = threading.Lock()
         self._generation = 0
         self._stopping = False
         self._last_tick_at: float | None = None
@@ -2420,13 +2423,17 @@ class Scheduler:
         when = f" · at {_fmt_next(run_at, tz)}" if run_at else ""
         return f"📋 One-time: {task.action}{when}{status}"
 
-    async def run_now(self, task_id: str) -> bool:
+    async def run_now(self, task_id: str, *,
+                      force: bool = False) -> bool:
         """Manually fire a task's action right now (Quartz ``triggerJob``).
 
         The schedule is untouched — a cron job's ``next_run`` is NOT
         advanced and a reminder is NOT completed.  Goes through the
         guarded path (timeout + registered-handler check), records a
         ``manual`` run, emits ``fired``.  Returns False when unknown.
+        A manual firing claims the task first so it cannot overlap
+        a tick firing of the same task; ``force=True`` is the
+        owner's explicit override and fires regardless.
         """
         row = self.db.query_one(
             "SELECT * FROM scheduled_tasks WHERE task_id = ?", (task_id,))
@@ -2444,7 +2451,32 @@ class Scheduler:
             self._park(task_id, action, "manual")
             return False
         timeout_s = self._job_timeout_s(meta)
+        token = None
+        if not force:
+            with self._flight_lock:
+                in_flight = task_id in self._in_flight
+            if in_flight:
+                self._record_run(
+                    task_id, time.time(), 0.0, False,
+                    "manual run refused: task already in flight "
+                    "(force=True overrides)", "manual",
+                    status="skipped")
+                return False
+            token = self._claim(
+                task_id,
+                ("pending", "snoozed", "paused", "parked", "dead",
+                 "completed", "missed"),
+                status_running=False)
+            if token is None:
+                self._record_run(
+                    task_id, time.time(), 0.0, False,
+                    "manual run refused: task already claimed/"
+                    "running (force=True overrides)", "manual",
+                    status="skipped")
+                return False
         started = time.time()
+        with self._flight_lock:
+            self._in_flight.add(task_id)
         try:
             await self._run_guarded(action, parameters, timeout_s)
         except JobAbandonedError as exc:
@@ -2464,6 +2496,10 @@ class Scheduler:
             self._emit("failed", {"task_id": task_id, "action": action,
                                   "manual": True, "error": str(exc)[:300]})
             return False
+        finally:
+            with self._flight_lock:
+                self._in_flight.discard(task_id)
+            self._release_claim(task_id, token)
         seconds = time.time() - started
         self._record_run(task_id, started, seconds, True, "manual run",
                          "manual")
@@ -2787,6 +2823,17 @@ class Scheduler:
 
         futures: list[Any] = []
         window = max(4, 4 * int(self.max_concurrent))
+
+        def _settle_one() -> None:
+            # Wait for ANY outstanding firing, never the oldest:
+            # waiting on futures[0] lets one hung job wedge the
+            # whole dispatch pipeline while lanes sit free.
+            import concurrent.futures as _cf
+            outstanding = [f for f in futures if not f.done()]
+            if outstanding:
+                _cf.wait(outstanding,
+                         return_when=_cf.FIRST_COMPLETED)
+
         for item in items:
             while True:
                 try:
@@ -2795,10 +2842,11 @@ class Scheduler:
                         key=str(item["row"].get("task_id") or ""))
                     break
                 except LaneFull:
-                    # Backpressure: settle the oldest outstanding
-                    # firing, then retry — work defers, never drops.
+                    # Backpressure: settle any outstanding firing,
+                    # then retry — work defers, never drops, and a
+                    # hung firing cannot block submission.
                     if futures:
-                        futures[0].result()
+                        _settle_one()
                     else:  # pragma: no cover - bound > window
                         time.sleep(0.05)
             futures.append(fut)
@@ -2813,10 +2861,11 @@ class Scheduler:
                         self._dispatched.pop(tid, None)
             fut.add_done_callback(_forget)
             if wait:
-                # Keep at most ``window`` futures outstanding.
+                # Keep at most ``window`` futures outstanding,
+                # settling whichever finishes first.
                 outstanding = [f for f in futures if not f.done()]
                 if len(outstanding) >= window:
-                    outstanding[0].result()
+                    _settle_one()
         if not wait:
             return [False] * len(items)
         return [bool(f.result()) for f in futures]
@@ -3321,14 +3370,47 @@ class Scheduler:
             coro = handler(**parameters)
             if timeout_s and timeout_s > 0:
                 try:
-                    return await asyncio.wait_for(coro, timeout_s)
+                    outcome = await asyncio.wait_for(coro, timeout_s)
                 except TimeoutError:
                     raise JobAbandonedError(
                         f"action {action!r} abandoned at its explicit "
                         f"{timeout_s:g}s bound")
-            return await coro
-        # sync handler: run directly (no timeout available)
-        return handler(**parameters)
+            else:
+                outcome = await coro
+        elif timeout_s and timeout_s > 0:
+            # Sync handler with an explicit bound: run it on a
+            # thread so the bound is real. On expiry the thread is
+            # abandoned (labeled, never killed mid-write) and the
+            # firing records ABANDONED — the old code silently
+            # ignored timeout_s for sync handlers.
+            # Dedicated executor: the default executor is joined by
+            # asyncio.run's shutdown, which would re-impose the
+            # handler's full duration on the caller.
+            import concurrent.futures as _cf
+            pool = _cf.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="nm-legacy-abandoned")
+            try:
+                outcome = await asyncio.wait_for(
+                    asyncio.wrap_future(
+                        pool.submit(handler, **parameters)),
+                    timeout_s)
+            except TimeoutError:
+                pool.shutdown(wait=False)
+                raise JobAbandonedError(
+                    f"action {action!r} abandoned at its explicit "
+                    f"{timeout_s:g}s bound (sync handler thread "
+                    "left to finish on its own)")
+            pool.shutdown(wait=False)
+        else:
+            outcome = handler(**parameters)
+        # Declared failure is failure: a handler returning False /
+        # {"ok": False} must not journal as a successful run.
+        if outcome is False or (isinstance(outcome, dict)
+                                and outcome.get("ok") is False):
+            raise RuntimeError(
+                f"action {action!r} reported failure: "
+                f"{str(outcome)[:200]}")
+        return outcome
 
     async def _fire_cron(self, row: dict[str, Any], now: float) -> bool:
         """Fire one due cron/rrule job through its full policy chain.
@@ -4127,14 +4209,66 @@ class Scheduler:
                         "AND (claim_token = '' OR claimed_at IS NULL "
                         "OR claimed_at < ?)",
                         (token, now, now, task_id, *from_statuses, cutoff))
-                return token if getattr(cur, "rowcount", 0) else None
+                if not getattr(cur, "rowcount", 0):
+                    return None
         except Exception as exc:  # noqa: BLE001 - fail closed
             record_failure("scheduler.claim", exc)
             return None
+        self._start_lease_heartbeat(task_id, token)
+        return token
+
+    def _start_lease_heartbeat(self, task_id: str, token: str) -> None:
+        """Renew a claim lease while its firing runs.
+
+        Without renewal, any job running longer than
+        ``claim_stale_after_s`` looks crashed: another instance's
+        startup recovery re-arms it and it double-fires. The
+        heartbeat CASes ``claimed_at`` forward only while this
+        instance still holds the token; release stops it. A dead
+        process stops renewing, so stale recovery still works.
+        """
+        stale = float(getattr(self, "claim_stale_after_s", 300.0) or 0.0)
+        if stale <= 0:
+            return
+        stop = threading.Event()
+        if not hasattr(self, "_lease_lock"):
+            self._lease_lock = threading.Lock()
+            self._lease_stops = {}
+        with self._lease_lock:
+            self._lease_stops[token] = stop
+        interval = max(0.05, stale / 3.0)
+
+        def _beat() -> None:
+            while not stop.wait(interval):
+                try:
+                    with self.db.transaction():
+                        cur = self.db.execute(
+                            "UPDATE scheduled_tasks SET claimed_at = ? "
+                            "WHERE task_id = ? AND claim_token = ?",
+                            (time.time(), task_id, token))
+                    if not getattr(cur, "rowcount", 0):
+                        return  # lease lost; stop renewing
+                except Exception as exc:  # noqa: BLE001
+                    record_failure("scheduler.lease_heartbeat", exc)
+                    return
+
+        threading.Thread(target=_beat, daemon=True,
+                         name=f"sched-lease-{task_id}").start()
+
+    def _stop_lease_heartbeat(self, token: str | None) -> None:
+        if not token:
+            return
+        if not hasattr(self, "_lease_lock"):
+            return
+        with self._lease_lock:
+            stop = self._lease_stops.pop(token, None)
+        if stop is not None:
+            stop.set()
 
     def _release_claim(self, task_id: str, token: str | None) -> None:
         if not token:
             return
+        self._stop_lease_heartbeat(token)
         try:
             with self.db.transaction():
                 self.db.execute(
@@ -4156,7 +4290,8 @@ class Scheduler:
         recovered: list[str] = []
         try:
             rows = self.db.query(
-                "SELECT task_id, action, claimed_at FROM scheduled_tasks "
+                "SELECT task_id, action, claimed_at, claim_token "
+                "FROM scheduled_tasks "
                 "WHERE status = 'running' AND (claimed_at IS NULL "
                 "OR claimed_at <= ?)", (cutoff,))
         except Exception as exc:  # noqa: BLE001
@@ -4166,12 +4301,21 @@ class Scheduler:
             task_id = row["task_id"]
             try:
                 with self.db.transaction():
+                    # CAS on the exact claim observed: if the lease
+                    # renewed (or a new claim landed) between the
+                    # select and here, this recovery must not steal
+                    # a live firing.
                     cur = self.db.execute(
                         "UPDATE scheduled_tasks SET status = 'pending', "
                         "claim_token = '', claimed_at = NULL, "
                         "last_error = 'interrupted: stale running claim "
                         "recovered', updated_at = ? WHERE task_id = ? "
-                        "AND status = 'running'", (now, task_id))
+                        "AND status = 'running' AND "
+                        "COALESCE(claim_token, '') = ? AND "
+                        "COALESCE(claimed_at, 0) = ?",
+                        (now, task_id,
+                         str(row.get("claim_token") or ""),
+                         float(row.get("claimed_at") or 0.0)))
                     if not getattr(cur, "rowcount", 0):
                         continue
             except Exception as exc:  # noqa: BLE001
@@ -4334,6 +4478,20 @@ class Scheduler:
             ok = False
         elif not status:
             status = "ran" if ok else "failed"
+        try:
+            from .department import record_scheduler_outcome
+            record_scheduler_outcome(
+                f"legacy_{status}", bool(ok),
+                detail=f"{task_id}: {str(result)[:160]}",
+                status=(None if ok else
+                        "denied" if status in ("skipped", "suppressed",
+                                               "parked")
+                        else "stale" if status in ("missed",
+                                                   "interrupted",
+                                                   "abandoned")
+                        else "errored"))
+        except Exception:  # noqa: BLE001 - fail-open learning
+            pass
         try:
             with self.db.transaction():
                 self.db.execute(

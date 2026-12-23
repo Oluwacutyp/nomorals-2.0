@@ -63,6 +63,12 @@ from .lanes import LaneFull, TopicLaneExecutor, resolve_lane_workers
 
 __all__ = [
     "DEPARTMENT",
+    "capability_matrix",
+    "department_status",
+    "doctor",
+    "run_organs_bus_department",
+    "specialist_registry",
+    "speed_proof",
     "PIPELINE",
     "SPECIALISTS",
     "TOOL_SPEC",
@@ -109,6 +115,26 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "responsibility": "sqlite/persisted/both backend selection "
                           "behind one emit/drain API; composition "
                           "root wiring learning + sizing hooks"},
+    "routing": {
+        "module": "nomorals.organs_bus.specialists.routing",
+        "responsibility": "subscription registry, topic/kind "
+                          "wildcard matching precedence, duplicate "
+                          "suppression, routed/unrouted metrics"},
+    "audit": {
+        "module": "nomorals.organs_bus.specialists.audit",
+        "responsibility": "event-log integrity audit: duplicate "
+                          "ids, sequence monotonicity, consumed "
+                          "existence, dead-letter parse, depths"},
+    "retention": {
+        "module": "nomorals.organs_bus.specialists.retention",
+        "responsibility": "compaction planning + retention "
+                          "policy; keep-all owner default, dead "
+                          "letters stay replayable"},
+    "recovery": {
+        "module": "nomorals.organs_bus.specialists.recovery",
+        "responsibility": "dead-letter triage by destination/"
+                          "failure shape, replay plan + recovery "
+                          "drive with learning labels"},
     "corporation": {
         "module": "nomorals.organs_bus.department",
         "responsibility": "specialists registry, metrics, health, "
@@ -141,7 +167,9 @@ TOOL_SPEC = {
                    "dead-letter review/replay, learning stats, QA. "
                    "Parallel per-topic lanes, no head-of-line blocking.",
     "actions": ("health", "metrics", "learning", "targets", "qa",
-                "proof"),
+                "proof", "status", "capabilities", "specialists",
+                "doctor", "demo", "speed-proof", "fairness",
+                "audit", "triage", "retention"),
 }
 
 # ---------------------------------------------------------------------------
@@ -500,7 +528,7 @@ def self_proof(*, topics: int = 12, per_topic: int = 10,
                 assert handled[f"organ-{t}"] == list(range(per_topic)), \
                     f"per-topic ordering broken for organ-{t}"
 
-            # Speed proof: same handler latency, serial drain loop
+            # Speed proof: same handler latency, one-by-one drain
             # vs parallel lanes, on fresh identical work.
             serial_bus = PersistedBus(home / "serial.jsonl")
             serial_bus.publish_many(events)
@@ -601,27 +629,111 @@ def self_proof(*, topics: int = 12, per_topic: int = 10,
     return proof
 
 
+def specialist_registry() -> dict[str, Any]:
+    """The corporation chart: specialists + pipeline stages."""
+    return {"department": DEPARTMENT,
+            "specialists": {k: dict(v) for k, v in SPECIALISTS.items()},
+            "count": len(SPECIALISTS),
+            "pipeline": [dict(s) for s in PIPELINE]}
+
+
+def capability_matrix() -> dict[str, Any]:
+    """What the department can do, specialist by specialist."""
+    return {
+        "department": DEPARTMENT,
+        "specialists": sorted(SPECIALISTS),
+        "pipeline_stages": [s["department"] for s in PIPELINE],
+        "parallel": "per-topic FIFO lanes, topics concurrent, "
+                    "owner reserve lane, aging, backpressure",
+        "state": "durable JSONL log + state sidecar, dead-letter "
+                 "log, compaction, corrupt-state quarantine",
+        "recovery": "dead-letter review/replay (incl. after "
+                    "compaction), idempotent duplicate publish, "
+                    "state recovery toward redelivery",
+        "learning": "department_learning success AND failure true "
+                    "labels (denied=access path, stale=failure, "
+                    "permission never success)",
+        "lanes": {"workers": resolve_workers(),
+                  "owner_override_env": "NM_ORGANS_BUS_WORKERS",
+                  "max_pending_env": "NM_ORGANS_BUS_MAX_PENDING",
+                  "capability_invariant": True},
+    }
+
+
+def department_status() -> dict[str, Any]:
+    """Department status surface (alias of health, never raises)."""
+    return health()
+
+
+def doctor() -> dict[str, Any]:
+    """Doctor: QA gate + health, one report."""
+    qa = qa_self_check()
+    return {"department": DEPARTMENT, "ok": qa["ok"], "qa": qa,
+            "health": health()}
+
+
+def speed_proof() -> dict[str, Any]:
+    """Serial-vs-parallel dispatch speed proof (from self_proof)."""
+    proof = self_proof()
+    return {"department": DEPARTMENT, "ok": proof["ok"],
+            "speed": proof["speed"],
+            "owner_wait_s": proof["owner_wait_s"],
+            "per_topic_ordering": proof["per_topic_ordering"],
+            "head_of_line_blocking": proof["head_of_line_blocking"]}
+
+
+def run_organs_bus_department(action: str = "health",
+                              **kwargs: Any) -> dict[str, Any]:
+    """One dispatcher for the department tool surface."""
+    verb = (action or "health").strip().lower().replace("_", "-")
+    if verb in ("health", "status"):
+        return {"ok": True, "health": health()}
+    if verb == "metrics":
+        return {"ok": True, "metrics": metrics()}
+    if verb == "learning":
+        return {"ok": True, "learning": learning_stats()}
+    if verb == "targets":
+        return {"ok": True,
+                "targets": evolution_targets(int(kwargs.get("limit", 10)))}
+    if verb == "capabilities":
+        return {"ok": True, "capabilities": capability_matrix()}
+    if verb == "specialists":
+        return {"ok": True, "registry": specialist_registry()}
+    if verb == "qa":
+        qa = qa_self_check()
+        return {"ok": qa["ok"], "qa": qa}
+    if verb == "doctor":
+        doc = doctor()
+        return {"ok": doc["ok"], "doctor": doc}
+    if verb in ("demo", "proof"):
+        return {"ok": True, "proof": self_proof()}
+    if verb in ("speed-proof", "fairness"):
+        return {"ok": True, "speed_proof": speed_proof()}
+    if verb in ("audit", "triage", "retention"):
+        path = str(kwargs.get("path") or "")
+        if not path:
+            return {"ok": False,
+                    "error": f"{verb} needs path=<bus log path>"}
+        from .bus import PersistedBus
+        bus = PersistedBus(path)
+        try:
+            if verb == "audit":
+                report = bus.audit()
+                return {"ok": report["ok"], "audit": report}
+            if verb == "triage":
+                return {"ok": True, "triage": bus.triage_dead_letters()}
+            return {"ok": True, "retention": bus.retention_plan()}
+        finally:
+            bus.close()
+    return {"ok": False, "error": f"unknown action {action!r}",
+            "actions": list(TOOL_SPEC["actions"])}
+
+
 def register_tool(registry: Any) -> Any:
     """Register the ``organs_bus`` tool if a registry is handed to
     us (coordinator wires the shared registry; not edited here)."""
     def organs_bus(action: str = "health", **kwargs: Any) -> dict[str, Any]:
-        if action == "health":
-            return {"ok": True, "health": health()}
-        if action == "metrics":
-            return {"ok": True, "metrics": metrics()}
-        if action == "learning":
-            return {"ok": True, "learning": learning_stats()}
-        if action == "targets":
-            return {"ok": True,
-                    "targets": evolution_targets(
-                        int(kwargs.get("limit", 10)))}
-        if action == "qa":
-            qa = qa_self_check()
-            return {"ok": qa["ok"], "qa": qa}
-        if action == "proof":
-            return {"ok": True, "proof": self_proof()}
-        return {"ok": False, "error": f"unknown action {action!r}",
-                "actions": list(TOOL_SPEC["actions"])}
+        return run_organs_bus_department(action, **kwargs)
 
     register = getattr(registry, "register", None)
     if register is None:

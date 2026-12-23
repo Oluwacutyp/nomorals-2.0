@@ -526,13 +526,39 @@ def run_housekeeping(db: Any, settings: Any = None, *,
     report: dict[str, Any] = {"ok": True, "dry_run": dry_run, "legs": {}}
     legs: dict[str, Any] = report["legs"]
 
-    def leg(name: str, fn: Any) -> None:
+    # Wave 9: independent retention legs run in parallel lanes (they
+    # used to queue serially behind the slowest sweep); the ordered
+    # tail — backup-if-due, then scrub of that backup, then the health
+    # history snapshot of the result — stays serial by dependency.
+    _pending: list[tuple[str, Any]] = []
+
+    def _run_leg(name: str, fn: Any) -> None:
         try:
             legs[name] = fn()
         except Exception as exc:  # noqa: BLE001 - one leg never kills the beat
             legs[name] = {"error": f"{type(exc).__name__}: {exc}"}
             report["ok"] = False
             _log.warning("housekeeping leg %s failed: %s", name, exc)
+
+    def _flush_parallel() -> None:
+        if not _pending:
+            return
+        pending, _pending[:] = list(_pending), []
+        if len(pending) == 1:
+            _run_leg(*pending[0])
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(
+                max_workers=min(8, len(pending)),
+                thread_name_prefix="nm-housekeeping") as pool:
+            list(pool.map(lambda item: _run_leg(*item), pending))
+
+    def leg(name: str, fn: Any, *, parallel: bool = True) -> None:
+        if parallel:
+            _pending.append((name, fn))
+        else:
+            _flush_parallel()
+            _run_leg(name, fn)
 
     if _setting(settings, "housekeeping_kv_expired", True):
         def _kv() -> dict[str, Any]:
@@ -652,7 +678,7 @@ def run_housekeeping(db: Any, settings: Any = None, *,
             info = local_backup_manager(db, settings).backup_if_due(interval)
             return {"created": info.name if info else None,
                     "interval_seconds": interval}
-        leg("local_backup_if_due", _backup)
+        leg("local_backup_if_due", _backup, parallel=False)
 
     # Mined from restic/Litestream practice (see docs/STORAGE.md):
     # check before prune, and a backup is only real once verified.
@@ -679,7 +705,7 @@ def run_housekeeping(db: Any, settings: Any = None, *,
                     f"newest local backup {newest.name} failed "
                     f"verification: {problems}")
             return {"verified": newest.name}
-        leg("backup_scrub", _scrub)
+        leg("backup_scrub", _scrub, parallel=False)
 
     # Health history: one compact snapshot per beat in kv, so Devon
     # (and /storage) can see trends — growth, WAL, freelist, backup
@@ -706,7 +732,10 @@ def run_housekeeping(db: Any, settings: Any = None, *,
                 history = history[-keep:]
             kv.set("storage:health_history", history)
             return {"recorded": entry, "kept": len(history)}
-        leg("health_history", _history)
+        leg("health_history", _history, parallel=False)
+    _flush_parallel()
+    # Deterministic report order regardless of lane completion order.
+    report["legs"] = {name: legs[name] for name in sorted(legs)}
     return report
 
 

@@ -59,13 +59,16 @@ clock.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
 import os
 import random
 import tempfile
+import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -184,9 +187,14 @@ def next_occurrence(recurrence: dict[str, Any], after_ts: float,
         return _cron_next(str(spec or ""), after_ts, tz)
     if rtype == "interval":
         try:
-            interval = max(1.0, float(spec))
+            interval = float(spec)
         except (TypeError, ValueError):
             raise ValueError(f"bad interval spec: {spec!r}")
+        if not math.isfinite(interval) or interval <= 0:
+            # Silently clamping 0/-5 to a 1s hot loop is how a typo
+            # becomes a CPU fire; refuse by name at schedule time.
+            raise ValueError(
+                f"interval spec must be > 0 seconds, got {spec!r}")
         # Phase-anchored: occurrences at ... anchor + k*interval.
         # Anchor defaults to 0 (epoch) unless the caller set one.
         anchor = float((recurrence or {}).get("anchor") or 0.0)
@@ -209,7 +217,8 @@ def recurrence_period(recurrence: dict[str, Any], after_ts: float,
     rtype = str((recurrence or {}).get("type") or "").lower()
     if rtype == "interval":
         try:
-            return max(1.0, float((recurrence or {}).get("spec")))
+            value = float((recurrence or {}).get("spec"))
+            return value if math.isfinite(value) and value > 0 else 3600.0
         except (TypeError, ValueError):
             return 3600.0
     if rtype == "once":
@@ -245,6 +254,12 @@ class UnifiedJob:
     allow_early: bool = False
     #: One-shots get no jitter unless explicitly enabled.
     jitter_one_shot: bool = False
+    #: Dispatch priority (owner-direct/safety ride the reserved
+    #: lane; background ages, never starves).
+    priority: str = "scheduled"
+    #: Claim lease fencing: token + time of the current claim.
+    claim_token: str = ""
+    claimed_at: float = 0.0
 
     def __post_init__(self) -> None:
         if self.kind not in JOB_KINDS:
@@ -254,7 +269,14 @@ class UnifiedJob:
             raise ValueError(
                 f"missed_policy must be one of {sorted(MISSED_POLICIES)}, "
                 f"got {self.missed_policy!r}")
+        if not math.isfinite(float(self.jitter_frac)):
+            raise ValueError(
+                f"jitter_frac must be finite, got {self.jitter_frac!r}")
         self.jitter_frac = max(0.0, min(1.0, float(self.jitter_frac)))
+        if self.next_run is not None and not math.isfinite(
+                float(self.next_run)):
+            raise ValueError(f"next_run must be finite, got "
+                             f"{self.next_run!r}")
         if not self.recurrence:
             raise ValueError("recurrence is required (type + spec)")
         # Validate the recurrence eagerly — fail fast, not at 3am.
@@ -344,9 +366,22 @@ def apply_missed_policy(job: UnifiedJob, now: float,
         return apply_missed_policy(copy.deepcopy(job), now, cap=cap,
                                    mutate=True)
     if job.next_run is not None and job.next_run > now:
-        return {"action": "on_time", "fire": [], "next_run": job.next_run}
+        return {"action": "on_time", "fire": [], "next_run": job.next_run,
+                "missed_count": 0, "coalesced": 0, "skipped_count": 0,
+                "truncated": 0, "truncated_unknown": False}
     missed = missed_firings(job, now, cap=cap)
     policy = job.missed_policy
+    # Honest accounting: firings beyond the backfill cap, and
+    # coalesced/skipped firings, are COUNTED in the verdict —
+    # never silently dropped while the verdict reads clean.
+    cap_value = _resolve_cap(cap)
+    truncated = 0
+    if policy == "backfill" and cap_value > 0 and len(missed) >= cap_value:
+        # Probe one past the cap to learn whether more were owed.
+        probe = missed_firings(job, now, cap=cap_value + 1)
+        truncated = max(0, len(probe) - len(missed))
+        if len(probe) > cap_value:
+            truncated = -1  # at least one more; exact count unknown
     if policy == "catch_up_once":
         fire = [now] if missed else []
         action = "fire_once" if fire else "on_time"
@@ -356,6 +391,9 @@ def apply_missed_policy(job: UnifiedJob, now: float,
         fire, action = list(missed), "backfill" if missed else "on_time"
     else:  # pragma: no cover - validated in __post_init__
         raise ValueError(f"unknown missed_policy: {policy!r}")
+    coalesced = (max(0, len(missed) - 1)
+                 if policy == "catch_up_once" else 0)
+    skipped_count = len(missed) if policy == "skip" else 0
     # Reschedule from now (not from the missed firing): the next nominal
     # occurrence after now, plus one fresh decorrelated jitter draw.
     # Jitter here is bounded by construction (see decorrelated_jitter).
@@ -369,7 +407,15 @@ def apply_missed_policy(job: UnifiedJob, now: float,
             job.next_run = now + 1.0
     if fire:
         job.last_run = fire[-1]
-    return {"action": action, "fire": fire, "next_run": job.next_run}
+    elif policy == "skip" and missed:
+        # Advance the missed watermark so the same firings are not
+        # re-decided (and re-counted) on every later peek.
+        job.last_run = missed[-1]
+    return {"action": action, "fire": fire, "next_run": job.next_run,
+            "missed_count": len(missed), "coalesced": coalesced,
+            "skipped_count": skipped_count,
+            "truncated": truncated,
+            "truncated_unknown": truncated < 0}
 
 
 class UnifiedScheduler:
@@ -416,6 +462,8 @@ class UnifiedScheduler:
         self.load_error: str | None = None
         self.quarantined_path: Path | None = None
         self.store_path = Path(store_path) if store_path else None
+        self._lock = threading.RLock()
+        self._instance_id = f"view-{uuid.uuid4().hex[:8]}"
         self._jobs: dict[str, UnifiedJob] = {}
         if jobs:
             for job in jobs:
@@ -428,7 +476,20 @@ class UnifiedScheduler:
                         continue
                 self._jobs[job.job_id] = job
         if self.store_path is not None and self.store_path.exists():
+            # Merge, never replace: jobs passed in the constructor
+            # are not silently discarded because a store exists.
+            seeded = dict(self._jobs)
             self.load()
+            for job_id, job in seeded.items():
+                if job_id in self._jobs:
+                    self.duplicate_ids.append(job_id)
+                    if on_duplicate == "error":
+                        raise ValueError(
+                            f"duplicate job_id {job_id!r}")
+                    if on_duplicate == "keep_first":
+                        self._jobs[job_id] = job
+                else:
+                    self._jobs[job_id] = job
 
     # ── store ────────────────────────────────────────────────────────
 
@@ -532,6 +593,46 @@ class UnifiedScheduler:
             raise
         return self.store_path
 
+    @contextlib.contextmanager
+    def _file_lock(self):
+        """Cross-process lock on the store (claim fencing): two
+        instances sharing one JSON store must not both claim the
+        same firing or clobber each other's saves."""
+        if self.store_path is None:
+            yield
+            return
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.store_path.with_suffix(
+            self.store_path.suffix + ".lock")
+        fh = None
+        try:
+            fh = open(lock_path, "a+")
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except Exception:  # noqa: BLE001 - token fencing remains
+                pass
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:  # noqa: BLE001
+                    pass
+                fh.close()
+
+    def _record_learning(self, action: str, success: bool, *,
+                         detail: str = "",
+                         status: str | None = None) -> None:
+        try:
+            from .department import record_scheduler_outcome
+            record_scheduler_outcome(action, success, detail=detail,
+                                     status=status)
+        except Exception:  # noqa: BLE001 - fail-open learning
+            _log.debug("scheduler learning record failed",
+                       exc_info=True)
+
     # ── jobs ─────────────────────────────────────────────────────────
 
     def add_job(self, job: UnifiedJob, *,
@@ -540,22 +641,44 @@ class UnifiedScheduler:
         """Add a job; computes + stores its first jittered ``next_run``.
 
         ``now`` is injectable for tests; ``rng`` seeds the first jitter
-        draw (default: system randomness).
+        draw (default: system randomness). A one-shot already in the
+        past is refused by name (silently disabling it would record
+        a schedule that can never fire as if it were live). When a
+        store is attached, persistence failure rolls the add back
+        and raises — success is never claimed for an undurable job.
         """
-        if job.job_id in self._jobs:
-            raise ValueError(f"job_id {job.job_id!r} already exists")
-        at = now if now is not None else time.time()
-        if job.next_run is None:
-            nominal = next_occurrence(job.recurrence, at, tz=job.timezone)
-            if nominal is None:
-                job.enabled = False
-            else:
+        with self._lock, self._file_lock():
+            if self.store_path is not None and self.store_path.exists():
+                seeded = dict(self._jobs)
+                self.load()
+                for jid, seeded_job in seeded.items():
+                    self._jobs.setdefault(jid, seeded_job)
+            if job.job_id in self._jobs:
+                raise ValueError(f"job_id {job.job_id!r} already exists")
+            at = now if now is not None else time.time()
+            if job.next_run is None:
+                nominal = next_occurrence(job.recurrence, at,
+                                          tz=job.timezone)
+                if nominal is None:
+                    raise ValueError(
+                        f"job {job.job_id!r} has no future occurrence "
+                        f"(recurrence {job.recurrence!r} exhausted / "
+                        "one-shot in the past) — refusing to store a "
+                        "dead schedule")
                 job.next_run = _jitter_for(job, nominal, at, rng)
                 if job.next_run <= at and not job.allow_early:
                     job.next_run = at + 1.0
-        self._jobs[job.job_id] = job
-        self._save_best_effort("add_job")
-        return job
+            self._jobs[job.job_id] = job
+            if self.store_path is not None:
+                try:
+                    self.save()
+                except Exception as exc:
+                    self._jobs.pop(job.job_id, None)
+                    record_failure("unified_scheduler.add_job_save", exc)
+                    raise
+            self._record_learning("view_add_job", True,
+                                  detail=f"job {job.job_id} added")
+            return job
 
     def _save_best_effort(self, what: str) -> None:
         if self.store_path is None:
@@ -654,54 +777,110 @@ class UnifiedScheduler:
     # ── due / advance ────────────────────────────────────────────────
 
     def due_jobs(self, *, now: float | None = None,
-                 mode: str = "peek") -> list[dict[str, Any]]:
-        """Jobs due at ``now``, with missed-policy verdicts.
+                 mode: str = "peek",
+                 claim_ttl_s: float = 300.0) -> list[dict[str, Any]]:
+        """Jobs due at ``now``, with missed-policy verdicts, oldest
+        first (fairness: no job starves behind dict order).
 
         ``mode="peek"`` (default) is a pure read — verdicts are
         computed on copies and nothing advances until the caller
-        executes and calls :meth:`mark_fired`.  ``mode="claim"``
-        is the old behaviour: apply the policy, advance and
-        persist before execution.
+        executes and calls :meth:`mark_fired`. ``mode="claim"``
+        applies the policy, advances, stamps a claim token (lease
+        fencing) and persists before execution; the verdict carries
+        ``claim_token`` and :meth:`mark_fired` with that token is
+        the fenced completion. A job under a live claim from
+        another instance is not re-claimed.
         """
         if mode not in ("peek", "claim"):
             raise ValueError("mode must be peek|claim")
         at = now if now is not None else time.time()
-        out: list[dict[str, Any]] = []
-        for job in list(self._jobs.values()):
-            if not job.enabled or job.next_run is None:
-                continue
-            if job.next_run <= at:
+        with self._lock, self._file_lock():
+            if mode == "claim" and self.store_path is not None \
+                    and self.store_path.exists():
+                seeded = dict(self._jobs)
+                self.load()
+                for jid, seeded_job in seeded.items():
+                    self._jobs.setdefault(jid, seeded_job)
+            out: list[dict[str, Any]] = []
+            due = [j for j in self._jobs.values()
+                   if j.enabled and j.next_run is not None
+                   and j.next_run <= at]
+            due.sort(key=lambda j: (float(j.next_run or 0), j.job_id))
+            for job in due:
+                if mode == "claim" and job.claim_token and \
+                        claim_ttl_s > 0 and \
+                        at - float(job.claimed_at or 0) < claim_ttl_s:
+                    continue  # live lease elsewhere
                 verdict = apply_missed_policy(
                     job, at, cap=self.backfill_cap,
                     mutate=(mode == "claim"))
-                out.append({"job": job, **verdict})
-        if out and mode == "claim" and self.persist_due_decisions \
-                and self.store_path is not None:
-            try:
-                self.save()
-            except Exception as exc:  # noqa: BLE001
-                record_failure("unified_scheduler.due_jobs_save", exc)
-        return out
+                entry = {"job": job, **verdict}
+                if mode == "claim":
+                    job.claim_token = (
+                        f"{self._instance_id}:{uuid.uuid4().hex[:12]}")
+                    job.claimed_at = at
+                    entry["claim_token"] = job.claim_token
+                out.append(entry)
+            if out and mode == "claim" and self.persist_due_decisions \
+                    and self.store_path is not None:
+                try:
+                    self.save()
+                except Exception as exc:  # noqa: BLE001
+                    record_failure("unified_scheduler.due_jobs_save", exc)
+                    raise
+            return out
 
     def mark_fired(self, job_id: str, *, now: float | None = None,
-                   advance: bool = True) -> None:
+                   advance: bool = True,
+                   claim_token: str | None = None) -> bool:
         """Record a firing and (by default) advance the schedule to
-        the next occurrence after the firing; persists.  One-shots
-        disable.  ``advance=False`` only records last_run/count."""
-        job = self._jobs.get(job_id)
-        if job is None:
-            raise KeyError(f"unknown job: {job_id!r}")
-        at = now if now is not None else time.time()
-        job.last_run = at
-        job.run_count += 1
-        if advance:
-            nominal = next_occurrence(job.recurrence, at,
-                                      tz=job.timezone)
-            if nominal is None:
-                job.next_run = None
-                job.enabled = False
-            else:
-                job.next_run = _jitter_for(job, nominal, at)
-                if job.next_run <= at and not job.allow_early:
-                    job.next_run = at + 1.0
-        self._save_best_effort("mark_fired")
+        the next occurrence after the firing; persists. One-shots
+        disable. ``advance=False`` only records last_run/count.
+
+        With ``claim_token`` the write is fenced: a stale executor
+        whose lease was reclaimed cannot advance the schedule a
+        second time (returns False, writes nothing). Without a
+        token the legacy unfenced path applies. Returns whether
+        the firing was recorded.
+        """
+        with self._lock, self._file_lock():
+            if claim_token is not None and self.store_path is not None \
+                    and self.store_path.exists():
+                seeded = dict(self._jobs)
+                self.load()
+                for jid, seeded_job in seeded.items():
+                    self._jobs.setdefault(jid, seeded_job)
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise KeyError(f"unknown job: {job_id!r}")
+            if claim_token is not None and \
+                    job.claim_token != claim_token:
+                self._record_learning(
+                    "view_mark_fired", False, status="denied",
+                    detail=f"stale claim token for {job_id}")
+                return False
+            at = now if now is not None else time.time()
+            job.last_run = at
+            job.run_count += 1
+            job.claim_token = ""
+            job.claimed_at = 0.0
+            if advance:
+                nominal = next_occurrence(job.recurrence, at,
+                                          tz=job.timezone)
+                if nominal is None:
+                    job.next_run = None
+                    job.enabled = False
+                else:
+                    job.next_run = _jitter_for(job, nominal, at)
+                    if job.next_run <= at and not job.allow_early:
+                        job.next_run = at + 1.0
+            if self.store_path is not None:
+                try:
+                    self.save()
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "unified_scheduler.mark_fired_save", exc)
+                    raise
+            self._record_learning("view_mark_fired", True,
+                                  detail=f"job {job_id} fired")
+            return True

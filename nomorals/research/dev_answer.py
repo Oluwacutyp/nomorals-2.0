@@ -362,7 +362,8 @@ def _retrieval_query(dev_query: DevQuery,
 # ── the store ─────────────────────────────────────────────────────────
 
 def _default_home(home: str | Path | None) -> Path:
-    return Path(home) if home else Path.home() / ".nomorals"
+    from ..core.paths import nm_home
+    return Path(home) if home else nm_home()
 
 
 class DevAnswerStore:

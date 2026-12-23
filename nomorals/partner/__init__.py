@@ -225,4 +225,21 @@ __all__ = [
     "MoodEvent",
     "MoodState",
     "grant_for",
+    "PartnerCorePipeline",
+    "run_partner_department",
+    "score_affect_batch",
+    "partner_department_health",
 ]
+
+
+# Department corporation surface (wave 10), loaded lazily so
+# `python -m nomorals.partner.department` stays warning-free and
+# package import never pays for the department organ.
+_DEPARTMENT_EXPORTS = {'PartnerCorePipeline': 'PartnerCorePipeline', 'run_partner_department': 'run_partner_department', 'score_affect_batch': 'score_affect_batch', 'partner_department_health': 'health'}
+
+
+def __getattr__(name: str):
+    if name in _DEPARTMENT_EXPORTS:
+        from . import department as _dept
+        return getattr(_dept, _DEPARTMENT_EXPORTS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

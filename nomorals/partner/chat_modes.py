@@ -67,6 +67,32 @@ import os
 import time
 from typing import Any
 
+__all__ = [
+    "MODE_NORMAL",
+    "MODE_GAMES_ONLY",
+    "MODE_GAMES_OFF",
+    "MODE_QUIET",
+    "MODES",
+    "FEATURES",
+    "set_chat_mode",
+    "get_chat_mode",
+    "is_games_only",
+    "is_games_off",
+    "is_quiet",
+    "set_feature",
+    "set_game",
+    "is_game_disabled",
+    "game_disabled_reply",
+    "proactive_allowed",
+    "is_feature_disabled",
+    "is_games_disabled",
+    "get_chat_settings",
+    "feature_for_command",
+    "feature_disabled_reply",
+    "list_chat_modes",
+    "list_chat_settings",
+]
+
 _log = logging.getLogger("nomorals.partner.chat_modes")
 
 

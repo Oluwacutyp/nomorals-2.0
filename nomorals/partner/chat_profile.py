@@ -27,6 +27,15 @@ from typing import Any
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 
+__all__ = [
+    "get_active_profile_id",
+    "set_active_profile_id",
+    "STALE_KEYS",
+    "get_profile",
+    "build_context_lines",
+    "refresh_profile",
+]
+
 _log = get_logger(__name__)
 
 # Tiny closed-class stoplist for topic mining. This is linguistic

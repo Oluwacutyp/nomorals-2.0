@@ -171,3 +171,29 @@ __all__ += [
     "mc_max_iterations",
     "mc_max_steps",
 ]
+
+# Department corporation: learning/health/QA/speed (department.py
+# imports only stdlib at module level; service wiring is lazy).
+from .department import (
+    capability_matrix as planning_capability_matrix,
+)
+from .department import (
+    health as planning_health,
+)
+from .department import (
+    learning_stats as planning_learning_stats,
+)
+from .department import (
+    qa_self_check as planning_qa_self_check,
+)
+from .department import (
+    record_planning_outcome,
+)
+
+__all__ += [
+    "planning_capability_matrix",
+    "planning_health",
+    "planning_learning_stats",
+    "planning_qa_self_check",
+    "record_planning_outcome",
+]

@@ -109,3 +109,5 @@ for _env, _default, _what, _protective in SKILL_CAPS:
 
     _register_cap(_env, _default, area="skill", what=_what, protective=_protective)
 del _env, _default, _what, _protective, _register_cap
+
+__all__ = ["SKILL_CAPS"]

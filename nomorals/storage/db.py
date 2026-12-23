@@ -74,6 +74,7 @@ def _observe_statement() -> None:
 __all__ = [
     "AsyncDatabase", "Database", "Row", "split_sql", "transaction",
     "open_database", "connect_hardened", "fsync_dir", "atomic_write_bytes",
+    "ThreadLocalSQLite", "organ_connection",
 ]
 
 _log = get_logger(__name__)
@@ -308,6 +309,156 @@ def connect_hardened(
         conn.close()
         raise
     return conn
+
+
+class ThreadLocalSQLite:
+    """One hardened connection per thread over one organ-owned file.
+
+    The organ stores (travel watches/groups/itinerary/clients, commerce
+    carts/stores) each opened a bare ``sqlite3.connect(path)``: default
+    ``check_same_thread=True`` (a store built on the boot thread crashed
+    with ``ProgrammingError`` the first time a group/scheduler lane touched
+    it), no WAL (readers blocked the writer and vice versa), no
+    ``busy_timeout`` pragma (parallel groups failed ``database is locked``
+    instead of waiting), and rollback-journal durability.  This proxy is
+    the drop-in replacement with the same ``execute``/``executemany``/
+    ``executescript``/``commit``/``rollback``/``row_factory`` shape:
+
+    * every thread gets its OWN :func:`connect_hardened` connection
+      (WAL + ``synchronous=NORMAL`` + busy timeout + foreign keys), so
+      reads run truly parallel and writers queue inside SQLite's bounded
+      busy wait instead of crashing or starving;
+    * a thread's implicit transaction is its own — one lane's
+      ``commit()`` can never commit another lane's half-finished work
+      (the shared-connection shape did exactly that);
+    * ``:memory:`` stays ONE shared connection behind a lock (per-thread
+      memory databases would each be empty); the lock serialises only
+      that ephemeral shape, never a file store;
+    * owner overrides are unlimited: ``NM_ORGAN_SQLITE_BUSY_TIMEOUT_MS``
+      / ``NM_ORGAN_SQLITE_SYNCHRONOUS`` env pins, or constructor args.
+      Capability is invariant — no profile gets a weaker store.
+    """
+
+    def __init__(self, path: str | os.PathLike[str], *,
+                 busy_timeout_ms: int | None = None,
+                 synchronous: str | None = None,
+                 row_factory: Any = None) -> None:
+        self.path = str(path)
+        if busy_timeout_ms is None:
+            raw = os.environ.get("NM_ORGAN_SQLITE_BUSY_TIMEOUT_MS", "").strip()
+            busy_timeout_ms = int(raw) if raw.lstrip("-").isdigit() else 30000
+        self._busy_timeout_ms = max(0, int(busy_timeout_ms))
+        self._synchronous = (
+            synchronous
+            or os.environ.get("NM_ORGAN_SQLITE_SYNCHRONOUS", "").strip()
+            or "NORMAL").upper()
+        self._row_factory = row_factory
+        self._local = threading.local()
+        self._all: dict[int, sqlite3.Connection] = {}
+        self._all_lock = threading.Lock()
+        self._memory_lock = threading.RLock()
+        self._memory_conn: sqlite3.Connection | None = None
+        self._closed = False
+        # Open eagerly on the constructing thread so a bad path fails at
+        # construction (the bare-connect contract), not on first use.
+        self._connection()
+
+    def _open(self) -> sqlite3.Connection:
+        conn = connect_hardened(
+            self.path, wal=self.path != ":memory:",
+            busy_timeout_ms=self._busy_timeout_ms,
+            synchronous=self._synchronous,
+            row_factory=self._row_factory)
+        with self._all_lock:
+            self._all[threading.get_ident()] = conn
+        return conn
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._closed:
+            raise sqlite3.ProgrammingError("ThreadLocalSQLite is closed")
+        if self.path == ":memory:":
+            if self._memory_conn is None:
+                self._memory_conn = self._open()
+            return self._memory_conn
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._open()
+            self._local.conn = conn
+        return conn
+
+    @property
+    def row_factory(self) -> Any:
+        return self._row_factory
+
+    @row_factory.setter
+    def row_factory(self, factory: Any) -> None:
+        self._row_factory = factory
+        with self._all_lock:
+            conns = list(self._all.values())
+        for conn in conns:
+            conn.row_factory = factory
+
+    def _guard(self):
+        # Only the shared :memory: shape serialises; file stores run
+        # parallel on per-thread connections.
+        return self._memory_lock if self.path == ":memory:" else _null_guard()
+
+    def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+        with self._guard():
+            return self._connection().execute(sql, params)
+
+    def executemany(self, sql: str, seq: Any) -> sqlite3.Cursor:
+        with self._guard():
+            return self._connection().executemany(sql, seq)
+
+    def executescript(self, script: str) -> sqlite3.Cursor:
+        with self._guard():
+            return self._connection().executescript(script)
+
+    def cursor(self) -> sqlite3.Cursor:
+        return self._connection().cursor()
+
+    def commit(self) -> None:
+        with self._guard():
+            self._connection().commit()
+
+    def rollback(self) -> None:
+        with self._guard():
+            self._connection().rollback()
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._connection().in_transaction
+
+    def connection_count(self) -> int:
+        with self._all_lock:
+            return len(self._all)
+
+    def journal_mode(self) -> str:
+        row = self._connection().execute("PRAGMA journal_mode").fetchone()
+        return str(row[0]) if row else ""
+
+    def close(self) -> None:
+        self._closed = True
+        with self._all_lock:
+            conns = list(self._all.values())
+            self._all.clear()
+        for conn in conns:
+            with suppress(Exception):
+                conn.close()
+        self._memory_conn = None
+
+
+@contextmanager
+def _null_guard() -> Iterator[None]:
+    yield
+
+
+def organ_connection(path: str | os.PathLike[str], **kwargs: Any) -> ThreadLocalSQLite:
+    """The one way an organ opens its own SQLite file (see
+    :class:`ThreadLocalSQLite`).  Replaces every bare ``sqlite3.connect``
+    in commerce/travel organ stores."""
+    return ThreadLocalSQLite(path, **kwargs)
 
 
 def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> Path:

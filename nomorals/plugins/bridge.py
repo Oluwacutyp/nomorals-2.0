@@ -52,11 +52,13 @@ publishes it as ``context.extras['plugin_bridge']`` /
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
 import threading
 import time
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -122,6 +124,9 @@ class _Active:
     displaced_tools: dict[str, Any] = field(default_factory=dict)
     displaced_commands: dict[str, dict[str, Any]] = field(default_factory=dict)
     hooks_attached: int = 0
+    fingerprint: str = ""
+    tool_fns: list = field(default_factory=list)
+    cmd_fns: list = field(default_factory=list)
 
 
 class PluginBridge:
@@ -133,17 +138,29 @@ class PluginBridge:
         self._registry = registry
         self._plugin_home = Path(plugin_home) if plugin_home else None
         self.hook_bus = PluginHookBus()
-        self.failures: list[dict[str, Any]] = []
-        self.conflicts: list[dict[str, Any]] = []
+        # Bounded rings: a long-lived bridge must not grow without
+        # limit on failures/conflicts/notifications/notify dedup.
+        ring = 512
+        try:
+            ring = max(16, int(os.environ.get(
+                "NM_PLUGIN_BRIDGE_RING") or ring))
+        except ValueError:
+            pass
+        self.failures: deque = deque(maxlen=ring)
+        self.conflicts: deque = deque(maxlen=ring)
         self._active: dict[str, _Active] = {}
         self._commands: dict[str, dict[str, Any]] = {}
         self._tools_meta: list[dict[str, Any]] = []
-        self._notifications: list[dict[str, Any]] = []
+        self._notifications: deque = deque(maxlen=ring)
         self._delivered = 0
         self._last_sync: dict[str, Any] | None = None
         self._synced_at: float | None = None
         self._lock = threading.RLock()
-        self._notify_seen: set[str] = set()
+        # Serializes sync/activate/deactivate against each other;
+        # dispatch/status never take it, so staging a slow plugin
+        # cannot starve owner commands.
+        self._sync_lock = threading.Lock()
+        self._notify_seen: OrderedDict[str, None] = OrderedDict()
         self._subscribe_notify()
 
     # ── plumbing ────────────────────────────────────────────────────
@@ -178,10 +195,51 @@ class PluginBridge:
                  "error": f"{type(exc).__name__}: {exc}"
                  if isinstance(exc, BaseException) else str(exc),
                  "at": time.time()}
-        self.failures.append(entry)
+        with self._lock:
+            self.failures.append(entry)
         _log.warning("plugin bridge: %s %s failed: %s",
                      plugin or "-", stage, entry["error"])
         return entry
+
+    @staticmethod
+    def _fingerprint(plugin: InstalledPlugin) -> str:
+        """Content fingerprint: manifest + module file stats.
+
+        Same version + same path but edited code on disk is a hot
+        reload, not "unchanged" — the fingerprint is how sync sees it.
+        """
+        h = hashlib.sha256()
+        try:
+            h.update(json.dumps(plugin.manifest.to_dict(),
+                                sort_keys=True, default=str).encode())
+        except Exception:  # noqa: BLE001
+            h.update(plugin.version.encode())
+        root = Path(plugin.path)
+        try:
+            for py in sorted(root.rglob("*.py")):
+                try:
+                    st = py.stat()
+                    h.update(f"{py.relative_to(root)}:{st.st_size}:"
+                             f"{st.st_mtime_ns}".encode())
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return h.hexdigest()
+
+    @staticmethod
+    def _learn(action: str, success: bool, detail: str = "",
+               started: float | None = None,
+               status: str | None = None) -> None:
+        try:
+            from .department import record_plugins_outcome
+            record_plugins_outcome(
+                action, success, detail=detail,
+                latency_ms=((time.perf_counter() - started) * 1000
+                            if started is not None else None),
+                status=status)
+        except Exception:  # noqa: BLE001 - learning fail-open
+            pass
 
     # ── notify ──────────────────────────────────────────────────────
     def _subscribe_notify(self) -> None:
@@ -206,9 +264,12 @@ class PluginBridge:
         data = getattr(event, "data", None) or {}
         event_id = str(getattr(event, "event_id", "") or "")
         if event_id:
-            if event_id in self._notify_seen:
-                return
-            self._notify_seen.add(event_id)
+            with self._lock:
+                if event_id in self._notify_seen:
+                    return
+                self._notify_seen[event_id] = None
+                while len(self._notify_seen) > 4096:
+                    self._notify_seen.popitem(last=False)
         self.deliver_notify(str(data.get("plugin", "")),
                             str(data.get("text", "")),
                             title=str(data.get("title", "")))
@@ -237,11 +298,13 @@ class PluginBridge:
                 except TypeError:
                     notifier(body)
                 record["delivered"] = True
-                self._delivered += 1
+                with self._lock:
+                    self._delivered += 1
                 return record
             except Exception as exc:  # noqa: BLE001 - queue, never drop
                 record["error"] = f"{type(exc).__name__}: {exc}"
-        self._notifications.append(record)
+        with self._lock:
+            self._notifications.append(record)
         return record
 
     # ── sync / activation ───────────────────────────────────────────
@@ -260,25 +323,42 @@ class PluginBridge:
             self._record_failure("", "sync", exc)
 
     def sync(self) -> dict[str, Any]:
-        """Reconcile live state with the registry (enabled, latest/name)."""
-        with self._lock:
-            reg = self.registry
-            result: dict[str, Any] = {
-                "ok": True, "activated": [], "deactivated": [],
-                "unchanged": [], "failed": [], "at": time.time(),
-            }
-            if reg is None:
-                result["ok"] = False
-                result["error"] = "no database on context; plugins not live"
+        """Reconcile live state with the registry (enabled, latest/name).
+
+        Staging (import + resolve) runs in parallel lanes outside
+        the state lock — one slow or broken plugin never wedges the
+        others or starves owner dispatch; registration then happens
+        serially in sorted name order so conflict resolution is
+        deterministic. A failed hot reload leaves the previous
+        generation live (rollback).
+        """
+        with self._sync_lock:
+            return self._sync_locked()
+
+    def _sync_locked(self) -> dict[str, Any]:
+        started = time.perf_counter()
+        result: dict[str, Any] = {
+            "ok": True, "activated": [], "deactivated": [],
+            "unchanged": [], "failed": [], "at": time.time(),
+        }
+        reg = self.registry
+        if reg is None:
+            result["ok"] = False
+            result["error"] = "no database on context; plugins not live"
+            with self._lock:
                 self._last_sync = result
-                return result
-            desired: dict[str, InstalledPlugin] = {}
-            from .manifest import version_key
-            for plugin in reg.list(enabled_only=True):
-                cur = desired.get(plugin.name)
-                if cur is None or version_key(plugin.version) > \
-                        version_key(cur.version):
-                    desired[plugin.name] = plugin
+            return result
+        desired: dict[str, InstalledPlugin] = {}
+        from .manifest import version_key
+        for plugin in reg.list(enabled_only=True):
+            cur = desired.get(plugin.name)
+            if cur is None or version_key(plugin.version) > \
+                    version_key(cur.version):
+                desired[plugin.name] = plugin
+        fingerprints = {name: self._fingerprint(plugin)
+                        for name, plugin in desired.items()}
+        to_stage: list[InstalledPlugin] = []
+        with self._lock:
             for name in sorted(set(self._active) - set(desired)):
                 self._deactivate(name)
                 result["deactivated"].append(name)
@@ -287,48 +367,85 @@ class PluginBridge:
                 active = self._active.get(name)
                 if active is not None and \
                         active.plugin.version == plugin.version and \
-                        active.plugin.path == plugin.path:
+                        active.plugin.path == plugin.path and \
+                        active.fingerprint == fingerprints[name]:
                     result["unchanged"].append(name)
-                    continue
-                outcome = self._activate(plugin)
-                if outcome["ok"]:
-                    result["activated"].append(name)
                 else:
-                    result["failed"].append(
-                        {"plugin": name, "error": outcome["error"]})
-            result["ok"] = not result["failed"]
+                    to_stage.append(plugin)
+        # Parallel staging lanes (per-plugin key = name).
+        staged: dict[str, dict[str, Any]] = {}
+        if to_stage:
+            workers = min(16, max(2, len(to_stage)))
+            try:
+                workers = max(1, int(os.environ.get(
+                    "NM_PLUGIN_LOAD_WORKERS") or workers))
+            except ValueError:
+                pass
+            if workers == 1 or len(to_stage) == 1:
+                for plugin in to_stage:
+                    staged[plugin.name] = self._stage(plugin)
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix="nm-plugin-load") as pool:
+                    outcomes = list(pool.map(self._stage, to_stage))
+                staged = {pl.name: out
+                          for pl, out in zip(to_stage, outcomes)}
+        for name in sorted(staged):
+            outcome = self._register_staged(
+                desired[name], staged[name],
+                fingerprint=fingerprints[name])
+            if outcome["ok"]:
+                result["activated"].append(name)
+            else:
+                result["failed"].append(
+                    {"plugin": name, "error": outcome["error"]})
+        result["ok"] = not result["failed"]
+        with self._lock:
             self._synced_at = result["at"]
             self._last_sync = result
-            return result
+        self._learn("sync", result["ok"],
+                    f"activated={result['activated']} "
+                    f"failed={[f['plugin'] for f in result['failed']]}",
+                    started,
+                    status=None if result["ok"] else "errored")
+        return result
 
     def activate(self, name: str) -> dict[str, Any]:
         """Enable (registry) + activate one plugin live."""
-        with self._lock:
+        with self._sync_lock:
             reg = self.registry
             if reg is None:
                 return {"ok": False, "name": name,
                         "error": "no database on context"}
             try:
                 plugin = reg.enable(name)
-            except Exception as exc:  # noqa: BLE001 - reported, not raised
+            except Exception as exc:  # noqa: BLE001 - reported
                 self._record_failure(name, "enable", exc)
                 return {"ok": False, "name": name,
                         "error": f"{type(exc).__name__}: {exc}",
                         "consent": self._consent_of(name)}
-            active = self._active.get(name)
-            if active is not None and \
-                    active.plugin.version == plugin.version:
+            fingerprint = self._fingerprint(plugin)
+            with self._lock:
+                active = self._active.get(name)
+                unchanged = active is not None and \
+                    active.plugin.version == plugin.version and \
+                    active.fingerprint == fingerprint
+            if unchanged:
                 return {"ok": True, "name": name, "active": True,
                         "version": plugin.version, "unchanged": True}
-            outcome = self._activate(plugin)
+            outcome = self._register_staged(
+                plugin, self._stage(plugin), fingerprint=fingerprint)
             return {"name": name, "version": plugin.version, **outcome}
 
     def deactivate(self, name: str) -> dict[str, Any]:
         """Deactivate live + disable in the registry."""
-        with self._lock:
-            was_active = name in self._active
-            if was_active:
-                self._deactivate(name)
+        with self._sync_lock:
+            with self._lock:
+                was_active = name in self._active
+                if was_active:
+                    self._deactivate(name)
             reg = self.registry
             if reg is None:
                 return {"ok": was_active, "name": name,
@@ -337,7 +454,8 @@ class PluginBridge:
                 plugin = reg.disable(name)
             except Exception as exc:  # noqa: BLE001
                 self._record_failure(name, "disable", exc)
-                return {"ok": False, "name": name, "was_active": was_active,
+                return {"ok": False, "name": name,
+                        "was_active": was_active,
                         "error": f"{type(exc).__name__}: {exc}"}
             return {"ok": True, "name": name, "active": False,
                     "was_active": was_active, "version": plugin.version}
@@ -351,78 +469,161 @@ class PluginBridge:
         except Exception:  # noqa: BLE001
             return None
 
-    def _activate(self, plugin: InstalledPlugin) -> dict[str, Any]:
-        """Stage + swap one plugin in. Atomic: failure registers nothing
-        new (a previously active version stays live)."""
+    def _stage(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        """Load + resolve one plugin as a staged generation.
+
+        Runs outside the state lock, in parallel with other
+        plugins. Nothing is registered and the live generation is
+        untouched; failure is this plugin's alone.
+        """
         reg = self.registry
         assert reg is not None
+        started = time.perf_counter()
         consent = reg.consent_status(plugin)
         if not consent["approved"]:
             err = PluginError(
                 f"consent not approved (NM_PLUGIN_CONSENT="
                 f"{consent['mode']}); run `nm plugin approve {plugin.name}`")
             self._record_failure(plugin.name, "consent", err)
-            return {"ok": False, "active": plugin.name in self._active,
-                    "error": str(err), "consent": consent}
-        # Stage: load code + resolve every entry before registering
-        # anything, so a broken plugin never half-registers.
+            self._learn("activate", False, str(err), started,
+                        status="denied")
+            return {"ok": False, "error": str(err), "consent": consent}
         try:
-            loaded = load_plugin(plugin.manifest, plugin.path)
-        except Exception as exc:  # noqa: BLE001
+            loaded = load_plugin(plugin.manifest, plugin.path,
+                                 activate=False)
+        except Exception as exc:  # noqa: BLE001 - isolated
             self._record_failure(plugin.name, "load", exc)
-            return {"ok": False, "active": plugin.name in self._active,
+            self._learn("activate", False,
+                        f"{type(exc).__name__}: {exc}", started,
+                        status="errored")
+            return {"ok": False,
                     "error": f"{type(exc).__name__}: {exc}"}
         try:
-            from .wiring import wire_capabilities
-            caps = wire_capabilities(
-                self.context, plugin,
-                notifier=lambda text, title="": self.deliver_notify(
-                    plugin.name, text, title=title),
-                granted=consent["granted"])
-            tool_fns: list[tuple[ContributedTool, Callable[..., Any]]] = []
-            for tool in plugin.manifest.tools:
-                if tool.entry:
-                    tool_fns.append((tool, loaded.resolve(tool.entry)))
-            cmd_fns: list[tuple[ContributedCommand,
-                                Callable[..., Any] | None]] = []
-            for cmd in plugin.manifest.commands:
-                cmd_fns.append((cmd, loaded.resolve(cmd.entry)
-                                if cmd.entry else None))
-            # Validate hook impls resolve before registering anything.
+            tool_fns = [(tool, loaded.resolve(tool.entry))
+                        for tool in plugin.manifest.tools if tool.entry]
+            cmd_fns = [(cmd, loaded.resolve(cmd.entry)
+                        if cmd.entry else None)
+                       for cmd in plugin.manifest.commands]
             for hook in plugin.manifest.hooks:
                 loaded.resolve(hook.entry)
-        except Exception as exc:  # noqa: BLE001 - rollback staged load
+        except Exception as exc:  # noqa: BLE001 - rollback staged
             self._record_failure(plugin.name, "resolve", exc)
+            self._learn("activate", False,
+                        f"{type(exc).__name__}: {exc}", started,
+                        status="errored")
             try:
                 unload_plugin(loaded)
             except Exception:  # noqa: BLE001
                 pass
-            return {"ok": False, "active": plugin.name in self._active,
+            return {"ok": False,
                     "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": True, "loaded": loaded, "consent": consent,
+                "tool_fns": tool_fns, "cmd_fns": cmd_fns,
+                "started": started}
 
-        # Swap: drop the previous version's registrations, then register.
-        if plugin.name in self._active:
-            self._deactivate(plugin.name, unload=False)
-        active = _Active(plugin=plugin, loaded=loaded, caps=caps)
-        self._active[plugin.name] = active
-        try:
-            for tool, fn in tool_fns:
-                self._register_tool(active, tool, fn)
-            for cmd, fn in cmd_fns:
-                self._register_command(active, cmd, fn)
-            active.hooks_attached = self.hook_bus.attach(loaded, caps)
-        except Exception as exc:  # noqa: BLE001 - atomic rollback
-            self._record_failure(plugin.name, "register", exc)
-            self._deactivate(plugin.name)
-            return {"ok": False, "active": False,
-                    "error": f"{type(exc).__name__}: {exc}"}
+    def _register_staged(self, plugin: InstalledPlugin,
+                         staged: dict[str, Any], *,
+                         fingerprint: str = "") -> dict[str, Any]:
+        """Swap a staged generation in, atomically.
+
+        On registration failure the previous generation is
+        re-registered (rollback) — a broken hot reload never takes
+        a working plugin down with it.
+        """
+        if not staged.get("ok"):
+            with self._lock:
+                still = plugin.name in self._active
+            return {"ok": False, "active": still,
+                    "error": staged.get("error", "stage failed"),
+                    **({"consent": staged["consent"]}
+                       if "consent" in staged else {})}
+        loaded = staged["loaded"]
+        started = staged.get("started") or time.perf_counter()
+        with self._lock:
+            try:
+                from .wiring import wire_capabilities
+                caps = wire_capabilities(
+                    self.context, plugin,
+                    notifier=lambda text, title="": self.deliver_notify(
+                        plugin.name, text, title=title),
+                    granted=staged["consent"]["granted"])
+            except Exception as exc:  # noqa: BLE001
+                self._record_failure(plugin.name, "wire", exc)
+                unload_plugin(loaded)
+                self._learn("activate", False,
+                            f"{type(exc).__name__}: {exc}", started,
+                            status="errored")
+                return {"ok": False,
+                        "active": plugin.name in self._active,
+                        "error": f"{type(exc).__name__}: {exc}"}
+            previous = self._active.get(plugin.name)
+            if previous is not None:
+                self._deactivate(plugin.name, unload=False)
+            active = _Active(
+                plugin=plugin, loaded=loaded, caps=caps,
+                fingerprint=fingerprint or self._fingerprint(plugin),
+                tool_fns=staged["tool_fns"], cmd_fns=staged["cmd_fns"])
+            self._active[plugin.name] = active
+            try:
+                for tool, fn in staged["tool_fns"]:
+                    self._register_tool(active, tool, fn)
+                for cmd, fn in staged["cmd_fns"]:
+                    self._register_command(active, cmd, fn)
+                active.hooks_attached = self.hook_bus.attach(
+                    loaded, caps)
+                loaded.activate()
+            except Exception as exc:  # noqa: BLE001 - rollback
+                self._record_failure(plugin.name, "register", exc)
+                self._deactivate(plugin.name)
+                restored = False
+                if previous is not None:
+                    restored = self._restore_previous(previous)
+                self._learn("activate", False,
+                            f"{type(exc).__name__}: {exc}", started,
+                            status="errored")
+                return {"ok": False, "active": restored,
+                        "rolled_back": restored,
+                        "error": f"{type(exc).__name__}: {exc}"}
+            if previous is not None:
+                try:
+                    unload_plugin(previous.loaded)
+                except Exception:  # noqa: BLE001
+                    pass
         _log.info("plugin %s %s live: %d tools, %d commands, %d hooks",
                   plugin.name, plugin.version, len(active.tool_names),
                   len(active.command_kinds), active.hooks_attached)
+        self._learn("activate", True,
+                    f"{plugin.name} {plugin.version}", started)
         return {"ok": True, "active": True,
                 "tools": list(active.tool_names),
                 "commands": list(active.command_kinds),
                 "hooks": active.hooks_attached}
+
+    def _restore_previous(self, previous: _Active) -> bool:
+        """Re-register the previous generation after a failed swap.
+        Caller holds the state lock."""
+        previous.tool_names = []
+        previous.command_kinds = []
+        previous.displaced_tools = {}
+        previous.displaced_commands = {}
+        self._active[previous.plugin.name] = previous
+        try:
+            for tool, fn in previous.tool_fns:
+                self._register_tool(previous, tool, fn)
+            for cmd, fn in previous.cmd_fns:
+                self._register_command(previous, cmd, fn)
+            previous.hooks_attached = self.hook_bus.attach(
+                previous.loaded, previous.caps)
+            previous.loaded.activate()
+            return True
+        except Exception as exc:  # noqa: BLE001 - honest failure
+            self._record_failure(previous.plugin.name, "rollback", exc)
+            self._deactivate(previous.plugin.name)
+            return False
+
+    def _activate(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        """Stage + swap one plugin in (back-compat entry)."""
+        return self._register_staged(plugin, self._stage(plugin))
 
     def _deactivate(self, name: str, *, unload: bool = True) -> None:
         active = self._active.pop(name, None)
@@ -638,62 +839,83 @@ class PluginBridge:
 
     def commands(self) -> dict[str, dict[str, Any]]:
         """Live command kinds → public metadata (no callables leaked)."""
+        self._ensure_synced()
         with self._lock:
-            self._ensure_synced()
             return {kind: {k: v for k, v in rec.items()
                            if not k.startswith("_")}
                     for kind, rec in sorted(self._commands.items())}
 
     def dispatch_command(self, kind: str, arg: str = "", tail: str = "",
                          message: Any = None) -> str | None:
-        """Dispatch a plugin command; ``None`` = not a plugin command."""
+        """Dispatch a plugin command; ``None`` = not a plugin command.
+
+        The record is snapshotted under the lock and executed
+        *outside* it: one slow plugin command never blocks other
+        commands, sync, or status (no serial queue behind a plugin).
+        """
+        self._ensure_synced()
         with self._lock:
-            self._ensure_synced()
             record = self._commands.get(kind) or \
                 self._commands.get(str(kind or "").lower())
-            if record is None:
-                return None
-            fn = record["_fn"]
-            if fn is None:
-                return (f"plugin command /{record['name']} "
-                        f"({record['plugin']}) is declared but has no "
-                        f"entry — uncallable")
-            tokens = f"{arg or ''} {tail or ''}".split()
-            if len(tokens) < record["min_args"] or (
-                    record["max_args"] is not None
-                    and len(tokens) > record["max_args"]):
-                usage = record["usage"] or f"/{record['name']}"
-                return f"usage: {usage}"
-            caps = record["_caps"]
-            try:
-                result = call_with_timeout(
-                    lambda: _invoke_command_entry(
-                        fn, caps, arg or "", tail or "", message),
-                    record["_timeout"],
-                    f"plugin {record['plugin']!r} command {kind!r}")
-            except Exception as exc:  # noqa: BLE001 - user-facing string
-                self._record_failure(record["plugin"], "command", exc)
-                return (f"plugin command /{record['name']} failed: "
-                        f"{type(exc).__name__}: {exc}")
-            if result is None:
-                return ""
-            if isinstance(result, str):
-                return result
-            try:
-                return json.dumps(result, default=str)
-            except (TypeError, ValueError):
-                return str(result)
+            record = dict(record) if record is not None else None
+        if record is None:
+            return None
+        fn = record["_fn"]
+        if fn is None:
+            return (f"plugin command /{record['name']} "
+                    f"({record['plugin']}) is declared but has no "
+                    f"entry — uncallable")
+        tokens = f"{arg or ''} {tail or ''}".split()
+        if len(tokens) < record["min_args"] or (
+                record["max_args"] is not None
+                and len(tokens) > record["max_args"]):
+            usage = record["usage"] or f"/{record['name']}"
+            return f"usage: {usage}"
+        caps = record["_caps"]
+        started = time.perf_counter()
+        try:
+            result = call_with_timeout(
+                lambda: _invoke_command_entry(
+                    fn, caps, arg or "", tail or "", message),
+                record["_timeout"],
+                f"plugin {record['plugin']!r} command {kind!r}")
+        except Exception as exc:  # noqa: BLE001 - user-facing string
+            self._record_failure(record["plugin"], "command", exc)
+            self._learn("dispatch_command", False,
+                        f"{record['plugin']}/{kind}: "
+                        f"{type(exc).__name__}: {exc}", started,
+                        status="errored")
+            return (f"plugin command /{record['name']} failed: "
+                    f"{type(exc).__name__}: {exc}")
+        self._learn("dispatch_command", True,
+                    f"{record['plugin']}/{kind}", started)
+        if result is None:
+            return ""
+        if isinstance(result, str):
+            return result
+        try:
+            return json.dumps(result, default=str)
+        except (TypeError, ValueError):
+            return str(result)
 
     # ── hooks ───────────────────────────────────────────────────────
     def emit(self, hook: str, *args: Any, **kwargs: Any) -> Any:
-        """Emit a hook to every live plugin implementing it."""
-        return self.hook_bus.emit(hook, *args, **kwargs)
+        """Emit a hook to every live plugin implementing it
+        (parallel within priority tiers; see PluginHookBus.emit)."""
+        started = time.perf_counter()
+        results = self.hook_bus.emit(hook, *args, **kwargs)
+        errors = results.errors
+        self._learn("emit_hook", not errors,
+                    f"{hook}: {len(results.results)} ok, "
+                    f"{len(errors)} failed", started,
+                    status=None if not errors else "errored")
+        return results
 
     # ── introspection ───────────────────────────────────────────────
     def tools(self) -> list[dict[str, Any]]:
         """Live (and refused/uncallable) contributed tool records."""
+        self._ensure_synced()
         with self._lock:
-            self._ensure_synced()
             out = [dict(m) for m in self._tools_meta]
             known = {(m["plugin"], m["name"]) for m in out}
             for name, active in self._active.items():
@@ -715,45 +937,48 @@ class PluginBridge:
 
     def list_plugins(self) -> list[dict[str, Any]]:
         """Installed plugins (latest per name) with live state."""
+        reg = self.registry
+        if reg is None:
+            return []
+        from .manifest import version_key
+        latest: dict[str, InstalledPlugin] = {}
+        versions: dict[str, list[str]] = {}
+        for plugin in reg.list():
+            versions.setdefault(plugin.name, []).append(plugin.version)
+            cur = latest.get(plugin.name)
+            if cur is None or version_key(plugin.version) > \
+                    version_key(cur.version):
+                latest[plugin.name] = plugin
         with self._lock:
-            reg = self.registry
-            if reg is None:
-                return []
-            from .manifest import version_key
-            latest: dict[str, InstalledPlugin] = {}
-            versions: dict[str, list[str]] = {}
-            for plugin in reg.list():
-                versions.setdefault(plugin.name, []).append(plugin.version)
-                cur = latest.get(plugin.name)
-                if cur is None or version_key(plugin.version) > \
-                        version_key(cur.version):
-                    latest[plugin.name] = plugin
-            out: list[dict[str, Any]] = []
-            for name in sorted(latest):
-                plugin = latest[name]
-                active = self._active.get(name)
-                out.append({
-                    "name": name, "version": plugin.version,
-                    "versions": sorted(versions[name]),
-                    "enabled": plugin.enabled,
-                    "active": active is not None and
-                    active.plugin.version == plugin.version,
-                    "display_name": plugin.manifest.display_name,
-                    "description": plugin.manifest.description,
-                    "permissions": list(plugin.manifest.permissions),
-                    "consent": reg.consent_status(plugin),
-                    "contributes": plugin.manifest.contribution_summary(),
-                    "contribution_detail":
-                        plugin.manifest.contribution_detail(),
-                    "warnings": list(plugin.manifest.warnings),
-                    "path": plugin.path,
-                })
-            return out
+            active_versions = {name: a.plugin.version
+                               for name, a in self._active.items()}
+        out: list[dict[str, Any]] = []
+        for name in sorted(latest):
+            plugin = latest[name]
+            out.append({
+                "name": name, "version": plugin.version,
+                "versions": sorted(versions[name],
+                                   key=version_key),
+                "enabled": plugin.enabled,
+                "active": active_versions.get(name) == plugin.version,
+                "display_name": plugin.manifest.display_name,
+                "description": plugin.manifest.description,
+                "permissions": list(plugin.manifest.permissions),
+                "conflicts": [{"name": c.name, "spec": c.spec}
+                              for c in plugin.manifest.conflicts],
+                "consent": reg.consent_status(plugin),
+                "contributes": plugin.manifest.contribution_summary(),
+                "contribution_detail":
+                    plugin.manifest.contribution_detail(),
+                "warnings": list(plugin.manifest.warnings),
+                "path": plugin.path,
+            })
+        return out
 
     def info(self, name: str) -> dict[str, Any]:
         """One plugin's full record (installed + live + consent)."""
-        with self._lock:
-            self._ensure_synced()
+        self._ensure_synced()
+        if True:
             for row in self.list_plugins():
                 if row["name"] == name:
                     return {"ok": True, **row}
@@ -773,28 +998,20 @@ class PluginBridge:
 
     def status(self) -> dict[str, Any]:
         """Full live status for surfaces/CLI (JSON-safe)."""
+        self._ensure_synced()
+        try:
+            shipping = _shipping_list(self.plugin_home)
+        except Exception:  # noqa: BLE001
+            shipping = []
+        try:
+            skill_packs = list_skill_packs(self.plugin_home)
+        except Exception:  # noqa: BLE001
+            skill_packs = []
         with self._lock:
-            self._ensure_synced()
-            try:
-                shipping = _shipping_list(self.plugin_home)
-            except Exception:  # noqa: BLE001
-                shipping = []
-            try:
-                skill_packs = list_skill_packs(self.plugin_home)
-            except Exception:  # noqa: BLE001
-                skill_packs = []
-            return {
-                "live": True,
+            snapshot = {
                 "synced_at": self._synced_at,
                 "last_sync": self._last_sync,
-                "conflict_policy": conflict_policy(),
-                "consent_mode": consent_mode(),
-                "plugin_home": str(self.plugin_home),
-                "plugins": self.list_plugins(),
                 "active": sorted(self._active),
-                "commands": self.commands(),
-                "tools": self.tools(),
-                "hooks": self.hook_bus.hooks(),
                 "failures": list(self.failures),
                 "conflicts": list(self.conflicts),
                 "notifications": {
@@ -802,10 +1019,20 @@ class PluginBridge:
                     "delivered": self._delivered,
                     "notifier_wired": self._notifier() is not None,
                 },
-                "shipping": shipping,
-                "skill_packs": skill_packs,
             }
-
+        return {
+            "live": True,
+            **snapshot,
+            "conflict_policy": conflict_policy(),
+            "consent_mode": consent_mode(),
+            "plugin_home": str(self.plugin_home),
+            "plugins": self.list_plugins(),
+            "commands": self.commands(),
+            "tools": self.tools(),
+            "hooks": self.hook_bus.hooks(),
+            "shipping": shipping,
+            "skill_packs": skill_packs,
+        }
 
 # ── entry invocation shapes ─────────────────────────────────────────
 

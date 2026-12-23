@@ -1,0 +1,285 @@
+"""The planning department: a complete corporation, one system.
+
+Specialists: world graph (``graph.py``), routing (``route.py``),
+estimates/PERT/Monte-Carlo (``estimates.py``), congestion
+(``congestion.py``), counterfactuals (``counterfactual.py``),
+commerce logistics (``commerce_logistics.py``), commitment sync
+(``commitment_sync.py``), graph missions (``graph_missions.py``),
+caps/config/failures, and the unified service surface
+(``service.py`` — chat ``/planning``, ``nm planning`` and the
+brain tool all delegate there).
+
+This module is the department around them: specialist registry
+covering every module, true-label learning through
+``nomorals.core.department_learning`` (wired into
+:class:`~nomorals.planning.service.PlanningService` actions —
+success, failure and denied access-paths recorded as what they
+are), health/QA/speed surfaces, and a standalone proof
+(``python -m nomorals.planning.department health|qa|speed|demo|learning``)
+that runs pure/hermetic — no network, no credentials, no writes
+outside a temp dir.  Truly free: planning advises, never filters
+what the owner may plan; caps are 0 = unlimited unless the owner
+pins them.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from typing import Any
+
+__all__ = [
+    "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
+    "TOOL_SPEC", "specialist_registry", "capability_matrix",
+    "record_planning_outcome", "learning_stats",
+    "department_status", "health", "qa_self_check", "speed_proof",
+    "demo", "main",
+]
+
+DEPARTMENT = "planning"
+SCHEMA = "planning-department/1"
+MODULES = ("__init__", "caps", "commerce_logistics",
+           "commitment_sync", "config", "congestion",
+           "counterfactual", "estimates", "failures", "graph",
+           "graph_missions", "route", "service", "department")
+CAPABILITIES = (
+    "world_graph", "disruption_alerts", "routing", "eta_estimates",
+    "pert", "monte_carlo", "calibration", "congestion",
+    "counterfactual", "logistics", "commitment_sync",
+    "graph_missions", "caps", "failures", "service_surface",
+    "learning", "health_qa", "speed_proof",
+)
+
+SPECIALISTS = (
+    {"name": "world-graph", "unit": "graph",
+     "capabilities": ("world_graph", "disruption_alerts"),
+     "entrypoint": "nomorals.planning.graph.WorldGraph",
+     "description": "Owner's world graph, disruption blast radius."},
+    {"name": "routing", "unit": "route",
+     "capabilities": ("routing",),
+     "entrypoint": "nomorals.planning.route.RoutePlanner",
+     "description": "Route solving + learned cost model."},
+    {"name": "estimates", "unit": "estimates",
+     "capabilities": ("eta_estimates", "pert", "monte_carlo",
+                      "calibration"),
+     "entrypoint": "nomorals.planning.estimates.monte_carlo",
+     "description": "Honest bands: PERT, Monte-Carlo critical "
+                    "path, calibration against recorded actuals."},
+    {"name": "congestion", "unit": "congestion",
+     "capabilities": ("congestion",),
+     "entrypoint": "nomorals.planning.congestion.ContentionMonitor",
+     "description": "Resource contention holds + route-around."},
+    {"name": "counterfactual", "unit": "counterfactual",
+     "capabilities": ("counterfactual",),
+     "entrypoint": "nomorals.planning.counterfactual.compare_options",
+     "description": "What-if simulation, least-disruptive option."},
+    {"name": "logistics", "unit": "commerce_logistics",
+     "capabilities": ("logistics",),
+     "entrypoint": "nomorals.planning.commerce_logistics."
+                   "plan_logistics_step",
+     "description": "Costed shipping step; quote vs labelled "
+                    "fallback always distinguished."},
+    {"name": "commitment-sync", "unit": "commitment_sync",
+     "capabilities": ("commitment_sync",),
+     "entrypoint": "nomorals.planning.commitment_sync",
+     "description": "Commitments <-> graph/scheduler sync."},
+    {"name": "graph-missions", "unit": "graph_missions",
+     "capabilities": ("graph_missions",),
+     "entrypoint": "nomorals.planning.graph_missions",
+     "description": "Missions planned over the world graph."},
+    {"name": "caps-config-failures", "unit": "caps",
+     "capabilities": ("caps", "failures"),
+     "entrypoint": "nomorals.planning.caps",
+     "description": "Owner caps (0 = unlimited), config, failure "
+                    "ledger (config.py/failures.py units)."},
+    {"name": "config", "unit": "config",
+     "capabilities": ("caps",),
+     "entrypoint": "nomorals.planning.config",
+     "description": "Monte-Carlo/list bounds, 0 = unlimited."},
+    {"name": "failures", "unit": "failures",
+     "capabilities": ("failures",),
+     "entrypoint": "nomorals.planning.failures.recent_failures",
+     "description": "Planning failure ledger."},
+    {"name": "service", "unit": "service",
+     "capabilities": ("service_surface",),
+     "entrypoint": "nomorals.planning.service.PlanningService",
+     "description": "One service for chat/CLI/brain tool."},
+    {"name": "department", "unit": "department",
+     "capabilities": ("learning", "health_qa", "speed_proof"),
+     "entrypoint": "nomorals.planning.department.health",
+     "description": "Learning ledger, health/QA/speed proof."},
+)
+
+TOOL_SPEC = {
+    "name": "planning_department",
+    "description": "Planning department: status, health, QA, "
+                   "speed, demo, learning, capabilities.",
+    "actions": ["status", "health", "qa", "speed", "demo",
+                "learning", "capabilities"],
+    "department": DEPARTMENT,
+}
+
+
+def specialist_registry() -> list[dict[str, Any]]:
+    return [dict(s) for s in SPECIALISTS]
+
+
+def capability_matrix() -> dict[str, Any]:
+    covered = {c for s in SPECIALISTS for c in s["capabilities"]}
+    return {"department": DEPARTMENT, "modules": list(MODULES),
+            "capabilities": list(CAPABILITIES),
+            "covered": sorted(covered),
+            "uncovered": [c for c in CAPABILITIES if c not in covered],
+            "specialists": specialist_registry()}
+
+
+def record_planning_outcome(action: str, success: bool, *,
+                            detail: str = "",
+                            latency_ms: float | None = None,
+                            status: str | None = None
+                            ) -> dict[str, Any]:
+    """True-label department learning, fail-open.
+
+    ``denied`` = an access path was blocked (bad input shape, a
+    cap the owner set) — never incompetence, never success;
+    ``errored`` = the organ failed.  Learning never breaks planning.
+    """
+    try:
+        from ..core.department_learning import record_outcome
+        return record_outcome(DEPARTMENT, action, success,
+                              detail=detail, latency_ms=latency_ms,
+                              status=status)
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        return {"recorded": False, "department": DEPARTMENT,
+                "action": action}
+
+
+def learning_stats() -> dict[str, Any]:
+    try:
+        from ..core.department_learning import (
+            department_learning_stats, evolution_targets)
+        return {"stats": department_learning_stats(DEPARTMENT),
+                "evolution_targets": [
+                    t for t in evolution_targets()
+                    if t.get("department") == DEPARTMENT]}
+    except Exception as exc:  # noqa: BLE001
+        return {"stats": {}, "evolution_targets": [],
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def qa_self_check() -> dict[str, Any]:
+    """Hermetic proof: PERT math, Monte-Carlo DAG, logistics
+    fallback honesty, registry coverage.  Pure computation only."""
+    started = time.perf_counter()
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "ok": bool(ok),
+                       "detail": detail})
+
+    from .estimates import monte_carlo, pert
+    te, sigma = pert(10, 20, 60)
+    check("pert beta mean + sigma",
+          abs(te - 25.0) < 0.01 and abs(sigma - 50 / 6) < 0.01,
+          f"te={te} sigma={sigma}")
+    check("pert bad input is honest zero, never a crash",
+          pert("x", None, -1) == (0.0, 0.0))  # type: ignore[arg-type]
+    result = monte_carlo("qa", [
+        {"id": "a", "label": "a", "optimistic": 5,
+         "most_likely": 10, "pessimistic": 20},
+        {"id": "b", "label": "b", "optimistic": 5,
+         "most_likely": 10, "pessimistic": 20,
+         "depends_on": ["a"]},
+    ], iterations=400, seed=7)
+    check("monte-carlo DAG percentiles ordered",
+          bool(result.ok) and 0 < result.p50 <= result.p90,
+          f"p50={result.p50} p90={result.p90} mean={result.mean}")
+    from .service import PlanningService
+    svc = PlanningService()
+    out = svc.montecarlo("qa", [
+        {"id": "a", "optimistic": 1, "most_likely": 2,
+         "pessimistic": 3}], iterations=50, seed=1)
+    check("service montecarlo surface", bool(out.get("ok")))
+    bad = svc.montecarlo("qa", [], iterations=10)
+    check("service montecarlo empty steps fails honestly",
+          not bad.get("ok"), str(bad.get("reason")))
+    logistics = svc.logistics("qa parcel", origin="Lagos",
+                              destination="Abuja", weight_kg=2.0,
+                              distance_km=700)
+    check("logistics labels quote vs fallback",
+          "estimated" in logistics and "quote_source" in logistics,
+          str(logistics.get("quote_source")))
+    matrix = capability_matrix()
+    check("every capability owned", not matrix["uncovered"],
+          str(matrix["uncovered"]))
+    check("every module covered",
+          {s["unit"] for s in SPECIALISTS} >= set(MODULES)
+          - {"__init__"}, "")
+    ok_all = all(c["ok"] for c in checks)
+    record_planning_outcome(
+        "department_qa", ok_all,
+        latency_ms=(time.perf_counter() - started) * 1000,
+        status=None if ok_all else "errored")
+    return {"ok": ok_all, "department": DEPARTMENT,
+            "checks": checks, "capability_matrix": matrix}
+
+
+def speed_proof() -> dict[str, Any]:
+    from .estimates import monte_carlo
+    steps = [{"id": f"s{i}", "optimistic": 5, "most_likely": 10,
+              "pessimistic": 30,
+              **({"depends_on": [f"s{i-1}"]} if i else {})}
+             for i in range(12)]
+    started = time.perf_counter()
+    result = monte_carlo("speed", steps, iterations=2000, seed=3)
+    elapsed = time.perf_counter() - started
+    ok = bool(getattr(result, "ok", False))
+    record_planning_outcome("speed_proof", ok,
+                            latency_ms=elapsed * 1000,
+                            status=None if ok else "errored")
+    return {"ok": ok, "iterations": 2000, "steps": len(steps),
+            "seconds": round(elapsed, 3)}
+
+
+def demo() -> dict[str, Any]:
+    from .service import PlanningService
+    svc = PlanningService()
+    return {"pert": svc.pert("demo task", 10, 20, 60),
+            "montecarlo_ok": svc.montecarlo("demo", [
+                {"id": "a", "optimistic": 5, "most_likely": 10,
+                 "pessimistic": 20}], iterations=200,
+                seed=1).get("ok")}
+
+
+def department_status() -> dict[str, Any]:
+    return {"department": DEPARTMENT, "schema": SCHEMA,
+            "capability_matrix": capability_matrix(),
+            "learning": learning_stats()}
+
+
+def health() -> dict[str, Any]:
+    qa = qa_self_check()
+    return {"ok": qa["ok"], "department": DEPARTMENT,
+            "checks_failed": [c["name"] for c in qa["checks"]
+                              if not c["ok"]]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    verb = args[0] if args else "health"
+    verbs = {"health": health, "qa": qa_self_check,
+             "speed": speed_proof, "demo": demo,
+             "learning": learning_stats,
+             "status": department_status,
+             "capabilities": capability_matrix}
+    if verb not in verbs:
+        print("usage: python -m nomorals.planning.department "
+              "[health|qa|speed|demo|learning|status|capabilities]")
+        return 2
+    data = verbs[verb]()
+    print(json.dumps(data, indent=2, default=str))
+    return 0 if data.get("ok", True) is not False else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -203,20 +203,33 @@ _HOOK_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # ── version ordering + spec satisfaction ────────────────────────────
 
 def version_key(version: str) -> tuple:
-    """Ordering key so 1.10.0 > 1.9.0 and 1.0.0 > 1.0.0-beta.
-
-    Compares the numeric core first; a release (no suffix) sorts above
-    the same core with a prerelease suffix, per semver.
+    """Semver ordering key: 1.10.0 > 1.9.0, 1.0.0 > 1.0.0-beta.2,
+    beta.10 > beta.2 (numeric prerelease ids compare numerically),
+    1.0 == 1.0.0 (core padded), and build metadata (+build) is
+    ignored for precedence, per semver §10-11. The legacy compact
+    prerelease spellings the version regex allows (``1.0.0a1`` /
+    ``1.0.0b2``) parse as prereleases too.
     """
-    parts = re.split(r"[.\-+]", str(version))
-    nums: list[int] = []
-    suffix: list[str] = []
-    for p in parts:
-        if p.isdigit() and not suffix:
-            nums.append(int(p))
-        else:
-            suffix.append(p)
-    return (tuple(nums), (1,) if not suffix else (0, tuple(suffix)))
+    text = str(version).strip()
+    core_text, _, _build = text.partition("+")  # build: no precedence
+    core_text, dash, pre_text = core_text.partition("-")
+    compact = re.match(r"^(\d+(?:\.\d+){0,2})([ab])(\d+)$", core_text)
+    if compact and not dash:
+        core_text = compact.group(1)
+        pre_text = f"{compact.group(2)}.{compact.group(3)}"
+        dash = "-"
+    nums = [int(p) for p in core_text.split(".") if p.isdigit()]
+    while len(nums) < 3:
+        nums.append(0)
+    if not dash or not pre_text:
+        return (tuple(nums), (1,))
+    # Semver prerelease: numeric ids compare numerically and sort
+    # below alphanumeric ids; a shorter list sorts below a longer
+    # one when it is a prefix (tuple comparison gives that).
+    pre = tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in pre_text.split(".") if part != "")
+    return (tuple(nums), (0, pre))
 
 
 def parse_version_spec(spec: str) -> list[tuple[str, str]]:
@@ -309,9 +322,14 @@ def validate_against_schema(value: Any, schema: dict[str, Any],
                 want == "number" and isinstance(value, bool)):
             raise _schema_error(
                 where, f"want {want}, got {type(value).__name__}")
-    if "enum" in schema and value not in schema["enum"]:
-        raise _schema_error(where, f"{value!r} not in enum {schema['enum']!r}")
-    if want == "string" and isinstance(value, str):
+    if "enum" in schema:
+        # bool/int are distinct JSON values: True must not match 1.
+        if not any(value == option
+                   and isinstance(value, bool) == isinstance(option, bool)
+                   for option in schema["enum"]):
+            raise _schema_error(
+                where, f"{value!r} not in enum {schema['enum']!r}")
+    if isinstance(value, str) and (want == "string" or want is None):
         if "minLength" in schema and len(value) < schema["minLength"]:
             raise _schema_error(where, "string too short")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
@@ -319,7 +337,8 @@ def validate_against_schema(value: Any, schema: dict[str, Any],
         if "pattern" in schema and not re.search(schema["pattern"], value):
             raise _schema_error(
                 where, f"does not match pattern {schema['pattern']!r}")
-    if want in ("integer", "number") and isinstance(value, (int, float)) \
+    if (want in ("integer", "number") or want is None) and \
+            isinstance(value, (int, float)) \
             and not isinstance(value, bool):
         for bound, op in (("minimum", lambda v, b: v >= b),
                           ("maximum", lambda v, b: v <= b),
@@ -328,12 +347,16 @@ def validate_against_schema(value: Any, schema: dict[str, Any],
             if bound in schema and not op(value, schema[bound]):
                 raise _schema_error(
                     where, f"{value!r} violates {bound}={schema[bound]!r}")
-    if want == "array" and isinstance(value, list):
+    if (want == "array" or want is None) and isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            raise _schema_error(where, "array too short")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            raise _schema_error(where, "array too long")
         items = schema.get("items")
         if isinstance(items, dict):
             for i, item in enumerate(value):
                 validate_against_schema(item, items, f"{where}[{i}]")
-    if want == "object" and isinstance(value, dict):
+    if (want == "object" or want is None) and isinstance(value, dict):
         required = schema.get("required", [])
         for req in required:
             if req not in value:
@@ -342,11 +365,17 @@ def validate_against_schema(value: Any, schema: dict[str, Any],
         for key, sub in props.items():
             if key in value and isinstance(sub, dict):
                 validate_against_schema(value[key], sub, f"{where}.{key}")
-        if schema.get("additionalProperties") is False:
+        additional = schema.get("additionalProperties")
+        if additional is False:
             unknown = [k for k in value if k not in props]
             if unknown:
                 raise _schema_error(
                     where, f"additional properties not allowed: {unknown}")
+        elif isinstance(additional, dict):
+            for key, item in value.items():
+                if key not in props:
+                    validate_against_schema(
+                        item, additional, f"{where}.{key}")
 
 
 def apply_schema_defaults(value: Any, schema: dict[str, Any]) -> Any:
@@ -561,6 +590,10 @@ class PluginManifest:
     tags: list[str] = field(default_factory=list)
     requires_devon: str = ""
     dependencies: list[PluginDependency] = field(default_factory=list)
+    #: Plugins this one cannot coexist with (name + optional spec):
+    #: install/activation refuses when a conflicting plugin is
+    #: installed at a matching version. Same spelling as dependencies.
+    conflicts: list[PluginDependency] = field(default_factory=list)
     requirements: list[str] = field(default_factory=list)
     config_schema: dict[str, Any] = field(default_factory=dict)
     default_config: dict[str, Any] = field(default_factory=dict)
@@ -622,6 +655,9 @@ class PluginManifest:
             "requires_devon": self.requires_devon,
             "dependencies": [
                 {"name": d.name, "spec": d.spec} for d in self.dependencies
+            ],
+            "conflicts": [
+                {"name": d.name, "spec": d.spec} for d in self.conflicts
             ],
             "requirements": list(self.requirements),
             "entry_points": dict(self.entry_points),
@@ -690,9 +726,16 @@ def _entry_target(target: Any, where: str) -> str:
         raise ManifestError(
             f"{where} must look like 'module:attr', got {target!r}")
     module, _, attr = target.partition(":")
-    if not module.strip() or not attr.strip():
+    module, attr = module.strip(), attr.strip()
+    if not module or not attr:
         raise ManifestError(f"{where} has an empty module or attr: {target!r}")
-    return target
+    if not all(part.isidentifier() for part in module.split(".")):
+        raise ManifestError(
+            f"{where} module {module!r} must be a dotted identifier path")
+    if not all(part.isidentifier() for part in attr.split(".")):
+        raise ManifestError(
+            f"{where} attr {attr!r} must be a dotted identifier path")
+    return f"{module}:{attr}"
 
 
 def _parse_dependencies(raw: Any) -> list[PluginDependency]:
@@ -759,6 +802,8 @@ def _parse_hooks(raw: Any) -> list[PluginHook]:
                     f"hook {name!r}: priority must be an integer")
             target = target.get("entry", "")
         entry = _entry_target(target, f"hook {name!r}")
+        if any(h.name == name for h in out):
+            raise ManifestError(f"duplicate hook {name!r} in one plugin")
         out.append(PluginHook(name=name, entry=entry, priority=priority))
     return out
 
@@ -948,6 +993,7 @@ def _parse_limits(raw: Any) -> dict[str, float]:
 _KNOWN_TOP_LEVEL = {
     "name", "version", "display_name", "description", "author", "license",
     "homepage", "icon", "tags", "requires_devon", "dependencies",
+    "conflicts",
     "requirements", "entry_points", "lifecycle", "hooks", "contributes",
     "config_schema", "default_config", "permissions", "limits",
     "purge_data_on_remove", "warnings",
@@ -980,6 +1026,8 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
     if unknown:
         raise ManifestError(
             f"unknown permissions {unknown}; known: {sorted(KNOWN_PERMISSIONS)}")
+    # Dedupe, order preserved — a repeated permission is one grant.
+    permissions = list(dict.fromkeys(str(p) for p in permissions))
     requires_devon = _req_str(data, "requires_devon")
     if requires_devon:
         parse_version_spec(requires_devon)  # fail fast on garbage
@@ -1000,6 +1048,29 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
     if not isinstance(purge, bool):
         raise ManifestError("purge_data_on_remove must be a boolean")
     extra = {k: v for k, v in data.items() if k not in _KNOWN_TOP_LEVEL}
+    dependencies = _parse_dependencies(data.get("dependencies"))
+    conflicts = _parse_dependencies(data.get("conflicts"))
+    for label, entries in (("dependency", dependencies),
+                           ("conflict", conflicts)):
+        seen: dict[str, str] = {}
+        for entry in entries:
+            if entry.name == name:
+                raise ManifestError(
+                    f"plugin {name!r} cannot declare itself as a {label}")
+            if entry.name in seen and seen[entry.name] != entry.spec:
+                raise ManifestError(
+                    f"duplicate {label} {entry.name!r} with conflicting "
+                    f"specs {seen[entry.name]!r} and {entry.spec!r}")
+            seen[entry.name] = entry.spec
+    both = {d.name for d in dependencies} & {c.name for c in conflicts}
+    if both:
+        raise ManifestError(
+            f"plugin {name!r} both depends on and conflicts with "
+            f"{sorted(both)}")
+    # Exact duplicates collapse to one entry.
+    dependencies = list({(d.name, d.spec): d
+                         for d in dependencies}.values())
+    conflicts = list({(c.name, c.spec): c for c in conflicts}.values())
     commands, tools = _parse_contributes(data.get("contributes"))
     return PluginManifest(
         name=name,
@@ -1012,7 +1083,8 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
         icon=_req_str(data, "icon"),
         tags=_opt_str_list(data, "tags"),
         requires_devon=requires_devon,
-        dependencies=_parse_dependencies(data.get("dependencies")),
+        dependencies=dependencies,
+        conflicts=conflicts,
         requirements=_opt_str_list(data, "requirements"),
         entry_points={str(k): str(v) for k, v in entry_points.items()},
         lifecycle=_parse_lifecycle(data.get("lifecycle"), entry_points),
@@ -1021,7 +1093,7 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
         tools=tools,
         config_schema=config_schema,
         default_config=default_config,
-        permissions=[str(p) for p in permissions],
+        permissions=permissions,
         limits=_parse_limits(data.get("limits")),
         purge_data_on_remove=purge,
         extra=extra,

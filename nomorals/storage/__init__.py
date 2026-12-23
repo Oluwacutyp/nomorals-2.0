@@ -5,7 +5,8 @@ from __future__ import annotations
 from .analytics import AnalyticsBackend, DuckDBAnalytics, SQLiteAnalytics, open_analytics
 from .backup import BackupInfo, BackupManager, RetentionPolicy
 from .blob import BlobInfo, BlobStore
-from .db import AsyncDatabase, Database, Row, transaction
+from .db import (AsyncDatabase, Database, Row, ThreadLocalSQLite,
+                 organ_connection, transaction)
 from .docstore import (
     BackendHealth,
     DocumentStore,
@@ -140,4 +141,9 @@ __all__ = [
     "run_parity_gate",
     "storage_backend_status",
     "transaction",
+    "ThreadLocalSQLite",
+    "organ_connection",
 ]
+
+# Wave 9 department corporation (registry/lanes/learning/QA/proofs).
+from . import department as department  # noqa: E402,F401

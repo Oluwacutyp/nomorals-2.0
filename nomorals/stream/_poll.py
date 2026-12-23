@@ -95,7 +95,15 @@ def max_drain_depth() -> int | None:
 
 
 def _ts_of(ev: dict[str, Any]) -> float:
-    return float(ev.get("ts", 0) or 0)
+    """Event timestamp; malformed/NaN/inf read as 0, never raise —
+    one poisoned event must not kill the poller for every stream."""
+    try:
+        ts = float(ev.get("ts", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if ts != ts or ts in (float("inf"), float("-inf")):
+        return 0.0
+    return ts
 
 
 def _id_of(ev: dict[str, Any]) -> str:
@@ -127,11 +135,15 @@ def query_page(
             "since": since, "topic": topic, "limit": _effective_limit(limit)}
         if until is not None:
             kwargs["until"] = until
-        return timeline.query(**kwargs)
+        rows = timeline.query(**kwargs)
+        return list(rows) if isinstance(rows, (list, tuple)) else []
     finally:
         close = getattr(timeline, "close", None)
         if callable(close):
-            close()
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - close never masks query
+                _log.debug("timeline close failed", exc_info=True)
 
 
 def classify_one(
@@ -148,7 +160,15 @@ def classify_one(
     eid = _id_of(ev)
     if ts > cursor:
         return True, ts, {eid} if eid else set()
-    if ts == cursor and eid and eid not in seen_at_cursor:
+    if eid and eid not in seen_at_cursor:
+        # Same-timestamp sibling, or an out-of-order/late event
+        # (ts < cursor) this stream has never seen: deliver it
+        # (at-least-once) rather than silently losing it, remember
+        # the id, and never move the cursor backwards. The seen set
+        # is capped: past the cap it resets to the current id, so
+        # dedup degrades to at-least-once instead of unbounded memory.
+        if len(seen_at_cursor) >= 50_000:
+            seen_at_cursor = set()
         seen_at_cursor.add(eid)
         return True, cursor, seen_at_cursor
     return False, cursor, seen_at_cursor
@@ -181,6 +201,7 @@ def drain_backlog(
     seen_at_cursor: set[str],
     *,
     limit: int | None = None,
+    on_truncate: Callable[[dict[str, Any]], None] | None = None,
     _floor: float | None = None,
     _ceiling: float | None = None,
     _depth: int = 0,
@@ -216,6 +237,11 @@ def drain_backlog(
         _log.warning(
             "stream: backlog of >%d events at/above ts %r truncated for "
             "this poll (depth=%d)", limit, oldest, _depth)
+        if on_truncate is not None:
+            # Honest gap signal to the subscriber, not just a log line.
+            on_truncate({"reason": "backlog_truncated",
+                         "limit": limit, "oldest_ts": oldest,
+                         "depth": _depth})
         new, cursor, seen_at_cursor = advance_cursor(
             events, cursor, seen_at_cursor)
         for ev in new:
@@ -224,7 +250,8 @@ def drain_backlog(
     # Drain the older slice first, then this page.
     cursor, seen_at_cursor = drain_backlog(
         sink, timeline_factory, topic, cursor, seen_at_cursor,
-        limit=limit, _floor=floor, _ceiling=oldest, _depth=_depth + 1)
+        limit=limit, on_truncate=on_truncate,
+        _floor=floor, _ceiling=oldest, _depth=_depth + 1)
     new, cursor, seen_at_cursor = advance_cursor(
         events, cursor, seen_at_cursor)
     for ev in new:

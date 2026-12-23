@@ -323,6 +323,16 @@ class SkillRunner:
             latency_ms=(time.perf_counter() - started) * 1000.0,
             run_id=run_id, continued_steps=continued)
         self._record_bench(installed, result)
+        # True label: a chain that only finished because
+        # on_error.continue carried it past a failed step is a
+        # degraded run, not a clean success — bench and learning
+        # both record it as failure so compile/canary gates and
+        # evolution targets see the truth.
+        self._record_learning(
+            result, success=not continued,
+            detail=(f"skill={installed.name} "
+                    f"continued_steps={continued}" if continued
+                    else f"skill={installed.name}"))
         return result
 
     # ── dry run: plan without invoking ───────────────────────────────────
@@ -443,7 +453,10 @@ class SkillRunner:
             attempts += 1
             outcome, error = self._dispatch_once(
                 installed.name, tool_name, kwargs, timeout_s)
-            if outcome is not None:
+            # Success is "no error", never "value is not None": a
+            # tool legitimately returning None (Ok(None)) is a
+            # success, not a failure to retry with an empty error.
+            if not error:
                 latency_ms = (time.perf_counter() - step_started) * 1000.0
                 return StepResult(index=index, tool=tool_name, ok=True,
                                   input=kwargs, output=outcome,
@@ -535,7 +548,7 @@ class SkillRunner:
         if isinstance(outcome, Err):
             error = outcome.error
             message = getattr(error, "message", None) or str(error)
-            return None, message
+            return None, message or f"tool {tool_name!r} failed"
         if isinstance(outcome, Ok):
             return outcome.value, ""
         # Defensive: an unknown Outcome subtype is a failure, not a crash.
@@ -547,10 +560,10 @@ class SkillRunner:
         """Temporal-style classification: retry unless permanent."""
         low = (error or "").lower()
         for marker in policy.get("non_retryable_errors", []):
-            if marker and marker in low:
+            if marker and str(marker).lower() in low:
                 return False
         for marker in policy.get("retryable_errors", []):
-            if marker and marker in low:
+            if marker and str(marker).lower() in low:
                 return True
         for marker in _PERMANENT_MARKERS:
             if marker in low:
@@ -630,6 +643,17 @@ class SkillRunner:
             outputs=outputs or {}, latency_ms=latency_ms,
             failed_step=failed_step, error=error, ticket=ticket,
             run_id=run_id)
+        # True-label learning for every finished run: disabled /
+        # capability-denied routes grade the access path (denied),
+        # everything else that failed grades as failure.
+        low = (error or "").lower()
+        status = None
+        if not ok and (disabled or "capability" in low
+                       or "denied" in low or "forbidden" in low):
+            status = "denied"
+        self._record_learning(
+            result, success=ok, status=status,
+            detail=f"skill={name} {error[:160]}".strip())
         installed = self.registry.get(name, version or None)
         if installed is not None and record_bench:
             self._record_bench(installed, result)
@@ -645,8 +669,11 @@ class SkillRunner:
                       result: SkillResult) -> None:
         if self.bench is None:
             return
-        self.bench.record(installed.name, installed.version,
-                          success=result.ok, latency_ms=result.latency_ms)
+        # Continued-on-error is degraded, not bench success.
+        self.bench.record(
+            installed.name, installed.version,
+            success=result.ok and not result.continued_steps,
+            latency_ms=result.latency_ms)
         record_steps = getattr(self.bench, "record_steps", None)
         if callable(record_steps) and result.steps:
             try:
@@ -654,6 +681,22 @@ class SkillRunner:
                              result.steps)
             except Exception as exc:  # noqa: BLE001 — bench never sinks runs
                 _log.debug("skill bench step recording failed: %s", exc)
+
+    @staticmethod
+    def _record_learning(result: SkillResult, *, success: bool,
+                         detail: str = "",
+                         status: str | None = None) -> None:
+        """Feed the department-learning contract (fail-open).
+
+        Success AND failure teach under their true label; dry runs
+        never reach here (planning is not an outcome)."""
+        try:
+            from .department import record_skills_outcome
+            record_skills_outcome(
+                "run", success, detail=detail,
+                latency_ms=result.latency_ms, status=status)
+        except Exception as exc:  # noqa: BLE001 — learning never sinks runs
+            _log.debug("skill learning record failed: %s", exc)
 
 
 def parse_resolve(expr: str, skill_input: dict[str, Any],

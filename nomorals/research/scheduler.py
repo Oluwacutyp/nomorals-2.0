@@ -8,6 +8,7 @@ being rare and good, not frequent and noisy.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, Callable
@@ -130,29 +131,60 @@ class ResearchScheduler:
                 due.append(job)
         return due
 
-    def run_due(self, now: float | None = None) -> list[JobReport]:
-        """Run every due job once. Per-job failures are captured in the
-        report; a job that can't run at all still records its run so a
-        broken job doesn't hot-loop."""
-        reports: list[JobReport] = []
-        for job in self.due_jobs(now):
+    def run_due(self, now: float | None = None,
+                *, workers: int | None = None) -> list[JobReport]:
+        """Run every due job once, IN PARALLEL lanes.
+
+        The old serial loop meant one slow job (a deep fetch chain)
+        starved every other watch behind it — the slow-queue failure
+        in miniature. Jobs are independent (own queries, own state
+        row), so they run concurrently, order of reports preserved;
+        owner pin NM_RESEARCH_WORKERS wins without limit, workers=1
+        forces the old serial behaviour. Per-job failures are
+        captured in the report; a job that can't run at all still
+        records its run so a broken job doesn't hot-loop."""
+        due = self.due_jobs(now)
+        width = workers
+        if width is None:
             try:
-                report = execute_job(job, self.rctx)
-                status = (
-                    f"ok d={report.delivered} s={report.skipped}"
-                    if not report.errors
-                    else f"errors: {report.errors[0][:100]}"
-                )
-            except Exception as exc:  # noqa: BLE001 - one dead job != dead scheduler
-                _log.warning("research job %s failed: %s", job.id, exc)
-                report = JobReport(
-                    job_id=job.id, findings=0, delivered=0, skipped=0,
-                    errors=[str(exc)],
-                )
-                status = f"failed: {exc}"[:200]
-            self._record_run(job.id, status)
-            reports.append(report)
-        return reports
+                width = int((os.environ.get("NM_RESEARCH_WORKERS")
+                             or "8").strip())
+            except ValueError:
+                width = 8
+        width = max(1, min(len(due), width)) if due else 1
+        if width > 1 and len(due) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="nm-research-jobs") as pool:
+                return list(pool.map(self._run_one, due))
+        return [self._run_one(job) for job in due]
+
+    def _run_one(self, job: ResearchJob) -> JobReport:
+        try:
+            report = execute_job(job, self.rctx)
+            status = (
+                f"ok d={report.delivered} s={report.skipped}"
+                if not report.errors
+                else f"errors: {report.errors[0][:100]}"
+            )
+        except Exception as exc:  # noqa: BLE001 - one dead job != dead scheduler
+            _log.warning("research job %s failed: %s", job.id, exc)
+            report = JobReport(
+                job_id=job.id, findings=0, delivered=0, skipped=0,
+                errors=[str(exc)],
+            )
+            status = f"failed: {exc}"[:200]
+        self._record_run(job.id, status)
+        try:
+            from .department import record_research_outcome
+            record_research_outcome(
+                "scheduled_job", not report.errors,
+                detail=f"{job.id} delivered={report.delivered} "
+                       f"errors={len(report.errors)}")
+        except Exception:  # noqa: BLE001 — learning never breaks research
+            pass
+        return report
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 

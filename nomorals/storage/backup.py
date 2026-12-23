@@ -1133,17 +1133,35 @@ class BackupManager:
                     f"{str(want.get('checksum'))[:12]}…")
         return problems
 
-    def verify_all(self) -> dict[str, list[str]]:
+    def verify_all(self, *, workers: int = 8) -> dict[str, list[str]]:
         """Deep-check every backup (restic ``check``): name → problems.
 
         Empty problem lists are omitted from the result, so ``{}`` means
-        every backup is restorable.
+        every backup is restorable.  Verification is read-only hashing +
+        scratch restores, so generations verify in parallel lanes
+        (wave 9; it used to queue behind the slowest backup).  One
+        backup's verifier raising is reported as its problem, never
+        hidden and never fatal to the rest.
         """
+        backups = self.list()
+        if not backups:
+            return {}
+        from concurrent.futures import ThreadPoolExecutor
+
+        def check(backup: Any) -> tuple[str, list[str]]:
+            try:
+                return backup.name, self.verify(backup)
+            except Exception as exc:  # noqa: BLE001
+                return backup.name, [f"verify raised: "
+                                     f"{type(exc).__name__}: {exc}"]
+
         report: dict[str, list[str]] = {}
-        for backup in self.list():
-            problems = self.verify(backup)
-            if problems:
-                report[backup.name] = problems
+        with ThreadPoolExecutor(
+                max_workers=max(1, min(int(workers), len(backups))),
+                thread_name_prefix="nm-backup-verify") as pool:
+            for name, problems in pool.map(check, backups):
+                if problems:
+                    report[name] = problems
         return report
 
     def _resolve_backup(self, backup: BackupInfo | str | os.PathLike[str],

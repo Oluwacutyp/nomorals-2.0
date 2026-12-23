@@ -64,7 +64,8 @@ __all__ = ["legacy_store_status", "migrate_legacy_jobs",
            "LIVE_STATUSES", "TERMINAL_STATUSES"]
 
 #: Statuses that still mean "this job is owed a firing".
-LIVE_STATUSES = ("pending", "paused", "snoozed", "parked")
+LIVE_STATUSES = ("pending", "paused", "snoozed", "parked",
+                 "running", "quarantined")
 #: Statuses that mean "history, not work".
 TERMINAL_STATUSES = ("completed", "cancelled", "missed", "dead")
 #: Rows already moved by a previous migration run.
@@ -236,7 +237,8 @@ def _mark_migrated(db: Any, task_id: str, kind: str, name: str,
         "migrated_at REAL NOT NULL, note TEXT NOT NULL DEFAULT '')")
     db.execute(
         "UPDATE scheduled_tasks SET status = ?, updated_at = ? "
-        "WHERE task_id = ?", (MIGRATED_STATUS, time.time(), task_id))
+        "WHERE task_id = ? AND status != ?",
+        (MIGRATED_STATUS, time.time(), task_id, MIGRATED_STATUS))
     db.execute(
         "INSERT OR REPLACE INTO scheduler_migrations "
         "(task_id, kind, canonical_name, canonical_id, migrated_at, note) "
@@ -275,7 +277,8 @@ def migrate_legacy_jobs(db: Any, scheduler: Any, *,
     live = _rows(
         db,
         "SELECT t.task_id, t.task_type, t.action, t.parameters, t.status, "
-        "t.metadata, c.cron_expr, r.text AS reminder_text, "
+        "t.metadata, c.cron_expr, c.max_runs, c.goal_id, "
+        "r.text AS reminder_text, "
         "r.due_at AS reminder_due, r.user_id AS reminder_user, "
         "h.event_type AS hook_event "
         "FROM scheduled_tasks t "
@@ -321,6 +324,14 @@ def _migrate_one(db: Any, scheduler: Any, result: dict[str, Any],
         caveats.append("legacy nag re-fires do not survive "
                        "(migrated as a single firing)")
 
+    if str(row.get("status") or "") in ("running", "quarantined"):
+        result["unmigrated"].append({
+            "task_id": task_id, "kind": kind,
+            "reason": f"legacy row is {row.get('status')} — an "
+                      "in-flight/quarantined firing is not migrated "
+                      "mid-flight; it resolves on the legacy store "
+                      "or is recovered, then migrates"})
+        return
     if kind == "event_hook":
         result["unmigrated"].append({
             "task_id": task_id, "kind": kind,
@@ -337,7 +348,7 @@ def _migrate_one(db: Any, scheduler: Any, result: dict[str, Any],
                 "task_id": task_id, "kind": kind,
                 "reason": "reminder has no due_at — cannot schedule it"})
             return
-        name = "reminder: " + text.strip()[:60]
+        name = "reminder: " + text.strip()[:48]
         spec = _fmt_at(float(due))
         payload: dict[str, Any] = {
             "text": f"⏰ reminder: {text}",
@@ -432,11 +443,29 @@ def _migrate_one(db: Any, scheduler: Any, result: dict[str, Any],
             for note in caveats:
                 result["caveats"].append({"task_id": task_id, "note": note})
             return
-        result["unmigrated"].append({
-            "task_id": task_id, "kind": kind,
-            "reason": f"canonical job {name!r} already exists with a "
-                      "different schedule — refusing to overwrite it"})
-        return
+        if kind == "reminder":
+            # Same-text reminders are two jobs, not one collision:
+            # disambiguate with the legacy id instead of refusing.
+            alt = f"{name} [{task_id}]"
+            if _existing_canonical(scheduler, alt) is None:
+                caveats.append(
+                    f"reminder name {name!r} already taken by a "
+                    f"different job; migrated as {alt!r}")
+                name = alt
+            else:
+                result["unmigrated"].append({
+                    "task_id": task_id, "kind": kind,
+                    "reason": f"canonical jobs {name!r} and {alt!r} "
+                              "already exist with different "
+                              "schedules — refusing to overwrite"})
+                return
+        else:
+            result["unmigrated"].append({
+                "task_id": task_id, "kind": kind,
+                "reason": f"canonical job {name!r} already exists "
+                          "with a different schedule — refusing "
+                          "to overwrite it"})
+            return
 
     if dry_run:
         result["migrated"].append({
@@ -456,6 +485,21 @@ def _migrate_one(db: Any, scheduler: Any, result: dict[str, Any],
             heavy=bool(meta.get("heavy"))
             or float(meta.get("weight") or 0.0) >= 1.0,
             routine=False)
+        if str(row.get("status") or "") in ("paused", "parked"):
+            # Owner pause is sticky across migration: a paused
+            # legacy job must not come back enabled and firing.
+            set_enabled = getattr(scheduler, "set_enabled", None)
+            job_id_tmp = job.get("id") if isinstance(job, dict) else None
+            if callable(set_enabled) and job_id_tmp is not None:
+                try:
+                    set_enabled(job_id_tmp, False)
+                    caveats.append(
+                        f"legacy status {row.get('status')} preserved "
+                        "as disabled on the canonical engine")
+                except Exception as exc:  # noqa: BLE001
+                    caveats.append(
+                        f"could not preserve legacy "
+                        f"{row.get('status')} state: {exc}")
     except Exception as exc:  # noqa: BLE001 - report, never drop
         _log.warning("legacy migration failed for %s: %s", task_id, exc)
         result["unmigrated"].append({

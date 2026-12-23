@@ -101,7 +101,8 @@ _INTENT_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
 def _default_home(home: str | Path | None) -> Path:
     if home:
         return Path(home)
-    return Path("~/.nomorals").expanduser()
+    from ..core.paths import nm_home
+    return nm_home()
 
 
 def _default_fetch_json(url: str, timeout: int = TIMEOUT) -> Any | None:

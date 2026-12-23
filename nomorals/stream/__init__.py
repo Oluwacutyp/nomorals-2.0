@@ -21,16 +21,21 @@ Endpoints:
 
 from __future__ import annotations
 
-from .errors import StreamClosed, StreamError, SubscriberLimitExceeded
+from .errors import (BackpressureError, StreamAuthError,
+                     StreamClosed, StreamError, StreamGap,
+                     SubscriberLimitExceeded)
 from .hub import EventHub, StreamSubscription, Subscription
 from .server import StreamServer, emit_sse, serve
 from .sse import ServerSentEvent, format_sse
 
 __all__ = [
+    "BackpressureError",
     "EventHub",
     "ServerSentEvent",
+    "StreamAuthError",
     "StreamClosed",
     "StreamError",
+    "StreamGap",
     "StreamServer",
     "SubscriberLimitExceeded",
     "StreamSubscription",

@@ -1,8 +1,13 @@
 """Sandboxed plugin loading.
 
-Plugins run in-process but isolated: each plugin's modules load under a
-private ``nomorals.plugins._loaded.<name>`` namespace (never injected
-into ``sys.modules`` under their bare name), and the *only* Devon
+Plugins run in-process but isolated: each load imports into its own
+generation namespace ``nomorals.plugins._loaded.<name>.g<n>`` (never
+injected into ``sys.modules`` under their bare name), so staging a new
+version, probing health, or running a lifecycle hook can never purge
+or half-replace the generation that is live — the canonical
+``nomorals.plugins._loaded.<name>`` alias is swapped only when a load
+is explicitly activated, and a failed load leaves the previous
+generation fully intact (hot-reload rollback). The *only* Devon
 surface a plugin receives is the :class:`PluginCapabilities` object
 handed to its entry point. Every capability method checks the granted
 permission set first — ungranted access raises
@@ -27,6 +32,8 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import itertools
+import os
 import queue
 import sys
 import threading
@@ -171,6 +178,10 @@ class PluginCapabilities:
         self._limits = effective_limits(manifest, limits)
         self._usage: dict[str, int] = {
             "fetch_calls": 0, "chat_calls": 0, "fetch_bytes": 0}
+        # Parallel tool/hook calls share one caps object; budgets are
+        # check-and-increment under this lock or parallel calls race
+        # straight through the cap.
+        self._budget_lock = threading.Lock()
 
     def _check(self, perm: str) -> None:
         if perm not in self._granted:
@@ -186,13 +197,14 @@ class PluginCapabilities:
                 _log.debug("capability audit failed", exc_info=True)
 
     def _budget(self, kind: str) -> None:
-        limit = self._limits.get(kind, 0)
-        used = self._usage.get(kind, 0)
-        if limit and used >= limit:
-            raise PermissionDenied(
-                f"plugin {self._plugin_name!r} exceeded its {kind} budget "
-                f"({int(limit)} per run)")
-        self._usage[kind] = used + 1
+        with self._budget_lock:
+            limit = self._limits.get(kind, 0)
+            used = self._usage.get(kind, 0)
+            if limit and used >= limit:
+                raise PermissionDenied(
+                    f"plugin {self._plugin_name!r} exceeded its {kind} "
+                    f"budget ({int(limit)} per run)")
+            self._usage[kind] = used + 1
 
     @property
     def granted(self) -> frozenset[str]:
@@ -205,7 +217,8 @@ class PluginCapabilities:
     @property
     def usage(self) -> dict[str, int]:
         """Per-run capability counters (fetch_calls, chat_calls, fetch_bytes)."""
-        return dict(self._usage)
+        with self._budget_lock:
+            return dict(self._usage)
 
     @property
     def limits(self) -> dict[str, float]:
@@ -233,28 +246,30 @@ class PluginCapabilities:
         each single response at the same byte limit.
         """
         self._check("network.fetch")
-        self._budget("fetch_calls")
-        self._record("fetch", "network.fetch", str(url)[:200])
         if self._fetcher is None:
             raise PermissionDenied("network.fetch: no fetcher wired")
+        self._budget("fetch_calls")
+        self._record("fetch", "network.fetch", str(url)[:200])
         data = self._fetcher(url, timeout=timeout)
         size = len(data) if isinstance(data, (bytes, bytearray)) else 0
         limit = self._limits.get("fetch_bytes", 0)
-        if limit and self._usage.get("fetch_bytes", 0) + size > limit:
-            raise PermissionDenied(
-                f"plugin {self._plugin_name!r} exceeded its fetch_bytes "
-                f"budget ({int(limit)} per run)")
-        self._usage["fetch_bytes"] = self._usage.get("fetch_bytes", 0) + size
+        with self._budget_lock:
+            if limit and self._usage.get("fetch_bytes", 0) + size > limit:
+                raise PermissionDenied(
+                    f"plugin {self._plugin_name!r} exceeded its "
+                    f"fetch_bytes budget ({int(limit)} per run)")
+            self._usage["fetch_bytes"] = \
+                self._usage.get("fetch_bytes", 0) + size
         return data
 
     def chat(self, messages: list[dict[str, str]]) -> str:
         """Chat completion via the model broker. Needs ``llm.chat``."""
         self._check("llm.chat")
+        if self._chatter is None:
+            raise PermissionDenied("llm.chat: no model wired")
         self._budget("chat_calls")
         self._record("chat", "llm.chat",
                      f"{len(messages) if isinstance(messages, list) else '?'} msgs")
-        if self._chatter is None:
-            raise PermissionDenied("llm.chat: no model wired")
         return self._chatter(messages)
 
     def notify(self, text: str, *, title: str = "") -> None:
@@ -294,16 +309,18 @@ class _GuardedArtifacts:
         return store
 
     def put(self, data: bytes, **kwargs: Any) -> Any:
+        store = self._store("artifacts.write")
         self._caps._record("artifacts.put", "artifacts.write")
-        return self._store("artifacts.write").put(data, **kwargs)
+        return store.put(data, **kwargs)
 
     def put_text(self, text: str, **kwargs: Any) -> Any:
+        store = self._store("artifacts.write")
         self._caps._record("artifacts.put_text", "artifacts.write")
-        return self._store("artifacts.write").put_text(text, **kwargs)
+        return store.put_text(text, **kwargs)
 
     def get(self, artifact_id: str) -> Any:
-        self._caps._record("artifacts.get", "artifacts.read", artifact_id)
         self._caps._check("artifacts.read")
+        self._caps._record("artifacts.get", "artifacts.read", artifact_id)
         store = self._caps._artifacts
         if store is None:
             raise PermissionDenied("artifacts.read: no store wired")
@@ -376,70 +393,134 @@ class PluginHookBus:
 
     def __init__(self) -> None:
         self._impls: dict[str, list[_HookImpl]] = {}
+        self._lock = threading.Lock()
 
     def attach(self, loaded: LoadedPlugin,
                caps: PluginCapabilities) -> int:
         """Register every hook impl declared by a loaded plugin.
 
-        Returns the number of hooks attached.
+        Atomic: every impl is resolved and validated before any is
+        registered, so a bad hook never leaves a half-attached
+        plugin. Re-attaching a plugin replaces its previous impls
+        (hot reload) instead of duplicating them. Returns the
+        number of hooks attached.
         """
-        attached = 0
+        staged: list[_HookImpl] = []
         for hook in loaded.manifest.hooks:
             fn = loaded.resolve(hook.entry)
             self._validate_impl(loaded.name, hook.name, fn)
-            impl = _HookImpl(plugin=loaded.name, hook=hook.name,
-                             priority=hook.priority, fn=fn, caps=caps)
-            bucket = self._impls.setdefault(hook.name, [])
-            bucket.append(impl)
-            bucket.sort(key=lambda i: (-i.priority, i.plugin))
-            attached += 1
+            staged.append(_HookImpl(
+                plugin=loaded.name, hook=hook.name,
+                priority=hook.priority, fn=fn, caps=caps))
+        with self._lock:
+            for hook_name in list(self._impls):
+                kept = [i for i in self._impls[hook_name]
+                        if i.plugin != loaded.name]
+                if kept:
+                    self._impls[hook_name] = kept
+                else:
+                    self._impls.pop(hook_name, None)
+            for impl in staged:
+                bucket = self._impls.setdefault(impl.hook, [])
+                bucket.append(impl)
+                bucket.sort(key=lambda i: (-i.priority, i.plugin))
         _log.info("attached %d hooks for plugin %s",
-                  attached, loaded.name)
-        return attached
+                  len(staged), loaded.name)
+        return len(staged)
 
     def detach(self, plugin_name: str) -> int:
         """Remove every hook impl belonging to a plugin."""
         removed = 0
-        for hook, bucket in list(self._impls.items()):
-            kept = [i for i in bucket if i.plugin != plugin_name]
-            removed += len(bucket) - len(kept)
-            if kept:
-                self._impls[hook] = kept
-            else:
-                self._impls.pop(hook, None)
+        with self._lock:
+            for hook, bucket in list(self._impls.items()):
+                kept = [i for i in bucket if i.plugin != plugin_name]
+                removed += len(bucket) - len(kept)
+                if kept:
+                    self._impls[hook] = kept
+                else:
+                    self._impls.pop(hook, None)
         return removed
 
     def hooks(self) -> dict[str, list[str]]:
         """Map of hook name → plugin names implementing it, in call order."""
-        return {hook: [i.plugin for i in bucket]
-                for hook, bucket in sorted(self._impls.items())}
+        with self._lock:
+            return {hook: [i.plugin for i in bucket]
+                    for hook, bucket in sorted(self._impls.items())}
+
+    def _snapshot(self, hook: str) -> list[_HookImpl]:
+        with self._lock:
+            return list(self._impls.get(hook, []))
+
+    def _call_one(self, impl: _HookImpl, hook: str,
+                  args: tuple, kwargs: dict) -> HookCall:
+        try:
+            timeout = impl.caps.limits.get("entry_timeout_s", 0)
+            result = call_with_timeout(
+                impl.fn, timeout,
+                f"plugin {impl.plugin!r} hook {hook!r}",
+                impl.caps, *args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - isolate, record
+            _log.warning("plugin %s hook %s failed: %s",
+                         impl.plugin, hook, exc)
+            return HookCall(plugin=impl.plugin, hook=hook, ok=False,
+                            error=f"{type(exc).__name__}: {exc}")
+        return HookCall(plugin=impl.plugin, hook=hook, ok=True,
+                        result=result)
+
+    @staticmethod
+    def _hook_workers() -> int:
+        """Parallel hook width; NM_PLUGIN_HOOK_WORKERS owner override
+        (1 = serial, 0/unset = auto)."""
+        raw = (os.environ.get("NM_PLUGIN_HOOK_WORKERS") or "").strip()
+        if raw:
+            try:
+                return max(1, int(raw))
+            except ValueError:
+                pass
+        return min(16, (os.cpu_count() or 4) * 2)
 
     def emit(self, hook: str, *args: Any, **kwargs: Any) -> HookResults:
-        """Call every impl of ``hook``; isolate per-plugin failures."""
+        """Call every impl of ``hook``; isolate per-plugin failures.
+
+        Priority tiers run in order (a higher-priority tier finishes
+        before the next starts — priority semantics preserved), but
+        impls *within* a tier run in parallel, so one slow plugin
+        never head-of-line blocks its peers. Results are returned
+        in priority/plugin order regardless of completion order.
+        """
+        impls = self._snapshot(hook)
         results = HookResults()
-        for impl in list(self._impls.get(hook, [])):
-            try:
-                # entry_timeout_s bounds hook impls too (0 = unlimited).
-                timeout = impl.caps.limits.get("entry_timeout_s", 0)
-                result = call_with_timeout(
-                    impl.fn, timeout,
-                    f"plugin {impl.plugin!r} hook {hook!r}",
-                    impl.caps, *args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - isolate, record
-                _log.warning("plugin %s hook %s failed: %s",
-                             impl.plugin, hook, exc)
-                results.calls.append(HookCall(
-                    plugin=impl.plugin, hook=hook, ok=False,
-                    error=f"{type(exc).__name__}: {exc}"))
-            else:
-                results.calls.append(HookCall(
-                    plugin=impl.plugin, hook=hook, ok=True, result=result))
+        if not impls:
+            return results
+        tiers: dict[int, list[_HookImpl]] = {}
+        for impl in impls:
+            tiers.setdefault(impl.priority, []).append(impl)
+        workers = self._hook_workers()
+        for priority in sorted(tiers, reverse=True):
+            tier = tiers[priority]
+            if workers <= 1 or len(tier) == 1:
+                results.calls.extend(
+                    self._call_one(i, hook, args, kwargs) for i in tier)
+                continue
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(workers, len(tier)),
+                    thread_name_prefix="nm-plugin-hook") as pool:
+                # map preserves input order in the results.
+                results.calls.extend(pool.map(
+                    lambda i: self._call_one(i, hook, args, kwargs),
+                    tier))
         return results
 
     def emit_first(self, hook: str, *args: Any, **kwargs: Any) -> Any:
-        """First non-None result wins; failures are skipped silently
-        (they're still logged)."""
-        return self.emit(hook, *args, **kwargs).first()
+        """First non-None result wins (priority order); impls after
+        the winner are not called at all. Failures are skipped
+        (still logged)."""
+        for impl in self._snapshot(hook):
+            call = self._call_one(impl, hook, args, kwargs)
+            if call.ok and call.result is not None:
+                return call.result
+        return None
 
     @staticmethod
     def _validate_impl(plugin_name: str, hook: str,
@@ -466,13 +547,28 @@ class PluginHookBus:
 
 
 class LoadedPlugin:
-    """A plugin whose modules are imported and entry points resolved."""
+    """A plugin whose modules are imported and entry points resolved.
+
+    ``namespace`` is this load's private generation namespace;
+    ``activate()`` publishes it under the canonical alias (the
+    hot-reload swap), ``unload_plugin`` removes exactly this
+    generation and nothing else.
+    """
 
     def __init__(self, manifest: PluginManifest, path: Path,
-                 modules: dict[str, ModuleType]) -> None:
+                 modules: dict[str, ModuleType],
+                 namespace: str = "") -> None:
         self.manifest = manifest
         self.path = path
         self._modules = modules
+        self.namespace = namespace or \
+            f"nomorals.plugins._loaded.{manifest.name}"
+        self._activated = False
+
+    def activate(self) -> None:
+        """Publish this generation as the canonical live alias."""
+        _activate_generation(self)
+        self._activated = True
 
     @property
     def name(self) -> str:
@@ -482,12 +578,16 @@ class LoadedPlugin:
         """Resolve a ``"module:attr"`` target to a callable, without
         calling it. Raises :exc:`LoadError` when anything is off."""
         module_name, _, attr = target.partition(":")
-        full = f"nomorals.plugins._loaded.{self.manifest.name}.{module_name}"
+        full = f"{self.namespace}.{module_name}"
         module = self._modules.get(full)
         if module is None:
             raise LoadError(
                 f"plugin {self.name!r}: module {module_name!r} not loaded")
-        fn = getattr(module, attr, None)
+        fn: Any = module
+        for part in attr.split("."):
+            fn = getattr(fn, part, None)
+            if fn is None:
+                break
         if not callable(fn):
             raise LoadError(
                 f"plugin {self.name!r}: {target} is not callable")
@@ -532,16 +632,20 @@ def call_with_timeout(fn: Callable[..., Any], timeout: float | None,
     """
     if timeout is None or timeout <= 0:
         return fn(*args, **kwargs)
+    if timeout != timeout or timeout in (float("inf"), float("-inf")):
+        return fn(*args, **kwargs)  # non-finite = unlimited, honestly
     box: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
 
     def _run() -> None:
         try:
             box.put((True, fn(*args, **kwargs)))
-        except Exception as exc:  # noqa: BLE001 - ferried back to caller
+        except BaseException as exc:  # noqa: BLE001 - ferried to caller
+            # BaseException too: a plugin raising SystemExit must not
+            # leave an empty box that masks it as queue.Empty.
             box.put((False, exc))
 
-    worker = threading.Thread(target=_run, name=f"plugin-{label}",
-                              daemon=True)
+    worker = threading.Thread(
+        target=_run, name=f"plugin-{label}"[:64], daemon=True)
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
@@ -562,68 +666,229 @@ def call_entry(loaded: LoadedPlugin, key: str, caps: PluginCapabilities,
         key, caps)
 
 
+# -- generation namespaces -------------------------------------------------
+#
+# Every load gets ``nomorals.plugins._loaded.<name>.g<n>``. The
+# canonical ``..._loaded.<name>`` alias points at the activated
+# generation's modules. Staging/probing/lifecycle loads never touch
+# the alias, so the live generation survives a failed hot reload,
+# a health probe, and an enable/disable lifecycle run — the three
+# paths that used to purge the live plugin out of sys.modules.
+
+_GENERATION_COUNTER = itertools.count(1)
+_LOAD_LOCK = threading.Lock()
+#: canonical alias module name -> generation namespace owning it
+_ALIAS_OWNER: dict[str, str] = {}
+#: plugin name -> live generation namespaces (for parent cleanup)
+_GENERATIONS: dict[str, set[str]] = {}
+
+
+def _canonical(name: str) -> str:
+    return f"nomorals.plugins._loaded.{name}"
+
+
+def _ensure_parents(namespace: str, root: Path) -> None:
+    """Synthetic package parents so relative imports resolve."""
+    parts = namespace.split(".")
+    # nomorals / nomorals.plugins are real; build from _loaded down.
+    for i in range(3, len(parts) + 1):
+        name = ".".join(parts[:i])
+        if name not in sys.modules:
+            pkg = ModuleType(name)
+            pkg.__path__ = [str(root)]  # type: ignore[attr-defined]
+            pkg.__package__ = name
+            sys.modules[name] = pkg
+
+
+def _activate_generation(loaded: LoadedPlugin) -> None:
+    """Swap the canonical alias to ``loaded``'s generation."""
+    canonical = _canonical(loaded.manifest.name)
+    with _LOAD_LOCK:
+        # Drop alias entries from the previous generation.
+        prefix = canonical + "."
+        for name in [n for n in sys.modules
+                     if n.startswith(prefix)
+                     and ".g" not in n[len(canonical):].split(".")[1:2]
+                     and _ALIAS_OWNER.get(n) not in (None,
+                                                     loaded.namespace)]:
+            sys.modules.pop(name, None)
+            _ALIAS_OWNER.pop(name, None)
+        for full, module in loaded._modules.items():
+            suffix = full[len(loaded.namespace):]  # ".mod" or ""
+            alias = canonical + suffix
+            sys.modules[alias] = module
+            _ALIAS_OWNER[alias] = loaded.namespace
+        _ensure_parents(canonical, loaded.path)
+
+
+def _is_test_file(rel: Path) -> bool:
+    parts = rel.parts
+    if any(part in ("tests", "test", "__pycache__")
+           or part.startswith(".") for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    return (name.startswith("test_") or name.endswith("_test.py")
+            or name == "conftest.py")
+
+
 def _import_tree(root: Path, namespace: str) -> dict[str, ModuleType]:
-    """Import every ``*.py`` under ``root`` into an isolated namespace."""
+    """Import every ``*.py`` under ``root`` into ``namespace``.
+
+    Test files are not imported (the marketplace gate runs them in a
+    subprocess; executing them at load would run test code in the
+    host). Duplicate module names, non-identifier file names, and
+    symlinks escaping the plugin root are named LoadErrors — one
+    bad plugin fails its own load, never the host's.
+    """
+    root_resolved = root.resolve()
+    allow_external = (os.environ.get(
+        "NM_PLUGIN_ALLOW_EXTERNAL_SYMLINKS") or "").strip().lower() \
+        in ("1", "true", "yes", "on")
+    files = sorted(
+        (p for p in root.rglob("*.py")
+         if not _is_test_file(p.relative_to(root))),
+        key=lambda p: (len(p.relative_to(root).parts),
+                       str(p.relative_to(root))))
     modules: dict[str, ModuleType] = {}
-    # Import parents before children so relative imports work.
-    files = sorted(root.rglob("*.py"),
-                   key=lambda p: len(p.relative_to(root).parts))
-    for py in files:
-        rel = py.relative_to(root)
-        parts = list(rel.with_suffix("").parts)
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        mod_name = namespace + ("." + ".".join(parts) if parts else "")
-        spec = importlib.util.spec_from_file_location(mod_name, py)
-        if spec is None or spec.loader is None:
-            raise LoadError(f"cannot create spec for {py}")
-        module = importlib.util.module_from_spec(spec)
-        # Register under the isolated name BEFORE exec so dataclasses and
-        # relative imports resolve.
-        sys.modules[mod_name] = module
-        modules[mod_name] = module
-        # Make it a package if it has children.
-        if (py.parent / "__init__.py").exists() or py.name == "__init__.py":
-            module.__path__ = [str(py.parent)]  # type: ignore[attr-defined]
-        try:
-            spec.loader.exec_module(module)
-        except Exception as exc:
-            # Roll back partial imports — never leave a half-loaded plugin.
-            for name in modules:
+    try:
+        _ensure_parents(namespace, root)
+        for py in files:
+            rel = py.relative_to(root)
+            if not allow_external and py.is_symlink():
+                if not py.resolve().is_relative_to(root_resolved):
+                    raise LoadError(
+                        f"plugin module {rel} is a symlink escaping "
+                        f"the plugin root (owner override: "
+                        f"NM_PLUGIN_ALLOW_EXTERNAL_SYMLINKS=1)")
+            parts = list(rel.with_suffix("").parts)
+            is_package = parts[-1] == "__init__"
+            if is_package:
+                parts = parts[:-1]
+            if not all(part.isidentifier() for part in parts):
+                raise LoadError(
+                    f"plugin module path {rel} is not a valid Python "
+                    f"module name (rename to identifiers)")
+            mod_name = namespace + ("." + ".".join(parts) if parts else "")
+            if mod_name in modules:
+                raise LoadError(
+                    f"duplicate plugin module {'.'.join(parts)!r} "
+                    f"(both a module and a package?)")
+            spec = importlib.util.spec_from_file_location(
+                mod_name, py,
+                submodule_search_locations=[str(py.parent)]
+                if is_package else None)
+            if spec is None or spec.loader is None:
+                raise LoadError(f"cannot create spec for {py}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = module
+            modules[mod_name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException as exc:
+                raise LoadError(
+                    f"plugin module {mod_name} failed: "
+                    f"{type(exc).__name__}: {exc}") from exc
+    except BaseException:
+        # Roll back exactly this generation — never a neighbour's.
+        for name in modules:
+            if sys.modules.get(name) is modules[name]:
                 sys.modules.pop(name, None)
-            raise LoadError(f"plugin module {mod_name} failed: {exc}") from exc
+        raise
     return modules
 
 
-def load_plugin(manifest: PluginManifest, path: str | Path) -> LoadedPlugin:
-    """Import a plugin directory in isolation. Fail fast on any problem."""
+def load_plugin(manifest: PluginManifest, path: str | Path, *,
+                activate: bool = True) -> LoadedPlugin:
+    """Import a plugin directory as a fresh generation.
+
+    ``activate=True`` (default) publishes the canonical alias once
+    the whole tree imported cleanly; a failed import leaves any
+    previously activated generation untouched. ``activate=False``
+    stages/probes without disturbing the live generation (health,
+    lifecycle, bridge staging). Parallel loads — same plugin or
+    different — are safe: generations never share module objects.
+    """
     root = Path(path)
     if not root.is_dir():
         raise LoadError(f"plugin path not a directory: {root}")
-    namespace = f"nomorals.plugins._loaded.{manifest.name}"
-    # Purge stale modules from a previous load of the same plugin (e.g.
-    # after an upgrade) so the new code actually runs.
-    _purge_namespace(namespace)
-    modules = _import_tree(root, namespace)
+    generation = next(_GENERATION_COUNTER)
+    namespace = f"{_canonical(manifest.name)}.g{generation}"
+    with _LOAD_LOCK:
+        _GENERATIONS.setdefault(manifest.name, set()).add(namespace)
+    try:
+        modules = _import_tree(root, namespace)
+    except BaseException:
+        with _LOAD_LOCK:
+            _GENERATIONS.get(manifest.name, set()).discard(namespace)
+            _cleanup_parents(manifest.name)
+        raise
     if not modules:
-        raise LoadError(f"plugin {manifest.name!r} contains no Python modules")
-    _log.info("loaded plugin %s (%d modules)",
-              manifest.name, len(modules))
-    return LoadedPlugin(manifest, root, modules)
+        with _LOAD_LOCK:
+            _GENERATIONS.get(manifest.name, set()).discard(namespace)
+            _cleanup_parents(manifest.name)
+        raise LoadError(
+            f"plugin {manifest.name!r} contains no Python modules")
+    loaded = LoadedPlugin(manifest, root, modules, namespace)
+    if activate:
+        loaded.activate()
+    _log.info("loaded plugin %s (%d modules, %s)",
+              manifest.name, len(modules), namespace)
+    return loaded
+
+
+def _cleanup_parents(name: str) -> None:
+    """Drop synthetic parents when no generation of ``name`` lives.
+    Caller holds _LOAD_LOCK."""
+    if _GENERATIONS.get(name):
+        return
+    _GENERATIONS.pop(name, None)
+    canonical = _canonical(name)
+    for mod_name in [n for n in sys.modules
+                     if n == canonical
+                     or n.startswith(canonical + ".")]:
+        # Only synthetic/alias entries remain at this point.
+        sys.modules.pop(mod_name, None)
+        _ALIAS_OWNER.pop(mod_name, None)
+    if not _GENERATIONS:
+        sys.modules.pop("nomorals.plugins._loaded", None)
 
 
 def unload_plugin(loaded: LoadedPlugin) -> None:
-    """Purge a loaded plugin's isolated modules from ``sys.modules``.
+    """Remove exactly ``loaded``'s generation from ``sys.modules``.
 
-    Use after ``run`` when the plugin won't be needed again, or before
-    re-loading an upgraded copy. Idempotent.
+    The canonical alias is removed only if this generation owns it;
+    other generations (the live one, a staged one) are untouched.
+    Idempotent.
     """
-    _purge_namespace(f"nomorals.plugins._loaded.{loaded.manifest.name}")
+    with _LOAD_LOCK:
+        for name, module in list(loaded._modules.items()):
+            if sys.modules.get(name) is module:
+                sys.modules.pop(name, None)
+        canonical = _canonical(loaded.manifest.name)
+        for alias in [a for a, owner in _ALIAS_OWNER.items()
+                      if owner == loaded.namespace]:
+            sys.modules.pop(alias, None)
+            _ALIAS_OWNER.pop(alias, None)
+        # The generation package itself.
+        sys.modules.pop(loaded.namespace, None)
+        # Drop the synthetic canonical parent too when no other
+        # generation owns the alias (other generations keep their
+        # own g<n> namespaces and are unaffected).
+        if not any(owner != loaded.namespace
+                   for alias, owner in _ALIAS_OWNER.items()
+                   if alias.startswith(canonical + ".")):
+            sys.modules.pop(canonical, None)
+        _GENERATIONS.get(loaded.manifest.name, set()).discard(
+            loaded.namespace)
+        _cleanup_parents(loaded.manifest.name)
     loaded._modules.clear()
-    _log.info("unloaded plugin %s", loaded.manifest.name)
+    loaded._activated = False
+    _log.info("unloaded plugin %s (%s)", loaded.manifest.name,
+              loaded.namespace)
 
 
 def _purge_namespace(namespace: str) -> None:
+    """Back-compat helper: purge a namespace prefix outright."""
     prefix = namespace + "."
     for name in [n for n in sys.modules
                  if n == namespace or n.startswith(prefix)]:

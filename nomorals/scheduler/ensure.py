@@ -89,6 +89,8 @@ def canonical_spec(spec: Any, *, kind: str | None = None,
             parts = text.split()
             if parts and _TIME_RE.match(parts[0]):
                 hh, mm = parts[0].split(":")
+                if int(hh) > 23 or int(mm) > 59:
+                    return ("raw", low, tz)  # 99:99 is not a time
                 return ("daily", f"{int(hh):02d}:{int(mm):02d}",
                         tz or (parts[1] if len(parts) > 1 else ""))
         elif k == "cron":
@@ -106,6 +108,8 @@ def canonical_spec(spec: Any, *, kind: str | None = None,
         parts = text[6:].strip().split()
         if parts and _TIME_RE.match(parts[0]):
             hh, mm = parts[0].split(":")
+            if int(hh) > 23 or int(mm) > 59:
+                return ("raw", low, tz)
             return ("daily", f"{int(hh):02d}:{int(mm):02d}",
                     tz or (parts[1] if len(parts) > 1 else ""))
         return ("raw", low, tz)
@@ -120,10 +124,14 @@ def canonical_spec(spec: Any, *, kind: str | None = None,
         return ("cron", _cron_canonical(text), tz)
     if _TIME_RE.match(text):
         hh, mm = text.split(":")
+        if int(hh) > 23 or int(mm) > 59:
+            return ("raw", low, tz)
         return ("daily", f"{int(hh):02d}:{int(mm):02d}", tz)
     parts = text.split()
     if len(parts) == 2 and _TIME_RE.match(parts[0]):
         hh, mm = parts[0].split(":")
+        if int(hh) > 23 or int(mm) > 59:
+            return ("raw", low, tz)
         return ("daily", f"{int(hh):02d}:{int(mm):02d}", tz or parts[1])
     iv = _interval_canonical(text)
     if iv is not None:
@@ -142,7 +150,10 @@ def _interval_canonical(text: str) -> tuple | None:
     unit = m.group(2).lower()
     if unit not in _UNIT_SECONDS:
         return None
-    return ("every", float(m.group(1)) * _UNIT_SECONDS[unit], "")
+    seconds = float(m.group(1)) * _UNIT_SECONDS[unit]
+    if seconds <= 0:
+        return None  # every 0 is not an interval
+    return ("every", seconds, "")
 
 
 def _rrule_canonical(text: str) -> str:
@@ -246,6 +257,18 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
     updates: dict[str, Any] = {}
     if not same_spec:
         updates["spec"] = spec
+    # Payload is registrar-owned truth: same spec + changed payload
+    # is an update, not "unchanged" (the old duck path never
+    # compared payloads, so a changed tool/args never landed).
+    existing_payload = _job_field(existing, "payload", _MISSING)
+    if existing_payload is not _MISSING and \
+            _job_field(existing, "payload_kind", payload_kind) \
+            == payload_kind and not _values_equal(
+                existing_payload, payload):
+        updates["payload"] = payload
+    if _job_field(existing, "payload_kind", payload_kind) != payload_kind:
+        updates["payload_kind"] = payload_kind
+        updates.setdefault("payload", payload)
     for key in owned_set:
         if key in policies and _job_field(existing, key, _MISSING) \
                 is not _MISSING \

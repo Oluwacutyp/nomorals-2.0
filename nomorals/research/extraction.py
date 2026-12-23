@@ -175,7 +175,8 @@ def paper_id_for(title: str, doi: str = "", url: str = "") -> str:
 
 
 def _default_home(home: str | Path | None) -> Path:
-    return Path(home) if home else Path.home() / ".nomorals"
+    from ..core.paths import nm_home
+    return Path(home) if home else nm_home()
 
 
 # ── shapes ────────────────────────────────────────────────────────────────

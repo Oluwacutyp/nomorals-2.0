@@ -11,6 +11,7 @@ ever sent twice.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import threading
 import time
@@ -49,8 +50,15 @@ class ResearchBudget:
 
     def __init__(self, budget_usd: float,
                  deadline_s: float | None = None) -> None:
-        if budget_usd < 0:
+        # NaN passed the old `< 0` check and then every charge
+        # comparison was False — an infinite budget wearing a cap.
+        # inf is the owner's explicit unlimited and stays allowed.
+        if isinstance(budget_usd, bool) or math.isnan(float(budget_usd)) \
+                or float(budget_usd) < 0:
             raise ValueError(f"budget must be >= 0, got {budget_usd}")
+        if deadline_s is not None and (not math.isfinite(deadline_s)
+                                       or deadline_s < 0):
+            raise ValueError(f"deadline_s must be >= 0, got {deadline_s}")
         self._budget = round(float(budget_usd), 9)
         self._spent = 0.0
         self.exhausted = False
@@ -78,8 +86,16 @@ class ResearchBudget:
             return max(0.0, self._deadline - time.time())
 
     def charge(self, op: str, amount: float | None = None) -> bool:
-        """Debit one operation. False when it would exceed the budget."""
-        cost = round(float(amount if amount is not None else COST_TABLE[op]), 9)
+        """Debit one operation. False when it would exceed the budget.
+
+        Negative/NaN amounts are refused (a negative charge was a
+        silent refund that could un-exhaust a spent budget); unknown
+        ops raise KeyError naming the op, as before."""
+        raw = amount if amount is not None else COST_TABLE[op]
+        if isinstance(raw, bool) or not math.isfinite(float(raw)) \
+                or float(raw) < 0:
+            raise ValueError(f"charge amount must be finite >= 0, got {raw!r}")
+        cost = round(float(raw), 9)
         with self._lock:
             if self.exhausted:
                 return False
@@ -109,9 +125,17 @@ class ResearchBudget:
         the pre-call charge is a planning estimate; when the router
         meters the real cost and it came in lower, the difference is
         refunded so the ledger reflects reality."""
+        if isinstance(amount, bool) or not math.isfinite(float(amount)) \
+                or float(amount) < 0:
+            raise ValueError(f"refund amount must be finite >= 0, got {amount!r}")
         credit = round(float(amount), 9)
         with self._lock:
             self._spent = round(max(0.0, self._spent - credit), 9)
+            # A true-up refund that brings spend back under budget
+            # un-latches exhaustion; a deadline latch stays latched.
+            if self._spent < self._budget and (
+                    self._deadline is None or time.time() < self._deadline):
+                self.exhausted = False
             return self._spent
 
 
@@ -419,7 +443,7 @@ def _learned_domain_score(db: Any, url: str) -> float | None:
     """
     try:
         from urllib.parse import urlparse
-        domain = urlparse(url).netloc.lower().lstrip("www.")
+        domain = _domain_of(url)
         if not domain:
             return None
         row = db.query_one(
@@ -433,12 +457,17 @@ def _learned_domain_score(db: Any, url: str) -> float | None:
 
 
 def _domain_of(url: str) -> str:
-    """The source-quality domain a URL's evidence lands under —
-    the exact normalization the per-URL lookups have always used
-    (strip the leading run of 'w'/'.' characters)."""
+    """The source-quality domain a URL's evidence lands under.
+
+    Strips exactly one leading ``www.`` label (and any port/userinfo).
+    The old ``lstrip("www.")``/``^[w.]+`` strip ate leading w's from
+    real domains — wikipedia.org filed evidence under "ikipedia.org",
+    so learned source quality never matched the sites it judged."""
     try:
         from urllib.parse import urlparse
-        return re.sub(r"^[w.]+", "", urlparse(url).netloc.lower())
+        host = urlparse(url).hostname or ""
+        host = host.lower()
+        return host[4:] if host.startswith("www.") else host
     except Exception:  # noqa: BLE001
         return ""
 
@@ -516,7 +545,7 @@ def _rerank_by_learned_quality(findings: list[ResearchFinding],
 def _domain_runs(db: Any, url: str) -> int:
     try:
         from urllib.parse import urlparse
-        domain = urlparse(url).netloc.lower().lstrip("www.")
+        domain = _domain_of(url)
         row = db.query_one(
             "SELECT runs FROM source_quality WHERE domain = ?", (domain,))
         return int(row["runs"]) if row else 0

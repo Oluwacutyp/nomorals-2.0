@@ -145,6 +145,16 @@ _EMOTION_TO_EVENT: dict[str, str] = {
 }
 
 _WORD = re.compile(r"[a-z0-9']+")
+
+# Prefix index for stem matching: first-4-chars -> keys in lexicon
+# order. The scorer used to rescan the whole lexicon for every
+# unmatched word and re-split the full text for every hit, which is
+# quadratic on long group messages; semantics (first matching key
+# in lexicon order) are preserved exactly.
+_PREFIX_INDEX: dict[str, list[str]] = {}
+for _key in _WORD_AFFECT:
+    if " " not in _key and len(_key) > 3:
+        _PREFIX_INDEX.setdefault(_key[:4], []).append(_key)
 _NEGATION_WINDOW = 3  # words back a "not" still flips
 
 
@@ -188,7 +198,12 @@ class AffectScorer:
         # Punctuation emphasis, VADER-style.
         bangs = min(3, lowered.count("!"))
         questions = min(2, lowered.count("?"))
-        caps_ratio = sum(1 for w in text.split() if w.isalpha() and w.isupper()) / max(1, len(text.split()))
+        raw_tokens = text.split()
+        caps_ratio = (sum(1 for w in raw_tokens
+                          if w.isalpha() and w.isupper())
+                      / max(1, len(raw_tokens)))
+        caps_words = {tok.upper() for tok in raw_tokens
+                      if tok.isupper() and len(tok) > 2}
 
         i = 0
         while i < len(words):
@@ -203,10 +218,10 @@ class AffectScorer:
             if hit is None and words[i] in _WORD_AFFECT:
                 hit = (words[i], 1)
             if hit is None:
-                # Prefix/stem match for single words.
+                # Prefix/stem match for single words (indexed).
                 w = words[i]
-                for key, (emo, base) in _WORD_AFFECT.items():
-                    if " " not in key and len(key) > 3 and w.startswith(key):
+                for key in _PREFIX_INDEX.get(w[:4], ()):
+                    if w.startswith(key):
                         hit = (key, 1)
                         break
             if hit is None:
@@ -229,9 +244,7 @@ class AffectScorer:
                         weight *= mult
                         break
             # ALL-CAPS emphasis on the word itself.
-            raw_tokens = text.split()
-            if any(tok.upper() == words[i].upper() and tok.isupper() and len(tok) > 2
-                   for tok in raw_tokens):
+            if words[i].upper() in caps_words:
                 weight *= 1.25
             if negated:
                 emotion = _NEGATION_FLIP.get(emotion, emotion)
@@ -297,7 +310,12 @@ def affect_to_events(
     (``skip_kinds``) are never duplicated — the regex bank wins ties.
     """
     events: list[MoodEvent] = []
-    ranked = sorted(reading.scores.items(), key=lambda kv: kv[1], reverse=True)[:2]
+    if cap != cap or cap in (float("inf"), float("-inf")):
+        cap = AFFECT_EVENT_CAP
+    ranked = sorted(
+        ((e, v) for e, v in reading.scores.items()
+         if v == v and abs(v) != float("inf")),
+        key=lambda kv: kv[1], reverse=True)[:2]
     for emotion, strength in ranked:
         if strength < 0.35:
             continue

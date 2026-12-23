@@ -80,6 +80,13 @@ def _contrib_bits(plugin: Any) -> list[str]:
     return bits
 
 
+def _md(text: Any) -> str:
+    """Escape markdown/table breakers in plugin-supplied text."""
+    return (str(text or "").replace("\\", "\\\\")
+            .replace("|", "\\|").replace("\n", " ")
+            .replace("\r", " "))
+
+
 def _perm_chips(manifest: Any, g: _Glyphs) -> str:
     perms = sorted(manifest.permissions)
     if not perms:
@@ -96,7 +103,9 @@ def render_plugin_card(plugin: Any, theme: str = "unicode") -> str:
     status = g.on if plugin.enabled else g.off
 
     if theme == "markdown":
-        lines.append(f"## {m.display_name} `{plugin.version}` {status}")
+        lines.append(
+            f"## {_md(m.display_name or plugin.name)} "
+            f"`{plugin.version}` {status}")
         if m.description:
             lines.append(f"*{m.description}*")
         meta = []
@@ -190,8 +199,9 @@ def render_plugin_table(plugins: list[Any], theme: str = "unicode") -> str:
             status = "✅" if p.enabled else "⬜"
             bits = ", ".join(_contrib_bits(p)) or "—"
             tags = ", ".join(p.manifest.tags) or "—"
-            lines.append(f"| {status} | `{p.name}` | {p.version} | "
-                         f"{bits} | {tags} |")
+            lines.append(f"| {status} | `{_md(p.name)}` | "
+                         f"{_md(p.version)} | "
+                         f"{_md(bits)} | {_md(tags)} |")
         return "\n".join(lines)
 
     if theme == "compact":
@@ -203,7 +213,8 @@ def render_plugin_table(plugins: list[Any], theme: str = "unicode") -> str:
         bits = g.sep.join(_contrib_bits(p)) or "—"
         tags = ", ".join(p.manifest.tags) or "—"
         rows.append((status, p.name, p.version,
-                     p.manifest.display_name[:28], bits, tags))
+                     (p.manifest.display_name or p.name)[:28],
+                     bits, tags))
     widths = [max(len(r[i]) for r in rows) for i in range(6)]
     out: list[str] = []
     for status, name, version, display, bits, tags in rows:
@@ -218,7 +229,8 @@ def render_health(report: dict[str, Any], theme: str = "unicode") -> str:
     theme = _theme(theme)
     g = _Glyphs(theme)
     lines: list[str] = []
-    name, version = report["name"], report["version"]
+    name = report.get("name", "?")
+    version = report.get("version", "?")
     status = g.on if report.get("enabled") else g.off
 
     if theme == "markdown":
@@ -238,22 +250,32 @@ def render_health(report: dict[str, Any], theme: str = "unicode") -> str:
         _line(False, f"load: {report['load_error']}")
     elif report.get("loadable"):
         _line(True, "loads cleanly")
-    for key, info in report.get("entry_points", {}).items():
-        if info["ok"]:
-            _line(True, f"entry `{key}` → {info['target']}")
+    for key, info in (report.get("entry_points") or {}).items():
+        info = info if isinstance(info, dict) else {}
+        if info.get("ok"):
+            _line(True, f"entry `{key}` → {info.get('target')}")
         else:
             _line(False, f"entry `{key}` broken: {info.get('error')}")
-    for key, info in report.get("lifecycle", {}).items():
-        if info["ok"]:
-            _line(True, f"lifecycle `{key}` → {info['target']}")
+    for key, info in (report.get("lifecycle") or {}).items():
+        info = info if isinstance(info, dict) else {}
+        if info.get("ok"):
+            _line(True, f"lifecycle `{key}` → {info.get('target')}")
         else:
             _line(False, f"lifecycle `{key}` broken: {info.get('error')}")
     for hook, err in report.get("hook_errors", {}).items():
         _line(False, f"hook `{hook}` broken: {err}")
-    for dep in report.get("dependencies", []):
-        have = ", ".join(dep["installed"]) or "not installed"
-        _line(dep["satisfied"],
-              f"dep {dep['name']}{dep['spec']} (have: {have})")
+    for dep in report.get("dependencies") or []:
+        if not isinstance(dep, dict):
+            continue
+        have = ", ".join(dep.get("installed") or []) or "not installed"
+        _line(dep.get("satisfied"),
+              f"dep {dep.get('name')}{dep.get('spec', '')} "
+              f"(have: {have})")
+    for conflict in report.get("conflicts") or []:
+        if isinstance(conflict, dict) and conflict.get("conflicting"):
+            _line(False,
+                  f"conflict {conflict.get('name')} installed: "
+                  f"{', '.join(conflict.get('installed') or [])}")
     for kind in ("commands", "tools"):
         for cname, info in (report.get(kind) or {}).items():
             if info.get("ok"):

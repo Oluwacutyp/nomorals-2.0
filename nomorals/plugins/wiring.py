@@ -94,6 +94,9 @@ class PluginKV:
         try:
             return json.loads(row["value"])
         except ValueError:
+            _log.warning(
+                "plugin %s kv key %r holds corrupt JSON; "
+                "returning default", self._plugin, key)
             return default
 
     def set(self, key: str, value: Any) -> None:
@@ -117,10 +120,14 @@ class PluginKV:
             (self._plugin, str(key)))
         return cur.rowcount > 0
 
-    def keys(self) -> list[str]:
-        rows = self._db.execute(
-            "SELECT key FROM plugin_kv WHERE plugin=? ORDER BY key",
-            (self._plugin,)).fetchall()
+    def keys(self, limit: int | None = None) -> list[str]:
+        sql = ("SELECT key FROM plugin_kv WHERE plugin=? "
+               "ORDER BY key")
+        params: tuple = (self._plugin,)
+        if limit is not None and int(limit) > 0:
+            sql += " LIMIT ?"
+            params = (self._plugin, int(limit))
+        rows = self._db.execute(sql, params).fetchall()
         return [r["key"] for r in rows]
 
     def clear(self) -> int:
@@ -156,10 +163,16 @@ def make_fetcher(*, timeout: int = 30,
     def _fetch(url: str, *, timeout: int = timeout) -> bytes:
         if not str(url).startswith(("http://", "https://")):
             raise PluginError(f"fetch refuses non-http(s) url: {url!r}")
+        if timeout is not None and float(timeout) <= 0:
+            raise PluginError("fetch timeout must be positive")
         req = urllib.request.Request(
             str(url), headers={"User-Agent": "DevonPlugin/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                final = str(getattr(resp, "url", url) or url)
+                if not final.startswith(("http://", "https://")):
+                    raise PluginError(
+                        f"fetch redirected to non-http(s): {final!r}")
                 total = 0
                 chunks: list[bytes] = []
                 for chunk in iter(lambda: resp.read(65536), b""):
@@ -290,26 +303,27 @@ def _make_chatter(specs: list[Any], context: Any = None) -> Any:
         msgs = _to_messages(messages)
         brain = state["brain"]
         if brain is None:
-            if _context_router(context) is not None:
-                # brain_for wraps the context's own router (cached per
-                # context) and falls back to the shared env brain.
-                brain = brain_for(context)
-            else:
-                with lock:
-                    brain = state["brain"]
-                    if brain is None:
-                        router = build_chain(specs)
-                        broker = ModelBroker()
-                        sync_broker_cards(broker, router)
-                        router.set_broker(broker)
-                        brain = Brain(router=router)
-                        state["brain"] = brain
-                        _log.info(
-                            "plugin llm.chat chain ready: %s",
-                            router.providers(),
-                        )
-            if brain is not None:
-                state["brain"] = brain
+            with lock:
+                brain = state["brain"]
+                if brain is not None:
+                    pass
+                elif _context_router(context) is not None:
+                    # brain_for wraps the context's own router (cached
+                    # per context); build once, under the lock, so
+                    # parallel first calls share one brain.
+                    brain = brain_for(context)
+                    state["brain"] = brain
+                else:
+                    router = build_chain(specs)
+                    broker = ModelBroker()
+                    sync_broker_cards(broker, router)
+                    router.set_broker(broker)
+                    brain = Brain(router=router)
+                    state["brain"] = brain
+                    _log.info(
+                        "plugin llm.chat chain ready: %s",
+                        router.providers(),
+                    )
         try:
             resp = brain.chat(msgs, task_kind="chat")
         except Exception as exc:  # noqa: BLE001 - contract is PluginError

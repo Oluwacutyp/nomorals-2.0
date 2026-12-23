@@ -232,3 +232,9 @@ __all__ = [
     "synthesize_with_stats",
     "what_would_change_it",
 ]
+
+from .department import (
+    TOOL_SPEC as RESEARCH_TOOL_SPEC,
+    run_research_department,
+)
+__all__ = [*__all__, "RESEARCH_TOOL_SPEC", "run_research_department"]

@@ -114,28 +114,64 @@ def _screen_one(paper: Paper, criteria: InclusionCriteria) -> ScreenDecision:
             paper_id=pid, decision="borderline", criterion="year",
             reason="year unknown — cannot judge recency; needs a human look")
     haystack = f"{paper.title} {paper.abstract}".lower()
+
+    def _present(keyword: str) -> bool:
+        # Word-boundary phrase match: "cat" must not exclude a paper
+        # about education, and an empty keyword must not match
+        # everything ("" in haystack is always True — it excluded
+        # the entire corpus).
+        kw = keyword.strip().lower()
+        if not kw:
+            return False
+        return re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)",
+                         haystack) is not None
+
     for keyword in criteria.keywords_exclude:
-        if keyword.strip().lower() in haystack:
+        if _present(keyword):
             return ScreenDecision(
                 paper_id=pid, decision="exclude", criterion="keywords",
                 reason=f"excluded keyword “{keyword.strip()}” present")
-    if criteria.keywords_include:
-        missing = [k for k in criteria.keywords_include
-                   if k.strip().lower() not in haystack]
-        if len(missing) == len(criteria.keywords_include):
+    include = [k for k in criteria.keywords_include if k.strip()]
+    if include:
+        missing = [k for k in include if not _present(k)]
+        if len(missing) == len(include):
             return ScreenDecision(
                 paper_id=pid, decision="exclude", criterion="keywords",
                 reason="none of the required keywords "
-                       f"({', '.join(criteria.keywords_include)}) present")
+                       f"({', '.join(include)}) present")
     return ScreenDecision(
         paper_id=pid, decision="include", criterion="all",
         reason="meets all inclusion criteria")
 
 
 def screen_papers(papers: list[Paper],
-                  criteria: InclusionCriteria) -> list[ScreenDecision]:
-    """Screen a paper set. Pure function — same input, same decisions."""
-    return [_screen_one(paper, criteria) for paper in papers]
+                  criteria: InclusionCriteria,
+                  *, workers: int | None = None) -> list[ScreenDecision]:
+    """Screen a paper set. Pure function — same input, same decisions.
+
+    Large sets screen in parallel lanes (order preserved); owner pin
+    NM_RESEARCH_WORKERS wins without limit, workers=1 forces serial.
+    An inverted year window is a caller bug and raises instead of
+    excluding every paper one by one."""
+    if (criteria.min_year is not None and criteria.max_year is not None
+            and criteria.min_year > criteria.max_year):
+        raise ValueError(
+            f"min_year {criteria.min_year} > max_year {criteria.max_year}")
+    items = list(papers)
+    width = workers
+    if width is None:
+        import os
+        try:
+            width = int((os.environ.get("NM_RESEARCH_WORKERS") or "8").strip())
+        except ValueError:
+            width = 8
+    width = max(1, min(len(items), width)) if items else 1
+    if width > 1 and len(items) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=width,
+                                thread_name_prefix="nm-research-screen") as pool:
+            return list(pool.map(lambda p: _screen_one(p, criteria), items))
+    return [_screen_one(paper, criteria) for paper in items]
 
 
 class ScreenSession:

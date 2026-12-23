@@ -82,9 +82,24 @@ def parse_schedule_spec(spec: str) -> Any:
     m = re.fullmatch(r"every\s+(\d+(?:\.\d+)?)\s*(h|hour|hours|m|min|mins|minutes|s|sec|seconds|d|day|days)", s)
     if m:
         n, unit = float(m.group(1)), m.group(2)
+        if n <= 0:
+            return ("unknown", {"spec": spec,
+                                "error": "interval must be > 0"})
         secs = n * (3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1 if unit.startswith("s") else 86400)
         return ("interval", {"seconds": secs, "spec": spec})
     if s.startswith("cron") or len(s.split()) in (5, 6):
+        # Validate through the shared recurrence engine: garbage /
+        # impossible cron is refused by name here too, not stored
+        # as a dead schedule. (6-field = seconds-prefixed form the
+        # canonical parser accepts; validate the 5-field tail.)
+        expr = s[4:].strip() if s.startswith("cron") else s
+        fields = expr.split()
+        try:
+            from .recurrence import validate_cron
+            validate_cron(" ".join(fields[-5:]) if len(fields) == 6
+                          else expr)
+        except Exception as exc:  # noqa: BLE001 - named refusal
+            return ("unknown", {"spec": spec, "error": str(exc)})
         return ("cron", {"spec": spec})
     if s in ("daily", "weekly", "monthly", "hourly"):
         return ("recurrence", {"spec": spec})
@@ -151,7 +166,36 @@ class SchedulerFacade:
         return self._unified
 
     # ── UnifiedScheduler passthrough (the one scheduling API) ──────────────
+    def _require_backend(self, backend: str) -> Any:
+        """The injected scheduler for ``backend``, or a named
+        refusal. Silently falling back to the unified view store
+        when the canonical backend was selected but never injected
+        is split-brain: jobs land in a store nothing ticks."""
+        if backend == "agent":
+            if self._agent_scheduler is None:
+                raise RuntimeError(
+                    "SchedulerFacade backend='agent' selected but no "
+                    "agent_scheduler injected — refusing to fall "
+                    "back to the unified view store (jobs there "
+                    "never fire)")
+            return self._agent_scheduler
+        if backend == "user":
+            if self._user_scheduler is None:
+                raise RuntimeError(
+                    "SchedulerFacade backend='user' selected but no "
+                    "user_scheduler injected — refusing silent "
+                    "fallback to the unified view store")
+            return self._user_scheduler
+        return self.unified
+
     def add_job(self, job: Any, **kwargs: Any) -> Any:
+        if self.backend != "unified":
+            self._require_backend(self.backend)
+            raise RuntimeError(
+                f"add_job installs UnifiedJob rows on the view "
+                f"store; backend={self.backend!r} is selected — use "
+                "add_agent_job for the canonical store so the job "
+                "actually fires")
         return self.unified.add_job(job, **kwargs)
 
     def remove_job(self, job_id: str) -> bool:
@@ -164,24 +208,31 @@ class SchedulerFacade:
         return self.unified.list_jobs()
 
     def due_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
-        if self.backend == "agent" and self._agent_scheduler is not None:
+        if self.backend == "agent":
+            agent = self._require_backend("agent")
             now = kwargs.get("now")
             import time as _time
             at = now if now is not None else _time.time()
-            return [j for j in self._agent_scheduler.list_jobs()
-                    if j.get("enabled") and j.get("next_run")
-                    and 0 < float(j["next_run"]) <= at]
-        if self.backend == "user" and self._user_scheduler is not None:
-            getter = getattr(self._user_scheduler, "list_jobs", None)
-            if callable(getter):
-                try:
-                    import time as _time
-                    at = kwargs.get("now") or _time.time()
-                    rows = getter()
-                    return [r for r in (rows or [])
-                            if (r.get("next_run") or 0) <= at]
-                except Exception:
-                    pass
+            due = [j for j in agent.list_jobs()
+                   if j.get("enabled") and j.get("next_run")
+                   and 0 < float(j["next_run"]) <= at]
+            due.sort(key=lambda j: float(j["next_run"]))
+            return due
+        if self.backend == "user":
+            user = self._require_backend("user")
+            getter = getattr(user, "list_jobs", None)
+            if not callable(getter):
+                raise RuntimeError(
+                    "user_scheduler has no list_jobs — cannot answer "
+                    "due_jobs honestly")
+            import time as _time
+            at = kwargs.get("now")
+            at = at if at is not None else _time.time()
+            rows = getter()
+            due = [r for r in (rows or [])
+                   if (r.get("next_run") or 0) <= at]
+            due.sort(key=lambda r: float(r.get("next_run") or 0))
+            return due
         return self.unified.due_jobs(**kwargs)
 
     def mark_fired(self, job_id: str, **kwargs: Any) -> None:
@@ -269,11 +320,20 @@ class SchedulerFacade:
         return self.agent_scheduler.revive(ref, **kwargs)
 
     def health(self) -> Any:
-        """Health of the selected backend (agent canonical)."""
-        if self.backend == "agent" and self._agent_scheduler is not None:
-            return self.agent_health()
-        if self.backend == "user" and self._user_scheduler is not None:
-            return self._user_scheduler.health()
+        """Health of the selected backend (agent canonical).
+
+        A selected-but-uninjected backend reports unhealthy by
+        name instead of borrowing the view store's clean bill.
+        """
+        if self.backend in ("agent", "user"):
+            try:
+                backend = self._require_backend(self.backend)
+            except RuntimeError as exc:
+                return {"ok": False, "backend": self.backend,
+                        "reasons": [str(exc)]}
+            if self.backend == "agent":
+                return self.agent_health()
+            return backend.health()
         return self.unified.health()
 
     # ── recurrence engine passthrough (schedule-time refusal) ──────────────

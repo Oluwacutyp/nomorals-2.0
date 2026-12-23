@@ -34,7 +34,9 @@ import json
 import os
 import shutil
 import time
+import stat
 import urllib.request
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -251,7 +253,10 @@ class PluginRegistry:
         rows = self.db.execute(
             "SELECT * FROM plugin_consent WHERE name=?",
             (plugin.name,)).fetchall()
-        approved_perms: set[str] = set()
+        # One approval record must cover the whole wanted set.
+        # Unioning records would grant combinations the owner never
+        # approved together (v1: net, v2: kv -> net+kv).
+        approved_sets: list[set[str]] = []
         pending = False
         for row in rows:
             try:
@@ -259,7 +264,7 @@ class PluginRegistry:
             except (ValueError, TypeError):
                 perms = set()
             if row["approved"]:
-                approved_perms |= perms
+                approved_sets.append(perms)
             elif row["version"] == plugin.version:
                 pending = True
         if mode == "manifest":
@@ -267,7 +272,7 @@ class PluginRegistry:
                     "permissions": sorted(wanted),
                     "granted": sorted(wanted),
                     "source": "manifest (owner install = consent)"}
-        approved = wanted <= approved_perms
+        approved = any(wanted <= perms for perms in approved_sets)
         return {"mode": mode, "approved": approved,
                 "pending": bool(pending and not approved),
                 "permissions": sorted(wanted),
@@ -364,6 +369,32 @@ class PluginRegistry:
     # ── install ─────────────────────────────────────────────────────
     def install(self, source: str | Path, *,
                 enabled: bool = True) -> InstalledPlugin:
+        started = time.perf_counter()
+        try:
+            plugin = self._install(source, enabled=enabled)
+        except Exception as exc:
+            self._record_outcome("install", False, exc, started)
+            raise
+        self._record_outcome("install", True, plugin.name, started)
+        return plugin
+
+    @staticmethod
+    def _record_outcome(action: str, success: bool, detail: Any,
+                        started: float) -> None:
+        try:
+            from .department import record_plugins_outcome
+            record_plugins_outcome(
+                action, success,
+                detail=(f"{type(detail).__name__}: {detail}"
+                        if isinstance(detail, BaseException)
+                        else str(detail)),
+                latency_ms=(time.perf_counter() - started) * 1000,
+                status=None if success else "errored")
+        except Exception:  # noqa: BLE001 - learning fail-open
+            pass
+
+    def _install(self, source: str | Path, *,
+                 enabled: bool = True) -> InstalledPlugin:
         """Install a plugin from a directory path, zip file, or URL.
 
         Enforces ``requires_devon`` and ``dependencies`` before anything
@@ -379,11 +410,20 @@ class PluginRegistry:
         last attempt is on ``self.last_test_result``.
         """
         staged, manifest = self._stage(source)
+        try:
+            return self._install_staged(staged, manifest,
+                                        enabled=enabled)
+        finally:
+            self._cleanup_staged(staged, source)
+
+    def _install_staged(self, staged: Path, manifest: PluginManifest,
+                        *, enabled: bool) -> InstalledPlugin:
         if self._get(manifest.name, manifest.version) is not None:
             raise AlreadyInstalled(
                 f"{manifest.name} {manifest.version} already installed")
         self._check_engine(manifest)
         self._check_dependencies(manifest)
+        self._check_conflicts(manifest)
         # Marketplace test gate (audit gap R1-15): the plugin's own
         # tests run before anything lands; a failure refuses the
         # install atomically.
@@ -418,6 +458,17 @@ class PluginRegistry:
 
     def upgrade(self, source: str | Path, *,
                 enabled: bool = True) -> InstalledPlugin:
+        started = time.perf_counter()
+        try:
+            plugin = self._upgrade(source, enabled=enabled)
+        except Exception as exc:
+            self._record_outcome("upgrade", False, exc, started)
+            raise
+        self._record_outcome("upgrade", True, plugin.name, started)
+        return plugin
+
+    def _upgrade(self, source: str | Path, *,
+                 enabled: bool = True) -> InstalledPlugin:
         """Install a *newer* version of an installed plugin.
 
         The new version must sort above the latest installed one, else
@@ -429,9 +480,19 @@ class PluginRegistry:
         """
         staged, manifest = self._stage(source)
         try:
+            return self._upgrade_staged(staged, manifest, source,
+                                        enabled=enabled)
+        finally:
+            self._cleanup_staged(staged, source)
+
+    def _upgrade_staged(self, staged: Path, manifest: PluginManifest,
+                        source: str | Path, *,
+                        enabled: bool) -> InstalledPlugin:
+        try:
             current = self.get(manifest.name)
         except NotInstalled:
-            return self.install(source, enabled=enabled)
+            return self._install_staged(staged, manifest,
+                                        enabled=enabled)
         if _version_key(manifest.version) <= _version_key(current.version):
             raise PluginError(
                 f"upgrade refused: {manifest.version} is not newer than "
@@ -441,6 +502,7 @@ class PluginRegistry:
                 f"{manifest.name} {manifest.version} already installed")
         self._check_engine(manifest)
         self._check_dependencies(manifest)
+        self._check_conflicts(manifest)
         # Same test gate as install: a newer version whose own tests
         # fail is refused and the old version stays untouched.
         self._gate_own_tests(staged)
@@ -481,43 +543,80 @@ class PluginRegistry:
                 f"zip file")
         return staged, manifest
 
+    def _cleanup_staged(self, staged: Path, source: str | Path) -> None:
+        """Remove a downloaded staging zip (never a user source)."""
+        try:
+            downloads = (self.home / "_downloads").resolve()
+            if staged.resolve().parent == downloads:
+                staged.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _record_install(self, staged: Path, manifest: PluginManifest,
                         *, enabled: bool) -> InstalledPlugin:
+        """Land files + DB row atomically.
+
+        Files stage into a sibling temp dir, validate there, then
+        rename into place; an existing destination (orphan from a
+        crashed install — the DB check already refused a real
+        duplicate) is quarantined aside, never deleted, and a DB
+        failure removes the landed files. A failed install leaves
+        neither a half-copied directory nor a destroyed predecessor.
+        """
         dest = self.home / f"{manifest.name}-{manifest.version}"
         if staged.is_dir():
             cap = max_plugin_bytes()
             if cap:
                 total = sum(f.stat().st_size for f in staged.rglob("*")
-                            if f.is_file())
+                            if f.is_file() and not f.is_symlink())
                 if total > cap:
                     raise ManifestError(
                         f"plugin directory is {total} bytes, over the "
                         f"{cap}-byte cap (NM_PLUGIN_MAX_BYTES; "
                         f"0 = unlimited)")
-        if dest.exists():
-            shutil.rmtree(dest)
-        if staged.is_dir():
-            shutil.copytree(staged, dest)
-        else:
-            dest.mkdir(parents=True)
-            self._safe_extract(staged, dest)
-            # tolerate a single top-level directory wrapper
-            inner = [p for p in dest.iterdir() if p.is_dir()]
-            if len(inner) == 1 and not (dest / MANIFEST_FILENAME).exists():
-                for child in inner[0].iterdir():
-                    shutil.move(str(child), dest)
-                inner[0].rmdir()
-        # re-validate after staging (manifest must be at top level)
-        manifest = load_manifest_file(dest)
+        staging = self.home / f".staging-{manifest.name}-{uuid.uuid4().hex}"
+        quarantined: Path | None = None
+        try:
+            if staged.is_dir():
+                shutil.copytree(staged, staging, symlinks=True)
+            else:
+                staging.mkdir(parents=True)
+                self._safe_extract(staged, staging)
+                inner = [p for p in staging.iterdir() if p.is_dir()]
+                if len(inner) == 1 and not \
+                        (staging / MANIFEST_FILENAME).exists():
+                    for child in list(inner[0].iterdir()):
+                        shutil.move(str(child), staging)
+                    inner[0].rmdir()
+            # re-validate after staging (manifest must be at top level)
+            manifest = load_manifest_file(staging)
+            if dest.exists() or dest.is_symlink():
+                quarantined = self.home / (
+                    f".orphan-{dest.name}-{int(time.time())}-"
+                    f"{uuid.uuid4().hex[:8]}")
+                dest.rename(quarantined)
+                _log.warning(
+                    "quarantined orphan plugin dir %s -> %s",
+                    dest, quarantined)
+            staging.rename(dest)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         now = time.time()
-        self.db.execute(
-            "INSERT INTO plugin_packages "
-            "(name, version, manifest, path, enabled, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (manifest.name, manifest.version,
-             json.dumps(manifest.to_dict()), str(dest),
-             int(enabled), now, now),
-        )
+        try:
+            self.db.execute(
+                "INSERT INTO plugin_packages "
+                "(name, version, manifest, path, enabled, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (manifest.name, manifest.version,
+                 json.dumps(manifest.to_dict()), str(dest),
+                 int(enabled), now, now),
+            )
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            if quarantined is not None and quarantined.exists():
+                quarantined.rename(dest)
+            raise
         _log.info("installed plugin %s %s", manifest.name, manifest.version)
         installed = self._get(manifest.name, manifest.version)
         assert installed is not None  # just inserted
@@ -528,11 +627,30 @@ class PluginRegistry:
         self.db.execute(
             "DELETE FROM plugin_packages WHERE name=? AND version=?",
             (plugin.name, plugin.version))
-        path = Path(plugin.path)
-        if path.exists() and path.is_relative_to(self.home):
-            shutil.rmtree(path, ignore_errors=True)
+        self._remove_tree(plugin.path)
         _log.warning("rolled back plugin %s %s after lifecycle failure",
                      plugin.name, plugin.version)
+
+    def _remove_tree(self, raw_path: str) -> None:
+        """Remove a plugin dir only if it truly lives under home.
+
+        Resolved containment (a symlinked path pointing outside is
+        unlinked, never followed into rmtree).
+        """
+        path = Path(raw_path)
+        home = self.home.resolve()
+        try:
+            if path.is_symlink():
+                if path.absolute().parent.resolve() == home or \
+                        path.absolute().is_relative_to(home):
+                    path.unlink(missing_ok=True)
+                return
+            resolved = path.resolve()
+            if resolved != home and resolved.is_relative_to(home) \
+                    and resolved.exists():
+                shutil.rmtree(resolved, ignore_errors=True)
+        except OSError:
+            _log.debug("remove_tree %s failed", raw_path, exc_info=True)
 
     # ── contract checks ─────────────────────────────────────────────
     def _check_engine(self, manifest: PluginManifest) -> None:
@@ -549,19 +667,96 @@ class PluginRegistry:
         problems: list[str] = []
         for dep in manifest.dependencies:
             rows = self.db.execute(
-                "SELECT version FROM plugin_packages WHERE name=?",
-                (dep.name,)).fetchall()
+                "SELECT version, enabled FROM plugin_packages "
+                "WHERE name=?", (dep.name,)).fetchall()
             satisfied = [r["version"] for r in rows
                          if dep.satisfied_by(r["version"])]
+            enabled_ok = [r["version"] for r in rows
+                          if dep.satisfied_by(r["version"])
+                          and r["enabled"]]
             if not satisfied:
-                have = ", ".join(r["version"] for r in rows) or "not installed"
+                have = ", ".join(r["version"] for r in rows) \
+                    or "not installed"
                 want = dep.spec or "any version"
                 problems.append(
                     f"{dep.name} (want {want}; have {have})")
+            elif not enabled_ok:
+                # Installed but disabled: the bridge would activate
+                # this plugin without its dependency live.
+                problems.append(
+                    f"{dep.name} {satisfied[0]} is installed but "
+                    f"disabled — enable it first")
         if problems:
             raise DependencyError(
                 f"plugin {manifest.name!r} has unsatisfied dependencies: "
                 + "; ".join(problems))
+        cycle = self._dependency_cycle(manifest)
+        if cycle:
+            raise DependencyError(
+                f"plugin {manifest.name!r} dependency cycle: "
+                + " -> ".join(cycle))
+
+    def _dependency_cycle(self, manifest: PluginManifest) -> list[str]:
+        """Cycle through installed manifests + the candidate, if any."""
+        graph: dict[str, list[str]] = {
+            manifest.name: [d.name for d in manifest.dependencies]}
+        for plugin in sorted(self.list(),
+                             key=lambda pl: _version_key(pl.version)):
+            # Latest installed version's edges win per name.
+            if plugin.name != manifest.name:
+                graph[plugin.name] = [
+                    d.name for d in plugin.manifest.dependencies]
+        stack: list[str] = []
+        visiting: set[str] = set()
+        done: set[str] = set()
+
+        def visit(node: str) -> list[str] | None:
+            if node in visiting:
+                return stack[stack.index(node):] + [node]
+            if node in done or node not in graph:
+                return None
+            visiting.add(node)
+            stack.append(node)
+            for nxt in graph[node]:
+                found = visit(nxt)
+                if found:
+                    return found
+            stack.pop()
+            visiting.discard(node)
+            done.add(node)
+            return None
+
+        return visit(manifest.name) or []
+
+    def _check_conflicts(self, manifest: PluginManifest) -> None:
+        """Refuse install when a declared conflict is installed
+        (either direction: candidate conflicts with installed, or
+        an installed plugin conflicts with the candidate)."""
+        problems: list[str] = []
+        for conflict in manifest.conflicts:
+            rows = self.db.execute(
+                "SELECT version FROM plugin_packages WHERE name=?",
+                (conflict.name,)).fetchall()
+            hit = [r["version"] for r in rows
+                   if conflict.satisfied_by(r["version"])]
+            if hit:
+                problems.append(
+                    f"conflicts with installed {conflict.name} "
+                    f"{hit[0]}")
+        for plugin in self.list():
+            if plugin.name == manifest.name:
+                continue
+            for conflict in plugin.manifest.conflicts:
+                if conflict.name == manifest.name and \
+                        conflict.satisfied_by(manifest.version):
+                    problems.append(
+                        f"installed {plugin.name} {plugin.version} "
+                        f"conflicts with {manifest.name} "
+                        f"{manifest.version}")
+        if problems:
+            raise DependencyError(
+                f"plugin {manifest.name!r} cannot coexist: "
+                + "; ".join(sorted(set(problems))))
 
     def _run_lifecycle(self, plugin: InstalledPlugin, hook: str, *,
                        fail_fast: bool) -> Any:
@@ -578,15 +773,33 @@ class PluginRegistry:
         target = plugin.manifest.lifecycle.get(hook)
         if not target:
             return None
-        loaded = load_plugin(plugin.manifest, plugin.path)
+        # Generation load: lifecycle must never purge the live
+        # generation (enable/disable/uninstall run while live).
+        loaded = load_plugin(plugin.manifest, plugin.path,
+                             activate=False)
         try:
             consent = self.consent_status(plugin)
+            # on_install/on_upgrade are the owner's install act, so
+            # manifest permissions apply; later lifecycle hooks get
+            # exactly the consent grant, nothing wider.
+            if consent["approved"]:
+                granted = consent["granted"]
+            elif hook in ("on_install", "on_upgrade"):
+                granted = plugin.manifest.permissions
+            else:
+                granted = []
             caps = wire_capabilities(
                 _DbShim(self.db), plugin,
                 workspace_base=self.home.parent,
-                granted=(consent["granted"] if consent["approved"]
-                         else plugin.manifest.permissions))
-            return loaded.lifecycle(hook, caps)
+                granted=granted)
+            from .loader import call_with_timeout
+            from .manifest import effective_limits
+            timeout = effective_limits(
+                plugin.manifest)["entry_timeout_s"]
+            return call_with_timeout(
+                loaded.lifecycle, timeout,
+                f"plugin {plugin.name!r} lifecycle {hook!r}",
+                hook, caps)
         except Exception as exc:
             _log.warning("plugin %s lifecycle %s failed: %s",
                          plugin.name, hook, exc)
@@ -628,36 +841,76 @@ class PluginRegistry:
         return load_manifest(data)
 
     def _safe_extract(self, zip_path: Path, dest: Path) -> None:
-        """Extract a plugin zip, guarding against zip-slip and zip bombs."""
+        """Extract a plugin zip, guarding zip-slip and zip bombs.
+
+        Symlink/hardlink/device entries are rejected outright: the
+        classic escape is a symlink entry followed by a file entry
+        *through* it, which a pre-extraction path check cannot see
+        because the symlink does not exist yet when checked.
+        Extraction is a manual stream copy, never extractall.
+        """
         resolved_dest = dest.resolve()
         total = 0
+        seen: set[str] = set()
+        cap = max_plugin_bytes()
         with zipfile.ZipFile(zip_path) as zf:
-            for info in zf.infolist():
+            infos = zf.infolist()
+            for info in infos:
                 total += info.file_size
-                cap = max_plugin_bytes()
                 if cap and total > cap:
                     raise ManifestError(
                         f"plugin zip {zip_path} unpacks to more than "
                         f"{cap} bytes (NM_PLUGIN_MAX_BYTES) — refusing")
+                if info.filename in seen:
+                    raise ManifestError(
+                        f"duplicate entry in plugin zip: "
+                        f"{info.filename!r}")
+                seen.add(info.filename)
+                mode = (info.external_attr >> 16) & 0xFFFF
+                kind = stat.S_IFMT(mode) if mode else 0
+                if kind and kind not in (stat.S_IFREG, stat.S_IFDIR):
+                    raise ManifestError(
+                        f"unsafe entry type in plugin zip: "
+                        f"{info.filename!r} (symlink/device/fifo)")
                 p = Path(info.filename)
                 if p.is_absolute() or ".." in p.parts:
                     raise ManifestError(
                         f"unsafe path in plugin zip: {info.filename!r}")
                 target = (dest / p).resolve()
-                if not target.is_relative_to(resolved_dest):
+                if target != resolved_dest and \
+                        not target.is_relative_to(resolved_dest):
                     raise ManifestError(
                         f"unsafe path in plugin zip: {info.filename!r}")
-            zf.extractall(dest)
+            for info in infos:
+                target = dest / Path(info.filename)
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # A pre-existing symlink in the staging tree must
+                # never be written through.
+                if target.is_symlink() or \
+                        target.parent.resolve() != \
+                        (resolved_dest / Path(info.filename).parent) \
+                        .resolve():
+                    raise ManifestError(
+                        f"unsafe path in plugin zip: {info.filename!r}")
+                with zf.open(info) as src, open(target, "wb") as fh:
+                    shutil.copyfileobj(src, fh, 65536)
 
     def _download(self, url: str) -> Path:
         tmp = self.home / "_downloads"
         tmp.mkdir(parents=True, exist_ok=True)
-        dest = tmp / f"dl_{int(time.time() * 1000)}.zip"
+        dest = tmp / f"dl_{uuid.uuid4().hex}.zip"
         try:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "DevonPluginRegistry/1.0"})
             with urllib.request.urlopen(req, timeout=60) as resp, \
                     open(dest, "wb") as fh:
+                final = str(getattr(resp, "url", url) or url)
+                if not final.startswith(("http://", "https://")):
+                    raise PluginError(
+                        f"download redirected to non-http(s): {final!r}")
                 total = 0
                 for chunk in iter(lambda: resp.read(65536), b""):
                     total += len(chunk)
@@ -765,6 +1018,7 @@ class PluginRegistry:
             "permissions": list(manifest.permissions),
             "consent": self.consent_status(plugin),
             "dependencies": [],
+            "conflicts": [],
             "engine": {
                 "requires": manifest.requires_devon or "any",
                 "running": __version__,
@@ -783,9 +1037,23 @@ class PluginRegistry:
                 "installed": installed,
                 "satisfied": any(dep.satisfied_by(v) for v in installed),
             })
+        for conflict in manifest.conflicts:
+            rows = self.db.execute(
+                "SELECT version FROM plugin_packages WHERE name=?",
+                (conflict.name,)).fetchall()
+            installed = [r["version"] for r in rows]
+            report["conflicts"].append({
+                "name": conflict.name,
+                "spec": conflict.spec or "any",
+                "installed": installed,
+                "conflicting": any(
+                    conflict.satisfied_by(v) for v in installed),
+            })
         loaded = None
         try:
-            loaded = load_plugin(manifest, plugin.path)
+            # Probe generation: health must not purge/replace the
+            # live generation (it claims no side effects).
+            loaded = load_plugin(manifest, plugin.path, activate=False)
             report["loadable"] = True
             for key, target in manifest.entry_points.items():
                 try:
@@ -841,6 +1109,13 @@ class PluginRegistry:
         finally:
             if loaded is not None:
                 unload_plugin(loaded)
+        report["ok"] = bool(
+            report["loadable"]
+            and report["engine"]["ok"]
+            and all(d["satisfied"] for d in report["dependencies"])
+            and not any(c["conflicting"] for c in report["conflicts"])
+            and all(v.get("ok") for v in
+                    report["entry_points"].values()))
         return report
 
     # ── enable / disable / remove ───────────────────────────────────
@@ -883,9 +1158,7 @@ class PluginRegistry:
         self.db.execute(
             "DELETE FROM plugin_packages WHERE name=? AND version=?",
             (plugin.name, plugin.version))
-        path = Path(plugin.path)
-        if path.exists() and path.is_relative_to(self.home):
-            shutil.rmtree(path, ignore_errors=True)
+        self._remove_tree(plugin.path)
         if plugin.manifest.purge_data_on_remove:
             from .wiring import purge_plugin_data
             purged = purge_plugin_data(self.db, plugin.name)

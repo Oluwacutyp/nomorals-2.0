@@ -3,7 +3,7 @@
 The lane specialist: many topics (per-key queues) run in parallel,
 each topic strictly FIFO, so one slow organ/topic can never
 head-of-line block another — the exact starvation shape a single
-serial drain loop creates.  A reserved owner lane means
+one-by-one drain creates.  A reserved owner lane means
 owner-interactive work never waits behind background topics even
 when every background lane is saturated.  Aging keeps low-priority
 topics from starving under a stream of high-priority work, and
@@ -21,6 +21,7 @@ invariant across profiles, only lane width adapts.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -123,7 +124,9 @@ class TopicLaneExecutor:
         self.owner_reserve = max(0, int(owner_reserve))
         self.max_pending = max(0, int(max_pending))
         self.aging_interval_s = max(0.001, float(aging_interval_s))
-        self.aging_boost = float(aging_boost)
+        # Negative aging would actively starve waiting topics.
+        self.aging_boost = max(0.0, float(aging_boost))
+        self._name = name
         self._cond = threading.Condition()
         self._queues: dict[str, deque[_Job]] = {}
         self._running_keys: set[str] = set()
@@ -134,17 +137,25 @@ class TopicLaneExecutor:
         self._shutdown = False
         self._metrics: dict[str, Any] = {
             "submitted": 0, "completed": 0, "failed": 0,
+            "cancelled": 0,
             "rejected_backpressure": 0, "owner_submitted": 0,
             "pending_high_water": 0, "wait_ms_total": 0.0,
             "run_ms_total": 0.0, "run_ms_max": 0.0,
         }
-        total = self.workers + self.owner_reserve
-        self._threads = [
-            threading.Thread(target=self._worker, daemon=True,
-                             name=f"{name}-{i}")
-            for i in range(total)
-        ]
-        for thread in self._threads:
+        # Lazy thread spawn: a wide lane (owner-unlimited sizing)
+        # must not eagerly create hundreds of threads for a handful
+        # of events. Threads grow on demand up to workers+reserve;
+        # capability/width is unchanged, only idle cost drops.
+        self._total_threads = self.workers + self.owner_reserve
+        self._threads: list[threading.Thread] = []
+
+    def _ensure_threads_locked(self, needed: int) -> None:
+        target = min(self._total_threads, max(1, needed))
+        while len(self._threads) < target:
+            thread = threading.Thread(
+                target=self._worker, daemon=True,
+                name=f"{self._name}-{len(self._threads)}")
+            self._threads.append(thread)
             thread.start()
 
     # -- submission ---------------------------------------------------
@@ -155,6 +166,10 @@ class TopicLaneExecutor:
         """Queue ``fn(*args, **kwargs)`` on topic ``key``'s lane."""
         if not callable(fn):
             raise TypeError("fn must be callable")
+        if not math.isfinite(float(priority)):
+            # NaN/inf priority breaks rank comparisons and can
+            # starve every other topic silently.
+            raise ValueError("priority must be finite")
         deadline = (None if block_timeout is None
                     else time.monotonic() + max(0.0, block_timeout))
         with self._cond:
@@ -187,8 +202,27 @@ class TopicLaneExecutor:
                 self._metrics["owner_submitted"] += 1
             self._metrics["pending_high_water"] = max(
                 self._metrics["pending_high_water"], self._pending)
+            self._ensure_threads_locked(
+                self._running + self._pending)
             self._cond.notify_all()
+            # A cancelled queued job leaves its lane immediately
+            # instead of occupying pending depth until picked.
+            job.future.add_done_callback(
+                lambda _fut, _job=job: self._sweep_cancelled(_job))
             return job.future
+
+    def _sweep_cancelled(self, job: _Job) -> None:
+        if not job.future.cancelled():
+            return
+        with self._cond:
+            queue = self._queues.get(job.key)
+            if queue is not None and job in queue:
+                queue.remove(job)
+                if not queue:
+                    del self._queues[job.key]
+                self._pending -= 1
+                self._metrics["cancelled"] += 1
+                self._cond.notify_all()
 
     def map_keyed(self, items: Iterable[Any],
                   key_fn: Callable[[Any], str],
@@ -264,8 +298,9 @@ class TopicLaneExecutor:
                 self._cond.notify_all()  # a pending slot freed
             started = time.monotonic()
             failed = False
+            cancelled = False
             if not job.future.set_running_or_notify_cancel():
-                failed = True
+                cancelled = True  # caller cancelled: not a handler failure
             else:
                 try:
                     result = job.fn(*job.args, **job.kwargs)
@@ -280,7 +315,8 @@ class TopicLaneExecutor:
                 if not job.owner:
                     self._running_background -= 1
                 self._running_keys.discard(job.key)
-                self._metrics["failed" if failed else "completed"] += 1
+                self._metrics["cancelled" if cancelled else
+                              "failed" if failed else "completed"] += 1
                 self._metrics["run_ms_total"] += run_ms
                 self._metrics["run_ms_max"] = max(
                     self._metrics["run_ms_max"], run_ms)
@@ -321,8 +357,10 @@ class TopicLaneExecutor:
             self._shutdown = True
             self._cond.notify_all()
         if wait:
-            for thread in self._threads:
-                thread.join()
+            current = threading.current_thread()
+            for thread in list(self._threads):
+                if thread is not current:  # self-join would deadlock
+                    thread.join()
 
     def __enter__(self) -> "TopicLaneExecutor":
         return self

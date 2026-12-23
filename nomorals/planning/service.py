@@ -206,6 +206,12 @@ class PlanningService:
 
         graph = self.graph()
         result = whatif_for_options(graph, options)
+        from .department import record_planning_outcome
+        record_planning_outcome(
+            "whatif", bool(result.get("options")),
+            detail="" if result.get("options")
+            else "no simulatable options",
+            status=None if result.get("options") else "denied")
         return {
             "decision": decision,
             "options": result.get("options", []),
@@ -261,6 +267,9 @@ class PlanningService:
             eta_fn = None
         step = plan_logistics_step(name, descriptor,
                                    quote_fn=quote_fn, eta_fn=eta_fn)
+        from .department import record_planning_outcome
+        record_planning_outcome("logistics", True,
+                                detail=quote_source)
         out = logistics_step_to_dict(step)
         out["text"] = step.format()
         out["quote_source"] = quote_source
@@ -269,9 +278,11 @@ class PlanningService:
     # ── estimates ────────────────────────────────────────────────
     def pert(self, task_type: str, optimistic: float, most_likely: float,
              pessimistic: float) -> dict[str, Any]:
+        from .department import record_planning_outcome
         from .estimates import pert_estimate
 
         est = pert_estimate(task_type, optimistic, most_likely, pessimistic)
+        record_planning_outcome("pert", True)
         return {"task_type": task_type, "estimate": est.to_dict()
                 if hasattr(est, "to_dict") else str(est),
                 "text": est.format() if hasattr(est, "format") else str(est)}
@@ -280,16 +291,30 @@ class PlanningService:
                    iterations: int = 0,
                    seed: int | None = None) -> dict[str, Any]:
         """Monte-Carlo duration simulation (bounds: planning.config)."""
+        from .department import record_planning_outcome
         from .estimates import monte_carlo
 
         result = monte_carlo(task_type, steps,
                              iterations=iterations or 0, seed=seed)
-        return {"ok": bool(getattr(result, "ok", True)),
+        ok = bool(getattr(result, "ok", True))
+        # True label: an unsimulatable request (no steps, bad DAG)
+        # is a denied access path, not an organ failure/success.
+        record_planning_outcome(
+            "montecarlo", ok,
+            detail="" if ok else str(getattr(result, "reason", "")),
+            status=None if ok else "denied")
+        return {"ok": ok,
                 "reason": getattr(result, "reason", ""),
                 "text": result.format() if hasattr(result, "format")
                 else str(result),
-                "result": result.to_dict()
-                if hasattr(result, "to_dict") else {}}
+                "result": {
+                    "p10": result.p10, "p50": result.p50,
+                    "p80": result.p80, "p90": result.p90,
+                    "mean": result.mean, "std": result.std,
+                    "deterministic_te": result.deterministic_te,
+                    "iterations": result.iterations,
+                    "criticality": dict(result.criticality),
+                } if ok else {}}
 
     def calibration(self) -> list[dict[str, Any]]:
         return self.estimate_store().calibration_rows()

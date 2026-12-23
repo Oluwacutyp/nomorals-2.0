@@ -109,6 +109,9 @@ class WorkQueue:
         self.backoff_base = backoff_base
         self.backoff_cap = backoff_cap
         self.stats = {"enqueued": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "reclaimed": 0}
+        #: Parallel consumers bump counters concurrently; bare ``+=``
+        #: on a dict loses increments under the GIL switch interval.
+        self._stats_lock = threading.Lock()
         #: Migration 88 adds ``queueing_lock``; older databases keep working
         #: with the lock feature quietly disabled.
         self._lock_column: bool | None = None
@@ -119,6 +122,11 @@ class WorkQueue:
         #: call (the rowstore pickup rule) and cached per attached store.
         self._seam_cache: dict[Any, Any] = {}
         self._seam_build_lock = threading.Lock()
+
+    def _bump(self, key: str, amount: int = 1) -> None:
+        if amount:
+            with self._stats_lock:
+                self.stats[key] = self.stats.get(key, 0) + int(amount)
 
     def _has_lock_column(self) -> bool:
         if self._lock_column is None:
@@ -381,10 +389,22 @@ class WorkQueue:
             if self._has_lock_column():
                 row["queueing_lock"] = queueing_lock
             self.db.insert(self.TABLE, row)
-        self.stats["enqueued"] += 1
+        self._bump("enqueued", 1)
         return job_id
 
     def enqueue_many(self, topic: str, payloads: list[dict[str, Any]], **kwargs: Any) -> list[str]:
+        """Enqueue a batch in ONE transaction / ONE routed write.
+
+        The old shape wrapped per-job :meth:`enqueue` calls in an outer
+        transaction: every job paid a savepoint, a queueing-lock probe,
+        a depth COUNT and its own routed write through the write agents
+        (500 jobs ≈ 1.3s isolated).  This shape probes once, counts
+        once, and lands every row with one ``executemany`` — same
+        atomicity (all or none), same dedupe/backpressure semantics:
+        a shared ``queueing_lock`` dedupes the whole batch to the one
+        live holder, ``max_depth`` refuses the batch atomically when
+        it would overflow the topic.
+        """
         if self._queue_rows() is not None:
             # Seam: no multi-document transaction exists to wrap the
             # batch in (advertised, not hidden) — each enqueue is its
@@ -392,10 +412,57 @@ class WorkQueue:
             # native path's callers rely on.
             return [self.enqueue(topic, payload, **kwargs)
                     for payload in payloads]
-        ids: list[str] = []
+        if not payloads:
+            return []
+        priority = int(kwargs.get("priority", 0))
+        delay = float(kwargs.get("delay", 0.0))
+        max_attempts = int(kwargs.get("max_attempts", 5))
+        queueing_lock = str(kwargs.get("queueing_lock", "") or "")
+        max_depth = kwargs.get("max_depth")
+        now = time.time()
+        if queueing_lock:
+            self._ensure_lock_column()
         with self.db.transaction():
-            for payload in payloads:
-                ids.append(self.enqueue(topic, payload, **kwargs))
+            if queueing_lock and self._has_lock_column():
+                existing = self.db.query_one(
+                    f"SELECT id FROM {self.TABLE} WHERE topic = ? "
+                    f"AND queueing_lock = ? AND status IN ('ready','leased') "
+                    f"ORDER BY created_at LIMIT 1",
+                    (topic, queueing_lock))
+                if existing:
+                    return [str(existing["id"])] * len(payloads)
+                # One live holder for the whole batch: first row wins,
+                # the rest dedupe to it (per-job semantics, batched).
+                first = self.enqueue(topic, payloads[0], **kwargs)
+                return [first] * len(payloads)
+            if max_depth is not None:
+                depth = int(self.db.scalar(
+                    f"SELECT COUNT(*) FROM {self.TABLE} WHERE topic = ? "
+                    f"AND status IN ('ready','leased')",
+                    (topic,), default=0) or 0)
+                if depth + len(payloads) > int(max_depth):
+                    raise QueueFull(
+                        f"topic {topic!r} has {depth} live jobs; batch "
+                        f"of {len(payloads)} would exceed "
+                        f"max_depth={max_depth}")
+            ids = [new_id() for _ in payloads]
+            has_lock = self._has_lock_column()
+            cols = ("id, topic, payload, priority, status, attempts, "
+                    "max_attempts, available_at, lease_until, "
+                    "lease_owner, created_at, updated_at"
+                    + (", queueing_lock" if has_lock else ""))
+            marks = ", ".join("?" for _ in cols.split(","))
+            rows = []
+            for job_id, payload in zip(ids, payloads):
+                row = (job_id, topic,
+                       json.dumps(payload or {}, default=str),
+                       priority, "ready", 0, max_attempts,
+                       now + max(0.0, delay), 0.0, "", now, now)
+                rows.append(row + (queueing_lock,) if has_lock else row)
+            self.db.executemany(
+                f"INSERT INTO {self.TABLE} ({cols}) VALUES ({marks})",
+                rows)
+        self._bump("enqueued", len(ids))
         return ids
 
     # ── consumer ─────────────────────────────────────────────────────────────
@@ -433,36 +500,43 @@ class WorkQueue:
                 """,
                 (topic, now, now, batch),
             )
+            # Every lease is a new generation: a fresh token the
+            # worker must present to commit terminal state (F02).
+            # One executemany = one routed write for the whole batch
+            # (per-row execute paid a write-agent round-trip per job:
+            # lease(500) ≈ 0.5s isolated).
+            updates = []
             for row in rows:
-                # Every lease is a new generation: a fresh token the
-                # worker must present to commit terminal state (F02).
                 token = new_id() if has_token else ""
                 if has_token:
-                    self.db.execute(
+                    updates.append((worker, now + ttl, token, now,
+                                    row["id"]))
+                else:
+                    updates.append((worker, now + ttl, now, row["id"]))
+                claimed.append(self._to_job(
+                    row, status="leased", attempts=row["attempts"] + 1,
+                    lease_owner=worker, lease_until=now + ttl,
+                    lease_token=token))
+            if updates:
+                if has_token:
+                    self.db.executemany(
                         f"""
                         UPDATE {self.TABLE}
                            SET status = 'leased', lease_owner = ?,
                                lease_until = ?, lease_token = ?,
                                attempts = attempts + 1, updated_at = ?
                          WHERE id = ?
-                        """,
-                        (worker, now + ttl, token, now, row["id"]),
-                    )
+                        """, updates)
                 else:
-                    self.db.execute(
+                    self.db.executemany(
                         f"""
                         UPDATE {self.TABLE}
-                           SET status = 'leased', lease_owner = ?, lease_until = ?,
+                           SET status = 'leased', lease_owner = ?,
+                               lease_until = ?,
                                attempts = attempts + 1, updated_at = ?
                          WHERE id = ?
-                        """,
-                        (worker, now + ttl, now, row["id"]),
-                    )
-                claimed.append(self._to_job(
-                    row, status="leased", attempts=row["attempts"] + 1,
-                    lease_owner=worker, lease_until=now + ttl,
-                    lease_token=token))
-        self.stats["leased"] += len(claimed)
+                        """, updates)
+        self._bump("leased", len(claimed))
         return claimed
 
     def lease_one(self, topic: str, worker: str = "worker", **kwargs: Any) -> Job | None:
@@ -503,7 +577,7 @@ class WorkQueue:
             if not cursor.rowcount:
                 return False
         else:
-            self.db.execute(
+            cursor = self.db.execute(
                 f"""
                 UPDATE {self.TABLE}
                    SET status = 'done', result = ?, error = '', lease_owner = '',
@@ -512,7 +586,11 @@ class WorkQueue:
                 """,
                 (payload, now, job_id),
             )
-        self.stats["completed"] += 1
+            if not cursor.rowcount:
+                # Honest admin path: completing a job that does not
+                # exist is not a success (it used to return True).
+                return False
+        self._bump("completed", 1)
         return True
 
     def fail(self, job_id: str, error: str = "", *, retry: bool = True,
@@ -564,7 +642,7 @@ class WorkQueue:
             )
             if fence and not cursor.rowcount:
                 return "stale"
-            self.stats["failed"] += 1
+            self._bump("failed", 1)
             return "retrying"
         cursor = self.db.execute(
             f"""
@@ -577,7 +655,7 @@ class WorkQueue:
         )
         if fence and not cursor.rowcount:
             return "stale"
-        self.stats["dead"] += 1
+        self._bump("dead", 1)
         return "dead"
 
     def requeue(self, job_id: str, *, delay: float = 0.0,
@@ -602,7 +680,7 @@ class WorkQueue:
                 (time.time() + delay, time.time(), job_id, lease_token),
             )
             return bool(cursor.rowcount)
-        self.db.execute(
+        cursor = self.db.execute(
             f"""
             UPDATE {self.TABLE}
                SET status = 'ready', available_at = ?, lease_owner = '', lease_until = 0,
@@ -611,7 +689,157 @@ class WorkQueue:
             """,
             (time.time() + delay, time.time(), job_id),
         )
-        return True
+        return bool(cursor.rowcount)
+
+
+    # ── batch terminal writes (wave 9) ───────────────────────────────
+    @staticmethod
+    def _batch_id_token(item: Any) -> tuple[str, str]:
+        job = item[0] if isinstance(item, (tuple, list)) else item
+        if isinstance(job, Job):
+            return job.id, job.lease_token
+        return str(job), ""
+
+    def complete_many(self, items: Any) -> dict[str, bool]:
+        """Complete many leased jobs in ONE transaction / routed write.
+
+        ``items`` is an iterable of ``(job_or_id, result)`` pairs (a
+        :class:`Job` carries its fencing token).  Returns
+        ``{job_id: landed}`` — a stale generation lands ``False`` and
+        mutates nothing, exactly like :meth:`complete`.  Classification
+        reads every row once inside the write transaction (writers are
+        serialised there, so the verdict cannot race), then one
+        ``executemany`` lands the winners.  The seam path keeps the
+        per-job CAS guarantee and loops.
+        """
+        pairs = [(self._batch_id_token(it),
+                  it[1] if isinstance(it, (tuple, list)) and len(it) > 1
+                  else None) for it in items]
+        if not pairs:
+            return {}
+        if self._queue_rows() is not None:
+            return {jid: self.complete(jid, result, lease_token=tok or None)
+                    for (jid, tok), result in pairs}
+        now = time.time()
+        has_token = self._ensure_token_column()
+        landed: dict[str, bool] = {}
+        updates: list[tuple[Any, ...]] = []
+        with self.db.transaction():
+            ids = [jid for (jid, _tok), _r in pairs]
+            current: dict[str, Any] = {}
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                for row in self.db.query(
+                        f"SELECT id, status, lease_token FROM {self.TABLE} "
+                        f"WHERE id IN ({marks})", tuple(chunk)):
+                    current[str(row["id"])] = row
+            for (jid, tok), result in pairs:
+                row = current.get(jid)
+                if row is None:
+                    landed[jid] = False
+                    continue
+                if tok and (row["status"] != "leased"
+                            or str(row.get("lease_token") or "") != tok):
+                    landed[jid] = False
+                    continue
+                payload = json.dumps(result, default=str) \
+                    if result is not None else ""
+                if tok and has_token:
+                    updates.append((payload, now, jid, tok))
+                elif tok:
+                    updates.append((payload, now, jid))
+                else:
+                    updates.append((payload, now, jid))
+                landed[jid] = True
+            if updates:
+                fenced = [u for u in updates if len(u) == 4]
+                plain = [u for u in updates if len(u) == 3]
+                if fenced:
+                    self.db.executemany(
+                        f"UPDATE {self.TABLE} SET status = 'done', "
+                        f"result = ?, error = '', lease_owner = '', "
+                        f"lease_until = 0, lease_token = '', "
+                        f"updated_at = ? WHERE id = ? "
+                        f"AND status = 'leased' AND lease_token = ?",
+                        fenced)
+                if plain:
+                    self.db.executemany(
+                        f"UPDATE {self.TABLE} SET status = 'done', "
+                        f"result = ?, error = '', lease_owner = '', "
+                        f"lease_until = 0, updated_at = ? WHERE id = ?",
+                        plain)
+        self._bump("completed", sum(1 for v in landed.values() if v))
+        return landed
+
+    def fail_many(self, items: Any, *, retry: bool = True) -> dict[str, str]:
+        """Fail many leased jobs batched; returns ``{job_id: outcome}``
+        with :meth:`fail`'s vocabulary (``retrying``/``dead``/``stale``;
+        a missing job is ``stale`` here rather than raising, so one bad
+        id never kills the batch).  Same one-read/one-write shape and
+        fencing as :meth:`complete_many`; backoff jitter is per job."""
+        pairs = [(self._batch_id_token(it),
+                  str(it[1]) if isinstance(it, (tuple, list))
+                  and len(it) > 1 else "") for it in items]
+        if not pairs:
+            return {}
+        if self._queue_rows() is not None:
+            out: dict[str, str] = {}
+            for (jid, tok), error in pairs:
+                try:
+                    out[jid] = self.fail(jid, error, retry=retry,
+                                         lease_token=tok or None)
+                except NotFound:
+                    out[jid] = "stale"
+            return out
+        now = time.time()
+        token_clear = ", lease_token = ''" \
+            if self._ensure_token_column() else ""
+        outcomes: dict[str, str] = {}
+        retrying: list[tuple[Any, ...]] = []
+        dead: list[tuple[Any, ...]] = []
+        with self.db.transaction():
+            ids = [jid for (jid, _tok), _e in pairs]
+            current: dict[str, Any] = {}
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                for row in self.db.query(
+                        f"SELECT id, status, attempts, max_attempts, "
+                        f"lease_token FROM {self.TABLE} "
+                        f"WHERE id IN ({marks})", tuple(chunk)):
+                    current[str(row["id"])] = row
+            for (jid, tok), error in pairs:
+                row = current.get(jid)
+                if row is None or (tok and (
+                        row["status"] != "leased"
+                        or str(row.get("lease_token") or "") != tok)):
+                    outcomes[jid] = "stale"
+                    continue
+                attempts = int(row["attempts"])
+                if retry and attempts < int(row["max_attempts"]):
+                    delay = random.uniform(
+                        0.0, min(self.backoff_cap,
+                                 self.backoff_base ** attempts))
+                    retrying.append((error[:2000], now + delay, now, jid))
+                    outcomes[jid] = "retrying"
+                else:
+                    dead.append((error[:2000], now, jid))
+                    outcomes[jid] = "dead"
+            if retrying:
+                self.db.executemany(
+                    f"UPDATE {self.TABLE} SET status = 'ready', "
+                    f"error = ?, available_at = ?, lease_owner = '', "
+                    f"lease_until = 0{token_clear}, updated_at = ? "
+                    f"WHERE id = ?", retrying)
+            if dead:
+                self.db.executemany(
+                    f"UPDATE {self.TABLE} SET status = 'dead', "
+                    f"error = ?, lease_owner = '', lease_until = 0"
+                    f"{token_clear}, updated_at = ? WHERE id = ?", dead)
+        self._bump("failed", len(retrying))
+        self._bump("dead", len(dead))
+        return outcomes
 
     def reclaim_expired(self) -> int:
         """Return expired-lease jobs to the ready pool."""
@@ -631,7 +859,7 @@ class WorkQueue:
             (now, now),
         )
         count = cursor.rowcount or 0
-        self.stats["reclaimed"] += count
+        self._bump("reclaimed", count)
         if count:
             _log.debug("reclaimed %d expired leases", count)
         return count
@@ -895,7 +1123,9 @@ class WorkQueue:
         return self.db.delete(self.TABLE, clause, tuple(params))
 
     def stats_snapshot(self) -> dict[str, Any]:
-        return {**self.stats, "pending": self.pending()}
+        with self._stats_lock:
+            stats = dict(self.stats)
+        return {**stats, "pending": self.pending()}
 
     # ── durability guards ────────────────────────────────────────────────────
 
@@ -910,14 +1140,17 @@ class WorkQueue:
         if rows is not None:
             return [job_id for job_id in receipts
                     if rows.get(job_id) is None]
-        missing: list[str] = []
-        for job_id in receipts:
-            row = self.db.query_one(
-                f"SELECT id FROM {self.TABLE} WHERE id = ?", (job_id,)
-            )
-            if row is None:
-                missing.append(job_id)
-        return missing
+        # One chunked IN query, not one round-trip per receipt.
+        found: set[str] = set()
+        unique = list(dict.fromkeys(receipts))
+        for start in range(0, len(unique), 500):
+            chunk = unique[start:start + 500]
+            marks = ", ".join("?" for _ in chunk)
+            for row in self.db.query(
+                    f"SELECT id FROM {self.TABLE} WHERE id IN ({marks})",
+                    tuple(chunk)):
+                found.add(str(row["id"]))
+        return [job_id for job_id in receipts if job_id not in found]
 
     def detect_duplicates(self, topic: str | None = None) -> list[dict[str, Any]]:
         """Find live duplicate deliveries: same topic+payload more than once.
@@ -969,14 +1202,22 @@ class WorkQueue:
         max_jobs: int | None = None,
         idle_sleep: float = 0.25,
         should_stop: Callable[[], bool] | None = None,
+        wait: bool = False,
     ) -> int:
-        """Drain ``topic`` until empty (or ``max_jobs`` reached). Returns jobs handled."""
+        """Drain ``topic`` until empty (or ``max_jobs`` reached).
+
+        Returns jobs handled.  Wave 9: with ``max_jobs=None`` this
+        used to sleep-loop forever on an empty topic despite the
+        drain contract — the daemon shape is
+        :meth:`run_worker_forever`; pass ``wait=True`` for the old
+        wait-for-work behaviour explicitly.
+        """
         processed = 0
         while should_stop is None or not should_stop():
             self.reclaim_expired()
             job = self.lease_one(topic, worker)
             if job is None:
-                if max_jobs is None:
+                if wait and max_jobs is None:
                     time.sleep(idle_sleep)
                     continue
                 break
@@ -995,6 +1236,98 @@ class WorkQueue:
             if max_jobs is not None and processed >= max_jobs:
                 break
         return processed
+
+    def run_workers(
+        self,
+        topic: str,
+        handler: Callable[[Job], Any],
+        *,
+        workers: int = 8,
+        worker: str = "worker",
+        batch: int | None = None,
+        max_jobs: int | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Parallel consumer: batch-lease, run handlers concurrently,
+        batch-complete/fail.  The consumer shape the queue always
+        needed — ``run_worker`` leased and handled ONE job at a time,
+        so N groups/topics queued behind the slowest handler.
+
+        * Leasing is one batched claim per round; terminal writes are
+          one :meth:`complete_many` + one :meth:`fail_many`.
+        * Handlers run on priority lanes keyed by ``queueing_lock``
+          (same lock = FIFO, never overlapping itself; different
+          locks/topics' jobs = parallel), with a reserved owner lane
+          background consumption cannot starve.
+        * Fencing is unchanged: every terminal write carries the
+          lease token; a reclaimed job's late result is dropped.
+        * Every outcome teaches the storage department under its true
+          label (success / errored), fail-open.
+        * Drains until the topic is empty (or ``max_jobs`` handled);
+          a failing handler never kills the pool — its job retries
+          with backoff via :meth:`fail_many`.
+        """
+        from ..core.lanes import STANDARD, PriorityLaneExecutor
+
+        workers = max(1, int(workers))
+        batch = max(1, int(batch)) if batch else workers * 16
+        handled = succeeded = failed = 0
+        started = time.monotonic()
+        executor = PriorityLaneExecutor(
+            workers=workers, thread_name_prefix="nm-queue")
+        try:
+            while should_stop is None or not should_stop():
+                if max_jobs is not None and handled >= max_jobs:
+                    break
+                self.reclaim_expired()
+                want = batch
+                if max_jobs is not None:
+                    want = min(want, max_jobs - handled)
+                jobs = self.lease(topic, worker, batch=want)
+                if not jobs:
+                    break
+                futures = {}
+                for job in jobs:
+                    key = job.queueing_lock or job.id
+                    futures[executor.submit(
+                        handler, job, priority=STANDARD,
+                        key=f"{topic}:{key}")] = job
+                done: list[tuple[Job, Any]] = []
+                bad: list[tuple[Job, str]] = []
+                for future, job in futures.items():
+                    try:
+                        done.append((job, future.result()))
+                    except Exception as exc:  # noqa: BLE001
+                        bad.append((job, f"{type(exc).__name__}: {exc}"))
+                if done:
+                    landed = self.complete_many(done)
+                    succeeded += sum(1 for v in landed.values() if v)
+                if bad:
+                    self.fail_many(bad)
+                    failed += len(bad)
+                handled += len(jobs)
+                self._learn(topic, len(done), len(bad))
+        finally:
+            executor.shutdown(wait=True)
+        return {"topic": topic, "handled": handled,
+                "succeeded": succeeded, "failed": failed,
+                "workers": workers, "batch": batch,
+                "elapsed_s": round(time.monotonic() - started, 4)}
+
+    @staticmethod
+    def _learn(topic: str, succeeded: int, failed: int) -> None:
+        """Department learning, true labels, fail-open (lazy import:
+        the department module composes this queue, not vice versa)."""
+        try:
+            from .department import record_storage_outcome
+            for _ in range(succeeded):
+                record_storage_outcome(f"queue:{topic}", True)
+            for _ in range(failed):
+                record_storage_outcome(f"queue:{topic}", False,
+                                       status="errored",
+                                       detail="handler raised")
+        except Exception:  # noqa: BLE001 - learning never breaks work
+            _log.debug("queue learning record failed", exc_info=True)
 
     def run_worker_forever(
         self,
@@ -1096,7 +1429,7 @@ class WorkQueue:
             "updated_at": now,
         }
         rows.put(row)
-        self.stats["enqueued"] += 1
+        self._bump("enqueued", 1)
         return job_id
 
     def _lease_seam(self, rows: Any, topic: str, worker: str, *,
@@ -1152,7 +1485,7 @@ class WorkQueue:
                     progressed = True
             if not progressed:
                 break
-        self.stats["leased"] += len(claimed)
+        self._bump("leased", len(claimed))
         return claimed
 
     def _complete_seam(self, rows: Any, job_id: str, result: Any, *,
@@ -1190,7 +1523,7 @@ class WorkQueue:
             row = rows.get(job_id)
             if row is not None:
                 self._lock_release(row)
-        self.stats["completed"] += 1
+        self._bump("completed", 1)
         return True
 
     def _fail_seam(self, rows: Any, job_id: str, error: str, *,
@@ -1223,7 +1556,7 @@ class WorkQueue:
                     k: new_row[k] for k in (
                         "status", "error", "available_at", "lease_owner",
                         "lease_until", "lease_token", "updated_at")})
-            self.stats["failed"] += 1
+            self._bump("failed", 1)
             return "retrying"
         new_row = {
             **row, "status": "dead", "error": error[:2000],
@@ -1239,7 +1572,7 @@ class WorkQueue:
                     "status", "error", "lease_owner", "lease_until",
                     "lease_token", "updated_at")})
         self._lock_release(new_row)
-        self.stats["dead"] += 1
+        self._bump("dead", 1)
         return "dead"
 
     def _requeue_seam(self, rows: Any, job_id: str, *, delay: float,
@@ -1279,7 +1612,7 @@ class WorkQueue:
                      "lease_until": row["lease_until"]},
                     new_row):
                 count += 1
-        self.stats["reclaimed"] += count
+        self._bump("reclaimed", count)
         if count:
             _log.debug("reclaimed %d expired leases", count)
         return count
