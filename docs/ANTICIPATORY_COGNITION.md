@@ -102,3 +102,14 @@ root-fix proposal/apply seam → verify → learn the case.
 
 Proof: `tests/test_wave17_anticipation.py` (16 tests, seeded novel
 faults not in any rule) + adjacent error/self-heal suites green.
+
+## Wave 19: idle scheduling entrypoints
+
+`anticipation/idle.py` + `AnticipationDepartment.idle_schedule() /
+submit_idle_cycle(farm) / register_idle(scheduler, farm)` (also on
+the engine): labelled, cooperative, preemptible specs — speculative
+simulation of likely actions (900s), evals foresight scoring
+(3600s), cache-warming pre-mortems (1800s), learning curriculum
+refresh (86400s). Scheduler callbacks only submit to the farm idle
+lane; abandoning a generator mid-cycle is a clean preemption.
+Detail: `docs/WAVE19_LADDER.md`.

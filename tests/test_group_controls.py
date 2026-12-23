@@ -289,7 +289,7 @@ class TestNotifierProactiveGate(_EnvStore):
         class FakeGateway:
             def status(self):
                 return {"telegram": {"running_in_session": True}}
-            def send(self, platform, chat, text):
+            def send(self, platform, chat, text, **_kw):
                 sent.append((platform, chat.chat_id))
                 return SimpleNamespace(ok=True, message_id="m1")
 
@@ -312,7 +312,7 @@ class TestNotifierProactiveGate(_EnvStore):
         class FakeGateway:
             def status(self):
                 return {"telegram": {"running_in_session": True}}
-            def send(self, platform, chat, text):
+            def send(self, platform, chat, text, **_kw):
                 sent.append((platform, chat.chat_id))
                 return SimpleNamespace(ok=True, message_id="m1")
 

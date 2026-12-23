@@ -69,3 +69,10 @@ class BuildCache:
         mtmp.write_text(json.dumps(manifest, indent=1, sort_keys=True))
         os.replace(mtmp, d / "manifest.json")
         return CacheEntry(key, dest, manifest)
+
+
+# Declared physics: hashing is CPU, cache file IO is io.  The
+# lookup/store methods do both; io dominates wall time.
+content_key.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+BuildCache.lookup.__nm_work_kind__ = "io"  # type: ignore[attr-defined]
+BuildCache.store.__nm_work_kind__ = "io"  # type: ignore[attr-defined]

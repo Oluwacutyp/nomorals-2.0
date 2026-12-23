@@ -71,6 +71,14 @@ __all__ = [
     "host_cpu_capacity", "HostCpuSampler", "parse_proc_stat",
     "idle_headroom", "route_for_work", "run_cpu_bound",
     "run_blocking_native", "cpu_pool_workers_for",
+    # Wave 19 work-kind substrate: declarations, unified routing
+    # (native / mesh seam / owner+background process pools /
+    # capped sacrificial processes / IO lanes), truthful routing
+    # metrics, and the static declaration audit.
+    "work_kind", "declare_work_kind", "declared_work_kind",
+    "route_declared_work", "register_mesh_borrower",
+    "mesh_borrower_status", "work_routing_stats",
+    "audit_work_kind_declarations", "OFF_LANE_KINDS",
 ]
 
 #: Lane priorities; lower runs first.  Any int is accepted.
@@ -155,56 +163,240 @@ _BLOCKING_NATIVE_TOKENS = (
 )
 
 
+#: Kinds whose physics take work *off* the lane thread.  ``io``
+#: is a real declaration too, but its route is the lane itself
+#: (threads release the GIL on IO) — wave 19 root fix: explicit
+#: ``io`` must never fall through to the sacrificial-process
+#: branch the way it did when ``routes`` alone gated routing.
+OFF_LANE_KINDS = ("cpu", "blocking_native")
+
+#: Canonical actual-route names (metrics keys).  ``route_counts``
+#: on farm/adapters may also carry the legacy ordering label
+#: ``local-key-ordered``; ``actual_route_counts`` /
+#: ``kind_route_counts`` always name where work really ran.
+ROUTE_IO_LANE = "io-lane"
+ROUTE_FARM_LANE = "farm-lane"
+ROUTE_PROCESS_POOL = "process-pool"
+ROUTE_PROCESS_POOL_OWNER = "process-pool-owner"
+ROUTE_NATIVE = "native-inprocess"
+ROUTE_MESH = "mesh-borrowed"
+ROUTE_SACRIFICIAL = "sacrificial-process"
+ROUTE_LOCAL_UNPICKLABLE = "local-unpicklable"
+ROUTE_REFUSED = "refused-unpicklable"
+
+
 def normalize_work_kind(kind: Any) -> str:
     """Canonical work kind; raises on a kind we do not understand
-    (silently guessing a route for a typo would misroute work)."""
+    (silently guessing a route for a typo would misroute work).
+    ``blocking`` is accepted as the short alias of
+    ``blocking_native``."""
     key = str(kind or "").strip().lower()
     if key not in _WORK_KIND_ALIASES:
         raise ValueError(
-            f"unknown work_kind {kind!r}; expected one of {WORK_KINDS}")
+            f"unknown work_kind {kind!r}; expected one of {WORK_KINDS} "
+            "(aliases: blocking, compute, network, disk, ffi, native)")
     return _WORK_KIND_ALIASES[key]
+
+
+def _unwrap_callable(fn: Any) -> Any:
+    """Follow partial / bound-method / wraps chains to the callable
+    that carries the declaration.  A declaration on the underlying
+    function must survive ``functools.partial`` and method binding
+    (wave 19: partials silently lost their kind and ran unrouted)."""
+    seen: set[int] = set()
+    current = fn
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        nxt = (getattr(current, "func", None)          # partial
+               or getattr(current, "__func__", None)   # bound method
+               or getattr(current, "__wrapped__", None))
+        if nxt is None or nxt is current:
+            break
+        current = nxt
+    return current
+
+
+def declared_work_kind(fn: Callable[..., Any] | None) -> str:
+    """The callable's own declaration, or ``""``.
+
+    ``__nm_work_kind__`` is authoritative (a typo there raises —
+    it is unambiguously ours).  A plain ``work_kind`` attribute is
+    honoured only when it names a known kind: other departments
+    use ``work_kind`` for unrelated domains (``"tv"``/``"film"``
+    placements), and crashing their submission — or guessing —
+    would both be wrong (wave 19 root fix)."""
+    if fn is None:
+        return ""
+    for candidate in (fn, _unwrap_callable(fn)):
+        declared = getattr(candidate, "__nm_work_kind__", "")
+        if declared:
+            return normalize_work_kind(declared)
+    for candidate in (fn, _unwrap_callable(fn)):
+        declared = getattr(candidate, "work_kind", "")
+        if isinstance(declared, str) and \
+                declared.strip().lower() in _WORK_KIND_ALIASES and \
+                declared.strip():
+            return normalize_work_kind(declared)
+    return ""
+
+
+def declare_work_kind(fn: Callable[..., Any], kind: str, *,
+                      native: Callable[..., Any] | None = None,
+                      timeout_s: float | None = None,
+                      ) -> Callable[..., Any]:
+    """Declare a callable's physics in place; returns ``fn``.
+
+    ``native=`` registers an in-process native implementation
+    (ctypes/C-ABI kernel that releases the GIL — the polyglot
+    hotpath shape): CPU work with a native impl routes to
+    ``native-inprocess`` instead of paying pickle + process-pool
+    copies.  ``timeout_s=`` is the declared sacrificial timeout
+    for blocking work.  Annotating a module-level function keeps
+    it picklable (pickle is by reference; the declaration is read
+    in the submitting process)."""
+    canonical = normalize_work_kind(kind)
+    fn.__nm_work_kind__ = canonical  # type: ignore[attr-defined]
+    if native is not None:
+        fn.__nm_native_impl__ = native  # type: ignore[attr-defined]
+    if timeout_s is not None:
+        if float(timeout_s) <= 0:
+            raise ValueError("declared timeout_s must be > 0")
+        fn.__nm_work_timeout_s__ = float(timeout_s)  # type: ignore[attr-defined]
+    return fn
+
+
+def work_kind(kind: str, *, native: Callable[..., Any] | None = None,
+              timeout_s: float | None = None):
+    """Decorator form of :func:`declare_work_kind`::
+
+        @work_kind("cpu")
+        def score_batch(rows): ...
+
+        @work_kind("blocking")          # alias of blocking_native
+        def mt5_terminal_call(...): ...
+
+        @work_kind("io")
+        def fetch_group_history(...): ...
+
+    The declaration is the contract that lets every executor
+    (farm, department lanes, thread-pool adapter, BorrowFarm)
+    route by physics with no per-call-site ``work_kind=``."""
+    # Validate eagerly: a typo fails at import, not at 3am routing.
+    normalize_work_kind(kind)
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        return declare_work_kind(fn, kind, native=native,
+                                 timeout_s=timeout_s)
+    return decorate
+
+
+def _native_impl(fn: Any) -> Callable[..., Any] | None:
+    for candidate in (fn, _unwrap_callable(fn)):
+        impl = getattr(candidate, "__nm_native_impl__", None)
+        if callable(impl):
+            return impl
+    return None
+
+
+def _declared_timeout(fn: Any, default: float) -> float:
+    for candidate in (fn, _unwrap_callable(fn)):
+        value = getattr(candidate, "__nm_work_timeout_s__", None)
+        if value:
+            return float(value)
+    return float(default)
+
+
+def _classification(kind: str, source: str, confidence: float,
+                    reason: str) -> dict[str, Any]:
+    declared = source not in ("heuristic", "unknown", "cooperative")
+    return {"kind": kind, "source": source,
+            "confidence": confidence,
+            # Legacy field: a declaration exists and is honoured.
+            # It does NOT mean "off lane" — io's honoured route is
+            # the lane.  Use ``off_lane`` for that question.
+            "routes": declared and kind != "unknown",
+            "declared": declared and kind != "unknown",
+            "off_lane": declared and kind in OFF_LANE_KINDS,
+            "route": (ROUTE_IO_LANE if kind == "io" and declared
+                      else ROUTE_PROCESS_POOL if kind == "cpu"
+                      else ROUTE_SACRIFICIAL
+                      if kind == "blocking_native"
+                      else ROUTE_FARM_LANE),
+            "recommended_route": route_for_work(kind),
+            "reason": reason}
 
 
 def classify_work(fn: Callable[..., Any] | None = None, *,
                   explicit: str = "", label: str = "") -> dict[str, Any]:
     """Classify work IO / CPU / blocking-native / unknown.
 
-    Precedence: explicit caller kind > fn's ``__nm_work_kind__`` /
-    ``work_kind`` attribute > name/label token heuristics > honest
-    ``unknown``.  ``routes`` is True only for explicit/attributed
-    kinds: heuristics recommend (``recommended_route``) but never
-    move a callable across a process boundary on a name guess."""
+    Precedence: explicit caller kind > callable declaration
+    (:func:`work_kind` decorator / ``__nm_work_kind__``, surviving
+    partials and bound methods) > name/label token heuristics >
+    honest ``unknown``.  Heuristics label + recommend only; they
+    never move a callable across a process boundary on a name
+    guess.  ``off_lane`` is True only for declared cpu/blocking."""
     if explicit:
-        kind = normalize_work_kind(explicit)
-        return {"kind": kind, "source": "explicit", "confidence": 1.0,
-                "routes": kind != "unknown",
-                "recommended_route": route_for_work(kind),
-                "reason": "caller declared work_kind"}
-    for attr in ("__nm_work_kind__", "work_kind"):
-        declared = getattr(fn, attr, "") if fn is not None else ""
-        if declared:
-            kind = normalize_work_kind(declared)
-            return {"kind": kind, "source": f"fn.{attr}",
-                    "confidence": 1.0, "routes": kind != "unknown",
-                    "recommended_route": route_for_work(kind),
-                    "reason": f"callable declares {attr}"}
+        return _classification(normalize_work_kind(explicit),
+                               "explicit", 1.0,
+                               "caller declared work_kind")
+    declared = declared_work_kind(fn)
+    if declared:
+        return _classification(declared, "fn.__nm_work_kind__", 1.0,
+                               "callable declares its work_kind")
+    unwrapped = _unwrap_callable(fn)
     name = " ".join(part for part in (
-        getattr(fn, "__module__", "") or "",
-        getattr(fn, "__qualname__", "") or "",
+        getattr(unwrapped, "__module__", "") or "",
+        getattr(unwrapped, "__qualname__", "") or "",
         str(label or "")) if part).lower()
     for kind, tokens in (("blocking_native", _BLOCKING_NATIVE_TOKENS),
                          ("cpu", _CPU_TOKENS), ("io", _IO_TOKENS)):
         hit = next((t for t in tokens if t in name), "")
         if hit:
-            return {"kind": kind, "source": "heuristic",
-                    "confidence": 0.6, "routes": False,
-                    "recommended_route": route_for_work(kind),
-                    "reason": f"name token {hit!r} (label only; "
-                              "declare work_kind to route)"}
-    return {"kind": "unknown", "source": "unknown", "confidence": 0.0,
-            "routes": False, "recommended_route": route_for_work("unknown"),
-            "reason": "no declaration, no heuristic hit — observed "
-                      "thread-CPU/wall ratio will teach the stats"}
+            return _classification(
+                kind, "heuristic", 0.6,
+                f"name token {hit!r} (label only; "
+                "declare work_kind to route)")
+    return _classification(
+        "unknown", "unknown", 0.0,
+        "no declaration, no heuristic hit — observed "
+        "thread-CPU/wall ratio will teach the stats")
+
+
+def _resolve_classification(fn: Any, explicit: str, label: str,
+                            pool: dict[str, Any] | None,
+                            ) -> dict[str, Any]:
+    """Executor classification precedence (wave 19): per-job
+    explicit > callable declaration > pool/department declaration
+    > heuristic label > unknown.  An explicit ``unknown`` is a
+    real override (force lane + observation), not a missing
+    value."""
+    if explicit:
+        return classify_work(fn, explicit=explicit, label=label)
+    classification = classify_work(fn, label=label)
+    if classification["declared"]:
+        return classification
+    if pool is not None and pool.get("declared"):
+        return dict(pool)
+    return classification
+
+
+def _cooperative_kind(work: Any, explicit: str) -> str:
+    """Declared kind for cooperative (generator) work.
+
+    Generators cannot cross a process boundary, so cpu/io labels
+    are accounting + admission truth (idle gate, observed ratio),
+    not routing.  ``blocking`` is refused outright: a single
+    ``next()`` can wedge the lane thread unkillably."""
+    kind = normalize_work_kind(explicit) if explicit else \
+        (declared_work_kind(work) or "unknown")
+    if kind == "blocking_native":
+        raise ValueError(
+            "cooperative work cannot declare blocking_native: one "
+            "slice can wedge a lane thread unkillably; submit a "
+            "picklable callable with work_kind='blocking' for "
+            "sacrificial-process routing instead")
+    return kind
 
 
 def route_for_work(kind: str) -> str:
@@ -574,24 +766,215 @@ def idle_headroom(capacity: dict[str, Any],
             "reason": "; ".join(reasons)}
 
 
-# -- real CPU execution: process pool + sacrificial process ----------
+# -- real CPU execution: process pools + sacrificial processes -------
+# Wave 19 routing substrate.  One unified entry point
+# (route_declared_work) decides by declared physics:
+#
+#   io / unknown     -> lane thread (caller executes; route io-lane)
+#   cpu + native     -> native-inprocess (ctypes kernel, GIL released)
+#   cpu + mesh       -> mesh-borrowed (registered BorrowFarm seam;
+#                       owner work is NEVER borrowed)
+#   cpu              -> process-pool (background width = effective
+#                       CPUs minus owner reserve) or
+#                       process-pool-owner (dedicated owner worker,
+#                       never queued behind background CPU burn)
+#   cpu unpicklable  -> local-unpicklable (dedicated local CPU
+#                       threads, async; GIL-bound and labelled)
+#   blocking         -> sacrificial-process (capped concurrency +
+#                       one owner-reserve slot background can never
+#                       take; timeout kill)
+#   blocking unpick. -> refused-unpicklable (never a lane thread:
+#                       a wedge there is unkillable)
+#
+# Every route is counted in work_routing_stats() by kind x route x
+# outcome with wall time — metrics come only from real submissions,
+# never from busywork generated to look utilized.
 _CPU_POOL: Any = None
+_CPU_POOL_OWNER: Any = None
 _CPU_POOL_LOCK = threading.Lock()
 _CPU_POOL_WORKERS = 0
+_LOCAL_CPU_POOL: Any = None
+_NATIVE_POOL: Any = None
+
+_ROUTE_LOCK = threading.Lock()
+_ROUTE_METRICS: dict[str, dict[str, Any]] = {}
+_MESH_BORROWER: Callable[..., Any] | None = None
+_MESH_STATS = {"offered": 0, "accepted": 0, "declined": 0,
+               "errors": 0, "owner_never_borrowed": 0}
+_SACRIFICIAL = {"spawned": 0, "completed": 0, "failed": 0,
+                "timeouts": 0, "refused": 0, "running": 0,
+                "queued": 0, "peak_running": 0,
+                "queue_wait_total_s": 0.0, "queue_wait_max_s": 0.0}
+_SACRIFICIAL_SEM: threading.BoundedSemaphore | None = None
+_SACRIFICIAL_OWNER_SEM: threading.BoundedSemaphore | None = None
+_SACRIFICIAL_CAP = 0
 
 
-def _shared_cpu_pool(workers: int | None = None) -> Any:
-    """Lazy process pool sized to effective CPUs minus owner reserve.
-    Spawned only when CPU-bound work actually routes — an idle farm
-    holds no processes."""
-    global _CPU_POOL, _CPU_POOL_WORKERS
+def _route_metric(kind: str, route: str, *, outcome: str = "",
+                  wall_s: float | None = None) -> None:
+    key = f"{kind}:{route}"
+    with _ROUTE_LOCK:
+        entry = _ROUTE_METRICS.setdefault(key, {
+            "kind": kind, "route": route, "submitted": 0,
+            "completed": 0, "failed": 0, "cancelled": 0,
+            "wall_total_s": 0.0, "wall_max_s": 0.0})
+        if outcome == "submitted":
+            entry["submitted"] += 1
+        elif outcome in ("completed", "failed", "cancelled"):
+            entry[outcome] += 1
+            if wall_s is not None:
+                entry["wall_total_s"] += wall_s
+                entry["wall_max_s"] = max(entry["wall_max_s"], wall_s)
+
+
+def _track_future(kind: str, route: str, future: Future) -> Future:
+    """Count the real outcome of a routed future exactly once."""
+    started = time.monotonic()
+    _route_metric(kind, route, outcome="submitted")
+
+    def _done(done: Future) -> None:
+        wall = time.monotonic() - started
+        if done.cancelled():
+            _route_metric(kind, route, outcome="cancelled",
+                          wall_s=wall)
+        elif done.exception() is not None:
+            _route_metric(kind, route, outcome="failed", wall_s=wall)
+        else:
+            _route_metric(kind, route, outcome="completed",
+                          wall_s=wall)
+    future.add_done_callback(_done)
+    return future
+
+
+def register_mesh_borrower(borrower: Callable[..., Any] | None,
+                           ) -> Callable[..., Any] | None:
+    """Register the mesh-borrowing seam (BorrowFarm / peer farm).
+
+    ``borrower(fn, args, kwargs, meta) -> Future | None``: return a
+    Future to accept the work on borrowed capacity, ``None`` to
+    decline (local process pool then runs it), raise to signal a
+    broken peer (counted, local fallback).  Only declared ``cpu``
+    work is offered; owner/interactive work is never borrowed
+    (sovereignty + privacy), blocking work never leaves the host
+    (its wedge must stay killable here), and ``NM_WORK_MESH=off``
+    disables offering without unregistering.  Returns the previous
+    borrower so tests/integrators can restore it."""
+    global _MESH_BORROWER
+    with _ROUTE_LOCK:
+        previous, _MESH_BORROWER = _MESH_BORROWER, borrower
+    return previous
+
+
+def mesh_borrower_status() -> dict[str, Any]:
+    with _ROUTE_LOCK:
+        return {"registered": _MESH_BORROWER is not None,
+                "borrower": (getattr(_MESH_BORROWER, "__qualname__",
+                                     repr(_MESH_BORROWER))
+                             if _MESH_BORROWER else None),
+                "env_enabled": os.environ.get(
+                    "NM_WORK_MESH", "").strip().lower()
+                not in ("0", "off", "no", "false"),
+                **dict(_MESH_STATS)}
+
+
+def _shared_cpu_pool(workers: int | None = None,
+                     *, owner: bool = False) -> Any:
+    """Lazy process pool.  Background width = effective CPUs minus
+    the owner reserve; the owner pool is one dedicated worker so
+    owner CPU work never queues behind background burn in a shared
+    FIFO.  Spawned only when CPU work actually routes — an idle
+    farm holds no processes."""
+    global _CPU_POOL, _CPU_POOL_OWNER, _CPU_POOL_WORKERS
     with _CPU_POOL_LOCK:
+        if owner:
+            if _CPU_POOL_OWNER is None:
+                from concurrent.futures import ProcessPoolExecutor
+                _CPU_POOL_OWNER = ProcessPoolExecutor(max_workers=1)
+            return _CPU_POOL_OWNER
         if _CPU_POOL is None:
             from concurrent.futures import ProcessPoolExecutor
             width = workers or host_cpu_capacity()["cpu_pool_workers"]
-            _CPU_POOL = ProcessPoolExecutor(max_workers=max(1, int(width)))
+            _CPU_POOL = ProcessPoolExecutor(
+                max_workers=max(1, int(width)))
             _CPU_POOL_WORKERS = max(1, int(width))
         return _CPU_POOL
+
+
+def _reset_cpu_pool(*, owner: bool = False) -> None:
+    global _CPU_POOL, _CPU_POOL_OWNER
+    with _CPU_POOL_LOCK:
+        pool = _CPU_POOL_OWNER if owner else _CPU_POOL
+        if owner:
+            _CPU_POOL_OWNER = None
+        else:
+            _CPU_POOL = None
+    if pool is not None:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001 - already broken
+            pass
+
+
+class _LocalPool:
+    """Minimal capacity-layer thread pool below the farm.
+
+    Dedicated daemon threads for local-unpicklable CPU work and
+    native kernels: async (never the submitting/owner/lane thread
+    inline), width = CPU-pool width, labelled GIL-bound where the
+    work is Python.  Hand-rolled queue+threads because this layer
+    sits *below* the farm adapters (like remote_vcpu's capacity
+    layer) and must not itself spawn a raw department pool.
+    Lazy: threads start on first submit."""
+
+    def __init__(self, width: int, name: str) -> None:
+        self._width = max(1, int(width))
+        self._name = name
+        self._queue: list[tuple[Future, Any, tuple, dict]] = []
+        self._cond = threading.Condition()
+        self._started = False
+
+    def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Future:
+        future: Future = Future()
+        with self._cond:
+            if not self._started:
+                self._started = True
+                for i in range(self._width):
+                    threading.Thread(
+                        target=self._worker, daemon=True,
+                        name=f"{self._name}-{i}").start()
+            self._queue.append((future, fn, args, kwargs))
+            self._cond.notify()
+        return future
+
+    def _worker(self) -> None:
+        while True:
+            with self._cond:
+                while not self._queue:
+                    self._cond.wait()
+                future, fn, args, kwargs = self._queue.pop(0)
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - own future
+                if not future.done():
+                    future.set_exception(exc)
+            else:
+                if not future.done():
+                    future.set_result(result)
+
+
+def _local_thread_pool(kind: str) -> _LocalPool:
+    global _LOCAL_CPU_POOL, _NATIVE_POOL
+    with _CPU_POOL_LOCK:
+        width = host_cpu_capacity()["cpu_pool_workers"]
+        if kind == "native":
+            if _NATIVE_POOL is None:
+                _NATIVE_POOL = _LocalPool(width, "nm-native")
+            return _NATIVE_POOL
+        if _LOCAL_CPU_POOL is None:
+            _LOCAL_CPU_POOL = _LocalPool(width, "nm-local-cpu")
+        return _LOCAL_CPU_POOL
 
 
 def _subinterpreter_available() -> bool:
@@ -614,32 +997,136 @@ def _picklable(fn: Any, args: tuple, kwargs: dict) -> bool:
         return False
 
 
+def _sacrificial_semaphores() -> tuple[threading.BoundedSemaphore,
+                                        threading.BoundedSemaphore,
+                                        int]:
+    """Concurrency cap for sacrificial processes + owner reserve.
+
+    Unbounded process spawning is a self-DoS: a burst of declared
+    blocking work must queue, not fork-bomb the host.  Background
+    cap = ``NM_BLOCKING_MAX_PROCESSES`` or ``2 x cpu_pool_workers``
+    (floor 2); one extra slot is owner-only, so background
+    blocking work can never occupy every sacrificial slot."""
+    global _SACRIFICIAL_SEM, _SACRIFICIAL_OWNER_SEM, _SACRIFICIAL_CAP
+    with _ROUTE_LOCK:
+        if _SACRIFICIAL_SEM is None:
+            env = os.environ.get(
+                "NM_BLOCKING_MAX_PROCESSES", "").strip()
+            try:
+                cap = int(env) if env else 0
+            except ValueError:
+                cap = 0
+            if cap <= 0:
+                cap = max(2, 2 * int(
+                    host_cpu_capacity()["cpu_pool_workers"]))
+            _SACRIFICIAL_CAP = cap
+            _SACRIFICIAL_SEM = threading.BoundedSemaphore(cap)
+            _SACRIFICIAL_OWNER_SEM = threading.BoundedSemaphore(1)
+        return _SACRIFICIAL_SEM, _SACRIFICIAL_OWNER_SEM, \
+            _SACRIFICIAL_CAP
+
+
+def work_routing_stats() -> dict[str, Any]:
+    """Truthful routing metrics: kind x route x outcome, pool
+    widths, sacrificial cap/queue, mesh seam.  Counts only real
+    routed submissions; lane occupancy and host CPU stay in
+    ``VirtualCPUFarm.utilization()`` under their own names."""
+    with _ROUTE_LOCK:
+        matrix = {key: dict(entry) for key, entry in
+                  sorted(_ROUTE_METRICS.items())}
+        sacrificial = dict(_SACRIFICIAL)
+    for entry in matrix.values():
+        done = entry["completed"] + entry["failed"]
+        entry["wall_avg_s"] = round(
+            entry["wall_total_s"] / done, 4) if done else 0.0
+        entry["wall_total_s"] = round(entry["wall_total_s"], 4)
+        entry["wall_max_s"] = round(entry["wall_max_s"], 4)
+    cap = _SACRIFICIAL_CAP
+    return {
+        "kind_route_matrix": matrix,
+        "cpu_pool": {
+            "background_workers": _CPU_POOL_WORKERS or None,
+            "background_spawned": _CPU_POOL is not None,
+            "owner_workers": 1 if _CPU_POOL_OWNER is not None else 0,
+            "owner_reserve": "dedicated owner process worker + "
+                             "background width excludes owner "
+                             "reserve CPUs",
+        },
+        "sacrificial": {**sacrificial,
+                        "background_cap": cap or None,
+                        "owner_reserve_slots": 1,
+                        "queue_wait_total_s": round(
+                            sacrificial["queue_wait_total_s"], 4),
+                        "queue_wait_max_s": round(
+                            sacrificial["queue_wait_max_s"], 4)},
+        "mesh": mesh_borrower_status(),
+        "subinterpreter_available": _subinterpreter_available(),
+    }
+
+
 def run_cpu_bound(fn: Callable[..., Any], args: tuple = (),
                   kwargs: dict | None = None, *,
-                  workers: int | None = None) -> tuple[Future, str]:
-    """Run CPU-bound work on the process pool (real cores, no GIL).
+                  workers: int | None = None,
+                  priority: int = STANDARD,
+                  allow_mesh: bool = True,
+                  label: str = "") -> tuple[Future, str]:
+    """Run declared CPU work where CPU physics works.
 
-    Returns ``(future, route)``.  Unpicklable callables (closures)
-    cannot cross the process boundary: they run locally and the
-    route says so (``local-unpicklable``) instead of faking a
-    process run — declare module-level functions to get real cores."""
+    Order: registered native impl (in-process kernel) -> mesh
+    borrower (non-owner only) -> process pool (owner-dedicated
+    worker for INTERACTIVE).  Unpicklable callables run async on
+    dedicated local CPU threads, labelled ``local-unpicklable``
+    (GIL-bound; declare module-level functions for real cores) —
+    never inline on the submitting thread, which wave 17 did and
+    which could block the owner lane on a closure."""
     kwargs = kwargs or {}
+    owner = int(priority) <= INTERACTIVE
+    native = _native_impl(fn)
+    if native is not None:
+        future = _local_thread_pool("native").submit(
+            native, *args, **kwargs)
+        return _track_future("cpu", ROUTE_NATIVE, future), ROUTE_NATIVE
     if not _picklable(fn, args, kwargs):
-        future: Future = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except BaseException as exc:  # noqa: BLE001 - own future
-            future.set_exception(exc)
-        return future, "local-unpicklable"
-    pool = _shared_cpu_pool(workers)
+        future = _local_thread_pool("local").submit(
+            fn, *args, **kwargs)
+        return (_track_future("cpu", ROUTE_LOCAL_UNPICKLABLE, future),
+                ROUTE_LOCAL_UNPICKLABLE)
+    if allow_mesh and not owner:
+        with _ROUTE_LOCK:
+            borrower = _MESH_BORROWER
+            mesh_on = os.environ.get(
+                "NM_WORK_MESH", "").strip().lower() \
+                not in ("0", "off", "no", "false")
+        if borrower is not None and mesh_on:
+            with _ROUTE_LOCK:
+                _MESH_STATS["offered"] += 1
+            try:
+                borrowed = borrower(fn, args, kwargs, {
+                    "kind": "cpu", "priority": int(priority),
+                    "label": label, "owner": False})
+            except Exception:  # noqa: BLE001 - broken peer: fall back
+                borrowed = None
+                with _ROUTE_LOCK:
+                    _MESH_STATS["errors"] += 1
+            if borrowed is not None:
+                with _ROUTE_LOCK:
+                    _MESH_STATS["accepted"] += 1
+                return (_track_future("cpu", ROUTE_MESH, borrowed),
+                        ROUTE_MESH)
+            with _ROUTE_LOCK:
+                _MESH_STATS["declined"] += 1
+    elif owner and _MESH_BORROWER is not None:
+        with _ROUTE_LOCK:
+            _MESH_STATS["owner_never_borrowed"] += 1
+    route = ROUTE_PROCESS_POOL_OWNER if owner else ROUTE_PROCESS_POOL
+    pool = _shared_cpu_pool(workers, owner=owner)
     try:
-        return pool.submit(fn, *args, **kwargs), "process-pool"
+        future = pool.submit(fn, *args, **kwargs)
     except Exception:  # noqa: BLE001 - broken pool: rebuild once
-        global _CPU_POOL
-        with _CPU_POOL_LOCK:
-            _CPU_POOL = None
-        return _shared_cpu_pool(workers).submit(
-            fn, *args, **kwargs), "process-pool"
+        _reset_cpu_pool(owner=owner)
+        future = _shared_cpu_pool(workers, owner=owner).submit(
+            fn, *args, **kwargs)
+    return _track_future("cpu", route, future), route
 
 
 def _sacrificial_entry(conn: Any, fn: Any, args: tuple,
@@ -657,25 +1144,55 @@ def _sacrificial_entry(conn: Any, fn: Any, args: tuple,
 
 def run_blocking_native(fn: Callable[..., Any], args: tuple = (),
                         kwargs: dict | None = None, *,
-                        timeout_s: float = 30.0) -> tuple[Future, str]:
-    """Run blocking-native work in a sacrificial process.
+                        timeout_s: float = 30.0,
+                        priority: int = STANDARD,
+                        ) -> tuple[Future, str]:
+    """Run blocking-native work in a capped sacrificial process.
 
-    A wedged native call (MT5 terminal, ctypes, GPU sync) cannot be
-    interrupted in a thread; here it can: on ``timeout_s`` the child
-    is terminated and the future fails with TimeoutError.  The lane
-    thread that submitted it is never the thing that wedges.
-    Unpicklable callables are refused honestly — running them in a
-    lane thread would reintroduce exactly the wedge this prevents."""
+    A wedged native call (MT5 terminal, ctypes, GPU sync) cannot
+    be interrupted in a thread; here it can: on ``timeout_s``
+    (execution time, after the concurrency slot is granted) the
+    child is terminated and the future fails with TimeoutError.
+    Background concurrency is capped with one owner-reserve slot
+    background can never take.  Unpicklable callables are refused
+    honestly — running them in a lane thread would reintroduce
+    exactly the wedge this prevents."""
     kwargs = kwargs or {}
+    if float(timeout_s) <= 0:
+        raise ValueError("blocking timeout_s must be > 0")
     future: Future = Future()
     if not _picklable(fn, args, kwargs):
+        with _ROUTE_LOCK:
+            _SACRIFICIAL["refused"] += 1
         future.set_exception(TypeError(
             "blocking_native work must be picklable (module-level "
             "function) to run in a sacrificial process; refusing to "
             "run it on a lane thread where a wedge is unkillable"))
-        return future, "refused-unpicklable"
+        return (_track_future("blocking_native", ROUTE_REFUSED,
+                              future), ROUTE_REFUSED)
+    owner = int(priority) <= INTERACTIVE
+    background_sem, owner_sem, _cap = _sacrificial_semaphores()
+    enqueued_at = time.monotonic()
 
     def _wait() -> None:
+        # Owner tries its reserve slot first, then background slots;
+        # background can only ever take background slots.
+        sem = None
+        with _ROUTE_LOCK:
+            _SACRIFICIAL["queued"] += 1
+        try:
+            if owner and owner_sem.acquire(blocking=False):
+                sem = owner_sem
+            else:
+                background_sem.acquire()
+                sem = background_sem
+        finally:
+            with _ROUTE_LOCK:
+                _SACRIFICIAL["queued"] -= 1
+                wait = time.monotonic() - enqueued_at
+                _SACRIFICIAL["queue_wait_total_s"] += wait
+                _SACRIFICIAL["queue_wait_max_s"] = max(
+                    _SACRIFICIAL["queue_wait_max_s"], wait)
         import multiprocessing as mp
         ctx = mp.get_context("fork") if "fork" in \
             mp.get_all_start_methods() else mp.get_context()
@@ -683,38 +1200,192 @@ def run_blocking_native(fn: Callable[..., Any], args: tuple = (),
         proc = ctx.Process(target=_sacrificial_entry,
                            args=(child_conn, fn, args, kwargs),
                            daemon=True, name="nm-sacrificial")
-        proc.start()
-        child_conn.close()
+        with _ROUTE_LOCK:
+            _SACRIFICIAL["spawned"] += 1
+            _SACRIFICIAL["running"] += 1
+            _SACRIFICIAL["peak_running"] = max(
+                _SACRIFICIAL["peak_running"], _SACRIFICIAL["running"])
         try:
-            if parent_conn.poll(max(0.01, float(timeout_s))):
+            proc.start()
+            child_conn.close()
+            if parent_conn.poll(float(timeout_s)):
                 status, payload = parent_conn.recv()
                 if status == "ok":
                     if not future.done():
                         future.set_result(payload)
-                elif not future.done():
-                    future.set_exception(RuntimeError(payload))
+                    with _ROUTE_LOCK:
+                        _SACRIFICIAL["completed"] += 1
+                else:
+                    if not future.done():
+                        future.set_exception(RuntimeError(payload))
+                    with _ROUTE_LOCK:
+                        _SACRIFICIAL["failed"] += 1
             else:
                 proc.terminate()
                 proc.join(timeout=2.0)
-                if proc.is_alive():  # pragma: no cover - stubborn child
+                if proc.is_alive():  # pragma: no cover - stubborn
                     proc.kill()
                     proc.join(timeout=2.0)
                 if not future.done():
                     future.set_exception(TimeoutError(
                         f"blocking_native work exceeded {timeout_s}s; "
                         "sacrificial process terminated"))
+                with _ROUTE_LOCK:
+                    _SACRIFICIAL["timeouts"] += 1
+                    _SACRIFICIAL["failed"] += 1
         except BaseException as exc:  # noqa: BLE001 - own future
             if not future.done():
                 future.set_exception(exc)
+            with _ROUTE_LOCK:
+                _SACRIFICIAL["failed"] += 1
         finally:
             parent_conn.close()
             if proc.is_alive():
                 proc.terminate()
             proc.join(timeout=2.0)
+            with _ROUTE_LOCK:
+                _SACRIFICIAL["running"] -= 1
+            sem.release()
 
     threading.Thread(target=_wait, daemon=True,
                      name="nm-sacrificial-waiter").start()
-    return future, "sacrificial-process"
+    return (_track_future("blocking_native", ROUTE_SACRIFICIAL,
+                          future), ROUTE_SACRIFICIAL)
+
+
+def route_declared_work(fn: Callable[..., Any], args: tuple = (),
+                        kwargs: dict | None = None, *,
+                        kind: str = "", priority: int = STANDARD,
+                        timeout_s: float = 30.0,
+                        allow_mesh: bool = True,
+                        label: str = "",
+                        ) -> tuple[Future | None, str]:
+    """Unified routing for declared work (wave 19 substrate).
+
+    Returns ``(future, actual_route)`` for off-lane kinds
+    (cpu/blocking) and ``(None, "io-lane"|"farm-lane")`` for
+    io/unknown, meaning *the caller executes on its lane* — IO
+    lanes are the correct physics for IO, and unknown work is
+    observed there.  Every executor (farm, department lanes,
+    thread-pool adapter) goes through here so routing semantics
+    cannot drift between surfaces again."""
+    kwargs = kwargs or {}
+    canonical = normalize_work_kind(kind) if kind \
+        else (declared_work_kind(fn) or "unknown")
+    if canonical == "cpu":
+        return run_cpu_bound(fn, args, kwargs, priority=priority,
+                             allow_mesh=allow_mesh, label=label)
+    if canonical == "blocking_native":
+        return run_blocking_native(
+            fn, args, kwargs, priority=priority,
+            timeout_s=_declared_timeout(fn, timeout_s)
+            if not kind else float(timeout_s))
+    return None, (ROUTE_IO_LANE if canonical == "io"
+                  else ROUTE_FARM_LANE)
+
+
+def audit_work_kind_declarations(
+        root: str | None = None) -> dict[str, Any]:
+    """Static audit of work-kind declarations across the package.
+
+    Line-scan (labelled approximate: it counts declaration-shaped
+    text, not runtime behaviour) of ``nomorals/**/*.py`` for
+    explicit ``work_kind="..."`` literals, ``@work_kind(...)``
+    decorators, ``__nm_work_kind__`` assignments, executor
+    constructions and ``.submit(`` sites — so the gap between
+    routing substrate and declared call sites is a measured
+    number, not a vibe.  Unrelated ``work_kind`` domains
+    (``"tv"``/``"film"``) are counted separately, never as
+    routing declarations."""
+    import pathlib
+    import re
+    base = pathlib.Path(root) if root else \
+        pathlib.Path(__file__).resolve().parent.parent
+    literal = re.compile(r"""work_kind\s*=\s*["']([^"']+)["']""")
+    decorator = re.compile(r"""@work_kind\(\s*["']([^"']+)["']""")
+    known = set(_WORK_KIND_ALIASES) - {""}
+    declarations: dict[str, int] = {}
+    substrate_declarations = 0
+    call_site_declarations = 0
+    unrelated: dict[str, int] = {}
+    sites: list[dict[str, Any]] = []
+    files = submit_sites = executor_sites = 0
+    by_top: dict[str, dict[str, int]] = {}
+    for path in sorted(base.rglob("*.py")):
+        files += 1
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = str(path.relative_to(base.parent)) \
+            if root is None else str(path.relative_to(base))
+        top = rel.split("/")[1] if rel.startswith("nomorals/") \
+            and "/" in rel[9:] else rel.split("/")[0]
+        bucket = by_top.setdefault(top, {"declarations": 0,
+                                         "submit_sites": 0,
+                                         "executor_sites": 0})
+        submits = text.count(".submit(") + text.count(".submit_kind(")
+        executors = text.count("PriorityLaneExecutor(") \
+            + text.count("FarmThreadPoolExecutor(") \
+            + text.count("ThreadPoolExecutor(")
+        submit_sites += submits
+        executor_sites += executors
+        bucket["submit_sites"] += submits
+        bucket["executor_sites"] += executors
+        substrate = rel in ("nomorals/core/lanes.py",
+                            "nomorals/core/farm_executor.py") \
+            or rel.startswith("nomorals/polyglot/")
+        for pattern, source in ((literal, "work_kind="),
+                                (decorator, "@work_kind")):
+            for match in pattern.finditer(text):
+                value = match.group(1).strip().lower()
+                if value in known:
+                    kind = _WORK_KIND_ALIASES[value]
+                    declarations[kind] = declarations.get(kind, 0) + 1
+                    bucket["declarations"] += 1
+                    if substrate:
+                        substrate_declarations += 1
+                    else:
+                        call_site_declarations += 1
+                    if len(sites) < 200:
+                        sites.append({"file": rel, "kind": kind,
+                                      "source": source,
+                                      "substrate": substrate})
+                elif value.replace("_", "").isalpha():
+                    unrelated[value] = unrelated.get(value, 0) + 1
+        assigned = text.count("__nm_work_kind__ =") \
+            + text.count("__nm_work_kind__=")
+        if assigned:
+            declarations["__nm_work_kind__"] = \
+                declarations.get("__nm_work_kind__", 0) + assigned
+            bucket["declarations"] += assigned
+            if substrate:
+                substrate_declarations += assigned
+            else:
+                call_site_declarations += assigned
+    total_declared = sum(declarations.values())
+    return {
+        "root": str(base), "files_scanned": files,
+        "method": "line-scan of declaration-shaped text "
+                  "(approximate; runtime classification is "
+                  "classify_work)",
+        "declarations_by_kind": declarations,
+        "total_declarations": total_declared,
+        "substrate_declarations": substrate_declarations,
+        "call_site_declarations": call_site_declarations,
+        "audit_note": "substrate = lanes/farm_executor/polyglot "
+                      "declarations + docstring examples; "
+                      "call_site = departments declaring their "
+                      "own work (the migration gap)", 
+        "unrelated_work_kind_literals": unrelated,
+        "submit_sites": submit_sites,
+        "executor_construction_sites": executor_sites,
+        "declared_fraction_of_submit_sites": (
+            round(total_declared / submit_sites, 4)
+            if submit_sites else None),
+        "by_top_level": dict(sorted(by_top.items())),
+        "sites_sample": sites,
+    }
 
 
 class LaneFull(RuntimeError):
@@ -821,7 +1492,7 @@ class _Job:
     started: bool = False
     accounted: bool = True      # False for internal idle-slice jobs
     work_kind: str = "unknown"  # io|cpu|blocking_native|unknown
-    work_routes: bool = False   # explicit kind -> real CPU routing
+    work_routes: bool = False   # declared cpu/blocking -> off-lane routing
     timeout_s: float = 30.0     # blocking_native sacrificial timeout
 
 
@@ -950,7 +1621,23 @@ class PriorityLaneExecutor:
         department: str = "",
         farm: Any = None,
         farm_factory: Callable[..., Any] | None = None,
+        work_kind: str = "",
+        timeout_s: float = 30.0,
     ) -> None:
+        # Wave 19: department-level work declaration.  A pool whose
+        # work is uniformly cpu/io/blocking declares once here;
+        # per-job explicit kinds and callable declarations still
+        # win (see _resolve_classification).
+        self._pool_classification = classify_work(explicit=work_kind) \
+            if work_kind else _classification(
+                "unknown", "unknown", 0.0, "pool declares no kind")
+        if work_kind:
+            self._pool_classification["source"] = "pool"
+        self.work_kind = self._pool_classification["kind"]
+        if float(timeout_s) <= 0:
+            raise ValueError("timeout_s must be > 0")
+        self._timeout_s = float(timeout_s)
+        self._kind_route_counts: dict[str, int] = {}
         # Sizing precedence: explicit constructor args → env pins
         # (NM_LANES_WORKERS / NM_LANES_INTERACTIVE_RESERVE) → tune /
         # settings sizing envelope → detected profile + live signals.
@@ -1109,7 +1796,7 @@ class PriorityLaneExecutor:
     def submit(self, fn: Callable[..., Any], *args: Any,
                priority: int = STANDARD, key: str | None = None,
                label: str = "", category: str = "",
-               work_kind: str = "", timeout_s: float = 30.0,
+               work_kind: str = "", timeout_s: float | None = None,
                **kwargs: Any) -> Future:
         """Queue ``fn``; returns a Future.  Same ``key`` = FIFO serial,
         different keys = parallel.  ``priority`` is a lane constant
@@ -1121,11 +1808,11 @@ class PriorityLaneExecutor:
             raise ValueError(
                 f"idle work must be labelled with a category in "
                 f"{IDLE_CATEGORIES}, got {category!r}")
-        # Wave 17: explicit work_kind routes by physics (cpu ->
-        # process pool, blocking_native -> sacrificial process);
+        # Declared work routes by physics (io -> lane, cpu ->
+        # native/mesh/process, blocking -> sacrificial);
         # heuristics only label.  See classify_work.
-        classification = classify_work(fn, explicit=work_kind,
-                                       label=label)
+        classification = _resolve_classification(
+            fn, work_kind, label, self._pool_classification)
         with self._cond:
             if self._shutdown:
                 raise RuntimeError("PriorityLaneExecutor is shut down")
@@ -1145,8 +1832,9 @@ class PriorityLaneExecutor:
                        label=label or getattr(fn, "__name__", ""),
                        category=category,
                        work_kind=classification["kind"],
-                       work_routes=bool(classification["routes"]),
-                       timeout_s=float(timeout_s))
+                       work_routes=bool(classification["off_lane"]),
+                       timeout_s=(self._timeout_s if timeout_s is None
+                                  else float(timeout_s)))
             self._work_kind_counts[classification["kind"]] = \
                 self._work_kind_counts.get(classification["kind"], 0) + 1
             self._pending.append(job)
@@ -1161,6 +1849,7 @@ class PriorityLaneExecutor:
 
     def submit_idle(self, work: Any, *args: Any, category: str,
                     label: str = "", key: str | None = None,
+                    work_kind: str = "",
                     **kwargs: Any) -> Future:
         """Labelled, cooperative, preemptible idle work for this
         department (prefetch/indexing/evals/learning/cache-warming/
@@ -1173,6 +1862,7 @@ class PriorityLaneExecutor:
             raise ValueError(
                 f"idle category {category!r} not in {IDLE_CATEGORIES}; "
                 "idle work must be labelled useful work")
+        coop_kind = _cooperative_kind(work, work_kind)
         gen = work(*args, **kwargs) if callable(work) else work
         if not hasattr(gen, "__next__"):
             raise TypeError("idle work must be cooperative (generator) "
@@ -1188,7 +1878,8 @@ class PriorityLaneExecutor:
             future = self._farm.submit_idle(
                 gen, category=category,
                 label=label or f"dept:{self.department}:{category}",
-                key=(f"pool{self._uid}:{key}" if key else None))
+                key=(f"pool{self._uid}:{key}" if key else None),
+                work_kind=coop_kind)
 
             with self._cond:
                 self._dispatched_by_lane[IDLE] = \
@@ -1255,10 +1946,15 @@ class PriorityLaneExecutor:
 
     def map(self, fn: Callable[[Any], Any], items: Any, *,
             priority: int = STANDARD,
-            key: Callable[[Any], str | None] | None = None) -> list:
-        """Run ``fn`` over ``items`` in parallel; results in input order."""
+            key: Callable[[Any], str | None] | None = None,
+            work_kind: str = "",
+            timeout_s: float | None = None) -> list:
+        """Run ``fn`` over ``items`` in parallel; results in input
+        order.  ``work_kind=`` declares the whole batch's physics."""
         futures = [self.submit(fn, item, priority=priority,
-                               key=key(item) if key else None)
+                               key=key(item) if key else None,
+                               work_kind=work_kind,
+                               timeout_s=timeout_s)
                    for item in items]
         return [f.result() for f in futures]
 
@@ -1430,6 +2126,14 @@ class PriorityLaneExecutor:
                     self._running_keys.add(job.key)
             self._execute(job)
 
+    def _record_route(self, kind: str, route: str) -> None:
+        with self._cond:
+            self._route_counts[route] = \
+                self._route_counts.get(route, 0) + 1
+            key = f"{kind}:{route}"
+            self._kind_route_counts[key] = \
+                self._kind_route_counts.get(key, 0) + 1
+
     def _execute(self, job: _Job) -> None:
         """Run one dispatched job (farm thread or private thread)."""
         with self._cond:
@@ -1443,28 +2147,26 @@ class PriorityLaneExecutor:
             self._finish(job, failed=False)
             return
         try:
-            if job.work_routes and job.work_kind == "cpu":
-                # Real cores: process pool.  This lane thread waits
-                # (GIL released); lane occupancy != CPU burn, and
-                # utilization() now says so in separate numbers.
-                routed, route = run_cpu_bound(
-                    job.fn, job.args, job.kwargs)
-                with self._cond:
-                    self._route_counts[route] = \
-                        self._route_counts.get(route, 0) + 1
-                result = routed.result()
-            elif job.work_routes and job.work_kind == "blocking_native":
-                routed, route = run_blocking_native(
-                    job.fn, job.args, job.kwargs,
-                    timeout_s=job.timeout_s)
-                with self._cond:
-                    self._route_counts[route] = \
-                        self._route_counts.get(route, 0) + 1
+            if job.work_routes:
+                # Declared cpu/blocking delegates off-lane while
+                # this job holds its cap slot + key (per-key FIFO
+                # and pool width stay the invariant; the lane
+                # thread waits with the GIL released).  Owner
+                # priority reaches the owner process worker /
+                # sacrificial reserve slot, never mesh borrowing.
+                routed, route = route_declared_work(
+                    job.fn, job.args, job.kwargs, kind=job.work_kind,
+                    priority=job.priority, timeout_s=job.timeout_s,
+                    label=job.label)
+                assert routed is not None
+                self._record_route(job.work_kind, route)
                 result = routed.result()
             else:
-                with self._cond:
-                    self._route_counts["farm-lane"] = \
-                        self._route_counts.get("farm-lane", 0) + 1
+                # io and unknown run on the lane: that IS the
+                # correct physics for IO, and unknown is observed.
+                route = ROUTE_IO_LANE if job.work_kind == "io" \
+                    else ROUTE_FARM_LANE
+                self._record_route(job.work_kind, route)
                 result = job.fn(*job.args, **job.kwargs)
         except BaseException as exc:  # isolation: own future only
             if not job.future.done():
@@ -1537,8 +2239,13 @@ class PriorityLaneExecutor:
                     "owner_running": self._owner_running,
                     "executing": self._executing,
                     "pending": len(self._pending), "lanes": lanes,
+                    "work_kind": self.work_kind,
                     "work_kind_counts": dict(self._work_kind_counts),
-                    "route_counts": dict(self._route_counts)}
+                    "route_counts": dict(self._route_counts),
+                    "actual_route_counts": dict(self._route_counts),
+                    "kind_route_counts": dict(
+                        self._kind_route_counts),
+                    "work_routing": work_routing_stats()}
 
     def shutdown(self, wait: bool = True) -> None:
         with self._cond:
@@ -1652,10 +2359,17 @@ class VirtualCore:
     stolen_in: int = 0
     stolen_out: int = 0
     slices: int = 0
-    busy_s: float = 0.0
+    busy_s: float = 0.0            # lane-thread wall (synthetic)
     idle_busy_s: float = 0.0
     wait_total_s: float = 0.0
     wait_max_s: float = 0.0
+    # Wave 19: off-lane routed work is NOT lane busy time.  Its
+    # wall clock (process/mesh/native execution + queueing) is
+    # accounted separately so core busy_s stays thread occupancy.
+    routed_submitted: int = 0
+    routed_completed: int = 0
+    routed_failed: int = 0
+    routed_wall_s: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1671,6 +2385,10 @@ class VirtualCore:
             if self.submitted else 0.0,
             "wait_max_s": round(self.wait_max_s, 4),
             "max_pending": self.max_pending,
+            "routed_submitted": self.routed_submitted,
+            "routed_completed": self.routed_completed,
+            "routed_failed": self.routed_failed,
+            "routed_wall_s": round(self.routed_wall_s, 4),
         }
 
 
@@ -1696,6 +2414,8 @@ class _FarmJob:
     work_source: str = "unknown"
     route: str = "farm-lane"
     idle_deferred: bool = False
+    work_routes: bool = False   # declared cpu/blocking: delegate
+    timeout_s: float = 30.0
 
 
 class VirtualCPUFarm:
@@ -1819,6 +2539,11 @@ class VirtualCPUFarm:
         self.idle_max_defer_s = max(0.0, float(idle_max_defer_s))
         self._work_kind_counts: dict[str, int] = {}
         self._route_counts: dict[str, int] = {}
+        # Wave 19 truthful routing: actual route (where work ran)
+        # and kind x actual-route, separate from the legacy
+        # ordering label in _route_counts for keyed jobs.
+        self._actual_route_counts: dict[str, int] = {}
+        self._kind_route_counts: dict[str, int] = {}
         self._observed: dict[str, dict[str, float]] = {}
         self._idle_running = 0
         self._idle_deferred_jobs = 0
@@ -1900,6 +2625,19 @@ class VirtualCPUFarm:
             # Wave 17: lanes are concurrency/fairness, not compute.
             "work_kinds": list(WORK_KINDS),
             "work_routing": {k: route_for_work(k) for k in WORK_KINDS},
+            "work_declaration": "@work_kind('cpu'|'io'|'blocking') "
+                                "decorator / pool work_kind= / "
+                                "per-job work_kind=",
+            "cpu_routes": ["native-inprocess", "mesh-borrowed "
+                           "(non-owner, registered seam)",
+                           "process-pool", "process-pool-owner",
+                           "local-unpicklable"],
+            "blocking_routes": ["sacrificial-process (capped + "
+                                "owner reserve slot)",
+                                "refused-unpicklable"],
+            "io_route": "io-lane (lane threads; never sacrificial)",
+            "mesh_borrower_registered":
+                mesh_borrower_status()["registered"],
             "host_cpu_truth": "lane_busy_fraction (synthetic thread "
                               "occupancy) vs host_cpu_utilization "
                               "(measured /proc/stat delta) vs "
@@ -1916,7 +2654,7 @@ class VirtualCPUFarm:
                kind: str = "work", cost: float = 1.0,
                weight: float | None = None,
                max_pending: int | None = None,
-               work_kind: str = "", timeout_s: float = 30.0,
+               work_kind: str = "", timeout_s: float | None = None,
                **kwargs: Any) -> Future:
         name = self.vcore_name(vcore=vcore, group=group,
                                department=department, command=command)
@@ -1931,7 +2669,8 @@ class VirtualCPUFarm:
 
     def submit_owner(self, fn: Callable[..., Any], *args: Any,
                      key: str | None = None, label: str = "",
-                     work_kind: str = "", timeout_s: float = 30.0,
+                     work_kind: str = "",
+                     timeout_s: float | None = None,
                      **kwargs: Any) -> Future:
         """Owner work: reserved lane, unbounded, never behind farm.
         Explicit cpu/blocking_native owner work routes to real
@@ -1948,7 +2687,8 @@ class VirtualCPUFarm:
                            department: str = "", command: str = "",
                            priority: int = STANDARD,
                            key: str | None = None, label: str = "",
-                           kind: str = "work", **kwargs: Any) -> Future:
+                           kind: str = "work", work_kind: str = "",
+                           **kwargs: Any) -> Future:
         """Cooperative time-sliced work.
 
         ``work`` is a generator or a callable returning one; each
@@ -1956,7 +2696,13 @@ class VirtualCPUFarm:
         ``quantum_s`` before the job requeues behind other virtual
         cores (and instantly behind owner/standard arrivals), so a
         long job on a 1-thread host never monopolises the thread.
-        The generator's return value resolves the Future."""
+        The generator's return value resolves the Future.
+        ``work_kind=`` labels its physics honestly (default
+        ``unknown``, observed — wave 19: cooperative work is not
+        automatically IO); ``blocking`` is refused because one
+        ``next()`` slice can wedge a lane unkillably, which is
+        exactly what sacrificial routing exists to prevent."""
+        coop_kind = _cooperative_kind(work, work_kind)
         gen = work(*args, **kwargs) if callable(work) else work
         if not hasattr(gen, "__next__"):
             raise TypeError("cooperative work must be a generator or "
@@ -1966,21 +2712,27 @@ class VirtualCPUFarm:
         return self._enqueue(None, (), {}, vcore=name,
                              priority=int(priority), key=key, label=label,
                              kind=kind, cost=1.0, weight=None,
-                             max_pending=None, generator=gen)
+                             max_pending=None, generator=gen,
+                             work_kind=coop_kind)
 
     def submit_idle(self, work: Any, *args: Any, category: str,
                     label: str = "", key: str | None = None,
+                    work_kind: str = "",
                     **kwargs: Any) -> Future:
         """Useful idle work, labelled by category, preemptible.
 
         Must be cooperative (generator): idle work yields its slice
         the moment owner/standard work is waiting.  Unlabelled or
         non-cooperative idle work is refused — no busywork, and no
-        idle job that cannot be preempted."""
+        idle job that cannot be preempted.  ``work_kind=`` labels
+        physics (cpu idle work is gated by measured headroom;
+        blocking cooperative work is refused, see
+        :meth:`submit_cooperative`)."""
         if category not in IDLE_CATEGORIES:
             raise ValueError(
                 f"idle category {category!r} not in {IDLE_CATEGORIES}; "
                 "idle work must be labelled useful work")
+        coop_kind = _cooperative_kind(work, work_kind)
         gen = work(*args, **kwargs) if callable(work) else work
         if not hasattr(gen, "__next__"):
             raise TypeError("idle work must be cooperative (generator) "
@@ -1988,25 +2740,58 @@ class VirtualCPUFarm:
         return self._enqueue(
             None, (), {}, vcore=f"idle:{category}", priority=IDLE,
             key=key, label=label or category, kind=f"idle:{category}",
-            cost=1.0, weight=None, max_pending=None, generator=gen)
+            cost=1.0, weight=None, max_pending=None, generator=gen,
+            work_kind=coop_kind)
+
+    def _record_route_locked(self, kind: str, route: str,
+                             legacy_route: str | None = None) -> None:
+        """Route accounting under the farm lock.  ``route`` is where
+        work actually ran; ``legacy_route`` preserves the wave-17
+        ordering label (``local-key-ordered``) in ``route_counts``
+        for keyed jobs, whose actual route is in
+        ``actual_route_counts`` / ``kind_route_counts``."""
+        counted = legacy_route or route
+        self._route_counts[counted] = \
+            self._route_counts.get(counted, 0) + 1
+        self._actual_route_counts[route] = \
+            self._actual_route_counts.get(route, 0) + 1
+        key = f"{kind}:{route}"
+        self._kind_route_counts[key] = \
+            self._kind_route_counts.get(key, 0) + 1
 
     def _enqueue(self, fn, args, kwargs, *, vcore, priority, key, label,
                  kind, cost, weight, max_pending, generator=None,
-                 work_kind: str = "", timeout_s: float = 30.0) -> Future:
-        classification = classify_work(
-            fn, explicit=work_kind, label=label) \
-            if generator is None else {
-                "kind": "io", "source": "cooperative",
-                "routes": False}
-        # Explicit CPU/blocking work with no ordering key routes
-        # straight to real processes — no lane thread held waiting,
-        # no GIL contention with the owner lane.  Keyed work stays
-        # on lanes (per-key FIFO is the invariant; the adapter
-        # _execute delegation still routes it from the lane), and
-        # unpicklable work stays local, labelled.
-        if (classification["routes"] and fn is not None
-                and key is None and priority < IDLE
-                and _picklable(fn, args, kwargs)):
+                 work_kind: str = "",
+                 timeout_s: float | None = None) -> Future:
+        if generator is not None:
+            coop_kind = normalize_work_kind(work_kind) \
+                if work_kind else "unknown"
+            classification = _classification(
+                coop_kind, "cooperative", 1.0 if work_kind else 0.0,
+                "cooperative work labelled by submitter; sliced on "
+                "lanes, observed thread-CPU/wall ratio is truth")
+            classification["declared"] = bool(work_kind)
+            classification["routes"] = False
+            classification["off_lane"] = False
+        else:
+            classification = classify_work(
+                fn, explicit=work_kind, label=label)
+        effective_timeout = 30.0 if timeout_s is None \
+            else float(timeout_s)
+        if effective_timeout <= 0:
+            raise ValueError("timeout_s must be > 0")
+        # Declared cpu/blocking with no ordering key routes straight
+        # off-lane — no lane thread held waiting, no GIL contention
+        # with the owner lane.  Declared io routes to the lane
+        # (wave-19 root fix: it previously fell into the
+        # sacrificial branch).  Keyed / idle-priority cpu/blocking
+        # becomes a lane job that *delegates* off-lane while
+        # holding its key (FIFO preserved, wedge impossible);
+        # unpicklable cpu runs on local CPU threads and
+        # unpicklable blocking is refused — neither ever runs
+        # inline on a lane or submitting thread.
+        if (classification["off_lane"] and fn is not None
+                and key is None and priority < IDLE):
             with self._cond:
                 if self._shutdown:
                     raise RuntimeError("VirtualCPUFarm is shut down")
@@ -2019,18 +2804,19 @@ class VirtualCPUFarm:
                     raise LaneFull(
                         f"virtual core {vcore} full ({bound} pending)")
                 core.submitted += 1
+                core.routed_submitted += 1
                 core.running += 1
                 self._work_kind_counts[classification["kind"]] = \
                     self._work_kind_counts.get(
                         classification["kind"], 0) + 1
-            if classification["kind"] == "cpu":
-                routed, route = run_cpu_bound(fn, args, kwargs)
-            else:
-                routed, route = run_blocking_native(
-                    fn, args, kwargs, timeout_s=timeout_s)
+            routed, route = route_declared_work(
+                fn, args, kwargs, kind=classification["kind"],
+                priority=int(priority), timeout_s=effective_timeout,
+                label=label)
+            assert routed is not None
             with self._cond:
-                self._route_counts[route] = \
-                    self._route_counts.get(route, 0) + 1
+                self._record_route_locked(classification["kind"],
+                                          route)
             future: Future = Future()
             started = time.monotonic()
 
@@ -2038,12 +2824,18 @@ class VirtualCPUFarm:
                              _started=started) -> None:
                 with self._cond:
                     _core.running -= 1
-                    _core.busy_s += time.monotonic() - _started
-                    if done_f.cancelled() or \
-                            done_f.exception() is None:
+                    # Routed wall is not lane busy time.
+                    _core.routed_wall_s += \
+                        time.monotonic() - _started
+                    if done_f.cancelled():
                         _core.completed += 1
+                        _core.routed_completed += 1
+                    elif done_f.exception() is None:
+                        _core.completed += 1
+                        _core.routed_completed += 1
                     else:
                         _core.failed += 1
+                        _core.routed_failed += 1
                     self._cond.notify_all()
                 if future.done():
                     return
@@ -2070,6 +2862,8 @@ class VirtualCPUFarm:
                     f"virtual core {vcore} full ({bound} pending); "
                     "backpressure, retry later or borrow capacity")
             self._seq += 1
+            off_lane = bool(classification["off_lane"]
+                            and generator is None)
             job = _FarmJob(
                 seq=self._seq, priority=int(priority),
                 key=str(key) if key is not None else None, vcore=vcore,
@@ -2079,16 +2873,22 @@ class VirtualCPUFarm:
                 cooperative=generator is not None,
                 work_kind=classification["kind"],
                 work_source=classification["source"],
-                route=("local-key-ordered"
-                       if classification["routes"] and key is not None
-                       else "local-unpicklable"
-                       if classification["routes"]
-                       else "farm-lane"))
+                route=("local-key-ordered" if off_lane
+                       and key is not None
+                       else ROUTE_IO_LANE
+                       if classification["kind"] == "io"
+                       and classification["declared"]
+                       else ROUTE_FARM_LANE),
+                work_routes=off_lane,
+                timeout_s=effective_timeout)
             core.submitted += 1
             self._work_kind_counts[job.work_kind] = \
                 self._work_kind_counts.get(job.work_kind, 0) + 1
-            self._route_counts[job.route] = \
-                self._route_counts.get(job.route, 0) + 1
+            if not off_lane:
+                # Lane routes are known at enqueue; off-lane
+                # delegation routes are recorded at execution,
+                # where the actual route is decided.
+                self._record_route_locked(job.work_kind, job.route)
             # Owner overflow: reserved lane busy (or an owner job
             # already queued for it — the enqueue/pick race) + owner
             # submits again -> ephemeral thread now, never a queue
@@ -2416,7 +3216,25 @@ class VirtualCPUFarm:
             return
         if not job.cooperative:
             try:
-                result = job.fn(*job.args, **job.kwargs)  # type: ignore[misc]
+                if job.work_routes:
+                    # Keyed / idle-priority declared cpu/blocking:
+                    # delegate off-lane while holding the key, so
+                    # FIFO order holds and a native wedge is in a
+                    # killable process, never this lane thread.
+                    routed, route = route_declared_work(
+                        job.fn, job.args, job.kwargs,  # type: ignore[arg-type]
+                        kind=job.work_kind, priority=job.priority,
+                        timeout_s=job.timeout_s, label=job.label)
+                    assert routed is not None
+                    with self._cond:
+                        self._record_route_locked(
+                            job.work_kind, route,
+                            legacy_route=("local-key-ordered"
+                                          if job.key is not None
+                                          else None))
+                    result = routed.result()
+                else:
+                    result = job.fn(*job.args, **job.kwargs)  # type: ignore[misc]
             except BaseException as exc:  # isolation: own future only
                 if not job.future.done():
                     job.future.set_exception(exc)
@@ -2662,6 +3480,14 @@ class VirtualCPUFarm:
                 "capacity_thread_s": round(capacity, 4),
                 "work_kind_counts": dict(self._work_kind_counts),
                 "route_counts": dict(self._route_counts),
+                "actual_route_counts": dict(
+                    self._actual_route_counts),
+                "kind_route_counts": dict(self._kind_route_counts),
+                "route_counts_note": "keyed off-lane jobs count "
+                    "under legacy local-key-ordered here; "
+                    "actual_route_counts/kind_route_counts name "
+                    "where work really ran",
+                "work_routing": work_routing_stats(),
                 "idle_running": self._idle_running,
                 "idle_deferred_jobs": self._idle_deferred_jobs,
                 "idle_defer_expired": self._idle_defer_expired,
@@ -3003,6 +3829,10 @@ def department_pool_stats() -> dict[str, Any]:
                           st["backend"], "fallback_pools")] += 1
             dept["pending"] += st["pending"]
             dept["running"] += st["running"]
+            for field in ("work_kind_counts", "kind_route_counts"):
+                bucket = dept.setdefault(field, {})
+                for key, value in st.get(field, {}).items():
+                    bucket[key] = bucket.get(key, 0) + value
             for lane in st["lanes"].values():
                 dept["submitted"] += lane["submitted"]
                 dept["completed"] += lane["completed"]
@@ -3039,6 +3869,7 @@ def department_pool_stats() -> dict[str, Any]:
         "shared_farm_utilization": utilization,
         "env_mode": os.environ.get("NM_DEPT_FARM", "") or "default-farm",
         "cumulative": cumulative,
+        "work_routing": work_routing_stats(),
     }
 
 

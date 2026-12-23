@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 from .core import (SCHEMA, SUBSTRATE_SHARE, VERTICAL_SHARE, Attempt,
                    FailureRecord, Ledger, deployment_smoke_gate,
                    provider_gate, validate_claims)
+from .live_proof import validate_live_proof
 from .missions import PRODUCERS, STRATEGIES, STRATEGY_CHANGES
 from .variants import HELDOUT_OFFSET, MISSIONS, VARIANT_BUILDERS
 from .verifiers import VERIFIERS
@@ -75,6 +76,7 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
                missions: Sequence[str] = MISSIONS,
                department_score: Optional[float] = None,
                provider_probe: Optional[Mapping[str, Any]] = None,
+               live_proof_records: Any = None,
                repo_root: Optional[Path] = None,
                keep_root: bool = False) -> dict[str, Any]:
     """Execute the ladder end-to-end and return the baseline report."""
@@ -85,7 +87,35 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
     started = time.perf_counter()
     try:
         results = [run_mission(m, seed, root) for m in missions]
+        live_proof = validate_live_proof(live_proof_records)
         provider = provider_gate(provider_probe)
+        if provider["status"] != "verified_live" and \
+                live_proof["kinds"]["provider"]["verified"]:
+            rec = next(r for r in live_proof["kinds"]["provider"]["records"]
+                       if r["valid"])
+            provider = {**provider, "status": "verified_live",
+                        "provider": rec.get("provider"),
+                        "model": rec.get("model"),
+                        "claim_ceiling": live_proof["claim_ceiling"],
+                        "reason": "fresh live provider probe record "
+                                  "(live-proof harness)"}
+        elif provider["status"] == "verified_live" and not \
+                live_proof_records:
+            # A legacy provider-only probe verifies the provider, not
+            # live capability: deployment+surface proof still owed.
+            # No evidence hash is invented for the legacy probe: it
+            # raises the ceiling to provider_verified only, and the
+            # missing deployment/surface proof stays owed.
+            live_proof = validate_live_proof(None)
+            live_proof["claim_ceiling"] = "provider_verified"
+            live_proof["verified_kinds"] = ["provider"]
+            live_proof["missing_kinds"] = ["deployment", "surface"]
+            live_proof["owed"] = [o for o in live_proof["owed"]
+                                  if "provider" not in o]
+            live_proof["note"] += (" Legacy provider probe counted as "
+                                   "provider proof only; supply full "
+                                   "live-proof records (with evidence "
+                                   "hashes) for a higher ceiling.")
         smoke = deployment_smoke_gate(root / "_smoke", repo_root=repo_root)
         before_mean = round(
             sum(r["before"]["score"] for r in results) / len(results), 4)
@@ -108,17 +138,14 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
                 for k in ("before", "after_same_variant",
                           "after_heldout_variant")),
         }
-        owed = []
-        if provider["status"] != "verified_live":
-            owed.append("live provider probe: run the same missions with "
-                        "Devon on a real provider and record a fresh "
-                        "probe (provider/model/ok/checked_at)")
+        owed = list(live_proof["owed"])
         if smoke["status"] != "pass":
             owed.append("deployment smoke gate must pass in the target "
                         "deployment, not just this checkout")
-        owed.append("live multi-group proof on real Telegram/WhatsApp "
-                    "rooms (simulated rooms here prove isolation logic, "
-                    "not platform behaviour)")
+        if "surface" in live_proof["missing_kinds"]:
+            owed.append("live multi-group proof on real Telegram/WhatsApp "
+                        "rooms (simulated rooms here prove isolation "
+                        "logic, not platform behaviour)")
         owed.append("long-horizon proof over real elapsed time with a "
                     "real process kill on the deployment host")
         report: dict[str, Any] = {
@@ -145,15 +172,15 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
                     1 for r in results if r["passed_heldout"]),
                 "missions_total": len(results),
                 "unsupervised_all": totals["human_interventions"] == 0,
-                "claim_level": ("live_capability"
-                                if provider["status"] == "verified_live"
-                                and smoke["status"] == "pass"
+                "claim_level": (live_proof["claim_ceiling"]
+                                if smoke["status"] == "pass"
                                 else "local_slice_only"),
                 "claim_note": "scores are independently verified local "
                               "vertical slices; capability beyond that "
                               "requires the owed live gates",
             },
-            "gates": {"provider": provider, "deployment_smoke": smoke},
+            "gates": {"provider": provider, "deployment_smoke": smoke,
+                      "live_proof": live_proof},
             "totals": totals,
             "owed_live_gates": owed,
             "work_root": str(root) if keep_root else None,

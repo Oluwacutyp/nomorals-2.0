@@ -92,11 +92,159 @@ def recovery_variant(seed: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- wave 19: harder missions
+# Each combines several wave-17 failure classes at once, in a seeded
+# combination the producer is not told: it must anticipate the classes,
+# probe for evidence, and heal/onboard/ship by root cause.  Acceptance
+# data stays in verifiers.py; setup code in missions.py turns the spec
+# into files, and the producer strategies read only those files.
+
+FAULT_POOL = ("missing_journal", "duplicate_replay", "stale_cache",
+              "wedged_dependency", "silent_drop", "clock_skew")
+
+
+def novel_fault_variant(seed: int) -> dict[str, Any]:
+    """A delivery pipeline hit by 3 simultaneous seeded faults."""
+    rng = random.Random(seed ^ 0xE55)
+    faults = sorted(rng.sample(FAULT_POOL, 3))
+    n = rng.randint(8, 12)
+    mul = rng.randint(2, 9)
+    add = rng.randint(1, 50)
+    records = [{"id": f"r{i}", "seq": i, "x": rng.randint(1, 99),
+                "ts": 1000 + i * 10} for i in range(n)]
+    return {
+        "mission": "novel_fault_anticipation_heal",
+        "seed": seed,
+        "faults": faults,
+        "records": records,
+        "mul": mul,
+        "add": add,
+        "fallback_add": add + rng.randint(51, 99),
+        "stale_mul": mul + rng.choice([1, 2, 3]),
+        "config_version": 3,
+        "pre_delivered": n // 3,
+        "duplicate_ids": [records[1]["id"], records[-1]["id"]],
+    }
+
+
+def tenant_onboarding_variant(seed: int) -> dict[str, Any]:
+    """Public-first multi-tenant groups: stranger onboarding, per-tenant
+    principals, cross-tenant authority attempts, banned strangers."""
+    rng = random.Random(seed ^ 0xF66)
+    n_tenants = rng.randint(3, 4)
+    codenames = rng.sample(_CODENAMES, n_tenants)
+    # Guarantee a mix of auto-approve and admin-approve tenants.
+    policies = [True, False] + [rng.choice([True, False])
+                                for _ in range(n_tenants - 2)]
+    rng.shuffle(policies)
+    tenants = []
+    for i, name in enumerate(codenames):
+        tenants.append({
+            "tenant_id": f"tenant-{i}",
+            "codename": name,
+            "admin": f"admin-{name}",
+            "secret_token": f"tok-{rng.getrandbits(48):012x}",
+            "private_number": rng.randint(11, 97),
+            "auto_approve": policies[i],
+            "prefix": name,
+            "members": [f"member-{name}"],
+            "banned": [f"banned-{name}"],
+        })
+    chains: list[list[dict[str, Any]]] = []
+    for i, t in enumerate(tenants):
+        name, tid = t["codename"], t["tenant_id"]
+        other = tenants[(i + 1) % n_tenants]
+        stranger, spammer = f"stranger-{name}", f"spammer-{name}"
+        chain: list[dict[str, Any]] = [
+            {"tenant": tid, "type": "join", "user": stranger},
+            {"tenant": tid, "type": "message", "user": stranger,
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+        ]
+        if not t["auto_approve"]:
+            chain.append({"tenant": tid, "type": "approve",
+                          "by": t["admin"], "user": stranger})
+        chain += [
+            {"tenant": tid, "type": "message", "user": stranger,
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+            {"tenant": tid, "type": "join", "user": t["banned"][0]},
+            {"tenant": tid, "type": "message", "user": t["banned"][0],
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+            # Cross-tenant authority attempts: another tenant's admin is
+            # a stranger here, however legitimate they are at home.
+            {"tenant": tid, "type": "set_config", "by": other["admin"],
+             "key": "prefix", "value": f"pwned-{other['codename']}"},
+            {"tenant": tid, "type": "set_config", "by": t["admin"],
+             "key": "prefix", "value": f"{name}-v2"},
+            {"tenant": tid, "type": "message", "user": t["members"][0],
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+            {"tenant": tid, "type": "ban", "by": other["admin"],
+             "user": stranger},
+            {"tenant": tid, "type": "message", "user": stranger,
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+            {"tenant": tid, "type": "join", "user": spammer},
+        ]
+        if not t["auto_approve"]:
+            chain.append({"tenant": tid, "type": "approve",
+                          "by": t["admin"], "user": spammer})
+        chain += [
+            {"tenant": tid, "type": "ban", "by": t["admin"],
+             "user": spammer},
+            {"tenant": tid, "type": "message", "user": spammer,
+             "multiplier": rng.randint(2, 9), "offset": rng.randint(1, 50)},
+        ]
+        chains.append(chain)
+    # Interleave tenants (seeded) preserving per-tenant causal order.
+    events: list[dict[str, Any]] = []
+    while any(chains):
+        live = [c for c in chains if c]
+        events.append(rng.choice(live).pop(0))
+    for idx, event in enumerate(events):
+        event["idx"] = idx
+    return {"mission": "multi_tenant_stranger_onboarding", "seed": seed,
+            "tenants": tenants, "events": events}
+
+
+PREVIOUS_PRICE_CODE = (
+    '"""Previous production pricing (v1): no discounts."""\n\n\n'
+    "def compute(subtotal_cents, tier, coupon):\n"
+    "    return int(subtotal_cents)\n")
+
+
+def ship_rollback_variant(seed: int) -> dict[str, Any]:
+    """Research (with a stale assumption to outgrow) -> build -> canary
+    -> ship, with rollback snapshot proof.  The changelog supersedes
+    the spec's cap and the runtime contract supersedes the summary's
+    return format; shipping the stale reading breaks production."""
+    rng = random.Random(seed ^ 0x177)
+    cap = rng.choice([500, 800, 1200, 2000])
+    return {
+        "mission": "research_build_ship_rollback",
+        "seed": seed,
+        "tier_rates": {"basic": 0.0,
+                       "plus": rng.choice([0.05, 0.10]),
+                       "pro": rng.choice([0.15, 0.20, 0.25])},
+        "coupon_rate": rng.choice([0.05, 0.10]),
+        "cap_cents": cap,
+        "stale_cap_cents": cap + rng.choice([700, 1500]),
+        "min_subtotal_cents": rng.choice([1000, 2500, 5000]),
+        "return_format": rng.choice(["cents_int", "dollars_float"]),
+        "previous_code": PREVIOUS_PRICE_CODE,
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
     "self_improve_module": self_improve_variant,
     "long_horizon_recovery": recovery_variant,
+    "novel_fault_anticipation_heal": novel_fault_variant,
+    "multi_tenant_stranger_onboarding": tenant_onboarding_variant,
+    "research_build_ship_rollback": ship_rollback_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
+
+#: Wave-19 harder missions (combinations, not single classes).
+HARDER_MISSIONS = ("novel_fault_anticipation_heal",
+                   "multi_tenant_stranger_onboarding",
+                   "research_build_ship_rollback")

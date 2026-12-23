@@ -548,6 +548,16 @@ class TechRadar:
                 category=job.category, label=job.label))
         return futures
 
+    # ── idle scheduling (wave 19) ───────────────────────────────────
+    def idle_schedule(self) -> list[Any]:
+        """Labelled preemptible idle specs for farm/scheduler."""
+        from .idle import tech_radar_idle_schedule
+        return tech_radar_idle_schedule(self)
+
+    def submit_idle_cycle(self, farm: Any) -> list[dict[str, Any]]:
+        from .idle import submit_idle_cycle
+        return submit_idle_cycle(farm, self)
+
     # ── health ──────────────────────────────────────────────────────
     def health(self) -> dict[str, Any]:
         return {

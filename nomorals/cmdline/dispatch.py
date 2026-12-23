@@ -165,6 +165,7 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_goal": ("commands.goal", "_cmd_goal"),
     "_cmd_goals": ("commands.goals", "_cmd_goals"),
     "_cmd_godtier": ("commands.studios", "_cmd_godtier"),
+    "_cmd_ladder": ("commands.studios", "_cmd_ladder"),
     "_cmd_wiki": ("commands.studios", "_cmd_wiki"),
     "_cmd_recruit": ("commands.studios", "_cmd_recruit"),
     "_cmd_golden": ("commands.golden", "_cmd_golden"),
@@ -1330,6 +1331,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "godtier": _CommandSpec("_cmd_godtier", needs_context=False),
     "verify-matrix": _CommandSpec("_cmd_verify_matrix", needs_context=False),
     "deep-eval": _CommandSpec("_cmd_deep_eval", needs_context=False),
+    "ladder": _CommandSpec("_cmd_ladder", needs_context=False),
     "wiki": _CommandSpec("_cmd_wiki", needs_context=False),
     "recruit": _CommandSpec("_cmd_recruit", needs_context=False),
     # Wave-14 department commands run standalone like the studios.

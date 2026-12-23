@@ -260,6 +260,16 @@ class AnticipationEngine:
             gen, category=category,
             label=f"anticipation:simulate:{category}")
 
+    # -- idle scheduling (wave 19) --------------------------------------
+    def idle_schedule(self, **kw: Any) -> list[Any]:
+        """Labelled preemptible idle specs for farm/scheduler."""
+        from .idle import anticipation_idle_schedule
+        return anticipation_idle_schedule(self, **kw)
+
+    def submit_idle_cycle(self, farm: Any, **kw: Any) -> list[dict[str, Any]]:
+        from .idle import submit_idle_cycle
+        return submit_idle_cycle(farm, self, **kw)
+
     # -- status -------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         with self._lock:

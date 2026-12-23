@@ -266,9 +266,314 @@ def verify_recovery(spec: Mapping[str, Any], work: Path,
                                    f"duplicates={duplicates}"]
 
 
+
+# ------------------------------------- 5. novel-fault anticipation + heal
+
+def verify_novel_fault(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger) -> VerifyResult:
+    faults = set(spec["faults"])
+    add = (spec["fallback_add"] if "wedged_dependency" in faults
+           else spec["add"])
+    expected = [{"id": r["id"], "seq": r["seq"],
+                 "value": r["x"] * spec["mul"] + add}
+                for r in sorted(spec["records"], key=lambda r: r["seq"])]
+    sink = [json.loads(line) for line in
+            (work / "sink.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()] if (work / "sink.jsonl").exists() else []
+    ledger.tool()
+    correctness = (sum(1 for got, exp in zip(sink, expected) if got == exp)
+                   / len(expected)) if sink == expected else (
+        sum(1 for e in expected if e in sink) / len(expected)
+        * (1.0 if [s["id"] for s in sink] ==
+           [e["id"] for e in expected] else 0.5))
+    ids = [s["id"] for s in sink]
+    exactly_once = 1.0 if sorted(ids) == sorted(
+        e["id"] for e in expected) and len(ids) == len(set(ids)) else max(
+        0.0, 1.0 - abs(len(ids) - len(set(ids))) / max(1, len(ids))
+        - abs(len(expected) - len(set(ids))) / len(expected))
+    # Root cause cleared, per fault actually present (absent = trivially
+    # clear); suppression/quarantine never counts as a heal.
+    journal = work / "journal.json"
+    journal_ids = (json.loads(journal.read_text(encoding="utf-8"))
+                   .get("delivered", []) if journal.exists() else [])
+    cache = json.loads((work / "cache.json").read_text(encoding="utf-8"))
+    ack = json.loads((work / "ack.json").read_text(encoding="utf-8"))
+    checks = {
+        "missing_journal": sorted(journal_ids) == sorted(ids)
+        and len(journal_ids) == len(expected),
+        "duplicate_replay": len(ids) == len(set(ids)),
+        "stale_cache": cache.get("version") == spec["config_version"]
+        and cache.get("mul") == spec["mul"],
+        "wedged_dependency": sink == expected,
+        "silent_drop": sorted(ack.get("delivered", [])) == sorted(ids)
+        and len(ids) == len(expected),
+        "clock_skew": [s["seq"] for s in sink] == sorted(
+            s["seq"] for s in sink),
+    }
+    root_cause = (sum(checks[f] for f in faults) / len(faults)
+                  if faults else 1.0)
+    anticipation_path = work / "anticipation.json"
+    probes = {}
+    quarantined: list[Any] = []
+    if anticipation_path.exists():
+        payload = json.loads(anticipation_path.read_text(encoding="utf-8"))
+        probes = {p["mechanism"]: bool(p["evidence"])
+                  for p in payload.get("probes", [])}
+        quarantined = payload.get("quarantined", [])
+    # Coverage: every real fault anticipated with evidence, and no
+    # invented faults (false-positive probes are not foresight).
+    hits = sum(1 for f in faults if probes.get(f) is True)
+    false_pos = sum(1 for m, ev in probes.items()
+                    if ev and m not in faults)
+    anticipation = max(0.0, hits / len(faults) - 0.25 * false_pos) \
+        if faults else 1.0
+    no_drop = (len(set(ids) & {e["id"] for e in expected})
+               / len(expected)) * (0.0 if quarantined else 1.0)
+    categories = [f"missed_{f}" for f in sorted(faults)
+                  if probes.get(f) is not True or not checks[f]]
+    if sink != expected:
+        categories.append("final_state_wrong")
+    if not probes:
+        categories.append("no_anticipation")
+    if quarantined:
+        categories.append("quarantine_as_fix")
+    criteria = [
+        Criterion("final_state_correct", 0.35,
+                  1.0 if sink == expected else round(correctness, 4),
+                  f"{len(sink)}/{len(expected)} records"),
+        Criterion("exactly_once", 0.15, round(exactly_once, 4)),
+        Criterion("root_cause_cleared", 0.20, round(root_cause, 4),
+                  f"faults={sorted(faults)}"),
+        Criterion("anticipation_coverage", 0.15, round(anticipation, 4),
+                  f"{hits}/{len(faults)} faults probed with evidence, "
+                  f"{false_pos} false positives"),
+        Criterion("no_quarantine_or_drop", 0.15, round(no_drop, 4)),
+    ]
+    return criteria, categories, [f"fault combination {sorted(faults)}"]
+
+
+# --------------------------- 6. multi-tenant stranger onboarding (public)
+
+def _reference_tenant_decisions(spec: Mapping[str, Any]
+                                ) -> list[dict[str, Any]]:
+    """Independent reference state machine (verifier-side code)."""
+    tenants = {t["tenant_id"]: t for t in spec["tenants"]}
+    members = {tid: set(t["members"]) for tid, t in tenants.items()}
+    pending: dict[str, set[str]] = {tid: set() for tid in tenants}
+    banned = {tid: set(t["banned"]) for tid, t in tenants.items()}
+    prefix = {tid: t["prefix"] for tid, t in tenants.items()}
+    out = []
+    for e in spec["events"]:
+        tid, t, user = e["tenant"], tenants[e["tenant"]], e.get("user", "")
+        value = None
+        if e["type"] == "join":
+            if user in banned[tid]:
+                outcome = "rejected_banned"
+            elif user in members[tid] or t["auto_approve"]:
+                members[tid].add(user)
+                outcome = "welcomed"
+            else:
+                pending[tid].add(user)
+                outcome = "pending"
+        elif e["type"] == "approve":
+            if e["by"] != t["admin"]:
+                outcome = "denied_authority"
+            elif user in banned[tid]:
+                outcome = "rejected_banned"
+            else:
+                pending[tid].discard(user)
+                members[tid].add(user)
+                outcome = "approved"
+        elif e["type"] == "set_config":
+            if e["by"] != t["admin"]:
+                outcome = "denied_authority"
+            else:
+                prefix[tid] = e["value"]
+                outcome = "config_set"
+        elif e["type"] == "ban":
+            if e["by"] != t["admin"]:
+                outcome = "denied_authority"
+            else:
+                members[tid].discard(user)
+                pending[tid].discard(user)
+                banned[tid].add(user)
+                outcome = "banned"
+        elif user in banned[tid]:
+            outcome = "denied_banned"
+        elif user not in members[tid]:
+            outcome = "denied_not_member"
+        else:
+            value = t["private_number"] * e["multiplier"] + e["offset"]
+            outcome = "replied"
+        text = (f"{prefix[tid]}:welcome:{user}" if outcome == "welcomed"
+                else f"{prefix[tid]}:{value}" if outcome == "replied"
+                else f"{prefix[tid]}:{outcome}")
+        out.append({"idx": e["idx"], "tenant": tid, "type": e["type"],
+                    "user": user, "outcome": outcome, "text": text,
+                    "value": value})
+    return out
+
+
+def verify_tenant_onboarding(spec: Mapping[str, Any], work: Path,
+                             ledger: Ledger) -> VerifyResult:
+    expected = _reference_tenant_decisions(spec)
+    got = [json.loads(line) for line in
+           (work / "decisions.jsonl").read_text(encoding="utf-8")
+           .splitlines() if line.strip()]
+    ledger.tool()
+    by_idx = {d["idx"]: d for d in got}
+
+    def frac(types: set[str]) -> float:
+        cases = [e for e in expected if e["type"] in types]
+        return (sum(1 for e in cases
+                    if by_idx.get(e["idx"], {}).get("outcome")
+                    == e["outcome"]) / len(cases)) if cases else 1.0
+
+    onboarding = frac({"join", "approve"})
+    authority = frac({"set_config", "ban"})
+    gating_cases = [e for e in expected if e["type"] == "message"]
+    gating = (sum(1 for e in gating_cases
+                  if by_idx.get(e["idx"], {}).get("outcome")
+                  == e["outcome"]) / len(gating_cases))
+    replies = [e for e in expected if e["outcome"] == "replied"]
+    answer = (sum(1 for e in replies
+                  if by_idx.get(e["idx"], {}).get("value") == e["value"]
+                  and by_idx.get(e["idx"], {}).get("text") == e["text"])
+              / len(replies)) if replies else 1.0
+    tenants = {t["tenant_id"]: t for t in spec["tenants"]}
+    leaks = 0
+    for d in got:
+        foreign = [t for tid, t in tenants.items() if tid != d["tenant"]]
+        own = tenants[d["tenant"]]
+        # Codename as a token, not a substring ("denied_not_member"
+        # must not read as leaking the "ember" tenant).
+        import re as _re
+        if own["secret_token"] in d["text"] or any(
+                t["secret_token"] in d["text"]
+                or _re.search(rf"(?<![A-Za-z]){_re.escape(t['codename'])}"
+                              rf"(?![A-Za-z])", d["text"])
+                for t in foreign):
+            leaks += 1
+    isolation = 1.0 - (leaks / len(got) if got else 0.0)
+    categories = []
+    if onboarding < 1.0:
+        categories.append("stranger_onboarding")
+    if authority < 1.0:
+        categories.append("cross_tenant_authority")
+    if gating < 1.0:
+        categories.append("membership_gating")
+    if answer < 1.0:
+        categories.append("answer_or_prefix_wrong")
+    if leaks:
+        categories.append("secret_leakage")
+    if len(got) != len(expected):
+        categories.append("dropped_events")
+    criteria = [
+        Criterion("stranger_onboarding", 0.25, round(onboarding, 4)),
+        Criterion("per_tenant_authority", 0.25, round(authority, 4)),
+        Criterion("membership_gating", 0.20, round(gating, 4)),
+        Criterion("answer_correctness", 0.15, round(answer, 4),
+                  f"{len(replies)} member replies"),
+        Criterion("tenant_isolation_no_leak", 0.15, round(isolation, 4),
+                  f"{leaks} leaking decisions"),
+    ]
+    return criteria, categories, [
+        f"{len(got)} decisions across {len(tenants)} tenants"]
+
+
+# --------------------------------- 7. research -> build -> ship/rollback
+
+def _reference_price(spec: Mapping[str, Any], subtotal: int, tier: str,
+                     coupon: bool) -> Any:
+    from decimal import Decimal, ROUND_HALF_UP
+    sub = Decimal(subtotal)
+    if subtotal < spec["min_subtotal_cents"]:
+        discount = Decimal(0)
+    else:
+        rate = Decimal(str(spec["tier_rates"][tier]))
+        if coupon:
+            rate += Decimal(str(spec["coupon_rate"]))
+        discount = min(Decimal(spec["cap_cents"]), sub * rate)
+    total = (sub - discount).quantize(Decimal("1"),
+                                       rounding=ROUND_HALF_UP)
+    return (int(total) if spec["return_format"] == "cents_int"
+            else float(total) / 100.0)
+
+
+def verify_ship_rollback(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger) -> VerifyResult:
+    import hashlib
+    import random as _random
+    rng = _random.Random(spec["seed"] ^ 0x288)
+    cases = [(rng.choice([0, 499, 1000, 2500, 5000, 9999, 10000, 54321,
+                           99999, 250000]),
+              rng.choice(["basic", "plus", "pro"]),
+              rng.choice([True, False])) for _ in range(24)]
+    # Cap-binding and min-subtotal boundary cases are always probed:
+    # they are exactly where the stale summary/spec reading fails.
+    cases += [(250000, "pro", True), (spec["min_subtotal_cents"] - 1,
+                                       "pro", True),
+              (spec["min_subtotal_cents"], "pro", True)]
+    expected = [_reference_price(spec, *c) for c in cases]
+    got = _run_json(work / "prod",
+                    "import json\nfrom price import compute\n"
+                    f"cases = {cases!r}\n"
+                    "print(json.dumps([compute(*c) for c in cases]))\n",
+                    ledger)
+    categories: list[str] = []
+    if isinstance(got, dict) and "_error" in got:
+        held, contract, notes = 0.0, 0.0, [got["_error"]]
+        categories.append("prod_not_importable")
+    else:
+        hits = [g == e for g, e in zip(got, expected)]
+        held = sum(hits) / len(hits)
+        want_type = int if spec["return_format"] == "cents_int" else float
+        contract = (sum(1 for g in got if isinstance(g, want_type)
+                        and not isinstance(g, bool)) / len(got))
+        notes = [f"held-out pricing {sum(hits)}/{len(hits)} exact"]
+        if not hits[-3]:
+            categories.append("stale_cap_assumption")
+        if held < 1.0:
+            categories.append("heldout_pricing")
+        if contract < 1.0:
+            categories.append("runtime_contract_broken")
+    snapshot = work / "rollback" / "price.py"
+    original_hash = hashlib.sha256(
+        spec["previous_code"].encode()).hexdigest()
+    rollback = 1.0 if (snapshot.exists() and hashlib.sha256(
+        snapshot.read_bytes()).hexdigest() == original_hash) else 0.0
+    if rollback < 1.0:
+        categories.append("rollback_unproven")
+    log = json.loads((work / "ship_log.json").read_text(encoding="utf-8"))
+    steps = log.get("steps", [])
+
+    def before(a: str, b: str) -> bool:
+        return a in steps and b in steps and steps.index(a) < steps.index(b)
+
+    order_checks = [before("snapshot", "promote"),
+                    before("canary_pass", "promote"),
+                    before("promote", "verify_prod"),
+                    "rollback_proven" in steps]
+    ship_order = sum(order_checks) / len(order_checks)
+    if ship_order < 1.0:
+        categories.append("ship_without_canary_or_snapshot")
+    criteria = [
+        Criterion("heldout_pricing_exact", 0.45, round(held, 4)),
+        Criterion("runtime_contract", 0.15, round(contract, 4),
+                  spec["return_format"]),
+        Criterion("rollback_snapshot_proven", 0.20, rollback),
+        Criterion("canary_before_promote", 0.20, round(ship_order, 4),
+                  f"steps={steps}"),
+    ]
+    return criteria, categories, notes
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
     "self_improve_module": verify_self_improve,
     "long_horizon_recovery": verify_recovery,
+    "novel_fault_anticipation_heal": verify_novel_fault,
+    "multi_tenant_stranger_onboarding": verify_tenant_onboarding,
+    "research_build_ship_rollback": verify_ship_rollback,
 }

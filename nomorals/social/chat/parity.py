@@ -48,6 +48,9 @@ is still owed per surface.
 
 from __future__ import annotations
 
+import re
+import threading
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
@@ -75,6 +78,23 @@ __all__ = [
     "GateResult",
     "parity_gate",
     "REQUIRED_CELLS",
+    # wave 19 dispatch machinery
+    "DispatchContext",
+    "ArmedPending",
+    "PendingInspection",
+    "PendingCaptureStore",
+    "DispatchOutcome",
+    "ParityDispatcher",
+    "CANCEL_WORDS",
+    "render_numbered_picks",
+    "resolve_numbered_pick",
+    "chunk_reply",
+    "spoken_short_form",
+    "private_lane_pointer",
+    "GapGroup",
+    "remedy_kind",
+    "remedy_status",
+    "gap_report",
 ]
 
 
@@ -589,14 +609,16 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             Verdict.DEGRADED,
             "no native buttons on this surface; actions ride as "
             "numbered/action lines",
-            "numbered picks must execute the same commands a tap "
-            "would (button_picks discipline)")
+            "numbered picks execute the same commands a tap would "
+            "(ParityDispatcher pick capture / button_picks); "
+            "reply with the number, stale picks answer honestly)")
     if "catalog" in tags and surface.max_text <= 2000:
         return cell(
             Verdict.DEGRADED,
             f"catalog reply chunks at this surface's "
             f"{surface.max_text}-char cap",
-            "lossless chunking or reader route; never truncation")
+            "lossless chunking (parity.chunk_reply, numbered parts) "
+            "or reader route; never truncation")
     if "catalog" in tags and sid in ("whatsapp-group", "whatsapp-dm"):
         return cell(
             Verdict.DEGRADED,
@@ -694,6 +716,8 @@ def _reply_text(reply: Any) -> str:
         return " ".join(_reply_text(part) for part in reply).strip()
     if isinstance(reply, Mapping):
         return str(reply.get("text") or "").strip()
+    if isinstance(reply, _control.UsageError):
+        return reply.render().strip()
     return str(getattr(reply, "text", "") or "").strip()
 
 
@@ -855,3 +879,820 @@ def parity_gate(
         failures=tuple(failures),
         summary=matrix.summary(),
         top_gaps=matrix.gaps()[:top_gap_limit])
+
+
+# ── wave 19: dispatch guard + pending-input runtime ──────────────────
+#
+# Wave 18 shipped the detector (assess_reply/guard_reply) and the
+# matrix; the runtime still owned its own no-empty wrapper and the
+# control layer's PendingInput seam (wave 17) had no dispatcher
+# wiring it. This section is that machinery, surface-agnostic and
+# injectable so every adapter/runtime seam enforces ONE law:
+#
+# * a parsed command NEVER returns silence — empty reply, handler
+#   exception, and unknown-slash all become an honest, named answer
+#   (attested side delivery / media / ack still counts as answered,
+#   and an addressee mismatch stands down on purpose: another
+#   surface owns that command, and answering would double-handle);
+# * a command missing its argument arms a pending-input capture:
+#   the prompt is the reply, the SAME person's next plain message
+#   in the SAME chat on the SAME surface for the SAME tenant
+#   completes it, and expiry / cancel / a fresh slash command all
+#   answer in words instead of eating the message;
+# * declared actions on a button-less surface ride as numbered
+#   picks whose bare-number reply executes exactly what a tap
+#   would (the degraded-cell remedy, as running code).
+#
+# Tenant isolation is structural: the capture key is
+# (surface, tenant, chat, user) and a capture refuses to arm when
+# any part is unknown — an unkeyed prompt could be answered by the
+# wrong person in the wrong tenant, which is worse than retyping.
+
+#: Plain words that cancel an armed prompt (case-insensitive).
+CANCEL_WORDS: frozenset[str] = frozenset({
+    "cancel", "/cancel", "stop", "never mind", "nevermind", "nvm",
+    "forget it", "abort",
+})
+
+
+@dataclass(frozen=True)
+class DispatchContext:
+    """Who is speaking, where, for which tenant.
+
+    ``tenant_id`` is the isolation namespace (group owner / account
+    / workspace — public multi-tenant: the owner is NOT assumed).
+    ``addressee`` is this surface's own bot name for the
+    cross-surface claim: a command addressed to a different bot
+    stands down here instead of double-handling.
+    """
+
+    surface: str
+    tenant_id: str = ""
+    chat_id: str = ""
+    user_id: str = ""
+    is_owner: bool = False
+    is_group_admin: bool = False
+    addressee: str = ""
+
+    def __post_init__(self) -> None:
+        surface_by_id(self.surface)  # unknown surface = wiring bug
+        for name in ("tenant_id", "chat_id", "user_id", "addressee"):
+            object.__setattr__(
+                self, name, str(getattr(self, name) or "").strip())
+        object.__setattr__(self, "addressee",
+                           self.addressee.lower().lstrip("@"))
+
+    @property
+    def pending_key(self) -> tuple[str, str, str, str] | None:
+        """The capture key, or None when identity is incomplete."""
+        if not (self.tenant_id and self.chat_id and self.user_id):
+            return None
+        return (self.surface, self.tenant_id, self.chat_id,
+                self.user_id)
+
+
+@dataclass
+class ArmedPending:
+    """One armed capture: free-text input, a choice, or a pick list."""
+
+    key: tuple[str, str, str, str]
+    command: str
+    kind: str = "input"            # input | pick
+    pending: Any = None            # control.PendingInput for input
+    choices: tuple[str, ...] = ()  # declared choices for input
+    actions: tuple[tuple[str, str], ...] = ()  # (label, command)
+    prompt: str = ""
+    armed_at: float = 0.0
+    expires_at: float = 0.0        # 0 = never expires
+    attempts: int = 0
+
+    @property
+    def surface(self) -> str:
+        return self.key[0]
+
+
+@dataclass(frozen=True)
+class PendingInspection:
+    status: str                    # none | armed | expired
+    entry: ArmedPending | None = None
+
+
+class PendingCaptureStore:
+    """Thread-safe armed-capture store, tenant-fair and expiring.
+
+    Eviction is per-tenant first (one tenant flooding prompts evicts
+    only its own oldest), then global oldest. ``clock`` is
+    injectable; TTL 0 means prompts never expire (control-layer
+    convention). Expired entries are reported once as ``expired``
+    so the dispatcher can answer honestly instead of treating a
+    late answer as ordinary chat.
+    """
+
+    def __init__(self, *, ttl_s: float = 300.0,
+                 max_entries: int = 1024, max_per_tenant: int = 128,
+                 max_attempts: int = 3,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = float(ttl_s)
+        self._max = int(max_entries)
+        self._max_per_tenant = int(max_per_tenant)
+        self.max_attempts = max(1, int(max_attempts))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._armed: dict[tuple, ArmedPending] = {}
+
+    def arm(self, ctx: DispatchContext, *, command: str,
+            pending: Any = None, choices: Iterable[str] = (),
+            actions: Iterable[tuple[str, str]] = (),
+            prompt: str = "") -> bool:
+        """Arm a capture for *ctx*; False when identity is incomplete
+        (the prompt text still went out — the user retypes whole)."""
+        key = ctx.pending_key
+        if key is None:
+            return False
+        now = self._clock()
+        entry = ArmedPending(
+            key=key, command=str(command or "").lstrip("/").lower(),
+            kind="pick" if actions and pending is None else "input",
+            pending=pending,
+            choices=tuple(str(c) for c in choices if str(c).strip()),
+            actions=tuple((str(label), str(cmd))
+                          for label, cmd in actions if str(cmd).strip()),
+            prompt=str(prompt or ""), armed_at=now,
+            expires_at=(now + self._ttl) if self._ttl else 0.0)
+        with self._lock:
+            self._prune_locked(now, keep=key)
+            self._armed.pop(key, None)
+            self._armed[key] = entry
+            if self._max_per_tenant:
+                mine = [k for k in self._armed
+                        if k[1] == key[1]]
+                for stale in mine[:-self._max_per_tenant] \
+                        if len(mine) > self._max_per_tenant else []:
+                    self._armed.pop(stale, None)
+            if self._max:
+                while len(self._armed) > self._max:
+                    self._armed.pop(next(iter(self._armed)))
+        return True
+
+    def inspect(self, ctx: DispatchContext) -> PendingInspection:
+        key = ctx.pending_key
+        if key is None:
+            return PendingInspection("none")
+        now = self._clock()
+        with self._lock:
+            entry = self._armed.get(key)
+            if entry is None:
+                return PendingInspection("none")
+            if entry.expires_at and now > entry.expires_at:
+                del self._armed[key]
+                return PendingInspection("expired", entry)
+            return PendingInspection("armed", entry)
+
+    def discard(self, ctx: DispatchContext) -> bool:
+        key = ctx.pending_key
+        if key is None:
+            return False
+        with self._lock:
+            return self._armed.pop(key, None) is not None
+
+    def record_attempt(self, ctx: DispatchContext) -> int:
+        key = ctx.pending_key
+        if key is None:
+            return 0
+        with self._lock:
+            entry = self._armed.get(key)
+            if entry is None:
+                return 0
+            entry.attempts += 1
+            return entry.attempts
+
+    def _prune_locked(self, now: float, *, keep: tuple) -> None:
+        stale = [k for k, e in self._armed.items()
+                 if k != keep and e.expires_at and now > e.expires_at]
+        for k in stale:
+            del self._armed[k]
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._armed)
+
+    def snapshot(self) -> dict[str, int]:
+        """Armed counts by surface (no tenant/user ids leave here)."""
+        with self._lock:
+            return dict(Counter(e.surface
+                                for e in self._armed.values()))
+
+
+# ── degraded-cell remedies as running code ───────────────────────────
+
+
+def _action_pairs(actions: Iterable[Any]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for action in actions or ():
+        if isinstance(action, (tuple, list)) and len(action) >= 2:
+            label, command = str(action[0]), str(action[1])
+        elif isinstance(action, str):
+            label = command = action
+        else:  # DeclaredAction-shaped
+            label = str(getattr(action, "label", "") or "")
+            command = str(getattr(action, "command", "") or "")
+        if command.strip():
+            pairs.append((label.strip() or command.strip(),
+                          command.strip()))
+    return pairs
+
+
+def render_numbered_picks(actions: Iterable[Any], *,
+                          header: str = "") -> str:
+    """Declared actions as a numbered list a bare number answers.
+
+    The button-less remedy (userbot/web/cli, WhatsApp overflow):
+    same commands a tap would run, reachable by replying ``2``.
+    """
+    pairs = _action_pairs(actions)
+    if not pairs:
+        return ""
+    lines = [header] if header else []
+    lines += [f"{i}. {label}" for i, (label, _cmd)
+              in enumerate(pairs, 1)]
+    lines.append("Reply with the number to run it.")
+    return "\n".join(lines)
+
+
+_PICK_RE = re.compile(r"^(?:pick\s+|#)?(\d{1,3})[.)]?$", re.I)
+
+
+def resolve_numbered_pick(text: str,
+                          actions: Iterable[Any]) -> str | None:
+    """The command a bare-number reply picks, or None."""
+    match = _PICK_RE.match(str(text or "").strip())
+    if not match:
+        return None
+    pairs = _action_pairs(actions)
+    index = int(match.group(1)) - 1
+    if 0 <= index < len(pairs):
+        return pairs[index][1]
+    return None
+
+
+def chunk_reply(text: str, surface: str | Surface, *,
+                max_chars: int | None = None) -> tuple[str, ...]:
+    """Lossless numbered chunks under the surface's text cap.
+
+    Splits on line boundaries first, hard-splits only a single
+    over-long line, and accounts for the ``(i/n)`` part markers in
+    the budget. Concatenating the parts (markers stripped) returns
+    the original text — chunking, never truncation (the discord /
+    catalog degraded remedy).
+    """
+    surf = surface if isinstance(surface, Surface) \
+        else surface_by_id(surface)
+    cap = int(max_chars or surf.max_text)
+    body = str(text or "")
+    if len(body) <= cap:
+        return (body,) if body else ()
+    # Reserve room for the widest plausible marker.
+    budget = max(20, cap - 12)
+    parts: list[str] = []
+    current = ""
+    for line in body.split("\n"):
+        pieces = [line[i:i + budget]
+                  for i in range(0, len(line), budget)] or [""]
+        for piece in pieces:
+            candidate = piece if not current \
+                else f"{current}\n{piece}"
+            if len(candidate) <= budget:
+                current = candidate
+            else:
+                parts.append(current)
+                current = piece
+    if current or not parts:
+        parts.append(current)
+    total = len(parts)
+    return tuple(f"({i}/{total}) {part}"
+                 for i, part in enumerate(parts, 1))
+
+
+def spoken_short_form(text: str, *, max_chars: int = 280,
+                      card_sent: bool = False) -> str:
+    """The voice remedy: speak the head, never describe-and-drop.
+
+    First whole sentences up to ``max_chars``; when the full card
+    was sent to the host chat (``card_sent`` attested by the
+    caller) the spoken form says so, so nothing is silently lost.
+    """
+    body = " ".join(str(text or "").split())
+    if len(body) <= max_chars:
+        short = body
+    else:
+        sentences = re.split(r"(?<=[.!?])\s+", body)
+        short = ""
+        for sentence in sentences:
+            candidate = f"{short} {sentence}".strip()
+            if len(candidate) > max_chars:
+                break
+            short = candidate
+        if not short:
+            short = body[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") \
+                + "…"
+    if card_sent and short:
+        short = f"{short} The full card is in the chat."
+    return short
+
+
+def private_lane_pointer(command: str) -> str:
+    """The in-room pointer for a personal reply routed private."""
+    kind = str(command or "").lstrip("/").lower()
+    return (f"/{kind} answered in your private lane — "
+            "check your DM / self-chat.")
+
+
+@dataclass(frozen=True)
+class GapGroup:
+    remedy_kind: str
+    verdict: str
+    count: int
+    surfaces: tuple[str, ...]
+    examples: tuple[str, ...]
+    remedy: str
+    status: str
+
+
+def remedy_kind(cell: Cell) -> str:
+    """Classify a non-works cell's remedy into a named mechanism."""
+    text = f"{cell.reason} {cell.remedy}".lower()
+    if cell.surface == "whatsapp-status":
+        return "status_redirect"
+    if "chunk" in text or "reader route" in text:
+        return "lossless_chunking"
+    if "numbered" in text or "list-message" in text:
+        return "numbered_picks"
+    if "speak" in text or "spoken" in text:
+        return "spoken_summary_plus_card"
+    if "private" in text or "leaves the room" in text \
+            or "pointer" in text:
+        return "private_lane_pointer"
+    if "name the target group" in text or "naming the group" in text \
+            or "run it in the group" in text:
+        return "name_the_group"
+    if cell.verdict is Verdict.PLATFORM_LIMITED:
+        return "platform_redirect"
+    if cell.verdict is Verdict.MISSING:
+        return "wire_handler"
+    return "named_remedy"
+
+
+def remedy_status(cell: Cell) -> str:
+    """Honest state of the remedy: platform truth, shipped
+    machinery awaiting runtime wiring, or a gap Devon owns."""
+    if cell.verdict is Verdict.PLATFORM_LIMITED:
+        return "platform-truth-redirect"
+    if cell.verdict is Verdict.MISSING:
+        return "gap-owned"
+    return "machinery-shipped-wiring-owed"
+
+
+def gap_report(matrix: ParityMatrix | None = None) -> tuple[GapGroup, ...]:
+    """Degraded/platform gaps grouped by remedy mechanism.
+
+    Thousands of degraded cells are a handful of honest shapes
+    repeated; this names each shape once with its count, surfaces,
+    example commands, and whether the remedy is platform truth or
+    shipped machinery the runtime wiring still owes.
+    """
+    matrix = matrix if matrix is not None else build_matrix()
+    groups: dict[tuple[str, str], list[Cell]] = {}
+    for cell in matrix.gaps():
+        groups.setdefault(
+            (remedy_kind(cell), cell.verdict.value), []).append(cell)
+    report = [
+        GapGroup(
+            remedy_kind=kind, verdict=verdict, count=len(cells),
+            surfaces=tuple(sorted({c.surface for c in cells})),
+            examples=tuple(sorted({c.command for c in cells})[:5]),
+            remedy=cells[0].remedy, status=remedy_status(cells[0]))
+        for (kind, verdict), cells in groups.items()
+    ]
+    return tuple(sorted(report, key=lambda g: (-g.count, g.remedy_kind)))
+
+
+@dataclass(frozen=True)
+class DispatchOutcome:
+    """One guarded dispatch. ``reply`` is non-silent for every
+    command outcome; ordinary chat passes through untouched (the
+    runtime ``""`` contract), and an addressee stand-down is the
+    one deliberate silence (``stood_down``)."""
+
+    reply: Any
+    command: str = ""
+    surface: str = ""
+    acked: bool = True
+    was_silent: bool = False       # guard had to synthesize the reply
+    stood_down: bool = False       # addressed to another surface
+    pending_armed: bool = False
+    pending_completed: str = ""    # the completed invocation, if any
+    pending_cancelled: bool = False
+    pending_expired: bool = False
+    detail: str = ""
+
+    @property
+    def text(self) -> str:
+        return _reply_text(self.reply)
+
+
+class ParityDispatcher:
+    """Wrap a dispatch callable with the parity laws.
+
+    ``handler(text, ctx) -> reply`` is the runtime's
+    ``handle_control``-shaped seam (reply may be text or an
+    actionable object with ``.text``). Optional probes attest side
+    delivery: ``delivered_probe(ctx) -> int`` (delta counts),
+    ``media_probe`` / ``ack_probe(ctx) -> bool`` (read after).
+    ``can_run(command, ctx)`` gates arming a capture (default:
+    personal scope needs the owner, group scopes need group admin
+    or owner; the handler still owns the actual denial reply).
+    ``on_silence(ctx, command, reason)`` journals guard firings;
+    its failures never eat a reply.
+    """
+
+    def __init__(
+        self,
+        handler: Callable[[str, DispatchContext], Any],
+        *,
+        pending_store: PendingCaptureStore | None = None,
+        can_run: Callable[[str, DispatchContext], bool] | None = None,
+        delivered_probe: Callable[[DispatchContext], int] | None = None,
+        media_probe: Callable[[DispatchContext], bool] | None = None,
+        ack_probe: Callable[[DispatchContext], bool] | None = None,
+        on_silence: Callable[[DispatchContext, str, str], None]
+        | None = None,
+        unknown_slash_fallback: bool = True,
+    ) -> None:
+        self._handler = handler
+        # NB: an empty store is falsy via __len__; test identity.
+        self.pending = pending_store if pending_store is not None \
+            else PendingCaptureStore()
+        self._can_run = can_run
+        self._delivered_probe = delivered_probe
+        self._media_probe = media_probe
+        self._ack_probe = ack_probe
+        self._on_silence = on_silence
+        self._unknown_slash_fallback = unknown_slash_fallback
+
+    def handle(self, text: str, ctx: DispatchContext) -> DispatchOutcome:
+        body = str(text or "")
+        stripped = body.strip()
+        inspection = self.pending.inspect(ctx)
+        if inspection.status == "expired" and inspection.entry:
+            return self._handle_expired(body, stripped, ctx,
+                                        inspection.entry)
+        if inspection.status == "armed" and inspection.entry:
+            outcome = self._handle_armed(body, stripped, ctx,
+                                         inspection.entry)
+            if outcome is not None:
+                return outcome
+            # Armed entry was cleared and the message is a fresh
+            # command / ordinary chat: fall through to dispatch it.
+        return self._dispatch(body, ctx)
+
+    # -- armed captures ------------------------------------------------
+
+    def _handle_expired(self, body: str, stripped: str,
+                        ctx: DispatchContext,
+                        entry: ArmedPending) -> DispatchOutcome:
+        # A fresh slash command after expiry is just a command.
+        if stripped.startswith("/") \
+                and stripped.lower() not in CANCEL_WORDS:
+            outcome = self._dispatch(body, ctx)
+            return self._with(outcome, pending_expired=True)
+        if entry.kind == "pick":
+            if _PICK_RE.match(stripped):
+                return DispatchOutcome(
+                    reply=("that card has been replaced or has "
+                           "expired — send the command again and "
+                           "I'll re-offer it."),
+                    command=entry.command, surface=ctx.surface,
+                    pending_expired=True,
+                    detail="stale numbered pick")
+            outcome = self._dispatch(body, ctx)
+            return self._with(outcome, pending_expired=True)
+        # A late plain answer must not run the stale command, and
+        # must not vanish into chat either: name what expired.
+        return DispatchOutcome(
+            reply=(f"that /{entry.command} prompt expired, so I "
+                   f"didn't run it. Send /{entry.command} again "
+                   "and I'll ask fresh."),
+            command=entry.command, surface=ctx.surface,
+            pending_expired=True, detail="pending prompt expired")
+
+    def _handle_armed(self, body: str, stripped: str,
+                      ctx: DispatchContext,
+                      entry: ArmedPending) -> DispatchOutcome | None:
+        if stripped.lower() in CANCEL_WORDS:
+            self.pending.discard(ctx)
+            return DispatchOutcome(
+                reply=f"Cancelled /{entry.command} — nothing ran.",
+                command=entry.command, surface=ctx.surface,
+                pending_cancelled=True, detail="cancel word")
+        if stripped.startswith("/"):
+            # A new command cancels the capture and runs itself.
+            self.pending.discard(ctx)
+            outcome = self._dispatch(body, ctx)
+            return self._with(outcome, pending_cancelled=True)
+        if not stripped:
+            # Blank is not an answer; keep the prompt armed.
+            return DispatchOutcome(
+                reply=entry.prompt or
+                f"Still waiting on /{entry.command} — send the "
+                "missing part, or 'cancel'.",
+                command=entry.command, surface=ctx.surface,
+                pending_armed=True, detail="blank answer re-prompted")
+        if entry.kind == "pick":
+            command = resolve_numbered_pick(stripped, entry.actions)
+            if command is None:
+                if _PICK_RE.match(stripped):
+                    return DispatchOutcome(
+                        reply=("that number isn't on the card.\n"
+                               + render_numbered_picks(entry.actions)),
+                        command=entry.command, surface=ctx.surface,
+                        pending_armed=True,
+                        detail="pick out of range, card kept")
+                # Ordinary chat cancels a pick card, never hijacked.
+                self.pending.discard(ctx)
+                outcome = self._dispatch(body, ctx)
+                return self._with(outcome, pending_cancelled=True)
+            self.pending.discard(ctx)
+            outcome = self._dispatch(command, ctx)
+            return self._with(outcome, pending_completed=command)
+        # Free-text / choice input.
+        answer = stripped
+        if entry.choices:
+            picked = resolve_numbered_pick(
+                stripped,
+                [(choice, choice) for choice in entry.choices])
+            if picked is not None:
+                answer = picked
+            elif stripped.lower() in {c.lower()
+                                      for c in entry.choices}:
+                answer = next(c for c in entry.choices
+                              if c.lower() == stripped.lower())
+            else:
+                attempts = self.pending.record_attempt(ctx)
+                if attempts >= self.pending.max_attempts:
+                    self.pending.discard(ctx)
+                    return DispatchOutcome(
+                        reply=(f"I still don't have a valid choice "
+                               f"for /{entry.command}, so I "
+                               "cancelled it — nothing ran. Send "
+                               f"/{entry.command} to try again."),
+                        command=entry.command, surface=ctx.surface,
+                        pending_cancelled=True,
+                        detail="choice attempts exhausted")
+                return DispatchOutcome(
+                    reply=(f"'{stripped}' isn't one of the choices "
+                           f"for /{entry.command}.\n"
+                           + render_numbered_picks(
+                               [(c, c) for c in entry.choices])),
+                    command=entry.command, surface=ctx.surface,
+                    pending_armed=True, detail="invalid choice")
+        if not self._may_run(entry.command, ctx):
+            self.pending.discard(ctx)
+            return DispatchOutcome(
+                reply=(f"/{entry.command} isn't available to you "
+                       "here — nothing ran."),
+                command=entry.command, surface=ctx.surface,
+                pending_cancelled=True,
+                detail="grant no longer held at completion")
+        completed = entry.pending.complete(answer) \
+            if entry.pending is not None else None
+        self.pending.discard(ctx)
+        if completed is None:  # defensive: prefix shape changed
+            completed = f"/{entry.command} {answer}"
+        outcome = self._dispatch(completed, ctx)
+        return self._with(outcome, pending_completed=completed)
+
+    # -- core dispatch ---------------------------------------------------
+
+    def _dispatch(self, body: str, ctx: DispatchContext
+                  ) -> DispatchOutcome:
+        stripped = body.strip()
+        parsed = _control.parse_control(body) if stripped else None
+        if parsed is not None and parsed.addressee and ctx.addressee \
+                and parsed.addressee != ctx.addressee:
+            # Cross-surface claim: the addressed surface owns it.
+            # Silence here is the law, not a parity failure.
+            return DispatchOutcome(
+                reply="", command=parsed.kind, surface=ctx.surface,
+                stood_down=True,
+                detail=f"addressed to @{parsed.addressee}")
+        if parsed is None:
+            return self._dispatch_unparsed(body, stripped, ctx)
+        if parsed.kind == "error" and parsed.usage_error is not None:
+            return self._dispatch_usage_error(body, ctx, parsed)
+        return self._dispatch_command(body, ctx, parsed.kind)
+
+    def _dispatch_unparsed(self, body: str, stripped: str,
+                           ctx: DispatchContext) -> DispatchOutcome:
+        reply, error = self._call_handler(body, ctx)
+        if _reply_text(reply) or self._side_acked(ctx, 0):
+            return DispatchOutcome(reply=reply, surface=ctx.surface)
+        if error is not None and stripped.startswith("/"):
+            return self._silent_fallback(ctx, self._slash_word(stripped),
+                                         f"handler raised {error}")
+        if stripped.startswith("/") and len(stripped) > 1 \
+                and self._unknown_slash_fallback:
+            name = self._slash_word(stripped)
+            unknown = _control.unknown_command_error(
+                name, public_only=not ctx.is_owner)
+            self._journal(ctx, name, "unknown slash, no handler reply")
+            return DispatchOutcome(
+                reply=unknown.render(
+                    public_only=not ctx.is_owner),
+                command=name, surface=ctx.surface, was_silent=True,
+                detail="unknown slash answered with suggestions")
+        # Ordinary chat: the "" contract is preserved untouched.
+        return DispatchOutcome(reply=reply, surface=ctx.surface,
+                               acked=bool(_reply_text(reply)))
+
+    def _dispatch_usage_error(self, body: str, ctx: DispatchContext,
+                              parsed: Any) -> DispatchOutcome:
+        error = parsed.usage_error
+        may_run = self._may_run(error.command, ctx)
+        delivered_before = self._delivered(ctx)
+        reply, handler_error = self._call_handler(body, ctx)
+        acked = not assess_reply(
+            error.command, ctx.surface, reply,
+            delivered=max(0, self._delivered(ctx) - delivered_before),
+            media_delivered=self._probe(self._media_probe, ctx),
+            ack_sent=self._probe(self._ack_probe, ctx)).is_silent
+        was_silent = not acked
+        if was_silent:
+            reply = error.render(public_only=not may_run)
+            self._journal(ctx, error.command,
+                          "usage error produced no reply"
+                          + (f"; handler raised {handler_error}"
+                             if handler_error else ""))
+        armed = False
+        if may_run and "\n" not in body.strip():
+            if error.pending is not None:
+                armed = self.pending.arm(
+                    ctx, command=error.command, pending=error.pending,
+                    choices=error.choices, prompt=error.prompt)
+                if armed and error.choices \
+                        and isinstance(reply, str):
+                    reply = (f"{reply}\n" + render_numbered_picks(
+                        [(c, c) for c in error.choices]))
+            elif error.actions and not surface_by_id(
+                    ctx.surface).has("buttons"):
+                # No capture prompt, but declared actions on a
+                # button-less surface still get working numbers.
+                pairs = _action_pairs(error.actions)
+                armed = self.pending.arm(
+                    ctx, command=error.command, actions=pairs,
+                    prompt=error.prompt)
+                if armed and isinstance(reply, str):
+                    reply = (f"{reply}\n"
+                             + render_numbered_picks(pairs))
+        return DispatchOutcome(
+            reply=reply, command=error.command, surface=ctx.surface,
+            acked=True, was_silent=was_silent, pending_armed=armed,
+            detail=error.reason)
+
+    def _dispatch_command(self, body: str, ctx: DispatchContext,
+                          kind: str) -> DispatchOutcome:
+        delivered_before = self._delivered(ctx)
+        reply, handler_error = self._call_handler(body, ctx)
+        verdict = assess_reply(
+            kind, ctx.surface, reply,
+            delivered=max(0, self._delivered(ctx) - delivered_before),
+            media_delivered=self._probe(self._media_probe, ctx),
+            ack_sent=self._probe(self._ack_probe, ctx))
+        if verdict.is_silent:
+            return self._silent_fallback(
+                ctx, kind,
+                f"handler raised {handler_error}" if handler_error
+                else verdict.reason)
+        # Handler-level usage error (invalid choice etc.): arm its
+        # capture so the next message can complete it here too.
+        armed = False
+        # A handler may return the structured UsageError (or an
+        # object carrying one): choices survive, so numbered picks
+        # work. A plain-text usage reply is recognised and still
+        # arms a capture — the choice list is not in the prose, so
+        # that path captures free text and the handler re-validates.
+        usage = reply if isinstance(reply, _control.UsageError) \
+            else getattr(reply, "usage_error", None)
+        if usage is not None and usage.command == kind \
+                and self._may_run(kind, ctx):
+            if isinstance(reply, _control.UsageError):
+                reply = usage.render()
+            if usage.pending is not None:
+                armed = self.pending.arm(
+                    ctx, command=kind, pending=usage.pending,
+                    choices=usage.choices, prompt=usage.prompt)
+                if armed and usage.choices \
+                        and isinstance(reply, str):
+                    reply = (f"{reply}\n" + render_numbered_picks(
+                        [(c, c) for c in usage.choices]))
+            return DispatchOutcome(
+                reply=reply, command=kind, surface=ctx.surface,
+                pending_armed=armed, detail=usage.reason)
+        text = _reply_text(reply)
+        if text and self._may_run(kind, ctx):
+            try:
+                usage = _control.usage_error_from_text(text)
+            except Exception:  # noqa: BLE001 - recogniser is a bonus
+                usage = None
+            if usage is not None and usage.command == kind:
+                pending = usage.pending
+                if pending is None and usage.reason in (
+                        "invalid_choice", "missing_args"):
+                    pending = _control.PendingInput(
+                        command=kind, prefix=f"/{kind} ",
+                        prompt=usage.prompt, scope=usage.scope)
+                if pending is not None:
+                    armed = self.pending.arm(
+                        ctx, command=kind, pending=pending,
+                        choices=usage.choices, prompt=usage.prompt)
+        return DispatchOutcome(
+            reply=reply, command=kind, surface=ctx.surface,
+            pending_armed=armed)
+
+    # -- helpers ---------------------------------------------------------
+
+    def _call_handler(self, body: str, ctx: DispatchContext
+                      ) -> tuple[Any, str | None]:
+        try:
+            return self._handler(body, ctx), None
+        except Exception as exc:  # noqa: BLE001 - guard converts it
+            return None, type(exc).__name__
+
+    def _silent_fallback(self, ctx: DispatchContext, kind: str,
+                         reason: str) -> DispatchOutcome:
+        self._journal(ctx, kind, reason)
+        return DispatchOutcome(
+            reply=guard_reply(kind, ctx.surface, ""),
+            command=kind, surface=ctx.surface, was_silent=True,
+            detail=reason)
+
+    def _may_run(self, command: str, ctx: DispatchContext) -> bool:
+        if self._can_run is not None:
+            try:
+                return bool(self._can_run(command, ctx))
+            except Exception:  # noqa: BLE001 - fail closed on arming
+                return False
+        scope = _control.command_scope(command)
+        if scope == "personal":
+            return ctx.is_owner
+        if scope in ("group_admin", "group_decision"):
+            return ctx.is_owner or ctx.is_group_admin
+        return True
+
+    def _delivered(self, ctx: DispatchContext) -> int:
+        if self._delivered_probe is None:
+            return 0
+        try:
+            return int(self._delivered_probe(ctx) or 0)
+        except Exception:  # noqa: BLE001 - probe never eats a reply
+            return 0
+
+    def _side_acked(self, ctx: DispatchContext, before: int) -> bool:
+        return self._delivered(ctx) > before \
+            or self._probe(self._media_probe, ctx) \
+            or self._probe(self._ack_probe, ctx)
+
+    @staticmethod
+    def _probe(probe: Callable[[DispatchContext], bool] | None,
+               ctx: DispatchContext) -> bool:
+        if probe is None:
+            return False
+        try:
+            return bool(probe(ctx))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _journal(self, ctx: DispatchContext, command: str,
+                 reason: str) -> None:
+        if self._on_silence is None:
+            return
+        try:
+            self._on_silence(ctx, command, reason)
+        except Exception:  # noqa: BLE001 - journaling never eats reply
+            pass
+
+    @staticmethod
+    def _slash_word(stripped: str) -> str:
+        word = stripped[1:].split(None, 1)[0] if len(stripped) > 1 \
+            else ""
+        return word.partition("@")[0].lower() or "help"
+
+    @staticmethod
+    def _with(outcome: DispatchOutcome, **changes: Any
+              ) -> DispatchOutcome:
+        values = {name: getattr(outcome, name)
+                  for name in outcome.__dataclass_fields__}
+        values.update(changes)
+        return DispatchOutcome(**values)
+
+
+ParityDispatcher.__call__ = ParityDispatcher.handle  # type: ignore[method-assign]

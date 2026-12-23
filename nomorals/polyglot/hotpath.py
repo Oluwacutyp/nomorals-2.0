@@ -156,6 +156,25 @@ def native() -> tuple[NativeHotpath | None, str]:
     return _native, _native_status
 
 
+def _scan_text_native(data: bytes, prefer_native: bool = True) -> ScanResult:
+    """Native-impl seam for executor routing: C kernel when built
+    (ctypes releases the GIL, so lane/native threads scale),
+    honest python-fallback otherwise — impl field says which."""
+    handle, _ = native()
+    if prefer_native and handle is not None:
+        return handle.scan_text(data)
+    r = scan_text_python(data)
+    return ScanResult(*r.core(), impl="python-fallback")
+
+
+def _scan_jsonl_native(data: bytes, prefer_native: bool = True) -> JsonlResult:
+    handle, _ = native()
+    if prefer_native and handle is not None:
+        return handle.scan_jsonl(data)
+    r = scan_jsonl_python(data)
+    return JsonlResult(*r.core(), impl="python-fallback")
+
+
 def scan_text(data: bytes, prefer_native: bool = True) -> ScanResult:
     if prefer_native:
         handle, _ = native()
@@ -201,3 +220,17 @@ def benchmark(nbytes: int = 4_000_000, repeats: int = 3) -> dict:
         out.update(native_s=c_t, native_mb_s=len(corpus) / c_t / 1e6,
                    speedup=py_t / c_t, parity=(py_r.core() == c_r.core()))
     return out
+
+
+# Declared physics (wave 19): scans are CPU work with a native
+# in-process kernel, so executors route them native-inprocess
+# instead of pickling megabytes into a process pool.  The Python
+# references are plain CPU (process-pool eligible, module-level).
+scan_text.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+scan_text.__nm_native_impl__ = _scan_text_native  # type: ignore[attr-defined]
+scan_jsonl.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+scan_jsonl.__nm_native_impl__ = _scan_jsonl_native  # type: ignore[attr-defined]
+scan_text_python.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+scan_jsonl_python.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+benchmark.__nm_work_kind__ = "cpu"  # type: ignore[attr-defined]
+build_or_none.__nm_work_kind__ = "blocking_native"  # type: ignore[attr-defined]

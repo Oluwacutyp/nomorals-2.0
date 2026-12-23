@@ -18,6 +18,7 @@ __all__ = [
     "_cmd_wiki",
     "_cmd_recruit",
     "_cmd_deep_eval",
+    "_cmd_ladder",
     "_cmd_tier0_rollback",
     "_cmd_museum_failures",
     "_cmd_archives",
@@ -67,6 +68,13 @@ def _cmd_recruit(args: Any, context: Any) -> int:
 def _cmd_deep_eval(args: Any, context: Any) -> int:
     """Deep eval studio: department quality bars beyond braineval."""
     from ...tools.deep_eval import main
+
+    return main(_words(args))
+
+
+def _cmd_ladder(args: Any, context: Any) -> int:
+    """Capability ladder: vertical missions, held-out learning proof."""
+    from ...capability_ladder.__main__ import main
 
     return main(_words(args))
 

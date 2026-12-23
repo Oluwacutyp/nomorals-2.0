@@ -35,6 +35,11 @@ The router's laws:
   or uncertain key refuses a second sender. The in-memory ledger
   ships here; a durable ledger implements the same three verbs.
 
+Wave 19: :class:`SqliteDedupeLedger` is the durable option — the
+same claim verbs over an on-disk SQLite store, so exactly-once
+survives a process restart (a completed key still dedupes, a key
+left in-flight by a crash parks *uncertain* instead of resending).
+
 Pure machinery: routes are descriptors, senders are injected
 callables, health/latency are fed back from real attempts. Adapters
 register their routes and execute the chosen one; this module owns
@@ -43,8 +48,11 @@ the decision, never the socket.
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import threading
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Iterable, Mapping, Protocol
@@ -60,6 +68,8 @@ __all__ = [
     "DuplicateDeliveryError",
     "DedupeLedger",
     "InMemoryDedupeLedger",
+    "SqliteDedupeLedger",
+    "durable_ledger",
     "RouteRouter",
     "default_routes",
 ]
@@ -326,6 +336,167 @@ class InMemoryDedupeLedger:
             self._state[key] = ("uncertain", result, self._clock())
 
 
+
+def _result_to_json(result: RouteResult) -> str:
+    return json.dumps({
+        "ok": result.ok, "route_id": result.route_id,
+        "message_id": result.message_id, "deduped": result.deduped,
+        "uncertain": result.uncertain, "error": result.error,
+        "attempts": [{
+            "route_id": a.route_id, "latency_ms": a.latency_ms,
+            "outcome": {
+                "ok": a.outcome.ok, "message_id": a.outcome.message_id,
+                "error": a.outcome.error,
+                "retryable": a.outcome.retryable,
+                "delivery_unknown": a.outcome.delivery_unknown}}
+            for a in result.attempts]})
+
+
+def _result_from_json(raw: str | None) -> RouteResult | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        return RouteResult(
+            ok=bool(data["ok"]), route_id=str(data.get("route_id") or ""),
+            message_id=str(data.get("message_id") or ""),
+            attempts=tuple(Attempt(
+                route_id=str(a["route_id"]),
+                outcome=SendOutcome(**a["outcome"]),
+                latency_ms=float(a.get("latency_ms") or 0.0))
+                for a in data.get("attempts") or ()),
+            deduped=bool(data.get("deduped")),
+            uncertain=bool(data.get("uncertain")),
+            error=str(data.get("error") or ""))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+class SqliteDedupeLedger:
+    """Durable exactly-once ledger (stdlib SQLite, WAL).
+
+    Same verbs as :class:`InMemoryDedupeLedger`, but claims survive
+    a restart: a ``done`` key still returns its stored result, an
+    ``uncertain`` key still refuses a resend, and an ``in_flight``
+    key whose lease expired (the sender crashed mid-send, delivery
+    unknown) is parked ``uncertain`` on next claim — never silently
+    reclaimed for a duplicate send. ``done`` keys expire after
+    ``ttl_s``; ``uncertain`` keys never auto-expire (reconciliation
+    is owed, not a timer). Claims run under ``BEGIN IMMEDIATE`` so
+    two processes cannot both claim one key.
+
+    ``clock`` is wall time (``time.time``) because leases must mean
+    the same thing across processes and restarts.
+    """
+
+    def __init__(self, path: str | Path, *, ttl_s: float = 3600.0,
+                 lease_s: float = 300.0,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._path = Path(path)
+        if str(path) != ":memory:":
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._ttl = float(ttl_s)
+        self._lease = float(lease_s)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(
+            str(path), check_same_thread=False, timeout=10.0)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=10000")
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS route_dedupe ("
+            " key TEXT PRIMARY KEY, state TEXT NOT NULL,"
+            " result_json TEXT, updated_at REAL NOT NULL)")
+        self._conn.commit()
+
+    def claim(self, key: str) -> str:
+        now = self._clock()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                cur.execute(
+                    "DELETE FROM route_dedupe WHERE state='done'"
+                    " AND ? - updated_at > ?", (now, self._ttl))
+                row = cur.execute(
+                    "SELECT state, updated_at FROM route_dedupe"
+                    " WHERE key=?", (key,)).fetchone()
+                if row is None:
+                    cur.execute(
+                        "INSERT INTO route_dedupe VALUES"
+                        " (?, 'in_flight', NULL, ?)", (key, now))
+                    self._conn.commit()
+                    return "claimed"
+                state, updated_at = row
+                if state == "in_flight" and self._lease \
+                        and now - float(updated_at) > self._lease:
+                    # Sender died mid-send: delivery unknown.
+                    cur.execute(
+                        "UPDATE route_dedupe SET state='uncertain',"
+                        " updated_at=? WHERE key=?", (now, key))
+                    self._conn.commit()
+                    return "uncertain"
+                self._conn.commit()
+                return str(state)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def result(self, key: str) -> RouteResult | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT result_json FROM route_dedupe WHERE key=?",
+                (key,)).fetchone()
+        return _result_from_json(row[0]) if row else None
+
+    def _store(self, key: str, state: str,
+               result: RouteResult) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO route_dedupe VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET state=excluded.state,"
+                " result_json=excluded.result_json,"
+                " updated_at=excluded.updated_at",
+                (key, state, _result_to_json(result), self._clock()))
+            self._conn.commit()
+
+    def complete(self, key: str, result: RouteResult) -> None:
+        self._store(key, "done", result)
+
+    def park_uncertain(self, key: str, result: RouteResult) -> None:
+        self._store(key, "uncertain", result)
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM route_dedupe WHERE key=?", (key,))
+            self._conn.commit()
+
+    def snapshot(self) -> dict[str, int]:
+        """Key counts by state (keys themselves never leave here)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT state, COUNT(*) FROM route_dedupe"
+                " GROUP BY state").fetchall()
+        return {str(state): int(n) for state, n in rows}
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> "SqliteDedupeLedger":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def durable_ledger(path: str | Path, **kwargs: Any) -> SqliteDedupeLedger:
+    """The durable dedupe option, named for integrator call sites."""
+    return SqliteDedupeLedger(path, **kwargs)
+
+
+
 # ── router ───────────────────────────────────────────────────────────
 
 
@@ -354,6 +525,7 @@ class RouteRouter:
         routes: Iterable[Route] | None = None,
         *,
         ledger: DedupeLedger | None = None,
+        dedupe_db_path: str | Path | None = None,
         clock: Callable[[], float] = time.monotonic,
         failure_threshold: int = 3,
         cooldown_s: float = 60.0,
@@ -367,8 +539,13 @@ class RouteRouter:
         self._owner_preference: dict[str, tuple[str, ...]] = {}
         for route in (routes if routes is not None else default_routes()):
             self.register(route)
-        self._ledger: DedupeLedger = ledger or InMemoryDedupeLedger(
-            clock=clock)
+        if ledger is not None and dedupe_db_path is not None:
+            raise ValueError(
+                "pass ledger= or dedupe_db_path=, not both")
+        self._ledger: DedupeLedger = ledger or (
+            SqliteDedupeLedger(dedupe_db_path)
+            if dedupe_db_path is not None
+            else InMemoryDedupeLedger(clock=clock))
 
     # -- registry -----------------------------------------------------
 

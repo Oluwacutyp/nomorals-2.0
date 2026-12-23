@@ -79,6 +79,7 @@ from ...community.welcome_moderation import (
     ModerationConfig,
     Moderator,
     WelcomeConfig,
+    moderation_truth_lines,
     render_goodbye,
     render_welcome,
 )
@@ -485,6 +486,9 @@ def _default_settings() -> dict[str, Any]:
         "welcome_enabled": True,
         "welcome_text": "",
         "goodbye_enabled": False,
+        "goodbye_text": "",             # custom goodbye template
+                                        # ({member}/{group}); "" =
+                                        # the fixed template
         "clean_service": True,          # delete raw join/leave
                                         # service messages after
                                         # handling (hygiene, §P1)
@@ -1841,6 +1845,247 @@ class GroupSurface:
         self.refresh_moderator(group_key)
         return settings
 
+    # ---- decoration remainder (wave 19) ---------------------------
+    # The settings the wave-17 truth matrix caught as decoration
+    # (games_enabled, goodbye text, digest_policy, captcha
+    # questions) get their enforcement + verb grammar HERE, in the
+    # surface that owns the settings, so every platform's runtime
+    # dispatch is one call: apply_setting_verb for writes,
+    # game_gate/digest_decision for reads at the enforcement
+    # point.  Tenant law: these read/write THIS group's settings
+    # only; a stranger admin's switch does something in their room
+    # and nowhere else.
+
+    #: Verbs apply_setting_verb owns.  Runtime /gsettings dispatch
+    #: tries this first; None back means "not mine, fall through".
+    SETTING_VERBS = ("games", "goodbye", "digest",
+                     "captcha-question", "captcha-questions")
+
+    def games_enabled(self, group_key: str) -> bool:
+        """This group's games switch.  Default on; only an
+        explicit off value closes it.  Peeked, never recorded:
+        asking about a room Devon has never seen must not create
+        tenant state for it."""
+        from ...community.truth_matrix import games_allowed
+
+        return games_allowed(
+            self.store.peek_settings(group_key))
+
+    def game_gate(self, group_key: str,
+                  command: str = "") -> dict[str, Any]:
+        """The dispatch verdict for one game command in this
+        group: {allowed, reply}.  ``reply`` is the member-facing
+        refusal ("" when allowed) naming the exact admin verb
+        that reopens games — a refusal that teaches, not a dead
+        end.  Integrator seam: runtime game dispatch calls this
+        before starting a game in a group chat (DM games are not
+        a group's to switch off).  The purse side is already
+        enforced here: game_award/game_wager_available refuse
+        while games are off, so even an ungated dispatch cannot
+        pay out or stake this group's sparks."""
+        if self.games_enabled(group_key):
+            return {"allowed": True, "reply": ""}
+        name = f"/{command} " if command else ""
+        return {"allowed": False,
+                "reply": (f"🎮 {name}games are off in this group "
+                          "— an admin can reopen them with "
+                          "/gsettings games on.")}
+
+    def digest_policy(self, group_key: str) -> str:
+        """This group's digest policy, normalized (always |
+        only-when-mentioned | never), platform-agnostic: the
+        same stored policy governs WhatsApp and Telegram rooms.
+        Unknown stored values fail closed to the default."""
+        from ...community.truth_matrix import digest_policy
+
+        return digest_policy(self.store.peek_settings(group_key))
+
+    def digest_decision(self, group_key: str, *,
+                        mentions: int = 0,
+                        decisions: int = 0) -> dict[str, Any]:
+        """Whether this group earns a digest right now, and why:
+        {policy, included, reason}.  The one decision every
+        digest tick (any platform) consults, so a policy an admin
+        sets in one room is honoured by every digest path that
+        serves it."""
+        from ...community.truth_matrix import digest_decision
+
+        return digest_decision(
+            self.store.peek_settings(group_key),
+            mentions=mentions, decisions=decisions)
+
+    def apply_setting_verb(self, group_key: str, verb: str,
+                           rest: str = "", *,
+                           by: str = "") -> dict[str, Any] | None:
+        """Write path for the wave-19 setting verbs.
+
+        Returns None when ``verb`` is not one of SETTING_VERBS
+        (the caller's grammar continues); otherwise
+        {ok, verb, setting, value, reply} — ok False carries the
+        usage line, never a silent no-op.  Grammar:
+
+        * ``games [on|off]``
+        * ``goodbye [on|off|clear|<text...>]`` — text sets the
+          custom template ({member}/{group}) and enables it
+        * ``digest [always|only-when-mentioned|never]``
+        * ``captcha-question add <question> | <answer>`` /
+          ``list`` / ``remove <n>`` / ``clear``
+
+        No argument reports the current value.  Every write
+        audits (settings_changed) and persists through
+        update_settings, so it survives restart and is read back
+        by the enforcement points above."""
+        verb = str(verb or "").strip().lower()
+        if verb not in self.SETTING_VERBS:
+            return None
+        rest = str(rest or "").strip()
+        settings = self.store.settings(group_key)
+
+        def done(setting: str, value: Any, reply: str,
+                 *, ok: bool = True) -> dict[str, Any]:
+            return {"ok": ok, "verb": verb, "setting": setting,
+                    "value": value, "reply": reply}
+
+        def write(setting: str, value: Any, reply: str,
+                  **extra: Any) -> dict[str, Any]:
+            self.update_settings(group_key,
+                                 **{setting: value}, **extra)
+            self._audit(group_key, "settings_changed", verb=verb,
+                        setting=setting,
+                        value=str(value)[:120], by=str(by or ""))
+            self.store.save()
+            return done(setting, value, reply)
+
+        if verb == "games":
+            arg = rest.lower()
+            if not arg:
+                on = self.games_enabled(group_key)
+                return done("games_enabled", on,
+                            "🎮 games are "
+                            + ("on" if on else "off")
+                            + " in this group — /gsettings "
+                              "games on|off.")
+            if arg not in ("on", "off"):
+                return done("games_enabled",
+                            self.games_enabled(group_key),
+                            "usage: /gsettings games on|off",
+                            ok=False)
+            on = arg == "on"
+            return write(
+                "games_enabled", on,
+                "🎮 games are now " + ("on" if on else
+                "off — game commands refuse here and the group "
+                "purse pays no game awards until an admin "
+                "reopens them") + " in this group.")
+        if verb == "goodbye":
+            arg = rest.lower()
+            if not arg:
+                on = bool(settings.get("goodbye_enabled"))
+                custom = str(settings.get("goodbye_text") or "")
+                return done(
+                    "goodbye_text", custom,
+                    "👋 goodbye is " + ("on" if on else "off")
+                    + (" with custom text: " + custom if custom
+                       else " (fixed template)")
+                    + " — /gsettings goodbye on|off|<text>|clear.")
+            if arg in ("on", "off"):
+                on = arg == "on"
+                return write("goodbye_enabled", on,
+                             "👋 goodbye is now "
+                             + ("on" if on else "off")
+                             + " in this group.")
+            if arg == "clear":
+                return write("goodbye_text", "",
+                             "👋 custom goodbye text cleared — "
+                             "the fixed template applies.")
+            text = rest[:1000]
+            return write(
+                "goodbye_text", text,
+                "👋 goodbye text set and goodbye enabled: "
+                + text,
+                goodbye_enabled=True)
+        if verb == "digest":
+            arg = rest.lower().replace("_", "-").replace(
+                " ", "-")
+            aliases = {"mentioned": "only-when-mentioned",
+                       "only": "only-when-mentioned",
+                       "off": "never", "on": "always"}
+            arg = aliases.get(arg, arg)
+            if not arg:
+                return done("digest_policy",
+                            self.digest_policy(group_key),
+                            "🗞️ digest policy is "
+                            + self.digest_policy(group_key)
+                            + " — /gsettings digest "
+                              "always|only-when-mentioned|never.")
+            if arg not in ("always", "only-when-mentioned",
+                           "never"):
+                return done("digest_policy",
+                            self.digest_policy(group_key),
+                            "usage: /gsettings digest "
+                            "always|only-when-mentioned|never",
+                            ok=False)
+            return write("digest_policy", arg,
+                         f"🗞️ digest policy for this group is "
+                         f"now {arg}.")
+        # captcha-question(s)
+        questions = [dict(q) for q in
+                     settings.get("captcha_questions") or []
+                     if isinstance(q, dict)]
+        words = rest.split(None, 1)
+        sub = words[0].lower() if words else "list"
+        tail = words[1].strip() if len(words) > 1 else ""
+        if sub == "list":
+            if not questions:
+                return done("captcha_questions", questions,
+                            "🔐 no captcha questions configured "
+                            "— /gsettings captcha-question add "
+                            "<question> | <answer>.")
+            lines = [f"{i}. {q.get('question', '')}"
+                     for i, q in enumerate(questions, 1)]
+            return done("captcha_questions", questions,
+                        "🔐 captcha questions (asked in "
+                        "rotation):\n" + "\n".join(lines))
+        if sub == "add":
+            if "|" not in tail:
+                return done("captcha_questions", questions,
+                            "usage: /gsettings captcha-question "
+                            "add <question> | <answer>",
+                            ok=False)
+            question, answer = (part.strip()[:500] for part
+                                in tail.split("|", 1))
+            if not question or not answer:
+                return done("captcha_questions", questions,
+                            "usage: /gsettings captcha-question "
+                            "add <question> | <answer>",
+                            ok=False)
+            questions.append({"question": question,
+                              "answer": answer})
+            return write("captcha_questions", questions,
+                         f"🔐 captcha question "
+                         f"{len(questions)} added — questions "
+                         "rotate across joins and retries.")
+        if sub == "remove":
+            if not tail.isdigit() or not (
+                    1 <= int(tail) <= len(questions)):
+                return done("captcha_questions", questions,
+                            "usage: /gsettings captcha-question "
+                            f"remove <1-{len(questions)}>",
+                            ok=False)
+            gone = questions.pop(int(tail) - 1)
+            return write("captcha_questions", questions,
+                         "🔐 removed captcha question: "
+                         + str(gone.get("question", "")))
+        if sub == "clear":
+            return write("captcha_questions", [],
+                         "🔐 captcha questions cleared — "
+                         "question mode has nothing to ask "
+                         "until one is added.")
+        return done("captcha_questions", questions,
+                    "usage: /gsettings captcha-question "
+                    "add <question> | <answer> · list · "
+                    "remove <n> · clear", ok=False)
+
     # ---- slow mode (DESIGN §4/§16) --------------------------------
     def slowmode_delay(self, group_key: str) -> int:
         """The group's stored slow-mode delay in seconds (0 =
@@ -2066,6 +2311,12 @@ class GroupSurface:
         config = WelcomeConfig(
             group_name=group_name,
             rules=list(settings.get("rules") or []))
+        custom = str(settings.get("goodbye_text") or "")
+        if custom:
+            # Brace-safe like welcome_text: render_goodbye only
+            # substitutes {member}/{group}; an admin template
+            # with other braces can never crash the leave path.
+            config.goodbye_template = custom
         body = render_goodbye(
             member.get("name") or member.get("username") or "there",
             config)
@@ -2830,15 +3081,29 @@ class GroupSurface:
             return (f"What is {a} + {b}?", str(correct),
                     [str(o) for o in sorted(options)])
         if mode == "question":
-            questions = self.store.settings(group_key).get(
-                "captcha_questions") or []
-            if not questions:
+            # Rotation (wave 19): every configured question is
+            # asked, in order, across joins AND retries — a
+            # durable per-group sequence in extras picks the
+            # next valid question, so a raid cannot learn one
+            # answer and replay it, and a member who fails sees
+            # a different question, not the same wall.  Invalid
+            # entries (blank question/answer) are skipped, never
+            # asked; none valid = nothing to ask with.
+            valid = []
+            for item in self.store.settings(group_key).get(
+                    "captcha_questions") or []:
+                if not isinstance(item, dict):
+                    continue
+                q = str(item.get("question") or "").strip()
+                a = str(item.get("answer") or "").strip()
+                if q and a:
+                    valid.append((q, a))
+            if not valid:
                 return (None, None, None)
-            first = questions[0] or {}
-            q = str(first.get("question") or "").strip()
-            a = str(first.get("answer") or "").strip()
-            if not q or not a:
-                return (None, None, None)
+            extras = self._extras(group_key)
+            seq = int(extras.get("captcha_question_seq") or 0)
+            extras["captcha_question_seq"] = seq + 1
+            q, a = valid[seq % len(valid)]
             return (f"Answer to join: {q}", a, None)
         return (None, None, None)
 
@@ -2924,10 +3189,29 @@ class GroupSurface:
         self._audit(group_key, "captcha_failed",
                     user_id=uid, attempts=res.get("attempts"),
                     mode=mode)
+        # Question mode rotates on a failed attempt: the next
+        # configured question replaces the challenge (and its
+        # expected answer) on the persisted record, so retrying
+        # is a new question, not a guess-until-right loop on
+        # one answer.  The caller re-sends ``challenge``.
+        rotated = None
+        if mode == "question":
+            challenge, expected, options = \
+                self._captcha_challenge(group_key, mode, now=now)
+            if challenge is not None and \
+                    challenge != rec.get("challenge"):
+                rec["challenge"] = challenge
+                rec["expected"] = expected
+                rec["options"] = options
+                rotated = challenge
         self.store.save()
-        return {"state": "pending_captcha",
-                "attempts": res.get("attempts"),
-                "remaining": res.get("remaining")}
+        out = {"state": "pending_captcha",
+               "attempts": res.get("attempts"),
+               "remaining": res.get("remaining")}
+        if rotated is not None:
+            out["challenge"] = rotated
+            out["rotated"] = True
+        return out
 
     def captcha_admit(self, group_key: str, user_id: str, *,
                       by: str = "", now: float | None = None
@@ -5127,6 +5411,9 @@ class GroupSurface:
                 return 0  # §33: no game accrual in foreign rooms
             if coins <= 0 or not self.economy_on(group_key):
                 return 0
+            if not self.games_enabled(group_key):
+                return 0  # games off in this group: no purse
+                          # payout, no game_play quest progress
             econ = self.economy
             if not econ.is_verified(group_key, user_id):
                 econ.verify_member(group_key, user_id)
@@ -5151,7 +5438,8 @@ class GroupSurface:
         """True when a wager table may bind this group's purse."""
         try:
             return bool(self.system_output_allowed(group_key)
-                        and self.economy_on(group_key))
+                        and self.economy_on(group_key)
+                        and self.games_enabled(group_key))
         except Exception:  # noqa: BLE001
             return False
 
@@ -9760,14 +10048,36 @@ class GroupSurface:
         else:
             card.line("No written rules yet — be decent, no "
                       "spam, no flooding.")
+        # Truth lines (wave 19): every stage the enforcer really
+        # runs, with this group's numbers — including the stages
+        # that are OFF (links open, no word filters), because
+        # silence reads as protection that is not there.  The
+        # written rules above are prose: admin-enforced, never
+        # machine-enforced, and the render says so instead of
+        # implying the bot polices words it cannot judge.
+        if rules:
+            card.line("Written rules are enforced by the "
+                      "group's admins. Automatic enforcement:")
+        else:
+            card.line("Automatic enforcement:")
         mod = settings["moderation"]
-        card.line(
-            f"Moderation: flood limit {mod['flood_max']} messages "
-            f"per {int(mod['flood_window_s'])}s · repeats ×"
-            f"{mod['repeat_threshold']} are removed")
-        if mod.get("link_allowlist"):
-            card.line("Links: only allowlisted domains are "
-                      "permitted.")
+        for line in moderation_truth_lines(ModerationConfig(
+                flood_max=int(mod.get("flood_max") or 6),
+                flood_window_s=float(
+                    mod.get("flood_window_s") or 10.0),
+                flood_action=str(mod.get("flood_action")
+                                 or "mute"),
+                flood_action_seconds=int(
+                    mod.get("flood_action_seconds") or 3600),
+                repeat_threshold=int(
+                    mod.get("repeat_threshold") or 3),
+                link_allowlist=list(
+                    mod.get("link_allowlist") or []),
+                word_filters=list(
+                    mod.get("word_filters") or []),
+                filter_action=str(mod.get("filter_action")
+                                  or "delete"))):
+            card.line(line)
         return self._card_render(group_key, card)
 
 

@@ -112,3 +112,14 @@ idle jobs labelled and submittable.
 small platform UX (e.g. WhatsApp status long-press right side = 2x playback speed) maps to Devon status viewing/posting + playback-speed controls.
 
 Evolution velocity is an autonomy criterion: capability delta/day, stale assumptions, adoption lag; static = regression. "A system that stays where it was built at and calls itself autonomous doesn't even deserve been called a system not to talk of autonomy."
+
+## Wave 19: idle scheduling entrypoints
+
+`tech_radar/idle.py` + `TechRadarDepartment.idle_schedule() /
+submit_idle_cycle(farm) / register_idle(scheduler, farm)` (also on
+the radar): schedule specs wrapping current `idle_jobs()` with
+cadences (scan 3600s prefetch, evaluate 1800s / benchmark 3600s
+evals, prototype 7200s speculative, assumption audit 86400s
+learning), all labelled/cooperative/preemptible for the farm idle
+lane. Re-call `idle_schedule()` after scans — new signals add jobs.
+Detail: `docs/WAVE19_LADDER.md`.

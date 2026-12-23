@@ -20,6 +20,9 @@ from .curriculum import (CURRICULUM, HELD_OUT, IncidentClass,
                          evaluate_foresight, foresight_score,
                          teach_curriculum)
 from .engine import AnticipationEngine, PreMortem, PreparedMitigation
+from .idle import (IdleScheduleSpec, anticipation_idle_schedule,
+                   register_idle_schedule, run_idle_cycle,
+                   submit_idle_cycle)
 from .scenarios import (COUNTERFACTUALS, DIMENSIONS, MECHANISMS,
                         Mechanism, Scenario, adversarial_variants,
                         counterfactuals, enumerate_scenarios)
@@ -31,9 +34,11 @@ __all__ = [
     "CURRICULUM", "COUNTERFACTUALS", "CausalEdge", "DIMENSIONS",
     "Entity", "HELD_OUT", "IncidentClass", "Invariant", "MECHANISMS",
     "Mechanism", "PreMortem", "PreparedMitigation", "Scenario",
-    "WorldModel", "adversarial_variants", "counterfactuals",
+    "WorldModel", "IdleScheduleSpec", "adversarial_variants",
+    "anticipation_idle_schedule", "counterfactuals",
     "derive_traits", "enumerate_scenarios", "evaluate_foresight",
-    "foresight_score", "teach_curriculum",
+    "foresight_score", "register_idle_schedule", "run_idle_cycle",
+    "submit_idle_cycle", "teach_curriculum",
 ]
 
 
@@ -61,6 +66,17 @@ class AnticipationDepartment:
 
     def evaluate(self, **kw: Any) -> dict[str, Any]:
         return evaluate_foresight(**kw)
+
+    # -- idle scheduling (wave 19): labelled, preemptible farm work --
+    def idle_schedule(self, **kw: Any) -> list[IdleScheduleSpec]:
+        return anticipation_idle_schedule(self.engine, **kw)
+
+    def submit_idle_cycle(self, farm: Any, **kw: Any) -> list[dict[str, Any]]:
+        return submit_idle_cycle(farm, self.engine, **kw)
+
+    def register_idle(self, scheduler: Any, farm: Any,
+                      **kw: Any) -> list[str]:
+        return register_idle_schedule(scheduler, farm, self.engine, **kw)
 
     def health(self) -> dict[str, Any]:
         status = self.engine.status()

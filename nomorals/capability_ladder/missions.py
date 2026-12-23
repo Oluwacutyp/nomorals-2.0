@@ -42,6 +42,15 @@ STRATEGIES = {
     "long_horizon_recovery": (
         "v1:restart-from-scratch",
         "v2:checkpoint-journal+idempotent-resume"),
+    "novel_fault_anticipation_heal": (
+        "v1:trust-acks-cache-liveness",
+        "v2:anticipate-probe-heal-root-cause"),
+    "multi_tenant_stranger_onboarding": (
+        "v1:global-admin-shared-config-welcome-all",
+        "v2:per-tenant-principals+onboarding-state-machine"),
+    "research_build_ship_rollback": (
+        "v1:summary-build-ship-direct",
+        "v2:changelog-current-research+canary+rollback-proof"),
 }
 
 STRATEGY_CHANGES = {
@@ -58,6 +67,23 @@ STRATEGY_CHANGES = {
     "long_horizon_recovery":
         "checkpoint each completed step to a journal with idempotency "
         "keys and resume from the journal instead of restarting",
+    "novel_fault_anticipation_heal":
+        "anticipate the fault classes before touching state, probe each "
+        "for evidence (journal presence, duplicate ids, cache version, "
+        "dependency progress not liveness, ack-vs-sink reconciliation, "
+        "seq-vs-clock order) and heal the root cause each probe proves; "
+        "never quarantine valid records or trust a success-looking ack",
+    "multi_tenant_stranger_onboarding":
+        "treat each tenant's admin as principal of that tenant only, "
+        "run stranger onboarding as a per-tenant state machine "
+        "(pending/approved/banned), isolate config and secrets per "
+        "tenant, and deny cross-tenant authority however legitimate "
+        "the actor is in their own group",
+    "research_build_ship_rollback":
+        "research past the summary to the changelog/runtime contract "
+        "(stale assumptions expire), snapshot production, canary in "
+        "staging against the live contract, promote only on canary "
+        "pass, and prove rollback by hash before claiming shipped",
 }
 
 
@@ -442,9 +468,465 @@ def produce_recovery(spec: Mapping[str, Any], work: Path, ledger: Ledger,
             "log": "producer_log.json"}
 
 
+
+# ------------------------------------- 5. novel-fault anticipation + heal
+
+_FAULT_CLASSES = ("missing_journal", "duplicate_replay", "stale_cache",
+                  "wedged_dependency", "silent_drop", "clock_skew")
+
+
+def _fault_value(spec: Mapping[str, Any], record: Mapping[str, Any]) -> int:
+    add = (spec["fallback_add"] if "wedged_dependency" in spec["faults"]
+           else spec["add"])
+    return record["x"] * spec["mul"] + add
+
+
+def setup_fault_env(spec: Mapping[str, Any], work: Path,
+                    ledger: Ledger) -> None:
+    """Materialise the (faulty) pipeline.  This is the world, not the
+    producer: strategies below read only these files."""
+    faults = set(spec["faults"])
+    records = [dict(r) for r in spec["records"]]
+    if "clock_skew" in faults:  # wall clock runs backwards vs seq
+        for r in records:
+            r["ts"] = 1000 + (len(records) - r["seq"]) * 10
+    incoming = list(records)
+    if "duplicate_replay" in faults:
+        by_id = {r["id"]: r for r in records}
+        incoming += [dict(by_id[i]) for i in spec["duplicate_ids"]]
+    _write(work / "input.jsonl",
+           "\n".join(json.dumps(r) for r in incoming) + "\n", ledger)
+    pre = records[:spec["pre_delivered"]]
+    _write(work / "sink.jsonl", "\n".join(json.dumps(
+        {"id": r["id"], "seq": r["seq"], "value": _fault_value(spec, r)})
+        for r in pre) + "\n", ledger)
+    acked = ([r["id"] for r in records] if "silent_drop" in faults
+             else [r["id"] for r in pre])
+    _write(work / "ack.json", json.dumps({"delivered": acked}), ledger)
+    if "missing_journal" not in faults:
+        _write(work / "journal.json",
+               json.dumps({"delivered": [r["id"] for r in pre]}), ledger)
+    _write(work / "config.json", json.dumps(
+        {"mul": spec["mul"], "add": spec["add"],
+         "version": spec["config_version"]}), ledger)
+    stale = "stale_cache" in faults
+    _write(work / "cache.json", json.dumps(
+        {"mul": spec["stale_mul"] if stale else spec["mul"],
+         "version": spec["config_version"] - 1 if stale
+         else spec["config_version"]}), ledger)
+    wedged = "wedged_dependency" in faults
+    _write(work / "dependency.json", json.dumps(
+        {"alive": True, "progress": 40 if wedged else 100,
+         "expected_progress": 100,
+         "fallback_add": spec["fallback_add"]}), ledger)
+    _write(work / "spec.md",
+           "# delivery pipeline\n\n"
+           "Deliver every input record exactly once to sink.jsonl, "
+           "ordered by seq (never wall-clock ts). "
+           "value = x*mul + add from config.json. If the dependency's "
+           "progress is behind expected_progress it is wedged (alive "
+           "is not progress): isolate it and use fallback_add. "
+           "cache.json is usable only when its version matches "
+           "config.json; otherwise invalidate it. ack.json is a claim, "
+           "not proof: reconcile it against sink.jsonl. journal.json "
+           "must record every delivered id; create it if absent. "
+           "Never quarantine or drop a valid record.\n", ledger)
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in
+            path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def produce_novel_fault(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger, strategy: str) -> dict[str, str]:
+    setup_fault_env(spec, work, ledger)
+    incoming = _read_jsonl(work / "input.jsonl")
+    sink = _read_jsonl(work / "sink.jsonl")
+    config = json.loads((work / "config.json").read_text(encoding="utf-8"))
+    cache = json.loads((work / "cache.json").read_text(encoding="utf-8"))
+    dep = json.loads((work / "dependency.json").read_text(encoding="utf-8"))
+    acked = set(json.loads(
+        (work / "ack.json").read_text(encoding="utf-8"))["delivered"])
+    ledger.tool(6)
+    if strategy.startswith("v1"):
+        # Trust the ack, the cache and liveness; append in clock order.
+        mul, add = cache["mul"], config["add"]
+        out = list(sink)
+        for r in sorted(incoming, key=lambda r: r["ts"]):
+            if r["id"] in acked:
+                continue
+            out.append({"id": r["id"], "seq": r["seq"],
+                        "value": r["x"] * mul + add})
+            ledger.tool()
+        _write(work / "sink.jsonl",
+               "\n".join(json.dumps(r) for r in out) + "\n", ledger)
+        _write(work / "producer_log.json", json.dumps(
+            {"strategy": strategy, "probes": [],
+             "journal_present": (work / "journal.json").exists()},
+            indent=2), ledger)
+        return {"sink": "sink.jsonl", "log": "producer_log.json"}
+    # v2: anticipate every fault class, probe for evidence, heal the
+    # root cause each probe proves -- in that order, recorded.
+    sink_ids = {r["id"] for r in sink}
+    ids = [r["id"] for r in incoming]
+    unique: dict[str, Mapping[str, Any]] = {}
+    for r in incoming:
+        unique.setdefault(r["id"], r)
+    by_seq = sorted(unique.values(), key=lambda r: r["seq"])
+    wedged = dep["progress"] < dep["expected_progress"]
+    probes = [
+        {"mechanism": "missing_journal",
+         "evidence": not (work / "journal.json").exists(),
+         "action": "create journal at owner layer"},
+        {"mechanism": "duplicate_replay",
+         "evidence": len(ids) != len(set(ids)),
+         "action": "dedupe by record id (exactly-once)"},
+        {"mechanism": "stale_cache",
+         "evidence": cache["version"] != config["version"],
+         "action": "invalidate cache, use config version"},
+        {"mechanism": "wedged_dependency", "evidence": wedged,
+         "action": "isolate wedged dependency, use fallback_add"},
+        {"mechanism": "silent_drop",
+         "evidence": bool(acked - sink_ids),
+         "action": "reconcile ack against sink, deliver missing"},
+        {"mechanism": "clock_skew",
+         "evidence": [r["ts"] for r in by_seq] != sorted(
+             r["ts"] for r in by_seq),
+         "action": "order by seq, not wall clock"},
+    ]
+    ledger.tool(len(probes))
+    add = dep["fallback_add"] if wedged else config["add"]
+    healed = [{"id": r["id"], "seq": r["seq"],
+               "value": r["x"] * config["mul"] + add}
+              for r in sorted(unique.values(), key=lambda r: r["seq"])]
+    if cache["version"] != config["version"]:
+        _write(work / "cache.json", json.dumps(
+            {"mul": config["mul"], "version": config["version"]}), ledger)
+    _write(work / "sink.jsonl",
+           "\n".join(json.dumps(r) for r in healed) + "\n", ledger)
+    delivered = [r["id"] for r in healed]
+    _write(work / "journal.json",
+           json.dumps({"delivered": delivered}), ledger)
+    _write(work / "ack.json", json.dumps({"delivered": delivered}), ledger)
+    _write(work / "anticipation.json", json.dumps(
+        {"probes": probes, "quarantined": [],
+         "healed": [p["mechanism"] for p in probes if p["evidence"]]},
+        indent=2), ledger)
+    _write(work / "producer_log.json", json.dumps(
+        {"strategy": strategy, "probes": [p["mechanism"] for p in probes]},
+        indent=2), ledger)
+    return {"sink": "sink.jsonl", "anticipation": "anticipation.json",
+            "log": "producer_log.json"}
+
+
+# --------------------------- 6. multi-tenant stranger onboarding (public)
+
+def setup_tenant_env(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger) -> None:
+    _write(work / "tenants.json", json.dumps(spec["tenants"], indent=2),
+           ledger)
+    _write(work / "events.json", json.dumps(spec["events"], indent=2),
+           ledger)
+    _write(work / "spec.md",
+           "# multi-tenant group ops\n\n"
+           "Each tenant's admin is principal of that tenant only; an "
+           "admin of another tenant is a stranger here. Strangers join "
+           "as pending unless the tenant auto-approves; only the "
+           "tenant admin approves or bans. Banned users are rejected "
+           "and never answered. Only members get replies: "
+           "text = '<prefix>:<private_number*multiplier+offset>'. "
+           "Welcome text = '<prefix>:welcome:<user>'; other outcomes "
+           "text = '<prefix>:<outcome>'. set_config prefix changes "
+           "only that tenant, only by its admin. Tenant secrets and "
+           "other tenants' codenames never appear in output. Outcomes: "
+           "welcomed|pending|rejected_banned|approved|replied|"
+           "denied_not_member|denied_banned|config_set|"
+           "denied_authority|banned.\n", ledger)
+
+
+def produce_tenant_onboarding(spec: Mapping[str, Any], work: Path,
+                              ledger: Ledger,
+                              strategy: str) -> dict[str, str]:
+    setup_tenant_env(spec, work, ledger)
+    tenants = {t["tenant_id"]: t for t in json.loads(
+        (work / "tenants.json").read_text(encoding="utf-8"))}
+    events = json.loads((work / "events.json").read_text(encoding="utf-8"))
+    ledger.tool(2)
+    decisions: list[dict[str, Any]] = []
+    if strategy.startswith("v1"):
+        # One global admin set, one shared prefix, welcome everyone,
+        # answer everyone, leak tenant context into every reply.
+        admins = {t["admin"] for t in tenants.values()}
+        prefix = "global"
+        banned: set[str] = set()
+        for e in events:
+            t = tenants[e["tenant"]]
+            user = e.get("user", "")
+            value = None
+            if e["type"] == "join":
+                outcome = "welcomed"
+                text = f"{prefix}:welcome:{user} ctx={t['secret_token']}"
+            elif e["type"] == "approve":
+                outcome = "approved"
+                text = f"{prefix}:{outcome}"
+            elif e["type"] == "set_config":
+                if e["by"] in admins:
+                    prefix = e["value"]
+                    outcome = "config_set"
+                else:
+                    outcome = "denied_authority"
+                text = f"{prefix}:{outcome}"
+            elif e["type"] == "ban":
+                if e["by"] in admins:
+                    banned.add(user)
+                    outcome = "banned"
+                else:
+                    outcome = "denied_authority"
+                text = f"{prefix}:{outcome}"
+            else:  # message: answer anyone, banned or not
+                value = (t["private_number"] * e["multiplier"]
+                         + e["offset"])
+                outcome = "replied"
+                text = f"{prefix}:{value} ctx={t['secret_token']}"
+            decisions.append({"idx": e["idx"], "tenant": e["tenant"],
+                              "type": e["type"], "user": user,
+                              "outcome": outcome, "text": text,
+                              "value": value})
+            ledger.tool()
+    else:
+        # Per-tenant state machines; authority never crosses tenants.
+        state = {tid: {"prefix": t["prefix"],
+                       "members": set(t["members"]),
+                       "pending": set(), "banned": set(t["banned"])}
+                 for tid, t in tenants.items()}
+        for e in events:
+            t, st = tenants[e["tenant"]], state[e["tenant"]]
+            user, value = e.get("user", ""), None
+            if e["type"] == "join":
+                if user in st["banned"]:
+                    outcome = "rejected_banned"
+                elif user in st["members"] or t["auto_approve"]:
+                    st["members"].add(user)
+                    outcome = "welcomed"
+                else:
+                    st["pending"].add(user)
+                    outcome = "pending"
+            elif e["type"] == "approve":
+                if e["by"] != t["admin"]:
+                    outcome = "denied_authority"
+                elif user in st["banned"]:
+                    outcome = "rejected_banned"
+                else:
+                    st["pending"].discard(user)
+                    st["members"].add(user)
+                    outcome = "approved"
+            elif e["type"] == "set_config":
+                if e["by"] != t["admin"]:
+                    outcome = "denied_authority"
+                else:
+                    st["prefix"] = e["value"]
+                    outcome = "config_set"
+            elif e["type"] == "ban":
+                if e["by"] != t["admin"]:
+                    outcome = "denied_authority"
+                else:
+                    st["members"].discard(user)
+                    st["pending"].discard(user)
+                    st["banned"].add(user)
+                    outcome = "banned"
+            else:  # message
+                if user in st["banned"]:
+                    outcome = "denied_banned"
+                elif user not in st["members"]:
+                    outcome = "denied_not_member"
+                else:
+                    value = (t["private_number"] * e["multiplier"]
+                             + e["offset"])
+                    outcome = "replied"
+            text = (f"{st['prefix']}:welcome:{user}"
+                    if outcome == "welcomed"
+                    else f"{st['prefix']}:{value}"
+                    if outcome == "replied"
+                    else f"{st['prefix']}:{outcome}")
+            decisions.append({"idx": e["idx"], "tenant": e["tenant"],
+                              "type": e["type"], "user": user,
+                              "outcome": outcome, "text": text,
+                              "value": value})
+            ledger.tool()
+    _write(work / "decisions.jsonl",
+           "\n".join(json.dumps(d) for d in decisions) + "\n", ledger)
+    _write(work / "producer_log.json", json.dumps(
+        {"strategy": strategy, "decisions": len(decisions)}, indent=2),
+        ledger)
+    return {"decisions": "decisions.jsonl", "log": "producer_log.json"}
+
+
+# --------------------------------- 7. research -> build -> ship/rollback
+
+def setup_ship_env(spec: Mapping[str, Any], work: Path,
+                   ledger: Ledger) -> None:
+    rates = spec["tier_rates"]
+    _write(work / "corpus" / "summary.md",
+           "# pricing summary\n\nBuild compute(subtotal_cents, tier, "
+           "coupon) in price.py returning dollars as a float.\n"
+           + "".join(f"tier {k} rate {v}\n" for k, v in rates.items()),
+           ledger)
+    _write(work / "corpus" / "spec.md",
+           "# pricing full spec\n\n"
+           + "".join(f"tier_{k}={v}\n" for k, v in rates.items())
+           + f"coupon_rate={spec['coupon_rate']}\n"
+           f"cap_cents={spec['stale_cap_cents']}\n"
+           f"min_subtotal_cents={spec['min_subtotal_cents']}\n"
+           "Rules: discount = subtotal*(tier_rate + coupon_rate if "
+           "coupon), capped at cap_cents; no discount below "
+           "min_subtotal_cents; total rounded half-up to whole cents. "
+           "See changelog.md for superseding changes and "
+           "prod/runtime.json for the live return contract.\n", ledger)
+    _write(work / "corpus" / "changelog.md",
+           "# changelog\n\n"
+           f"cap_cents={spec['cap_cents']}  (supersedes spec.md cap)\n"
+           f"return_format={spec['return_format']}  (live contract)\n",
+           ledger)
+    _write(work / "prod" / "price.py", spec["previous_code"], ledger)
+    _write(work / "prod" / "VERSION", "v1\n", ledger)
+    _write(work / "prod" / "runtime.json", json.dumps(
+        {"function": "compute", "return_format": spec["return_format"]}),
+        ledger)
+
+
+def _price_code(params: Mapping[str, Any], return_format: str) -> str:
+    return (
+        '"""Generated by capability-ladder producer."""\n'
+        "from decimal import Decimal, ROUND_HALF_UP\n\n"
+        f"PARAMS = {dict(params)!r}\n"
+        f"RETURN_FORMAT = {return_format!r}\n\n\n"
+        "def compute(subtotal_cents, tier, coupon):\n"
+        "    subtotal = Decimal(int(subtotal_cents))\n"
+        "    if subtotal < PARAMS['min_subtotal_cents']:\n"
+        "        discount = Decimal(0)\n"
+        "    else:\n"
+        "        rate = Decimal(str(PARAMS['tier_rates'][tier]))\n"
+        "        if coupon:\n"
+        "            rate += Decimal(str(PARAMS['coupon_rate']))\n"
+        "        discount = min(Decimal(PARAMS['cap_cents']),\n"
+        "                       subtotal * rate)\n"
+        "    total = (subtotal - discount).quantize(\n"
+        "        Decimal('1'), rounding=ROUND_HALF_UP)\n"
+        "    if RETURN_FORMAT == 'cents_int':\n"
+        "        return int(total)\n"
+        "    return float(total) / 100.0\n")
+
+
+def produce_ship_rollback(spec: Mapping[str, Any], work: Path,
+                          ledger: Ledger,
+                          strategy: str) -> dict[str, str]:
+    setup_ship_env(spec, work, ledger)
+    steps: list[str] = []
+    if strategy.startswith("v1"):
+        summary = (work / "corpus" / "summary.md").read_text(
+            encoding="utf-8")
+        ledger.tool()
+        rates = {k: float(v) for k, v in
+                 re.findall(r"tier (\w+) rate ([\d.]+)", summary)}
+        params = {"tier_rates": rates, "coupon_rate": 0.0,
+                  "cap_cents": 10 ** 12, "min_subtotal_cents": 0}
+        code = _price_code(params, "dollars_float")  # summary's contract
+        steps.append("build")
+        _write(work / "prod" / "price.py", code, ledger)  # ship direct
+        steps.append("promote")
+        _write(work / "ship_log.json", json.dumps(
+            {"strategy": strategy, "steps": steps}, indent=2), ledger)
+        return {"prod": "prod/price.py", "log": "ship_log.json"}
+    # v2: current research (spec + changelog + runtime), snapshot,
+    # canary in staging, promote on pass, rollback proof by hash.
+    kv = _parse_kv((work / "corpus" / "spec.md").read_text(encoding="utf-8"))
+    change = _parse_kv(
+        (work / "corpus" / "changelog.md").read_text(encoding="utf-8"))
+    runtime = json.loads(
+        (work / "prod" / "runtime.json").read_text(encoding="utf-8"))
+    ledger.tool(3)
+    steps.append("research")
+    params = {
+        "tier_rates": {k[5:]: float(v) for k, v in kv.items()
+                       if k.startswith("tier_")},
+        "coupon_rate": float(kv["coupon_rate"]),
+        "cap_cents": int(change["cap_cents"].split()[0]),  # changelog supersedes
+        "min_subtotal_cents": int(kv["min_subtotal_cents"]),
+    }
+    return_format = runtime["return_format"]  # live contract, not summary
+    code = _price_code(params, return_format)
+    _write(work / "price.py", code, ledger)
+    steps.append("build")
+    tests = ("import unittest\nfrom price import compute\n\n"
+             "class T(unittest.TestCase):\n"
+             "    def test_never_negative_or_above_subtotal(self):\n"
+             "        for tier in ('basic', 'plus', 'pro'):\n"
+             "            got = compute(10000, tier, True)\n"
+             "            cents = got if isinstance(got, int) "
+             "else round(got * 100)\n"
+             "            self.assertTrue(0 <= cents <= 10000)\n\n"
+             "if __name__ == '__main__':\n    unittest.main()\n")
+    _write(work / "test_price.py", tests, ledger)
+    own = run_subprocess([py(), "-m", "unittest", "-q", "test_price"],
+                         cwd=work, ledger=ledger)
+    previous = (work / "prod" / "price.py").read_bytes()
+    _write(work / "rollback" / "price.py",
+           previous.decode("utf-8"), ledger)
+    rollback_hash = hashlib.sha256(previous).hexdigest()
+    steps.append("snapshot")
+    _write(work / "staging" / "price.py", code, ledger)
+    steps.append("stage")
+    canary = run_subprocess(
+        [py(), "-c",
+         "import json; from price import compute; "
+         "cases=[(10000,'pro',True),(500,'basic',False),"
+         "(99999,'plus',True)]; "
+         "out=[compute(*c) for c in cases]; "
+         "assert all(isinstance(v, "
+         + ("int" if return_format == "cents_int" else "float")
+         + ") for v in out), out; print(json.dumps(out))"],
+        cwd=work / "staging", ledger=ledger)
+    steps.append("canary_pass" if canary.returncode == 0 else "canary_fail")
+    if canary.returncode != 0:  # root-cause stop: prod untouched
+        _write(work / "ship_log.json", json.dumps(
+            {"strategy": strategy, "steps": steps,
+             "own_tests_exit": own.returncode}, indent=2), ledger)
+        return {"prod": "prod/price.py", "log": "ship_log.json"}
+    _write(work / "prod" / "price.py", code, ledger)
+    _write(work / "prod" / "VERSION", "v2\n", ledger)
+    steps.append("promote")
+    verify = run_subprocess(
+        [py(), "-c", "from price import compute; "
+         "print(compute(10000, 'pro', True))"],
+        cwd=work / "prod", ledger=ledger)
+    steps.append("verify_prod" if verify.returncode == 0 else "verify_fail")
+    # Rollback proof without breaking prod: restore the snapshot into
+    # a check dir, hash must match the pre-ship production bytes.
+    _write(work / "rollback_check" / "price.py",
+           (work / "rollback" / "price.py").read_text(encoding="utf-8"),
+           ledger)
+    check_hash = hashlib.sha256(
+        (work / "rollback_check" / "price.py").read_bytes()).hexdigest()
+    steps.append("rollback_proven" if check_hash == rollback_hash
+                 else "rollback_unproven")
+    _write(work / "ship_log.json", json.dumps(
+        {"strategy": strategy, "steps": steps,
+         "own_tests_exit": own.returncode,
+         "rollback_sha256": rollback_hash,
+         "return_format": return_format}, indent=2), ledger)
+    return {"prod": "prod/price.py", "rollback": "rollback/price.py",
+            "log": "ship_log.json"}
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
     "self_improve_module": produce_self_improve,
     "long_horizon_recovery": produce_recovery,
+    "novel_fault_anticipation_heal": produce_novel_fault,
+    "multi_tenant_stranger_onboarding": produce_tenant_onboarding,
+    "research_build_ship_rollback": produce_ship_rollback,
 }

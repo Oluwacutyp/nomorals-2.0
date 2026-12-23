@@ -26,6 +26,9 @@ from .models import (Assumption, BeFirstMission, Benchmark,
                      Proposal, Prototype, Signal, SignalKind, Verdict)
 from .radar import (GateSpec, IdleJob, Source, TechRadar,
                     default_departments)
+from .idle import (IdleScheduleSpec, register_idle_schedule,
+                   run_idle_cycle, submit_idle_cycle,
+                   tech_radar_idle_schedule)
 from .sandbox import Sandbox
 
 __all__ = [
@@ -33,7 +36,9 @@ __all__ = [
     "DepartmentProfile", "Evaluation", "GateResult", "GateSpec",
     "IdleJob", "Ledger", "Maturity", "Proposal", "Prototype", "Sandbox",
     "Signal", "SignalKind", "Source", "TechRadar", "TechRadarDepartment",
-    "Verdict", "default_departments", "seed_assumptions",
+    "IdleScheduleSpec", "Verdict", "default_departments",
+    "register_idle_schedule", "run_idle_cycle", "seed_assumptions",
+    "submit_idle_cycle", "tech_radar_idle_schedule",
 ]
 
 
@@ -61,6 +66,16 @@ class TechRadarDepartment:
 
     def submit_idle(self, farm: Any) -> list[Any]:
         return self.radar.submit_idle(farm)
+
+    # -- idle scheduling (wave 19): labelled, preemptible farm work --
+    def idle_schedule(self) -> list[IdleScheduleSpec]:
+        return tech_radar_idle_schedule(self.radar)
+
+    def submit_idle_cycle(self, farm: Any) -> list[dict[str, Any]]:
+        return submit_idle_cycle(farm, self.radar)
+
+    def register_idle(self, scheduler: Any, farm: Any) -> list[str]:
+        return register_idle_schedule(scheduler, farm, self.radar)
 
     def health(self) -> dict[str, Any]:
         return self.radar.health()

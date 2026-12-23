@@ -68,10 +68,12 @@ from concurrent.futures.thread import BrokenThreadPool
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator
 
-from .lanes import (BACKGROUND, INTERACTIVE, STANDARD, VirtualCPUFarm,
-                    classify_work, get_shared_farm, host_cpu_capacity,
-                    release_shared_farm, run_blocking_native,
-                    run_cpu_bound)
+from .lanes import (BACKGROUND, INTERACTIVE, ROUTE_FARM_LANE,
+                    ROUTE_IO_LANE, STANDARD, VirtualCPUFarm,
+                    _resolve_classification, classify_work,
+                    get_shared_farm, host_cpu_capacity,
+                    release_shared_farm, route_declared_work,
+                    work_routing_stats)
 
 __all__ = ["FarmThreadPoolExecutor", "farm_thread_pool_stats",
            "thread_pool_farm_mode"]
@@ -184,7 +186,7 @@ class _PoolJob:
     dispatched: bool = False   # handed to farm / private pool
     started: bool = False
     work_kind: str = "unknown"  # io|cpu|blocking_native|unknown
-    work_routes: bool = False   # explicit kind -> real CPU routing
+    work_routes: bool = False   # declared cpu/blocking -> off-lane routing
     timeout_s: float = 30.0
 
 
@@ -268,15 +270,30 @@ class FarmThreadPoolExecutor(Executor):
         self.department = _derive_department(
             department, thread_name_prefix)
         self.priority = _derive_priority(thread_name_prefix, priority)
-        # Wave 17: pool-level work class.  Explicit cpu pools route
-        # to the process pool (real cores, no GIL); blocking_native
-        # pools to sacrificial processes with timeout.  Per-job
-        # override via submit_kind().  Heuristics only label.
-        self._pool_classification = classify_work(explicit=work_kind)
+        # Pool-level work declaration: cpu pools route native/
+        # mesh/process, blocking pools to capped sacrificial
+        # processes, io pools stay on lanes.  Per-job override via
+        # submit_kind(); callable declarations beat the pool.
+        # Heuristics only label.
+        self._pool_classification = classify_work(explicit=work_kind) \
+            if work_kind else classify_work()
+        if work_kind:
+            self._pool_classification["source"] = "pool"
         self.work_kind = self._pool_classification["kind"]
+        if float(timeout_s) <= 0:
+            raise ValueError("timeout_s must be > 0")
+        if initializer is not None and \
+                self._pool_classification["off_lane"]:
+            # Initializer thread-locals do not exist in a process
+            # worker; silently routing would break correctness.
+            raise ValueError(
+                "initializer + declared cpu/blocking pool conflict: "
+                "initializer state cannot cross the process "
+                "boundary; declare io/unknown or drop initializer")
         self._timeout_s = float(timeout_s)
         self._work_kind_counts: dict[str, int] = {}
         self._route_counts: dict[str, int] = {}
+        self._kind_route_counts: dict[str, int] = {}
         self._cond = threading.Condition()
         self._queue: list[_PoolJob] = []
         self._running = 0          # cap slots dispatched/running
@@ -403,12 +420,8 @@ class FarmThreadPoolExecutor(Executor):
     def _submit(self, fn: Callable[..., Any], args: tuple,
                 kwargs: dict, *, work_kind: str,
                 timeout_s: float | None) -> Future:
-        if work_kind:
-            classification = classify_work(fn, explicit=work_kind)
-        elif self._pool_classification["routes"]:
-            classification = self._pool_classification
-        else:
-            classification = classify_work(fn)
+        classification = _resolve_classification(
+            fn, work_kind, "", self._pool_classification)
         with self._cond:
             if self._broken:
                 raise BrokenThreadPool(
@@ -427,7 +440,7 @@ class FarmThreadPoolExecutor(Executor):
                            enqueued_at=time.monotonic(),
                            overflow=overflow,
                            work_kind=classification["kind"],
-                           work_routes=bool(classification["routes"]),
+                           work_routes=bool(classification["off_lane"]),
                            timeout_s=(self._timeout_s
                                       if timeout_s is None
                                       else float(timeout_s)))
@@ -446,13 +459,16 @@ class FarmThreadPoolExecutor(Executor):
 
     def map(self, fn: Callable[..., Any], *iterables: Iterable[Any],
             timeout: float | None = None,
-            chunksize: int = 1) -> Iterator[Any]:
+            chunksize: int = 1, work_kind: str = "",
+            timeout_s: float | None = None) -> Iterator[Any]:
         """Stdlib ``Executor.map`` shape (chunksize accepted and
         ignored, as ThreadPoolExecutor does).  Results in input
-        order; ``timeout`` bounds the whole map."""
+        order; ``timeout`` bounds the whole map.  ``work_kind=``
+        declares the batch's physics (extra kw beyond stdlib)."""
         if timeout is not None:
             end_time = timeout + time.monotonic()
-        futures = [self.submit(fn, *args)
+        futures = [self.submit_kind(fn, *args, work_kind=work_kind,
+                                     timeout_s=timeout_s)
                    for args in zip(*iterables)]
 
         def result_iterator() -> Iterator[Any]:
@@ -571,6 +587,14 @@ class FarmThreadPoolExecutor(Executor):
         self._execute(job)
         return True
 
+    def _record_route(self, kind: str, route: str) -> None:
+        with self._cond:
+            self._route_counts[route] = \
+                self._route_counts.get(route, 0) + 1
+            key = f"{kind}:{route}"
+            self._kind_route_counts[key] = \
+                self._kind_route_counts.get(key, 0) + 1
+
     def _execute(self, job: _PoolJob) -> None:
         with self._cond:
             job.started = True
@@ -608,26 +632,24 @@ class FarmThreadPoolExecutor(Executor):
             self._finish(job, failed=True)
             return
         try:
-            if job.work_routes and job.work_kind == "cpu":
-                routed, route = run_cpu_bound(
-                    job.fn, job.args, job.kwargs)
-                with self._cond:
-                    self._route_counts[route] = \
-                        self._route_counts.get(route, 0) + 1
-                result = routed.result()
-            elif job.work_routes and \
-                    job.work_kind == "blocking_native":
-                routed, route = run_blocking_native(
-                    job.fn, job.args, job.kwargs,
-                    timeout_s=job.timeout_s)
-                with self._cond:
-                    self._route_counts[route] = \
-                        self._route_counts.get(route, 0) + 1
+            if job.work_routes and self._initializer is not None:
+                raise ValueError(
+                    "initializer + declared cpu/blocking job "
+                    "conflict: initializer state cannot cross the "
+                    "process boundary")
+            if job.work_routes:
+                routed, route = route_declared_work(
+                    job.fn, job.args, job.kwargs, kind=job.work_kind,
+                    priority=self.priority,
+                    timeout_s=job.timeout_s,
+                    label=f"tpool:{self.department}")
+                assert routed is not None
+                self._record_route(job.work_kind, route)
                 result = routed.result()
             else:
-                with self._cond:
-                    self._route_counts["farm-lane"] = \
-                        self._route_counts.get("farm-lane", 0) + 1
+                route = ROUTE_IO_LANE if job.work_kind == "io" \
+                    else ROUTE_FARM_LANE
+                self._record_route(job.work_kind, route)
                 result = job.fn(*job.args, **job.kwargs)
         except BaseException as exc:  # noqa: BLE001 - own future only
             if not job.future.done():
@@ -725,6 +747,9 @@ class FarmThreadPoolExecutor(Executor):
                 "work_kind": self.work_kind,
                 "work_kind_counts": dict(self._work_kind_counts),
                 "route_counts": dict(self._route_counts),
+                "actual_route_counts": dict(self._route_counts),
+                "kind_route_counts": dict(self._kind_route_counts),
+                "work_routing": work_routing_stats(),
             }
 
     def shutdown(self, wait: bool = True,
@@ -844,7 +869,8 @@ def farm_thread_pool_stats() -> dict[str, Any]:
             "active_pools": 0, "farm_pools": 0, "private_pools": 0,
             "fallback_pools": 0, "workers_cap": 0, "pending": 0,
             "running": 0, "submitted": 0, "completed": 0,
-            "failed": 0, "nested_overflow": 0})
+            "failed": 0, "nested_overflow": 0,
+            "work_kind_counts": {}, "kind_route_counts": {}})
         dept["active_pools"] += 1
         pool = rec["ref"]()
         backend = rec["backend"]
@@ -861,6 +887,11 @@ def farm_thread_pool_stats() -> dict[str, Any]:
                 dept["completed"] += st["completed"]
                 dept["failed"] += st["failed"]
                 dept["nested_overflow"] += st["nested_overflow"]
+                for field in ("work_kind_counts",
+                              "kind_route_counts"):
+                    for key, value in st.get(field, {}).items():
+                        dept[field][key] = \
+                            dept[field].get(key, 0) + value
         dept[{"farm": "farm_pools", "private": "private_pools"}.get(
             backend, "fallback_pools")] += 1
         dept["workers_cap"] += rec["max_workers"]
@@ -880,9 +911,10 @@ def farm_thread_pool_stats() -> dict[str, Any]:
         "env_mode": (os.environ.get("NM_THREADPOOL_FARM", "")
                      or "default-farm"),
         "cumulative": cumulative,
-        # Wave 17: lane occupancy is not CPU; capacity truth rides
+        # Lane occupancy is not CPU; capacity + routing truth ride
         # along so dashboards cannot present threads as vCPUs.
         "host_capacity": host_cpu_capacity(),
+        "work_routing": work_routing_stats(),
     }
 
 

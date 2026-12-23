@@ -63,7 +63,7 @@ def test_quest_auto_claim_and_nudge_card_once(tmp_path):
         surface=surface, now=NOW, send=send)
     assert first["auto_claimed"] == 1
     assert first["nudged_groups"] == 1
-    assert len(send.sent) == 1  # ONE batched card
+    assert len(send.sent) == 2  # one DM card + one group summary
     card = send.sent[0]
     assert "Helpful Hands" in card["text"]
     # copyable commands, rendered in the group's dialect
@@ -78,7 +78,7 @@ def test_quest_auto_claim_and_nudge_card_once(tmp_path):
         surface=surface, now=NOW + 60, send=send)
     assert second["auto_claimed"] == 0
     assert second["nudged_groups"] == 0
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     assert surface.economy.balance(G, "7") == balance
     kinds = [a["kind"] for a in surface.store.group(G)["audit"]]
     assert "economy_auto_claim" in kinds
@@ -99,13 +99,13 @@ def test_cap_blocked_quest_nudges_not_vanishes(tmp_path):
         surface=surface, now=NOW, send=send)
     assert summary["auto_claimed"] == 0
     assert summary["cap_blocked"] == 1
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     assert "earn cap" in send.sent[0]["text"]
     assert "/quests claim helpful_3" in send.sent[0]["text"]
     # deduped: no second card
     run_economy_claim_tick_once(surface=surface, now=NOW + 60,
                                 send=send)
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     # quest still claimable once the cap lifts
     surface.economy.set_limit(G, "earn_daily", None)
     summary = run_economy_claim_tick_once(
@@ -148,21 +148,23 @@ def test_cap_blocked_welcome_quest_nudges_once_per_join_epoch(
     first = run_economy_claim_tick_once(
         surface=surface, now=NOW, send=send)
     assert first["cap_blocked"] == 1
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     assert "earn cap" in send.sent[0]["text"]
     # the stamp names the join-epoch bucket, not the pass time
     stamps = surface._extras(G).get("economy_claim_stamps") or {}
     epoch = int(econ.member_join_epoch(G, "7"))
-    assert (f"cap:quest:7:welcome_be_helpful:welcome:{epoch}"
-            in stamps)
+    # person id is hashed in stamps (privacy); shape still pinned
+    assert any(k.startswith("cap:quest:")
+               and k.endswith(f":welcome_be_helpful:welcome:{epoch}")
+               and ":7:" not in k for k in stamps)
     # second pass: deduped, no second card
     run_economy_claim_tick_once(surface=surface, now=NOW + 60,
                                 send=send)
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     # a month later is still the same welcome period (once ever)
     run_economy_claim_tick_once(
         surface=surface, now=NOW + 30 * 86400, send=send)
-    assert len(send.sent) == 1
+    assert len(send.sent) == 2  # DM + summary, exactly once each
     # quest still claimable once the cap lifts
     surface.economy.set_limit(G, "earn_daily", None)
     summary = run_economy_claim_tick_once(

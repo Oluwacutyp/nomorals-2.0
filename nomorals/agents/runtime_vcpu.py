@@ -155,6 +155,18 @@ class RuntimeVCPUAdapter:
         self.borrow_farm = BorrowFarm(
             self.virtual_farm, peers=list(borrow_peers or []),
             always_borrow=always_borrow)
+        # Wave19: declared-cpu routing may borrow mesh capacity;
+        # decline honestly when no peer is provisioned.
+        try:
+            from ..core.lanes import register_mesh_borrower
+            _bf = self.borrow_farm
+            def _mesh_borrower(fn, args, kwargs, meta, _bf=_bf):
+                if not _bf.borrowing_available:
+                    return None
+                return _bf.submit(fn, *args, **kwargs)
+            register_mesh_borrower(_mesh_borrower)
+        except Exception:  # noqa: BLE001 seam optional
+            pass
         self.idle_registry = IdleWorkRegistry(self.virtual_farm)
 
     def _build_farm(

@@ -1857,6 +1857,21 @@ class RuntimeGroupMixin:
                 pass
         surface = self._group_surface()
         key = message.chat.key
+        # Wave19: member registry observes every group event
+        # (exactly-once, tenant-isolated, never raises on hot path).
+        try:
+            _obs = getattr(self, "_registry_observe", None)
+            if _obs is None:
+                from ...community.member_registry import (
+                    MemberRegistry, MemberRegistryRuntime)
+                _reg = getattr(self, "_member_registry", None)
+                if _reg is None:
+                    _reg = self._member_registry = MemberRegistry()
+                _obs = self._registry_observe = MemberRegistryRuntime(_reg)
+            _obs.observe_event(message, group_key=key,
+                               platform=str(message.chat.platform or ""))
+        except Exception:  # noqa: BLE001 observe never eats intake
+            pass
         self._probe_bot_claim(surface, key, message)
         # Raid auto-lift rides the beat: when a raid window has
         # passed, held members are released through the normal
@@ -7505,6 +7520,15 @@ class RuntimeGroupMixin:
         if text.lower().startswith("growth"):
             return self._gsettings_growth(key, text[6:].strip(),
                                           surface)
+        _head = text.split(None, 1)[0].lower() if text else ""
+        _rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        if _head in ("games", "digest", "captcha-question") or (
+                _head == "goodbye" and _rest.lower() not in ("on", "off", "")):
+            _verb = surface.apply_setting_verb(
+                key, _head, _rest,
+                by=str(getattr(message, "sender_id", "") or ""))
+            if _verb is not None:
+                return _verb.get("reply") or "done."
         if text and text.split(None, 1)[0].lower() == "economy_limits":
             rest = text.split(None, 1)[1] if len(
                 text.split(None, 1)) > 1 else ""

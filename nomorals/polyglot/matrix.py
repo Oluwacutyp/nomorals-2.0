@@ -54,6 +54,10 @@ class MatrixRow:
     status: str  # done|partial|planned|keep
     evidence: str
     rationale: str
+    # Declared physics of the surface (wave 19): cpu work wants
+    # native/process/mesh, io wants lanes/concurrency, blocking
+    # wants sacrificial processes.  Language fitness follows it.
+    work_kind: str = "unknown"
 
 
 # Evidence counts: grep over nomorals/**/*.py at base 62a9389d
@@ -114,6 +118,44 @@ MATRIX: tuple[MatrixRow, ...] = (
               "library", "keep", "nomorals/cmdline",
               "startup acceptable, logic-heavy; native only for proven hot commands"),
 )
+
+
+_ROW_WORK_KINDS = {
+    "nomorals/native": "cpu", "polyglot scan": "cpu",
+    "bridge/gobridge": "io", "bridge/desktopbridge": "io",
+    "bridge/*.mjs": "io", "web/": "io",
+    "core scheduler": "io", "memory retrieval": "cpu",
+    "context compression": "cpu", "media edit": "blocking_native",
+    "audio/TTS": "blocking_native", "llm orchestration": "io",
+    "finance/trading": "cpu", "browser automation": "blocking_native",
+    "crypto/hashing": "cpu", "json/jsonl": "cpu",
+    "execbox": "blocking_native", "cli/cmdline": "io",
+}
+MATRIX = tuple(
+    MatrixRow(r.module, r.current, r.best_fit, r.route, r.status,
+              r.evidence, r.rationale,
+              next((kind for prefix, kind in _ROW_WORK_KINDS.items()
+                    if r.module.startswith(prefix)), "unknown"))
+    for r in MATRIX)
+
+
+def recommend_for_work_kind(kind: str) -> list[tuple[str, float]]:
+    """Language ranking for a declared work kind: cpu weights raw
+    compute, io weights concurrency+io, blocking weights
+    concurrency+safety (supervision), unknown is balanced."""
+    profiles = {
+        "cpu": {"cpu": 3.0, "safety": 1.0, "startup": 0.5},
+        "io": {"io": 3.0, "concurrency": 2.0, "ecosystem": 1.0},
+        "blocking_native": {"concurrency": 2.0, "safety": 2.0,
+                            "cpu": 1.0},
+        "blocking": {"concurrency": 2.0, "safety": 2.0, "cpu": 1.0},
+        "unknown": {"ecosystem": 1.0, "concurrency": 1.0,
+                    "cpu": 1.0, "io": 1.0},
+    }
+    key = str(kind or "unknown").strip().lower()
+    if key not in profiles:
+        raise ValueError(f"unknown work_kind {kind!r}")
+    return recommend(profiles[key])
 
 
 def matrix_as_dicts() -> list[dict]:

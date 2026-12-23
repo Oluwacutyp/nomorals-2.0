@@ -530,6 +530,10 @@ _control_deliveries: contextvars.ContextVar[int] = (
 _control_denied: contextvars.ContextVar[bool] = (
     contextvars.ContextVar("nm_control_denied", default=False))
 
+#: Wave19 parity dispatcher recursion guard (pending-input funnel).
+_parity_inside: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("nm_parity_inside", default=False))
+
 
 def _env_float(name: str, default: float) -> float:
     """Env knob as a float; a bad value falls back to the default."""
@@ -3746,7 +3750,16 @@ class PartnerRuntime(
                           message.text[:40], message.sender or "?", message.chat.key)
                 _game_delivered_before = _control_deliveries.get()
                 try:
-                    if message.chat.kind == ChatKind.CHANNEL:
+                    _gate = None
+                    if message.chat.kind == ChatKind.GROUP:
+                        try:
+                            _gate = self._group_surface().game_gate(
+                                message.chat.key, command.kind)
+                        except Exception:  # noqa: BLE001 gate never breaks games when on
+                            _gate = None
+                    if _gate and not _gate.get("allowed", True):
+                        reply = _gate.get("reply") or "games are off in this group."
+                    elif message.chat.kind == ChatKind.CHANNEL:
                         # Telegram doesn't identify individual senders in
                         # channels (the sender IS the channel), so per-player
                         # game state can't work there. Friendly redirect
@@ -7880,6 +7893,21 @@ class PartnerRuntime(
                 factory=lambda: module_warm_idle(list(modules)),
                 interval_s=interval_s, label="warm:departments")
             names.append("module-warm")
+        # Wave19: anticipation + tech-radar labelled idle work on
+        # the same ticker/farm (preemptible, yields to owner work).
+        try:
+            from ...anticipation.idle import anticipation_idle_schedule
+            from ...tech_radar.idle import tech_radar_idle_schedule
+            for _spec in (anticipation_idle_schedule()
+                          + tech_radar_idle_schedule()):
+                registry.register(
+                    _spec.name, category=_spec.category,
+                    factory=_spec.make_work,
+                    interval_s=max(interval_s, _spec.interval_s),
+                    label=_spec.label)
+                names.append(_spec.name)
+        except Exception as exc:  # noqa: BLE001 idle never breaks boot
+            record_failure("runtime.PartnerRuntime.idle_wave19", exc)
         if not names:
             from ...core.lanes import release_shared_farm
 
@@ -14304,6 +14332,49 @@ class PartnerRuntime(
         silent. The ``""` contract for a NON-command (parse None —
         ordinary chat text) is preserved untouched.
         """
+        # Wave19 parity funnel: pending-input capture + no-silence
+        # guard wrap the whole dispatch (handler re-enters here with
+        # the guard set, so brain/help/empty post-processing stays).
+        if message is not None and not _parity_inside.get():
+            try:
+                from ...social.chat.parity import (
+                    DispatchContext, ParityDispatcher,
+                    PendingCaptureStore)
+                _disp = getattr(self, "_parity_dispatcher", None)
+                if _disp is None:
+                    def _parity_handler(_text, _ctx):
+                        _msg = getattr(self, "_parity_message", None)
+                        _tok = _parity_inside.set(True)
+                        try:
+                            return self.handle_control(
+                                _text, _ctx.chat_id, message=_msg)
+                        finally:
+                            _parity_inside.reset(_tok)
+                    _disp = self._parity_dispatcher = ParityDispatcher(
+                        _parity_handler,
+                        pending_store=PendingCaptureStore(),
+                        delivered_probe=lambda _ctx: _control_deliveries.get())
+                _plat = str(getattr(message.chat, "platform", "") or "").lower()
+                _kind = str(getattr(message.chat, "kind", "") or "").lower()
+                if "whatsapp" in _plat or _plat == "wa":
+                    _surf = "whatsapp-group" if "group" in _kind else "whatsapp-dm"
+                elif "discord" in _plat:
+                    _surf = "discord"
+                elif "telegram" in _plat or _plat.startswith("tg"):
+                    _surf = "telegram-public" if "group" in _kind else "telegram-personal"
+                else:
+                    _surf = "cli"
+                _ctx = DispatchContext(
+                    surface=_surf, tenant_id=chat_key, chat_id=chat_key,
+                    user_id=str(getattr(message, "sender_id", "") or ""),
+                    is_owner=self._is_operator(message),
+                    is_group_admin=bool("group" in _kind
+                                        and self._group_admin_ok(message)))
+                self._parity_message = message
+                _outcome = _disp.handle(text, _ctx)
+                return _outcome.reply
+            except Exception as exc:  # noqa: BLE001 parity never eats dispatch
+                record_failure("runtime.PartnerRuntime.parity_funnel", exc)
         from ...social.chat.control import parse_control as _parse
         delivered_before = _control_deliveries.get()
         # gapfix144 funnel progress: the timer arms before the

@@ -123,7 +123,7 @@ def test_verdict_counts_cover_all_rows():
     assert counts["decoration"] == 0  # commands; settings differ
     dead = [r for r in SETTING_TRUTH
             if r["verdict"] == "decoration"]
-    assert [r["setting"] for r in dead] == ["games_enabled"]
+    assert dead == []  # wave19: no decoration settings remain
 
 
 def test_audited_domains_present():

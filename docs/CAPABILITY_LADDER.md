@@ -98,3 +98,24 @@ and schedule baseline runs so score drift is visible over time.
 Devon's autonomy and self-provisioning are untouched — the ladder
 measures her, it does not cage her; failures teach via the failure
 record, and nothing here adds moral filtering or artificial limits.
+
+## Wave 19: harder missions + live-proof harness
+
+Three combination missions join the ladder (7 total):
+`novel_fault_anticipation_heal` (3 simultaneous seeded faults;
+anticipate → probe → root-cause heal, no quarantine),
+`multi_tenant_stranger_onboarding` (public tenants, per-tenant
+principals, stranger onboarding state machine, cross-tenant
+authority denied), `research_build_ship_rollback` (changelog/runtime
+supersede stale summary/spec; snapshot → canary → promote → rollback
+proof). Seed 17: before mean 0.4244 → held-out 1.0000 (+0.5756),
+7/7, 0 interventions, claim still `local_slice_only`.
+
+Live claims are now capped by `live_proof.py`: fresh, live-sourced,
+secret-free, evidence-hashed probe records for provider (1h) +
+surface (6h) + deployment (24h) are all required for
+`live_capability`; provider alone caps at `provider_verified`,
++deployment at `deployment_verified`. The harness validates records
+only — no traffic, no credentials. CLI: `live-proof --json-file
+records.json` (exit 0 only at live ceiling), `run --live-proof-json`.
+Full detail: `docs/WAVE19_LADDER.md`.

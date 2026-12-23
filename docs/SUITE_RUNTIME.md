@@ -10,17 +10,17 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-17 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,760 (`tests/test_*.py`)
-- **Test functions:** 56,681 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-19 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,765 (`tests/test_*.py`)
+- **Test functions:** 56,775 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,557,513 non-blank, non-comment lines across 6,625 files (1,704,318 lines in `nomorals/` across 3,826 files)
+- **Python in repo:** 2,564,414 non-blank, non-comment lines across 6,633 files (1,709,566 lines in `nomorals/` across 3,829 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
-  modules, 0 aliases, 0 deprecated, 83 needs-brain; 253 `nm` CLI
+  modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
   commands / 131 aliases; 786 chat commands (338 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
@@ -324,7 +324,7 @@ clean at launch; other wave-17 builders' edits landed during the run.
 
 ### New representative slice (different files)
 
-Definition: sorted `tests/test_*.py` (2,760 files), every file with
+Definition: sorted `tests/test_*.py` (2,765 files), every file with
 1-based index `NR % 24 == 7` → **114 files**, all odd-indexed
 (shard-1 side), zero overlap with the wave-15 every-8th-shard-0
 slice and with the verification list above. Bounded at 1,500 s;

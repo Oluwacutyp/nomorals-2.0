@@ -264,6 +264,21 @@ def validate_claims(report: Mapping[str, Any]) -> None:
             f"claim_level={claim!r} but provider is "
             f"{provider.get('status')!r}; mock/local runs cannot claim "
             "live capability")
+    # Wave 19 live-proof ceiling: provider+deployment+surface records
+    # each cap the claim; live_capability needs all three verified.
+    tiers = ("local_slice_only", "provider_verified",
+             "deployment_verified", "live_capability")
+    if claim not in tiers:
+        raise ClaimError(f"unknown claim_level {claim!r}")
+    live_proof = gates.get("live_proof") or {}
+    ceiling = live_proof.get("claim_ceiling")
+    if ceiling is not None and tiers.index(claim) > tiers.index(ceiling):
+        raise ClaimError(
+            f"claim_level={claim!r} exceeds live-proof ceiling "
+            f"{ceiling!r} (verified={live_proof.get('verified_kinds')}, "
+            f"missing={live_proof.get('missing_kinds')}); a fresh live "
+            "provider+deployment+surface probe set is required for "
+            "live_capability")
     substrate = report.get("substrate_context", {})
     if substrate.get("weight_in_capability", 0) != 0:
         raise ClaimError("department/substrate score carries weight in a "

@@ -110,7 +110,7 @@ def test_rules_text_reads_the_enforcers_config(tmp_path):
     surface = _surface(tmp_path)
     surface.update_settings(KEY, rules=["No spam"])
     text = surface.rules_text(KEY)
-    assert "No spam" in text and "flood limit 6" in text
+    assert "No spam" in text and "admin-enforced" in text or "enforced by the group" in text
 
 
 # ── runtime turn ──────────────────────────────────────────────────

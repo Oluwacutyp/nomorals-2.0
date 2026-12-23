@@ -111,8 +111,13 @@ Integrator wiring (runtime owns these call sites):
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import inspect
 import json
 import os
+import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -149,6 +154,9 @@ __all__ = [
     "BotMtprotoSyncEngine", "CallableBotParticipantSource",
     "GroupSyncPolicy", "GroupSyncPolicyStore",
     "IdentityLedger", "RosterSyncRouter",
+    "AnnouncementOutbox", "MtprotoSessionConfig",
+    "MtprotoSessionSource", "RegistrySyncRuntime",
+    "classify_mtproto_error",
 ]
 
 #: The only scopes an owner can grant.  Anything else — mass DM,
@@ -2843,6 +2851,951 @@ class RosterSyncRouter:
         if self.companion is not None:
             return self.companion.coverage_report(
                 group_key, registry=registry)
-        assert self.bot is not None
-        return self.bot.coverage_report(group_key,
-                                        registry=registry)
+        # Neither route exists (bot-only deployment): coverage is
+        # the registry's own, labelled bot-only — never a crash,
+        # never an implied-complete roster.
+        group = str(group_key)
+        cov = dict(registry.coverage(group)) \
+            if registry is not None else {
+                "group_key": group, "known": 0,
+                "roster_total": None,
+                "roster_total_unknown": True,
+                "unknown_count": None,
+                "unknown_label": "unknown — no roster "
+                                 "enumeration route",
+                "complete": False, "coverage": "incomplete",
+                "source": "", "note": "",
+                "last_reconcile_at": None}
+        cov.update({
+            "mode": "bot_only",
+            "inactive_basis": "last seen by the bot since she "
+                              "was added — pre-existing silent "
+                              "members are not enumerated",
+            "limitation": BOT_ONLY_LIMITATION})
+        return cov
+
+
+# -- MTProto session lifecycle + periodic runtime (wave 19) ----------
+#
+# The engines above consume *sync* source protocols; a real
+# MTProto client is async, lives on its own loop, dies, floods,
+# and gets its session revoked.  Before wave 19 nothing bridged
+# the two — the integrator had to hand-roll session start/stop,
+# async->sync, reconnect, flood classification and the periodic
+# driver, which is exactly how roster sync stayed unwired while
+# /rminactive scanned speakers.  This section is that bridge,
+# with credentials still referenced-never-held: the integrator
+# injects ``client_factory(provisioning) -> client`` and resolves
+# vault references inside it; this module never sees a secret.
+#
+# Client duck-type (any subset; sync or async methods both work):
+#   start()/connect()            begin the session
+#   disconnect()/close()/stop()  end it
+#   is_connected()/healthy()     liveness
+#   bot_status(group) / companion_status(group) / get_permissions
+#   fetch_participants_page(group, offset, limit, filter)
+#   fetch_participants(group, cursor, limit)
+#   get_participants(group, offset=, limit=)   raw page fallback
+#   add_event_handler(fn)/set_update_handler(fn)  peer updates
+# Raw client errors are classified: flood-waits (``seconds``
+# attribute, FloodWait class names, ``FLOOD_WAIT_123`` /
+# "retry after N" messages) become :class:`FloodWaitError` the
+# engines honour in full; auth-dead errors stop retrying until
+# an operator ``reset()`` (re-provisioning), labelled — never a
+# hot reconnect loop against a revoked session.
+
+_AUTH_DEAD_MARKERS = (
+    "authkeyunregistered", "auth_key_unregistered",
+    "sessionrevoked", "session_revoked", "unauthorized",
+    "authkeyinvalid", "userdeactivated", "bot_method_invalid",
+    "access_token_invalid", "phone_number_invalid")
+_FLOOD_RE = re.compile(
+    r"(?:flood[_ ]?wait[_ ]?|retry after |wait )(\d+)",
+    re.IGNORECASE)
+
+
+def classify_mtproto_error(exc: BaseException) -> Exception:
+    """Raw client error -> the engines' error law.  Flood-waits
+    keep their seconds; everything else is a transient
+    :class:`CompanionSourceError` (auth-dead is marked on the
+    exception as ``auth_dead`` for the session lifecycle)."""
+    if isinstance(exc, FloodWaitError):
+        return exc
+    seconds = getattr(exc, "seconds", None)
+    name = type(exc).__name__.lower()
+    if seconds is not None and "flood" in name:
+        return FloodWaitError(float(seconds), str(exc))
+    match = _FLOOD_RE.search(str(exc))
+    if match and ("flood" in name or "flood" in str(exc).lower()
+                  or "retry after" in str(exc).lower()):
+        return FloodWaitError(float(match.group(1)), str(exc))
+    out = CompanionSourceError(str(exc) or name)
+    haystack = name + " " + str(exc).lower()
+    out.auth_dead = any(m in haystack  # type: ignore[attr-defined]
+                        for m in _AUTH_DEAD_MARKERS)
+    return out
+
+
+@dataclass
+class MtprotoSessionConfig:
+    """Session lifecycle pacing: lazy start, single-flight,
+    exponential reconnect backoff, per-call timeout."""
+
+    call_timeout_s: float = 30.0
+    start_cooldown_s: float = 60.0
+    reconnect_backoff_base_s: float = 5.0
+    reconnect_backoff_cap_s: float = 900.0
+
+    def validated(self) -> "MtprotoSessionConfig":
+        self.call_timeout_s = max(0.1, float(self.call_timeout_s))
+        self.start_cooldown_s = max(
+            0.0, float(self.start_cooldown_s))
+        self.reconnect_backoff_base_s = max(
+            0.0, float(self.reconnect_backoff_base_s))
+        self.reconnect_backoff_cap_s = max(
+            self.reconnect_backoff_base_s,
+            float(self.reconnect_backoff_cap_s))
+        return self
+
+
+class MtprotoSessionSource:
+    """One MTProto session's lifecycle + the engines' source
+    protocols, over an injected client factory.
+
+    ``role="bot"`` serves :class:`BotParticipantSource`;
+    ``role="companion"`` serves :class:`ParticipantSource`; both
+    verb sets are implemented either way so one session object
+    can be handed to whichever engine the integrator builds.
+    Construction touches no network: the client is created and
+    started lazily on first use (or explicit :meth:`start`),
+    exactly once even under concurrent first calls, on a
+    dedicated loop thread so async clients never block — or get
+    blocked by — the caller's loop.  :meth:`stop` is idempotent
+    and a stopped session restarts cleanly on next use unless it
+    is auth-dead, which needs :meth:`reset` after the operator
+    re-provisions.
+    """
+
+    def __init__(self, client_factory: Callable[..., Any], *,
+                 provisioning: BotMtprotoProvisioning | None = None,
+                 role: str = "bot",
+                 config: MtprotoSessionConfig | None = None,
+                 identity: IdentityLedger | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._factory = client_factory
+        self.provisioning = provisioning
+        self.role = role if role in ("bot", "companion") else "bot"
+        self.config = (config or MtprotoSessionConfig()).validated()
+        self.identity = identity
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._client: Any = None
+        self._loop: Any = None
+        self._thread: Any = None
+        self._state = "cold"  # cold|ready|cooldown|auth_dead|stopped
+        self._failures = 0
+        self._next_retry_at = 0.0
+        self._last_error = ""
+        self._started_at: float | None = None
+        self._generation = 0
+        self._update_handlers: list[Callable[[Any], Any]] = []
+
+    # -- lifecycle ---------------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        """Session truth for status surfaces: state, failures,
+        retry time, error *kind* — never a credential, never a
+        session path."""
+        with self._lock:
+            connected = False
+            if self._client is not None:
+                probe = getattr(self._client, "is_connected",
+                                None) or getattr(
+                    self._client, "healthy", None)
+                try:
+                    connected = bool(probe()) if callable(probe) \
+                        else self._state == "ready"
+                except Exception:  # noqa: BLE001
+                    connected = False
+            return {
+                "role": self.role,
+                "state": self._state if not (
+                    self._state == "ready" and not connected)
+                else "degraded",
+                "connected": connected,
+                "consecutive_failures": self._failures,
+                "next_retry_at": self._next_retry_at or None,
+                "last_error": self._last_error,
+                "started_at": self._started_at,
+                "generation": self._generation,
+                "provisioning": (self.provisioning.to_dict()
+                                 if self.provisioning
+                                 else None)}
+
+    def _backoff(self) -> float:
+        cfg = self.config
+        return max(cfg.start_cooldown_s,
+                   min(cfg.reconnect_backoff_cap_s,
+                       cfg.reconnect_backoff_base_s
+                       * (2 ** max(0, self._failures - 1))))
+
+    def start(self) -> dict[str, Any]:
+        """Explicit start (also the lazy first-use path).
+        Single-flight: concurrent starters share one client."""
+        with self._lock:
+            if self._state == "ready" and self._client is not None:
+                return {"ok": True, "outcome": "already_ready",
+                        **self.health()}
+            if self._state == "auth_dead":
+                return {"ok": False, "outcome": "auth_dead",
+                        "error": "session authorization is dead "
+                                 "— re-provision, then reset()",
+                        **self.health()}
+            now = self._clock()
+            if now < self._next_retry_at:
+                return {"ok": False, "outcome": "cooldown",
+                        "retry_at": self._next_retry_at,
+                        **self.health()}
+            if self.provisioning is not None \
+                    and not self.provisioning.ready:
+                self._state = "cold"
+                return {"ok": False,
+                        "outcome": "not_provisioned",
+                        "error": "missing: " + ", ".join(
+                            self.provisioning.missing()),
+                        **self.health()}
+            try:
+                try:
+                    client = self._factory(self.provisioning)
+                except TypeError:
+                    client = self._factory()
+            except Exception as exc:  # noqa: BLE001 - labelled
+                return self._start_failed(exc)
+            loop = asyncio.new_event_loop()
+            thread = threading.Thread(
+                target=self._run_loop, args=(loop,), daemon=True,
+                name=f"mtproto-session-{self.role}")
+            thread.start()
+            self._client, self._loop, self._thread = \
+                client, loop, thread
+            try:
+                starter = getattr(client, "start", None) \
+                    or getattr(client, "connect", None)
+                if callable(starter):
+                    self._call_on_loop(lambda: starter())
+            except Exception as exc:  # noqa: BLE001 - labelled
+                self._teardown_locked()
+                return self._start_failed(exc)
+            self._state = "ready"
+            self._failures = 0
+            self._last_error = ""
+            self._started_at = self._clock()
+            self._generation += 1
+            self._wire_update_handler(client)
+            return {"ok": True, "outcome": "started",
+                    **self.health()}
+
+    def _start_failed(self, exc: BaseException) -> dict[str, Any]:
+        classified = classify_mtproto_error(exc)
+        self._failures += 1
+        self._last_error = str(classified)
+        if getattr(classified, "auth_dead", False):
+            self._state = "auth_dead"
+            self._next_retry_at = 0.0
+            return {"ok": False, "outcome": "auth_dead",
+                    "error": self._last_error, **self.health()}
+        self._state = "cooldown"
+        self._next_retry_at = self._clock() + self._backoff()
+        return {"ok": False, "outcome": "start_failed",
+                "error": self._last_error,
+                "retry_at": self._next_retry_at, **self.health()}
+
+    @staticmethod
+    def _run_loop(loop: Any) -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_forever()
+        finally:
+            loop.close()
+
+    def _teardown_locked(self) -> None:
+        client, loop = self._client, self._loop
+        self._client = self._loop = self._thread = None
+        if client is not None and loop is not None:
+            closer = getattr(client, "disconnect", None) \
+                or getattr(client, "close", None) \
+                or getattr(client, "stop", None)
+            if callable(closer):
+                try:
+                    self._call_on_loop(lambda: closer(),
+                                       loop=loop, timeout=5.0)
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def stop(self) -> dict[str, Any]:
+        """Idempotent stop.  The next use restarts the session
+        (unless auth-dead — that state survives stop, by
+        design: stopping must not launder a revoked session
+        into a retry loop)."""
+        with self._lock:
+            self._teardown_locked()
+            if self._state != "auth_dead":
+                self._state = "stopped"
+            self._started_at = None
+            return {"ok": True, "outcome": "stopped",
+                    **self.health()}
+
+    def reset(self) -> dict[str, Any]:
+        """Operator reset after re-provisioning: clears
+        auth-dead/cooldown so the next use starts fresh."""
+        with self._lock:
+            self._teardown_locked()
+            self._state = "cold"
+            self._failures = 0
+            self._next_retry_at = 0.0
+            self._last_error = ""
+            return {"ok": True, "outcome": "reset",
+                    **self.health()}
+
+    def __enter__(self) -> "MtprotoSessionSource":
+        self.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.stop()
+
+    # -- call plumbing -------------------------------------------------
+
+    def _call_on_loop(self, make: Callable[[], Any], *,
+                      loop: Any = None,
+                      timeout: float | None = None) -> Any:
+        loop = loop or self._loop
+        assert loop is not None
+
+        async def _run() -> Any:
+            out = make()
+            if inspect.isawaitable(out):
+                return await out
+            return out
+
+        future = asyncio.run_coroutine_threadsafe(_run(), loop)
+        return future.result(
+            timeout=timeout or self.config.call_timeout_s)
+
+    def _call(self, verb: str, *args: Any, **kwargs: Any) -> Any:
+        """One client call with lifecycle: lazy start, classified
+        errors, dead-session detection.  Raises the engines'
+        error types — FloodWaitError / CompanionSourceError —
+        so pacing law upstream applies unchanged."""
+        started = self.start()
+        if not started.get("ok"):
+            if started.get("outcome") == "cooldown":
+                raise FloodWaitError(
+                    max(0.0, float(started.get("retry_at")
+                                   or self._clock())
+                        - self._clock()),
+                    "MTProto session start is cooling down "
+                    "after a failure; honouring the backoff")
+            raise CompanionSourceError(
+                started.get("error")
+                or f"MTProto session {started.get('outcome')}")
+        with self._lock:
+            client = self._client
+        fn = getattr(client, verb, None)
+        if not callable(fn):
+            raise CompanionSourceError(
+                f"MTProto client has no {verb} verb")
+        try:
+            return self._call_on_loop(lambda: fn(*args, **kwargs))
+        except Exception as exc:  # noqa: BLE001 - classified
+            classified = classify_mtproto_error(exc)
+            with self._lock:
+                self._last_error = str(classified)
+                if getattr(classified, "auth_dead", False):
+                    self._teardown_locked()
+                    self._state = "auth_dead"
+                elif not isinstance(classified, FloodWaitError):
+                    self._failures += 1
+            raise classified from exc
+
+    def _call_first(self, verbs: tuple[str, ...], *args: Any,
+                    **kwargs: Any) -> Any:
+        started = self.start()
+        if not started.get("ok"):
+            # Reuse _call's error law via a verb that will not
+            # be reached: start() already failed above, so raise
+            # the same classified shape directly.
+            if started.get("outcome") == "cooldown":
+                raise FloodWaitError(
+                    max(0.0, float(started.get("retry_at")
+                                   or self._clock())
+                        - self._clock()),
+                    "MTProto session start is cooling down")
+            raise CompanionSourceError(
+                started.get("error")
+                or f"MTProto session {started.get('outcome')}")
+        with self._lock:
+            client = self._client
+        for verb in verbs:
+            if callable(getattr(client, verb, None)):
+                return self._call(verb, *args, **kwargs)
+        raise CompanionSourceError(
+            "MTProto client has none of the verbs "
+            + "/".join(verbs))
+
+    # -- BotParticipantSource ------------------------------------------
+
+    def bot_status(self, group_key: str) -> Any:
+        return self._call_first(
+            ("bot_status", "get_permissions", "my_status"),
+            str(group_key))
+
+    def fetch_participants_page(self, group_key: str, *,
+                                offset: int = 0, limit: int = 200,
+                                filter: str = "recent") -> Any:
+        try:
+            return self._call(
+                "fetch_participants_page", str(group_key),
+                offset=offset, limit=limit, filter=filter)
+        except CompanionSourceError as exc:
+            if "no fetch_participants_page verb" not in str(exc):
+                raise
+        # Raw-client fallback: get_participants(group, offset,
+        # limit) pages; a mapping/list page passes through the
+        # engine's coercion (hidden-member honesty intact).
+        return self._call_first(
+            ("get_participants", "iter_participants_page"),
+            str(group_key), offset=offset, limit=limit)
+
+    # -- ParticipantSource (companion) ----------------------------------
+
+    def companion_status(self, group_key: str) -> Any:
+        return self._call_first(
+            ("companion_status", "bot_status",
+             "get_permissions", "my_status"), str(group_key))
+
+    def fetch_participants(self, group_key: str, *,
+                           cursor: Any = None,
+                           limit: int = 200) -> Any:
+        try:
+            return self._call(
+                "fetch_participants", str(group_key),
+                cursor=cursor, limit=limit)
+        except CompanionSourceError as exc:
+            if "no fetch_participants verb" not in str(exc):
+                raise
+        offset = int(cursor or 0)
+        page = self.fetch_participants_page(
+            group_key, offset=offset, limit=limit)
+        coerced = BotParticipantPage.coerce(
+            page, offset=offset, limit=limit)
+        return ParticipantPage(
+            rows=coerced.rows, next_cursor=coerced.next_offset,
+            roster_total=coerced.count)
+
+    # -- peer updates -----------------------------------------------------
+
+    def on_peer_update(self, handler: Callable[[Any], Any]
+                       ) -> None:
+        """Register a peer-update handler (announcement
+        delivery, logging).  Handlers are isolated: one raising
+        never breaks the session or the other handlers."""
+        with self._lock:
+            self._update_handlers.append(handler)
+
+    def _wire_update_handler(self, client: Any) -> None:
+        registrar = getattr(client, "set_update_handler", None) \
+            or getattr(client, "add_event_handler", None)
+        if callable(registrar):
+            try:
+                registrar(self.dispatch_peer_update)
+            except Exception:  # noqa: BLE001 - updates optional
+                pass
+
+    def dispatch_peer_update(self, update: Any, *,
+                             at: float | None = None
+                             ) -> dict[str, Any]:
+        """One pushed peer update -> identity ledger (when
+        wired) + registered handlers.  Returns the ledger
+        result (changes/announcements) for the caller to
+        deliver; this module never sends."""
+        now = self._clock() if at is None else float(at)
+        result: dict[str, Any] = {
+            "recorded": False,
+            "reason": "no identity ledger wired",
+            "changes": [], "announcements": []}
+        if self.identity is not None:
+            result = self.identity.observe_peer_update(
+                update, at=now)
+        with self._lock:
+            handlers = list(self._update_handlers)
+        for handler in handlers:
+            try:
+                handler(update)
+            except Exception:  # noqa: BLE001 - isolated
+                pass
+        return result
+
+
+# -- exactly-once announcement delivery --------------------------------
+
+_OUTBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS announcement_outbox (
+    claim_key TEXT PRIMARY KEY,
+    group_key TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'sending',
+    claimed_at REAL NOT NULL,
+    sent_at REAL);
+CREATE INDEX IF NOT EXISTS idx_outbox_claimed
+    ON announcement_outbox(claimed_at);
+"""
+
+
+class AnnouncementOutbox:
+    """Durable exactly-once claim ledger for announcements.
+
+    Roster/identity announcements are produced by whichever
+    route enumerated and redelivered by retries, overlapping
+    ticks and restarts; a group must see each once.  Delivery
+    claims before sending (atomic INSERT), marks sent after;
+    a duplicate claim is skipped, a sender failure releases the
+    claim for retry, and a claim stranded in ``sending`` by a
+    crash goes stale and is reclaimable — labelled, because a
+    crash *during* send is the one window where the platform
+    may have accepted a message the ledger cannot prove.
+    """
+
+    def __init__(self, store: ConsentStore, *,
+                 claim_lease_s: float = 300.0,
+                 retention_s: float = 30 * _DAY_S,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._store = store
+        self._lease_s = max(1.0, float(claim_lease_s))
+        self._retention_s = max(self._lease_s,
+                                float(retention_s))
+        self._clock = clock
+        with store._lock:
+            store._db.executescript(_OUTBOX_SCHEMA)
+            store._db.commit()
+
+    @staticmethod
+    def claim_key(announcement: Mapping[str, Any]) -> str:
+        explicit = str(announcement.get("id")
+                       or announcement.get("announcement_id")
+                       or "")
+        if explicit:
+            return hashlib.sha256(
+                f"id\x00{explicit}".encode()).hexdigest()
+        return hashlib.sha256("\x00".join([
+            str(announcement.get("group_key") or ""),
+            str(announcement.get("kind") or ""),
+            str(announcement.get("text") or ""),
+            str(announcement.get("at") or ""),
+        ]).encode()).hexdigest()
+
+    def deliver(self, announcements: Iterable[Mapping[str, Any]],
+                sender: Callable[[str, Mapping[str, Any]], Any],
+                *, at: float | None = None) -> dict[str, Any]:
+        """``sender(group_key, announcement)`` per announcement,
+        exactly once.  Tenant isolation: an announcement is only
+        ever sent to its own ``group_key``."""
+        now = self._clock() if at is None else float(at)
+        sent = duplicates = failed = 0
+        results: list[dict[str, Any]] = []
+        for announcement in announcements:
+            group = str(announcement.get("group_key") or "")
+            if not group:
+                failed += 1
+                results.append({"ok": False,
+                                "outcome": "no_group"})
+                continue
+            key = self.claim_key(announcement)
+            verdict = self._claim(key, group,
+                                  str(announcement.get("kind")
+                                      or ""), now)
+            if verdict != "claimed":
+                duplicates += 1
+                results.append({"ok": True, "group_key": group,
+                                "outcome": verdict,
+                                "duplicate": True})
+                continue
+            try:
+                sender(group, announcement)
+            except Exception as exc:  # noqa: BLE001 - labelled
+                self._release(key)
+                failed += 1
+                results.append({"ok": False, "group_key": group,
+                                "outcome": "send_failed",
+                                "error": str(exc)})
+                continue
+            self._mark_sent(key, now)
+            sent += 1
+            results.append({"ok": True, "group_key": group,
+                            "outcome": "sent"})
+        self._prune(now)
+        return {"ok": failed == 0, "sent": sent,
+                "duplicates": duplicates, "failed": failed,
+                "results": results}
+
+    def _claim(self, key: str, group: str, kind: str,
+               now: float) -> str:
+        store = self._store
+        with store._lock:
+            try:
+                store._db.execute(
+                    "INSERT INTO announcement_outbox"
+                    " (claim_key, group_key, kind, state,"
+                    "  claimed_at) VALUES (?,?,?,'sending',?)",
+                    (key, group, kind, now))
+                store._db.commit()
+                return "claimed"
+            except sqlite3.IntegrityError:
+                store._db.rollback()
+            row = store._db.execute(
+                "SELECT state, claimed_at FROM"
+                " announcement_outbox WHERE claim_key=?",
+                (key,)).fetchone()
+            if row is None:
+                return self._claim(key, group, kind, now)
+            if row["state"] == "sent":
+                return "duplicate"
+            if now - float(row["claimed_at"]) < self._lease_s:
+                return "inflight"
+            cur = store._db.execute(
+                "UPDATE announcement_outbox SET claimed_at=?,"
+                " group_key=?, kind=? WHERE claim_key=?"
+                " AND state='sending' AND claimed_at=?",
+                (now, group, kind, key, row["claimed_at"]))
+            store._db.commit()
+            return "claimed" if cur.rowcount else "inflight"
+
+    def _release(self, key: str) -> None:
+        store = self._store
+        with store._lock:
+            store._db.execute(
+                "DELETE FROM announcement_outbox"
+                " WHERE claim_key=? AND state='sending'", (key,))
+            store._db.commit()
+
+    def _mark_sent(self, key: str, now: float) -> None:
+        store = self._store
+        with store._lock:
+            store._db.execute(
+                "UPDATE announcement_outbox SET state='sent',"
+                " sent_at=? WHERE claim_key=?", (now, key))
+            store._db.commit()
+
+    def _prune(self, now: float) -> None:
+        store = self._store
+        with store._lock:
+            store._db.execute(
+                "DELETE FROM announcement_outbox"
+                " WHERE state='sent' AND sent_at < ?",
+                (now - self._retention_s,))
+            store._db.commit()
+
+
+# -- periodic reconcile driver ------------------------------------------
+
+_DRIVER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sync_runtime_state (
+    group_key TEXT PRIMARY KEY,
+    next_sync_at REAL,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_outcome TEXT NOT NULL DEFAULT '',
+    last_route TEXT NOT NULL DEFAULT '',
+    last_attempt_at REAL,
+    lease_until REAL,
+    lease_owner TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL);
+"""
+
+
+class RegistrySyncRuntime:
+    """The periodic roster-sync driver the upkeep lane calls.
+
+    Wraps :class:`RosterSyncRouter` + the member registry (+
+    optional session lifecycles and announcement sender) into
+    one ``tick(groups)`` with production properties the raw
+    engines lack: due-group fairness (most-overdue first, cap
+    per tick so the interactive lane never waits behind a
+    sweep), a durable per-group lease (overlapping ticks /
+    processes sync a group exactly once), persisted next-due +
+    exponential failure backoff honouring flood/rate-limit
+    ``retry_at`` in full, per-tenant isolation (only the groups
+    handed in are ever touched — no dialog enumeration, ever),
+    and exactly-once announcement delivery.  Hidden-member
+    coverage honesty is the engines'; the driver surfaces it
+    per group and never upgrades it.
+    """
+
+    def __init__(self, router: RosterSyncRouter, registry: Any,
+                 store: ConsentStore, *,
+                 sessions: Iterable[MtprotoSessionSource] = (),
+                 announcement_sender: Callable[..., Any] | None
+                 = None,
+                 sync_interval_s: float = 3600.0,
+                 max_groups_per_tick: int = 20,
+                 failure_backoff_base_s: float = 60.0,
+                 failure_backoff_cap_s: float = 3600.0,
+                 lease_s: float = 900.0,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.router = router
+        self.registry = registry
+        self.store = store
+        self.sessions = list(sessions)
+        self._sender = announcement_sender
+        self.sync_interval_s = max(0.0, float(sync_interval_s))
+        self.max_groups_per_tick = max(1, int(max_groups_per_tick))
+        self._backoff_base = max(0.0, float(failure_backoff_base_s))
+        self._backoff_cap = max(self._backoff_base,
+                                float(failure_backoff_cap_s))
+        self._lease_s = max(1.0, float(lease_s))
+        self._clock = clock
+        self._owner = secrets.token_hex(8)
+        self.outbox = AnnouncementOutbox(store, clock=clock)
+        with store._lock:
+            store._db.executescript(_DRIVER_SCHEMA)
+            store._db.commit()
+
+    # -- lifecycle -----------------------------------------------------
+
+    def start(self) -> dict[str, Any]:
+        """Start every wired session (lazy anyway on first sync;
+        explicit start surfaces provisioning truth at boot)."""
+        return {"sessions": [s.start() for s in self.sessions]}
+
+    def stop(self) -> dict[str, Any]:
+        return {"sessions": [s.stop() for s in self.sessions]}
+
+    def health(self) -> dict[str, Any]:
+        return {"sessions": [s.health() for s in self.sessions],
+                "routes": {
+                    "bot_mtproto": self.router.bot is not None,
+                    "companion":
+                        self.router.companion is not None}}
+
+    # -- state -----------------------------------------------------------
+
+    def _state(self, group: str) -> dict[str, Any]:
+        with self.store._lock:
+            row = self.store._db.execute(
+                "SELECT * FROM sync_runtime_state"
+                " WHERE group_key=?", (group,)).fetchone()
+        return dict(row) if row else {
+            "group_key": group, "next_sync_at": None,
+            "consecutive_failures": 0, "last_outcome": "",
+            "last_route": "", "lease_until": None}
+
+    def _save(self, group: str, now: float, *,
+              next_at: float | None, failures: int,
+              outcome: str, route: str) -> None:
+        with self.store._lock:
+            self.store._db.execute(
+                "INSERT INTO sync_runtime_state (group_key,"
+                " next_sync_at, consecutive_failures,"
+                " last_outcome, last_route, last_attempt_at,"
+                " lease_until, lease_owner, updated_at)"
+                " VALUES (?,?,?,?,?,?,NULL,'',?)"
+                " ON CONFLICT(group_key) DO UPDATE SET"
+                " next_sync_at=excluded.next_sync_at,"
+                " consecutive_failures="
+                "  excluded.consecutive_failures,"
+                " last_outcome=excluded.last_outcome,"
+                " last_route=excluded.last_route,"
+                " last_attempt_at=excluded.last_attempt_at,"
+                " lease_until=NULL, lease_owner='',"
+                " updated_at=excluded.updated_at",
+                (group, next_at, failures, outcome, route,
+                 now, now))
+            self.store._db.commit()
+
+    def _lease(self, group: str, now: float) -> bool:
+        with self.store._lock:
+            self.store._db.execute(
+                "INSERT OR IGNORE INTO sync_runtime_state"
+                " (group_key, updated_at) VALUES (?,?)",
+                (group, now))
+            cur = self.store._db.execute(
+                "UPDATE sync_runtime_state SET lease_until=?,"
+                " lease_owner=?, updated_at=? WHERE group_key=?"
+                " AND (lease_until IS NULL OR lease_until <= ?)",
+                (now + self._lease_s, self._owner, now,
+                 group, now))
+            self.store._db.commit()
+            return bool(cur.rowcount)
+
+    def _backoff(self, failures: int) -> float:
+        return min(self._backoff_cap,
+                   self._backoff_base
+                   * (2 ** max(0, failures - 1)))
+
+    def due_groups(self, groups: Iterable[str], *,
+                   at: float | None = None) -> list[str]:
+        now = self._clock() if at is None else float(at)
+        scored: list[tuple[float, str]] = []
+        for raw in groups:
+            group = str(raw)
+            next_at = self._state(group).get("next_sync_at")
+            if next_at is None:
+                scored.append((0.0, group))  # never synced: first
+            elif float(next_at) <= now:
+                scored.append((float(next_at), group))
+        scored.sort()
+        return [g for _, g in scored]
+
+    # -- the tick ---------------------------------------------------------
+
+    def sync_group(self, group_key: str, *,
+                   force: bool = False,
+                   at: float | None = None) -> dict[str, Any]:
+        """One group now (``force`` = admin sync-now: skips due,
+        never the lease, consent, policy or flood law)."""
+        now = self._clock() if at is None else float(at)
+        group = str(group_key)
+        state = self._state(group)
+        if not force:
+            next_at = state.get("next_sync_at")
+            if next_at is not None and float(next_at) > now:
+                return {"ok": True, "group_key": group,
+                        "outcome": "not_due",
+                        "next_sync_at": float(next_at),
+                        "coverage": self.router.coverage_report(
+                            group, registry=self.registry)}
+        if not self._lease(group, now):
+            return {"ok": True, "group_key": group,
+                    "outcome": "lease_held",
+                    "note": "another tick/process is syncing "
+                            "this group — exactly once"}
+        failures = int(state.get("consecutive_failures") or 0)
+        try:
+            routed = self.router.sync_into_registry(
+                self.registry, group, force=force)
+        except Exception as exc:  # noqa: BLE001 - labelled
+            failures += 1
+            next_at = now + self._backoff(failures)
+            self._save(group, now, next_at=next_at,
+                       failures=failures, outcome="error",
+                       route="")
+            return {"ok": False, "group_key": group,
+                    "outcome": "error",
+                    "error": f"roster sync failed: {exc}",
+                    "next_sync_at": next_at,
+                    "coverage": self.router.coverage_report(
+                        group, registry=self.registry)}
+        route = str(routed.get("route") or "bot_only")
+        sync = routed.get("sync") or {}
+        attempts = routed.get("attempts") or []
+        retry_at = sync.get("retry_at") or next(
+            (a.get("retry_at") for a in attempts
+             if a.get("retry_at")), None)
+        available = bool(sync.get("available"))
+        announcements = routed.get("announcements") or []
+        delivery = None
+        if announcements and self._sender is not None:
+            delivery = self.outbox.deliver(
+                announcements, self._sender, at=now)
+        if available:
+            next_at = now + self.sync_interval_s
+            self._save(group, now, next_at=next_at, failures=0,
+                       outcome=str(sync.get("outcome")
+                                   or "synced"),
+                       route=route)
+            outcome = str(sync.get("outcome") or "synced")
+            ok = True
+        else:
+            failures += 1
+            # Flood / rate-limit retry_at is honoured in full —
+            # never retried early, never routed around.
+            next_at = float(retry_at) if retry_at else \
+                now + self._backoff(failures)
+            outcome = str(sync.get("outcome")
+                          or (attempts[-1].get("outcome")
+                              if attempts else "bot_only"))
+            self._save(group, now, next_at=next_at,
+                       failures=failures, outcome=outcome,
+                       route=route)
+            ok = False
+        return {"ok": ok, "group_key": group,
+                "outcome": outcome, "route": route,
+                "next_sync_at": next_at,
+                "attempts": attempts,
+                "announcements": announcements,
+                "delivery": delivery,
+                "reconcile": routed.get("reconcile"),
+                "coverage": routed.get("coverage")}
+
+    def tick(self, groups: Iterable[str], *,
+             max_groups: int | None = None,
+             at: float | None = None) -> dict[str, Any]:
+        """The upkeep-lane call over the integrator's claimed
+        groups.  Most-overdue first, capped, per-tenant
+        isolation: one group's flood/failure never blocks or
+        touches another."""
+        now = self._clock() if at is None else float(at)
+        cap = max(1, int(max_groups)) if max_groups \
+            else self.max_groups_per_tick
+        due = self.due_groups(groups, at=now)
+        results: dict[str, Any] = {}
+        for group in due[:cap]:
+            results[group] = self.sync_group(group, at=now)
+        return {
+            "ok": all(r.get("ok") for r in results.values()),
+            "at": now, "due": len(due),
+            "attempted": len(results),
+            "deferred": max(0, len(due) - len(results)),
+            "synced": sum(1 for r in results.values()
+                          if r.get("outcome")
+                          in ("synced", "truncated")),
+            "failed": sum(1 for r in results.values()
+                          if not r.get("ok")),
+            "groups": results,
+            "health": self.health()}
+
+    def observe_peer_update(self, update: Any, *,
+                            at: float | None = None
+                            ) -> dict[str, Any]:
+        """Peer update -> identity ledger -> exactly-once
+        announcement delivery (when a sender is wired)."""
+        now = self._clock() if at is None else float(at)
+        ledger = None
+        if self.router.bot is not None:
+            ledger = self.router.bot.identity
+        elif self.router.companion is not None:
+            ledger = self.router.companion.identity
+        if ledger is None:
+            return {"recorded": False,
+                    "reason": "no identity ledger wired",
+                    "changes": [], "announcements": []}
+        result = ledger.observe_peer_update(update, at=now)
+        if result.get("announcements") \
+                and self._sender is not None:
+            result = {**result, "delivery": self.outbox.deliver(
+                result["announcements"], self._sender, at=now)}
+        return result
+
+    def status(self, groups: Iterable[str], *,
+               at: float | None = None) -> dict[str, Any]:
+        now = self._clock() if at is None else float(at)
+        out: dict[str, Any] = {}
+        for raw in groups:
+            group = str(raw)
+            state = self._state(group)
+            out[group] = {
+                "next_sync_at": state.get("next_sync_at"),
+                "due": group in self.due_groups([group], at=now),
+                "consecutive_failures":
+                    int(state.get("consecutive_failures") or 0),
+                "last_outcome": state.get("last_outcome") or "",
+                "last_route": state.get("last_route") or "",
+                "coverage": self.router.coverage_report(
+                    group, registry=self.registry)}
+        return {"ok": True, "at": now, "groups": out,
+                "health": self.health()}
+

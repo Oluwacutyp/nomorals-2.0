@@ -147,3 +147,10 @@ def provision(language: str, executor: Callable[[str], int] | None = None,
         plan.status = "failed"
         plan.detail = f"executor rc={rc}, re-detect installed={after.installed}"
     return plan
+
+
+# Declared physics: version probes wait on child processes (io);
+# provisioning runs installers that can wedge (blocking).
+detect.__nm_work_kind__ = "io"  # type: ignore[attr-defined]
+detect_all.__nm_work_kind__ = "io"  # type: ignore[attr-defined]
+provision.__nm_work_kind__ = "blocking_native"  # type: ignore[attr-defined]

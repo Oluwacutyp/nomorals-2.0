@@ -109,7 +109,9 @@ __all__ = [
     "BotApiLimitedRosterAdapter",
     "CallableRosterAdapter",
     "MemberRegistry",
+    "MemberRegistryRuntime",
     "PlatformRosterAdapter",
+    "RegistryRuntimeConfig",
     "RosterAdapter",
     "RosterFetch",
     "declared_actions",
@@ -2162,3 +2164,709 @@ def render_rminactive(result: Mapping[str, Any]) -> str:
         lines.append("dry run — nothing removed. Confirm with "
                      "the button to remove exactly these.")
     return "\n".join(lines)
+
+
+# -- runtime wiring seam (wave 19) -----------------------------------
+#
+# The registry above is the department; this is the production
+# entrypoint surface the partner runtime calls.  Before wave 19
+# the only live call site was on-demand ``/rminactive`` — nobody
+# called ``observe_*`` on the message path and nobody ran periodic
+# reconcile, so silent-member truth depended on a command.  The
+# runtime seam fixes that at the root without editing the runtime:
+# one object, three calls (``observe_event`` on every group event,
+# ``reconcile_tick`` on the idle/upkeep lane, ``status`` for
+# health), with the production properties the raw verbs lack:
+#
+# * **Exactly-once event intake.**  The same message arrives over
+#   the Bot API and the MTProto stream (and WhatsApp multi-route);
+#   without a claim ledger activity counts double and join/leave
+#   flap.  Events carrying a stable id (update/message/event id,
+#   or one the caller supplies) are claimed durably before they
+#   are applied; a redelivery is a labelled duplicate, never a
+#   second application.  A claim whose applier died mid-flight
+#   goes stale and is reclaimable, so exactly-once never becomes
+#   never-applied.
+# * **Tenant isolation at the seam.**  An event whose embedded
+#   group/platform disagrees with the caller's group/platform is
+#   refused and writes nothing — a misrouted update can never
+#   register a member into another tenant's group.
+# * **Periodic reconcile with leases, fairness and backoff.**
+#   ``reconcile_tick`` walks claimed groups most-overdue first,
+#   caps work per tick (the interactive lane never waits behind a
+#   roster sweep), leases each group so overlapping ticks /
+#   processes reconcile it once, and persists per-group
+#   next-due + exponential failure backoff across restarts.
+# * **Hot path never raises.**  Malformed events, adapter
+#   failures and store errors come back as labelled results; the
+#   message path that called ``observe_event`` keeps flowing.
+
+_RUNTIME_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runtime_event_claims (
+    claim_key TEXT PRIMARY KEY,
+    group_key TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',
+    claimed_at REAL NOT NULL,
+    applied_at REAL);
+CREATE INDEX IF NOT EXISTS idx_runtime_claims_at
+    ON runtime_event_claims(claimed_at);
+CREATE TABLE IF NOT EXISTS runtime_group_state (
+    group_key TEXT PRIMARY KEY,
+    next_reconcile_at REAL,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_outcome TEXT NOT NULL DEFAULT '',
+    last_attempt_at REAL,
+    lease_until REAL,
+    lease_owner TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL);
+"""
+
+_PLATFORM_ALIASES = {
+    "tg": "telegram", "telegram": "telegram",
+    "telegram_bot": "telegram", "telegram_user": "telegram",
+    "mtproto": "telegram",
+    "wa": "whatsapp", "whatsapp": "whatsapp",
+    "baileys": "whatsapp",
+    "discord": "discord",
+}
+_KNOWN_PLATFORMS = frozenset(_PLATFORM_ALIASES.values())
+
+
+def _norm_platform(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return _PLATFORM_ALIASES.get(raw, raw)
+
+
+def _event_get(event: Any, *names: str) -> Any:
+    for name in names:
+        if isinstance(event, Mapping):
+            value = event.get(name)
+        else:
+            value = getattr(event, name, None)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+@dataclass
+class RegistryRuntimeConfig:
+    """Pacing for the runtime seam.  Defaults keep the hot path
+    exact (no coalescing) and the upkeep lane gentle."""
+
+    reconcile_interval_s: float = 3600.0
+    max_groups_per_tick: int = 20
+    failure_backoff_base_s: float = 60.0
+    failure_backoff_cap_s: float = 3600.0
+    #: Deterministic per-group jitter (fraction of interval) so
+    #: every group does not come due in the same tick after boot.
+    jitter_fraction: float = 0.1
+    #: A pending event claim older than this is reclaimable (its
+    #: applier died); applied claims are kept this long for
+    #: redelivery dedupe, then pruned on tick.
+    claim_lease_s: float = 120.0
+    claim_retention_s: float = 7 * _DAY_S
+    reconcile_lease_s: float = 600.0
+    #: Opt-in hot-path coalescing: repeat activity from the same
+    #: member inside this window skips the store write (the
+    #: member is already registered; last-activity is at most
+    #: this stale).  0 = exact, the default.
+    activity_coalesce_s: float = 0.0
+
+    def validated(self) -> "RegistryRuntimeConfig":
+        self.reconcile_interval_s = max(
+            0.0, float(self.reconcile_interval_s))
+        self.max_groups_per_tick = max(
+            1, int(self.max_groups_per_tick))
+        self.failure_backoff_base_s = max(
+            0.0, float(self.failure_backoff_base_s))
+        self.failure_backoff_cap_s = max(
+            self.failure_backoff_base_s,
+            float(self.failure_backoff_cap_s))
+        self.jitter_fraction = max(
+            0.0, min(0.9, float(self.jitter_fraction)))
+        self.claim_lease_s = max(1.0, float(self.claim_lease_s))
+        self.claim_retention_s = max(
+            self.claim_lease_s, float(self.claim_retention_s))
+        self.reconcile_lease_s = max(
+            1.0, float(self.reconcile_lease_s))
+        self.activity_coalesce_s = max(
+            0.0, float(self.activity_coalesce_s))
+        return self
+
+
+class MemberRegistryRuntime:
+    """Production observe/reconcile entrypoints over a registry.
+
+    ``adapter_factory(group_key) -> RosterAdapter | None`` is how
+    the integrator hands the upkeep lane a per-group enumeration
+    route (``PlatformRosterAdapter`` over the group's adapter +
+    chat, a companion/bot-MTProto adapter, or ``None`` when the
+    surface cannot enumerate — coverage then stays honestly
+    incomplete instead of erroring).  It is called only for due
+    groups, never on the message path.
+    """
+
+    def __init__(self, registry: MemberRegistry, *,
+                 adapter_factory: Callable[[str], Any] | None = None,
+                 config: RegistryRuntimeConfig | None = None,
+                 clock: Callable[[], float] | None = None,
+                 owner_id: str = "") -> None:
+        self.registry = registry
+        self._adapter_factory = adapter_factory
+        self.config = (config or RegistryRuntimeConfig()).validated()
+        self._clock = clock or registry._clock
+        self._owner = owner_id or secrets.token_hex(8)
+        self._lock = threading.RLock()
+        self._coalesce: dict[tuple[str, str, str], float] = {}
+        with registry._lock:
+            registry._db.executescript(_RUNTIME_SCHEMA)
+            registry._db.commit()
+
+    # -- helpers -----------------------------------------------------
+
+    def _now(self, at: float | None = None) -> float:
+        return float(at) if at is not None else float(self._clock())
+
+    def _jitter(self, group_key: str, failures: int) -> float:
+        frac = self.config.jitter_fraction
+        if not frac:
+            return 0.0
+        digest = hashlib.sha256(
+            f"{group_key}:{failures}".encode()).digest()
+        unit = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
+        return unit * frac * self.config.reconcile_interval_s
+
+    def _tenant_check(self, group_key: str, platform: str,
+                      event: Any) -> str:
+        """'' when the event belongs to this tenant, else the
+        refusal reason.  Only *known* platform prefixes are
+        enforced — a bare group id carries no platform claim."""
+        embedded_group = _event_get(
+            event, "group_key", "chat_key")
+        if embedded_group not in (None, "") \
+                and str(embedded_group) != group_key:
+            return (f"event belongs to group "
+                    f"{embedded_group!r}, not {group_key!r} — "
+                    "refused, nothing written")
+        prefix = _norm_platform(group_key.split(":", 1)[0]) \
+            if ":" in group_key else ""
+        if prefix in _KNOWN_PLATFORMS and platform \
+                and _norm_platform(platform) in _KNOWN_PLATFORMS \
+                and _norm_platform(platform) != prefix:
+            return (f"platform {platform!r} does not match "
+                    f"group {group_key!r} — refused, "
+                    "nothing written")
+        embedded_platform = _event_get(event, "platform")
+        if embedded_platform not in (None, "") and platform \
+                and _norm_platform(embedded_platform) \
+                in _KNOWN_PLATFORMS \
+                and _norm_platform(platform) in _KNOWN_PLATFORMS \
+                and _norm_platform(embedded_platform) \
+                != _norm_platform(platform):
+            return (f"event platform {embedded_platform!r} "
+                    f"disagrees with {platform!r} — refused, "
+                    "nothing written")
+        return ""
+
+    # -- exactly-once claims ------------------------------------------
+
+    def _claim(self, claim_key: str, group_key: str, kind: str,
+               now: float) -> str:
+        """'claimed' | 'duplicate' | 'inflight'.  Atomic across
+        processes sharing the store: the INSERT is the claim."""
+        reg = self.registry
+        with reg._lock:
+            try:
+                reg._db.execute(
+                    "INSERT INTO runtime_event_claims"
+                    " (claim_key, group_key, kind, state,"
+                    "  claimed_at) VALUES (?,?,?,'pending',?)",
+                    (claim_key, group_key, kind, now))
+                reg._db.commit()
+                return "claimed"
+            except sqlite3.IntegrityError:
+                reg._db.rollback()
+            row = reg._db.execute(
+                "SELECT state, claimed_at FROM"
+                " runtime_event_claims WHERE claim_key=?",
+                (claim_key,)).fetchone()
+            if row is None:  # pruned between insert and read
+                return self._claim(claim_key, group_key, kind, now)
+            if row["state"] == "applied":
+                return "duplicate"
+            if now - float(row["claimed_at"]) \
+                    < self.config.claim_lease_s:
+                return "inflight"
+            # Stale pending: the applier died.  Reclaim exactly
+            # once — only the process whose UPDATE lands applies.
+            cur = reg._db.execute(
+                "UPDATE runtime_event_claims SET claimed_at=?,"
+                " group_key=?, kind=? WHERE claim_key=?"
+                " AND state='pending' AND claimed_at=?",
+                (now, group_key, kind, claim_key,
+                 row["claimed_at"]))
+            reg._db.commit()
+            return "claimed" if cur.rowcount else "inflight"
+
+    def _claim_done(self, claim_key: str, now: float, *,
+                    applied: bool) -> None:
+        reg = self.registry
+        with reg._lock:
+            if applied:
+                reg._db.execute(
+                    "UPDATE runtime_event_claims SET"
+                    " state='applied', applied_at=?"
+                    " WHERE claim_key=?", (now, claim_key))
+            else:
+                # Application failed: release so a redelivery (or
+                # the caller's retry) can actually apply it.
+                reg._db.execute(
+                    "DELETE FROM runtime_event_claims"
+                    " WHERE claim_key=? AND state='pending'",
+                    (claim_key,))
+            reg._db.commit()
+
+    def prune_claims(self, *, at: float | None = None) -> int:
+        now = self._now(at)
+        reg = self.registry
+        with reg._lock:
+            cur = reg._db.execute(
+                "DELETE FROM runtime_event_claims"
+                " WHERE state='applied' AND applied_at < ?",
+                (now - self.config.claim_retention_s,))
+            reg._db.commit()
+            return int(cur.rowcount or 0)
+
+    # -- observe: the message-path entrypoint --------------------------
+
+    def observe_event(self, event: Any, *,
+                      group_key: str | None = None,
+                      platform: str = "",
+                      event_id: str | None = None,
+                      at: float | None = None) -> dict[str, Any]:
+        """Apply one group event exactly once.  Never raises.
+
+        Accepts the shapes the surfaces emit: a mapping or object
+        with ``chat``/``chat_key``/``group_key``, ``platform``,
+        ``sender_id``/``user_id``/``sender`` (id/name/username),
+        ``kind``/``type`` (message|reaction|button|join|left|
+        kicked|banned|service shapes for
+        :meth:`MemberRegistry.observe_service_event`), and a
+        stable ``event_id``/``update_id``/``message_id`` for
+        dedupe.  Without a stable id the event is applied
+        unclaimed and labelled ``dedupe: "unavailable"`` — the
+        caller is told exactly-once could not be promised,
+        instead of the seam pretending.
+        """
+        now = self._now(at)
+        try:
+            return self._observe_event(
+                event, group_key=group_key, platform=platform,
+                event_id=event_id, now=now)
+        except Exception as exc:  # noqa: BLE001 - hot path
+            return {"ok": False, "applied": False,
+                    "outcome": "error",
+                    "error": f"observe failed: {exc}",
+                    "group_key": group_key or ""}
+
+    def _observe_event(self, event: Any, *,
+                       group_key: str | None, platform: str,
+                       event_id: str | None,
+                       now: float) -> dict[str, Any]:
+        chat = _event_get(event, "chat")
+        group = str(group_key or _event_get(
+            event, "group_key", "chat_key")
+            or _event_get(chat, "key", "group_key", "chat_key")
+            or "")
+        plat = _norm_platform(
+            platform or _event_get(event, "platform")
+            or _event_get(chat, "platform")
+            or (group.split(":", 1)[0] if ":" in group else ""))
+        if not group:
+            return {"ok": False, "applied": False,
+                    "outcome": "no_group",
+                    "error": "event carries no group_key and "
+                             "none was supplied — nothing "
+                             "written"}
+        refusal = self._tenant_check(group, plat, event)
+        if refusal:
+            return {"ok": False, "applied": False,
+                    "outcome": "tenant_mismatch",
+                    "error": refusal, "group_key": group}
+        kind = str(_event_get(event, "kind", "type", "event_type")
+                   or "message").strip().lower()
+        stable = event_id or _event_get(
+            event, "event_id", "update_id", "message_id", "id") \
+            if kind in ACTIVITY_KINDS else event_id or _event_get(
+            event, "event_id", "update_id")
+        # A bare ``id`` on a service event is a *user* id in some
+        # shapes, not an event id — only activity events may use
+        # message_id/id as the dedupe key.
+        claim_key = ""
+        if stable not in (None, ""):
+            claim_key = hashlib.sha256(
+                f"{group}\x00{plat}\x00{kind}\x00{stable}"
+                .encode()).hexdigest()
+            verdict = self._claim(claim_key, group, kind, now)
+            if verdict != "claimed":
+                return {"ok": True, "applied": False,
+                        "outcome": verdict, "duplicate": True,
+                        "group_key": group, "kind": kind,
+                        "dedupe": "exactly_once"}
+        try:
+            result = self._apply_event(
+                event, group=group, plat=plat, kind=kind, now=now)
+        except Exception:
+            if claim_key:
+                self._claim_done(claim_key, now, applied=False)
+            raise
+        if claim_key:
+            self._claim_done(claim_key, now,
+                             applied=bool(result.get("applied")))
+        result.setdefault("dedupe",
+                          "exactly_once" if claim_key
+                          else "unavailable")
+        return result
+
+    def _apply_event(self, event: Any, *, group: str, plat: str,
+                     kind: str, now: float) -> dict[str, Any]:
+        reg = self.registry
+        service = kind in (
+            "join", "joined", "left", "leave", "kicked", "banned",
+            "new_chat_members", "left_chat_member", "chat_member",
+            "service") or (
+            isinstance(event, Mapping) and any(
+                k in event for k in (
+                    "new_chat_members", "left_chat_member",
+                    "chat_member")))
+        if service:
+            payload = dict(event) if isinstance(event, Mapping) \
+                else {"type": kind,
+                      "members": _event_get(event, "members")
+                      or []}
+            payload.setdefault("type", kind)
+            members = reg.observe_service_event(
+                group, payload, platform=plat, at=now)
+            return {"ok": True, "applied": bool(members),
+                    "outcome": "service_applied" if members
+                    else "service_ignored",
+                    "group_key": group, "kind": kind,
+                    "members": members}
+        sender = _event_get(event, "sender", "from_user", "user")
+        user_id = str(_event_get(
+            event, "sender_id", "user_id", "from_id")
+            or _event_get(sender, "id", "user_id") or "")
+        if not user_id:
+            return {"ok": False, "applied": False,
+                    "outcome": "no_sender",
+                    "error": "activity event carries no sender "
+                             "id — nothing written",
+                    "group_key": group, "kind": kind}
+        name = str(_event_get(event, "sender_name", "name")
+                   or _event_get(sender, "name", "display_name")
+                   or " ".join(filter(None, [
+                       str(_event_get(sender, "first_name")
+                           or ""),
+                       str(_event_get(sender, "last_name")
+                           or "")])).strip())
+        username = str(_event_get(event, "sender_username",
+                                  "username")
+                       or _event_get(sender, "username") or "")
+        phone = _event_get(event, "phone", "sender_phone") \
+            or _event_get(sender, "phone") or ""
+        if not phone and plat == "whatsapp" \
+                and user_id.endswith("@s.whatsapp.net"):
+            phone = user_id
+        activity_kind = kind if kind in ACTIVITY_KINDS \
+            else "message"
+        window = self.config.activity_coalesce_s
+        if window > 0 and activity_kind == "message":
+            key = (group, plat, user_id)
+            with self._lock:
+                last = self._coalesce.get(key)
+                if last is not None and now - last < window:
+                    return {"ok": True, "applied": False,
+                            "outcome": "coalesced",
+                            "group_key": group, "kind": kind}
+                self._coalesce[key] = now
+                if len(self._coalesce) > 100_000:
+                    cutoff = now - window
+                    self._coalesce = {
+                        k: v for k, v in self._coalesce.items()
+                        if v >= cutoff}
+        member = reg.observe_activity(
+            group, platform=plat, user_id=user_id,
+            kind=activity_kind, name=name, username=username,
+            phone=phone,
+            is_bot=bool(_event_get(event, "is_bot")
+                        or _event_get(sender, "is_bot", "bot")),
+            at=now)
+        return {"ok": True, "applied": True,
+                "outcome": "activity_applied",
+                "group_key": group, "kind": activity_kind,
+                "member": member}
+
+    def observe_events(self, events: Iterable[Any], *,
+                       group_key: str | None = None,
+                       platform: str = "",
+                       at: float | None = None
+                       ) -> dict[str, Any]:
+        """Batch intake (backlog drain / multi-route merge):
+        each event exactly-once, one bad event never blocks the
+        rest, counts labelled."""
+        results = [self.observe_event(
+            e, group_key=group_key, platform=platform, at=at)
+            for e in events]
+        return {
+            "ok": all(r.get("ok") for r in results),
+            "applied": sum(1 for r in results
+                           if r.get("applied")),
+            "duplicates": sum(1 for r in results
+                              if r.get("duplicate")),
+            "errors": sum(1 for r in results
+                          if not r.get("ok")),
+            "results": results}
+
+    # -- periodic reconcile: the upkeep-lane entrypoint ----------------
+
+    def _group_state(self, group_key: str) -> dict[str, Any]:
+        reg = self.registry
+        with reg._lock:
+            row = reg._db.execute(
+                "SELECT * FROM runtime_group_state"
+                " WHERE group_key=?", (group_key,)).fetchone()
+        return dict(row) if row else {
+            "group_key": group_key, "next_reconcile_at": None,
+            "consecutive_failures": 0, "last_outcome": "",
+            "last_attempt_at": None, "lease_until": None}
+
+    def _save_state(self, group_key: str, now: float, *,
+                    next_at: float | None, failures: int,
+                    outcome: str) -> None:
+        reg = self.registry
+        with reg._lock:
+            reg._db.execute(
+                "INSERT INTO runtime_group_state (group_key,"
+                " next_reconcile_at, consecutive_failures,"
+                " last_outcome, last_attempt_at, lease_until,"
+                " lease_owner, updated_at)"
+                " VALUES (?,?,?,?,?,NULL,'',?)"
+                " ON CONFLICT(group_key) DO UPDATE SET"
+                " next_reconcile_at=excluded.next_reconcile_at,"
+                " consecutive_failures="
+                "  excluded.consecutive_failures,"
+                " last_outcome=excluded.last_outcome,"
+                " last_attempt_at=excluded.last_attempt_at,"
+                " lease_until=NULL, lease_owner='',"
+                " updated_at=excluded.updated_at",
+                (group_key, next_at, failures, outcome, now, now))
+            reg._db.commit()
+
+    def _lease(self, group_key: str, now: float) -> bool:
+        """Exactly-once reconcile lease across ticks/processes."""
+        reg = self.registry
+        until = now + self.config.reconcile_lease_s
+        with reg._lock:
+            reg._db.execute(
+                "INSERT OR IGNORE INTO runtime_group_state"
+                " (group_key, updated_at) VALUES (?,?)",
+                (group_key, now))
+            cur = reg._db.execute(
+                "UPDATE runtime_group_state SET lease_until=?,"
+                " lease_owner=?, updated_at=? WHERE group_key=?"
+                " AND (lease_until IS NULL OR lease_until <= ?)",
+                (until, self._owner, now, group_key, now))
+            reg._db.commit()
+            return bool(cur.rowcount)
+
+    def due_groups(self, groups: Iterable[str] | None = None, *,
+                   at: float | None = None) -> list[str]:
+        """Due groups, most-overdue first (fairness: a huge or
+        failing group can never starve the rest of the tick)."""
+        now = self._now(at)
+        candidates = list(groups) if groups is not None \
+            else self.registry.groups()
+        scored: list[tuple[float, str]] = []
+        for group in candidates:
+            state = self._group_state(str(group))
+            next_at = state.get("next_reconcile_at")
+            if next_at is not None:
+                if float(next_at) <= now:
+                    scored.append((float(next_at), str(group)))
+            elif self.registry.needs_reconcile(
+                    str(group),
+                    self.config.reconcile_interval_s, at=now):
+                scored.append((0.0, str(group)))
+        scored.sort()
+        return [g for _, g in scored]
+
+    def reconcile_group(self, group_key: str, *,
+                        adapter: Any = None,
+                        platform: str = "",
+                        force: bool = False,
+                        at: float | None = None
+                        ) -> dict[str, Any]:
+        """One group's periodic reconcile.  ``force`` (an admin
+        pressing sync-now) skips only the due check — never the
+        lease, never tenant checks.  A surface with no
+        enumeration route is a labelled ``no_route`` with
+        backoff, not an error and not a coverage downgrade."""
+        now = self._now(at)
+        group = str(group_key)
+        plat = _norm_platform(
+            platform or (group.split(":", 1)[0]
+                         if ":" in group else ""))
+        refusal = self._tenant_check(group, plat, {})
+        if refusal:
+            return {"ok": False, "group_key": group,
+                    "outcome": "tenant_mismatch",
+                    "error": refusal}
+        state = self._group_state(group)
+        if not force:
+            next_at = state.get("next_reconcile_at")
+            due = float(next_at) <= now if next_at is not None \
+                else self.registry.needs_reconcile(
+                    group, self.config.reconcile_interval_s,
+                    at=now)
+            if not due:
+                return {"ok": True, "group_key": group,
+                        "outcome": "not_due",
+                        "next_reconcile_at": next_at,
+                        "coverage":
+                            self.registry.coverage(group)}
+        if not self._lease(group, now):
+            return {"ok": True, "group_key": group,
+                    "outcome": "lease_held",
+                    "note": "another tick/process is reconciling "
+                            "this group — exactly once"}
+        failures = int(state.get("consecutive_failures") or 0)
+        try:
+            route = adapter
+            if route is None and self._adapter_factory \
+                    is not None:
+                route = self._adapter_factory(group)
+            if route is None:
+                failures += 1
+                next_at = now + self._backoff(failures) \
+                    + self._jitter(group, failures)
+                self._save_state(group, now, next_at=next_at,
+                                 failures=failures,
+                                 outcome="no_route")
+                return {"ok": False, "group_key": group,
+                        "outcome": "no_route",
+                        "error": "no roster enumeration route "
+                                 "for this group on this "
+                                 "surface — coverage stays "
+                                 "labelled incomplete",
+                        "next_reconcile_at": next_at,
+                        "coverage":
+                            self.registry.coverage(group)}
+            if isinstance(route, RosterFetch):
+                result = self.registry.reconcile_roster(
+                    group, route, platform=plat, at=now)
+            else:
+                result = self.registry.reconcile_with_adapter(
+                    group, route, platform=plat, at=now)
+        except Exception as exc:  # noqa: BLE001 - labelled
+            failures += 1
+            next_at = now + self._backoff(failures) \
+                + self._jitter(group, failures)
+            self._save_state(group, now, next_at=next_at,
+                             failures=failures, outcome="error")
+            return {"ok": False, "group_key": group,
+                    "outcome": "error",
+                    "error": f"reconcile failed: {exc}",
+                    "next_reconcile_at": next_at,
+                    "coverage": self.registry.coverage(group)}
+        if result.get("ok"):
+            next_at = now + self.config.reconcile_interval_s \
+                + self._jitter(group, 0)
+            self._save_state(group, now, next_at=next_at,
+                             failures=0, outcome="reconciled")
+            return {"ok": True, "group_key": group,
+                    "outcome": "reconciled",
+                    "next_reconcile_at": next_at,
+                    "reconcile": result,
+                    "coverage": result.get("coverage")
+                    or self.registry.coverage(group)}
+        failures += 1
+        retry_at = result.get("retry_at")
+        next_at = float(retry_at) if retry_at else \
+            now + self._backoff(failures) \
+            + self._jitter(group, failures)
+        self._save_state(group, now, next_at=next_at,
+                         failures=failures,
+                         outcome=str(result.get("outcome")
+                                     or "unavailable"))
+        return {"ok": False, "group_key": group,
+                "outcome": str(result.get("outcome")
+                               or "unavailable"),
+                "error": result.get("error") or "",
+                "limitation": result.get("limitation") or "",
+                "next_reconcile_at": next_at,
+                "reconcile": result,
+                "coverage": result.get("coverage")
+                or self.registry.coverage(group)}
+
+    def _backoff(self, failures: int) -> float:
+        cfg = self.config
+        return min(cfg.failure_backoff_cap_s,
+                   cfg.failure_backoff_base_s
+                   * (2 ** max(0, failures - 1)))
+
+    def reconcile_tick(self, groups: Iterable[str] | None = None,
+                       *, max_groups: int | None = None,
+                       at: float | None = None
+                       ) -> dict[str, Any]:
+        """The upkeep-lane call: reconcile due groups,
+        most-overdue first, capped per tick.  Per-group
+        isolation — one tenant's failure, flood or missing route
+        never blocks another tenant.  Returns counts + the
+        per-group results; groups past the cap stay due for the
+        next tick (labelled ``deferred``)."""
+        now = self._now(at)
+        cap = max(1, int(max_groups)) if max_groups \
+            else self.config.max_groups_per_tick
+        due = self.due_groups(groups, at=now)
+        results: dict[str, Any] = {}
+        for group in due[:cap]:
+            results[group] = self.reconcile_group(group, at=now)
+        self.prune_claims(at=now)
+        return {
+            "ok": all(r.get("ok") for r in results.values()),
+            "at": now,
+            "due": len(due),
+            "attempted": len(results),
+            "deferred": max(0, len(due) - len(results)),
+            "reconciled": sum(1 for r in results.values()
+                              if r.get("outcome")
+                              == "reconciled"),
+            "failed": sum(1 for r in results.values()
+                          if not r.get("ok")),
+            "groups": results}
+
+    def status(self, *, at: float | None = None) -> dict[str, Any]:
+        """Runtime health: per-group due/backoff/lease + coverage.
+        No member ids, no phone — counts and labels only."""
+        now = self._now(at)
+        out: dict[str, Any] = {}
+        known = set(self.registry.groups())
+        with self.registry._lock:
+            known |= {str(r["group_key"]) for r in
+                      self.registry._db.execute(
+                          "SELECT group_key FROM"
+                          " runtime_group_state")}
+        for group in sorted(known):
+            state = self._group_state(group)
+            out[group] = {
+                "next_reconcile_at":
+                    state.get("next_reconcile_at"),
+                "due": group in self.due_groups([group], at=now),
+                "consecutive_failures":
+                    int(state.get("consecutive_failures") or 0),
+                "last_outcome": state.get("last_outcome") or "",
+                "lease_until": state.get("lease_until"),
+                "coverage": self.registry.coverage(group)}
+        return {"ok": True, "at": now, "groups": out,
+                "group_count": len(out)}

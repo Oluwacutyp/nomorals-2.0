@@ -20,7 +20,7 @@ schema version: 97
 migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
 tools: 1178 (83 needs-brain, 0 failed modules)
-cli commands: 253 (131 aliases)
+cli commands: 254 (131 aliases)
 chat commands: 786 (338 public, all listed)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
