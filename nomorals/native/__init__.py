@@ -489,7 +489,7 @@ def _build_locked(*, force: bool,
     built_stems: set[str] = set()
     width = resolve_workers(workers, items=len(BUILD_TARGETS))
     with ThreadPoolExecutor(
-            max_workers=width) as pool:
+            max_workers=width, work_kind="io") as pool:
         future_of = {pool.submit(_compile_one, src, stem): (src, stem)
                      for src, stem in BUILD_TARGETS}
         # Collect in BUILD_TARGETS order for a stable message.
@@ -1473,7 +1473,7 @@ def info() -> dict[str, Any]:
     else:
         with ThreadPoolExecutor(
                 max_workers=width,
-                thread_name_prefix="native-info") as pool:
+                thread_name_prefix="native-info", work_kind="io") as pool:
             futures = {name: pool.submit(fn)
                        for name, fn in loaders.items()}
             loaded = {name: fut.result()

@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from ..core.farm_executor import FarmThreadPoolExecutor
 from ..core.http import HttpClient
 from ..core.policy import Capability
 from ..core.logging_setup import get_logger
@@ -100,7 +101,7 @@ def enum_username(username: str, *, sites: Optional[list[str]] = None,
         proxy = proxy_factory() if proxy_factory else None
         return _probe(sid, tmpl.format(username), marker, username, timeout, proxy)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    with FarmThreadPoolExecutor(max_workers=workers, work_kind="io") as pool:
         out.extend(pool.map(job, wanted))
     return out
 

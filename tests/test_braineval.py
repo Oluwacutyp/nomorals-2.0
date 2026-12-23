@@ -40,6 +40,7 @@ class _ScriptedProvider(LLMProvider):
     """A real provider for the router: answers with a fixed string."""
 
     name = "scripted"
+    zero_cost = True  # scripted: spends nothing, budget-exempt
 
     def __init__(self, text: str = "", error: str = ""):
         super().__init__()

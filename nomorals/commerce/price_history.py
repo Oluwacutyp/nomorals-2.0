@@ -1377,7 +1377,7 @@ class PriceHistoryStore:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(int(workers), len(watches)),
-                    thread_name_prefix="nm-price-history") as pool:
+                    thread_name_prefix="nm-price-history", work_kind="io") as pool:
                 results = list(pool.map(one, watches))
         try:
             from .department import record_commerce_outcome

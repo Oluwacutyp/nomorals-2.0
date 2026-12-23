@@ -1317,7 +1317,7 @@ class FlightWatcher:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(int(workers), len(watches)),
-                    thread_name_prefix="nm-flight-watch") as pool:
+                    thread_name_prefix="nm-flight-watch", work_kind="io") as pool:
                 outcomes = list(pool.map(one, watches))
         try:
             from .department import record_travel_outcome

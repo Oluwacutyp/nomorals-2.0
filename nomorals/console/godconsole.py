@@ -519,7 +519,7 @@ class GodConsole:
                     workers = max(8, (os.cpu_count() or 4) * 4)
                 self._lanes = PriorityLaneExecutor(
                     workers=workers,
-                    thread_name_prefix="console-command")
+                    thread_name_prefix="console-command", work_kind="unknown")
             return self._lanes
 
     def submit_command(self, cmd: str) -> int:

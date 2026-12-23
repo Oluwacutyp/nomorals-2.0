@@ -506,7 +506,7 @@ class FxRates:
         candidate_idx = len(_ENDPOINTS)
         last_exc: Exception | None = None
         pool = ThreadPoolExecutor(max_workers=len(_ENDPOINTS),
-                                  thread_name_prefix="nm-fx")
+                                  thread_name_prefix="nm-fx", work_kind="io")
         try:
             pending: dict[Any, int] = {}
             next_idx = 0
@@ -630,7 +630,7 @@ class FxRates:
         if not seq:
             return []
         from ..core.lanes import PriorityLaneExecutor, INTERACTIVE, STANDARD
-        _ex = PriorityLaneExecutor(workers=(len(seq) if workers == 0 else workers or 8), interactive_reserve=1)
+        _ex = PriorityLaneExecutor(workers=(len(seq) if workers == 0 else workers or 8), interactive_reserve=1, work_kind="unknown")
         try:
             _futs = [_ex.submit((lambda r=r: self.convert(float(r[0]), str(r[1]), str(r[2]))),
                                 priority=INTERACTIVE if owner else STANDARD,

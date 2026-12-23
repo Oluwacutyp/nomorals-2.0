@@ -106,7 +106,9 @@ def test_group_owner_only_command_gets_one_redirect(rig):
     runtime, sends = rig
     runtime._process_inner(_msg("/status", "telegram", ChatKind.GROUP))
     assert len(sends) == 1
-    assert "owner-only" in sends[0]
+    # Redirect copy: owner gate named, public surface pointed at.
+    assert "just for the owner" in sends[0]
+    assert "/help" in sends[0]
     # the real /status output never ran, and no persona line followed
     assert "mood:" not in sends[0]
 

@@ -388,6 +388,7 @@ def qa_self_check() -> dict[str, Any]:
                   for s in SPECIALISTS.values()))
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
     with TopicLaneExecutor(workers=4, owner_reserve=1) as lanes:
+        lanes.work_kind = "unknown"  # proof recorders; leaf lane
         ordered: dict[str, list[int]] = {}
         lock = threading.Lock()
 
@@ -403,6 +404,7 @@ def qa_self_check() -> dict[str, Any]:
               all(v == list(range(20)) for v in ordered.values()))
         check("lane-metrics", lanes.stats()["metrics"]["completed"] == 80)
     with TopicLaneExecutor(workers=1, max_pending=2) as lanes:
+        lanes.work_kind = "io"  # gate.wait proof; leaf lane
         gate = threading.Event()
         lanes.submit("slow", gate.wait, 5)
         deadline = time.monotonic() + 5
@@ -541,6 +543,7 @@ def self_proof(*, topics: int = 12, per_topic: int = 10,
             # Owner lane under saturation + backpressure bound.
             with TopicLaneExecutor(workers=2, owner_reserve=1,
                                    max_pending=4) as lanes:
+                lanes.work_kind = "io"  # gate.wait proof; leaf lane
                 gate = threading.Event()
                 blockers = [lanes.submit(f"bg-{i}", gate.wait, 5)
                             for i in range(2)]

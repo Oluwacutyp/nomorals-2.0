@@ -327,7 +327,7 @@ class TrainingPipeline:
             interactive_reserve=(sizing["owner_reserve"]
                                  if owner_reserve is None
                                  else owner_reserve),
-            thread_name_prefix="nm-training")
+            thread_name_prefix="nm-training", work_kind="unknown")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                key: str = "", owner: bool = False) -> Any:

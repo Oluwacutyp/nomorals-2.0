@@ -122,7 +122,7 @@ def default_research(area: str, *, max_sources: int = 0,
 
     width = max(1, min(_research_width(), len(queries) or 1))
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-learn-research") as pool:
+                            thread_name_prefix="nm-learn-research", work_kind="io") as pool:
         per_query = list(pool.map(_discover, queries))
     seen: dict[str, Source] = {}
     for hits in per_query:  # deterministic order, deduped by URL
@@ -156,7 +156,7 @@ def default_research(area: str, *, max_sources: int = 0,
 
     width = max(1, min(_research_width(), len(sources)))
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-learn-fetch") as pool:
+                            thread_name_prefix="nm-learn-fetch", work_kind="io") as pool:
         return list(pool.map(_fetch, sources))
 
 

@@ -406,7 +406,7 @@ def sync_peers_parallel(engine: Any, peers: dict[str, Any], *,
         aging_s = 5.0
     executor = PriorityLaneExecutor(
         workers=width, interactive_reserve=1, aging_s=max(0.0, aging_s),
-        thread_name_prefix="sync-peer")
+        thread_name_prefix="sync-peer", work_kind="io")
     try:
         futures = {}
         for pid, peer in peers.items():

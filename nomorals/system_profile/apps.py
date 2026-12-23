@@ -102,7 +102,7 @@ def _parallel(fn: Any, items: list[Any]) -> list[Any]:
     if width == 1:
         return [fn(item) for item in items]
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="sysprofile-apps") as pool:
+                            thread_name_prefix="sysprofile-apps", work_kind="unknown") as pool:
         return list(pool.map(fn, items))
 
 

@@ -353,7 +353,7 @@ class RenderingDept:
             return seg_path
 
         with ThreadPoolExecutor(
-                max_workers=max(1, workers)) as pool:
+                max_workers=max(1, workers), work_kind="unknown") as pool:
             list(pool.map(_render_one, range(n_seg)))
         if cancel_cb is not None and cancel_cb():
             raise ValueError("lyric render cancelled")

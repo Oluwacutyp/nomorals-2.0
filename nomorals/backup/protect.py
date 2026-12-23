@@ -350,7 +350,7 @@ def protect_snapshot(snapshot: Any, out_dir: Path, key: bytes,
         executor = PriorityLaneExecutor(
             workers=resolve_workers(workers, items=len(entries)),
             interactive_reserve=1, aging_s=max(0.0, aging_s),
-            thread_name_prefix="backup-protect")
+            thread_name_prefix="backup-protect", work_kind="unknown")
         try:
             futures = [executor.submit(
                 protect_entry, entry, out_dir, key,

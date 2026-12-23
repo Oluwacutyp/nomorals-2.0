@@ -72,7 +72,7 @@ def wave(url: str, *, governor: Governor, method: str = "POST",
         _log.debug("race %s %s %.2fs", resp.status, url, elapsed)
         return resp.status, (resp.text or "")[:400]
 
-    with ThreadPoolExecutor(max_workers=count) as pool:
+    with ThreadPoolExecutor(max_workers=count, work_kind="io") as pool:
         for status, body in pool.map(fire, payloads):
             result.answered += 1
             result.statuses[status] = result.statuses.get(status, 0) + 1

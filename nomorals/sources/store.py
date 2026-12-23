@@ -352,7 +352,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Sequence[Any], *,
         return [_run(item) for item in items]
     with PriorityLaneExecutor(
             workers=width,
-            thread_name_prefix="nm-sources") as lanes:
+            thread_name_prefix="nm-sources", work_kind="unknown") as lanes:
         futures = [
             lanes.submit(
                 _run, item,

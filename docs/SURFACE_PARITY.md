@@ -22,14 +22,14 @@ parity verdict is structurally impossible.
 Current declared matrix (base `62a9389d`):
 
 ```
-786 commands x 11 surfaces = 8646 cells:
-works 4846, degraded 2921, platform-limited 879, missing 0
+786 commands x 13 surfaces = 10218 cells:
+works 5144, degraded 3409, platform-limited 1665, missing 0
 ```
 
 Surfaces: `telegram-personal`, `telegram-public`,
 `telegram-userbot`, `whatsapp-self`, `whatsapp-dm`,
 `whatsapp-group`, `whatsapp-status`, `discord`, `web`, `cli`,
-`voice`. Each declares platform, chat kind, audience, routes, and
+`voice`, `sms`, `webhook`. Each declares platform, chat kind, audience, routes, and
 capabilities (`text_in/out`, `buttons`, `edit`, `media_in/out`,
 `voice_in/out`, `private_reply`, `group_admin`, `status_post`,
 `long_text`), grounded in the shipped adapters and

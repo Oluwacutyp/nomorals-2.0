@@ -303,6 +303,19 @@ def daily_run(*, seed: int = 17,
         "state_dir": str(state),
         "tech_radar_inputs": inputs,
         "baseline": baseline,
+        # Wave 22: per-mission failure detail so the daily tick can
+        # write a failure-learning record (causal categories +
+        # strategy change) on regression, not just an alert flag.
+        "mission_failures": [
+            {"mission": m["mission"],
+             "passed_heldout": m["passed_heldout"],
+             "score": m["after_heldout_variant"]["score"],
+             "failure_categories":
+                 m["failure_record"].get("categories"),
+             "strategy_change": m["failure_record"].get("change")}
+            for m in report["missions"]
+            if not m["passed_heldout"]
+            or m["after_heldout_variant"]["score"] < 1.0],
         "velocity": velocity,
         "alert": bool(alert_reasons),
         "alert_reasons": alert_reasons,

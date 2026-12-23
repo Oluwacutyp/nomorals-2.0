@@ -192,7 +192,7 @@ def _parallel(fn: Any, servers: Sequence[Any], *,
     from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
     width = workers if workers and workers > 0 else min(len(seq), 32)
     lanes = PriorityLaneExecutor(workers=width,
-                                 thread_name_prefix="api-surface")
+                                 thread_name_prefix="api-surface", work_kind="unknown")
     try:
         futures = [lanes.submit(
             fn, s, priority=INTERACTIVE if owner else STANDARD,

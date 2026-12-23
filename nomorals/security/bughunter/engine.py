@@ -362,7 +362,7 @@ class Engine:
                     result = {}
                 yield it, result
             return
-        with ThreadPoolExecutor(max_workers=self.parallel) as ex:
+        with ThreadPoolExecutor(max_workers=self.parallel, work_kind="unknown") as ex:
             futs = {ex.submit(fn, it): it for it in items}
             for fut in as_completed(futs):
                 it = futs[fut]

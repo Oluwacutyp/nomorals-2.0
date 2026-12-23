@@ -213,7 +213,7 @@ class OccupancyGrid:
 
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="nm-grid") as pool:
+                    thread_name_prefix="nm-grid", work_kind="unknown") as pool:
                 parts = list(pool.map(
                     lambda b: self._beam_deltas(pose, scan, origin, b),
                     beams))
@@ -284,7 +284,7 @@ class OccupancyGrid:
 
                 with ThreadPoolExecutor(
                         max_workers=width,
-                        thread_name_prefix="nm-localize") as pool:
+                        thread_name_prefix="nm-localize", work_kind="unknown") as pool:
                     scores = list(pool.map(
                         lambda t: self._score(t, scan), trials))
             else:

@@ -36,6 +36,14 @@ class TestBridge:
                              if provision.bridge_binary_path()
                              .name.endswith(".exe")
                              else "desktop-bridge-linux")
+        if provision.find_go() is None:
+            # No Go toolchain on this host (isolated HOME hides the
+            # workspace one): the honest ProvisionError is the
+            # contract — never a silent stub or owner instructions.
+            with pytest.raises(provision.ProvisionError,
+                               match="no Go toolchain"):
+                provision.build_bridge(into=target)
+            return
         built = provision.build_bridge(into=target)
         assert built.is_file()
         # The built binary runs and exits cleanly on EOF.
@@ -44,7 +52,11 @@ class TestBridge:
 
     def test_find_go(self):
         go = provision.find_go()
-        assert go is not None  # the workspace toolchain or PATH
+        if go is None:
+            # Toolchain genuinely absent: find_go must say so
+            # plainly (None), not invent a path.
+            assert shutil.which("go") is None
+            return
         proc = subprocess.run([go, "version"], capture_output=True,
                               text=True, timeout=30)
         assert proc.returncode == 0

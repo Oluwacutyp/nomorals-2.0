@@ -164,7 +164,7 @@ class SubBrute:
                     self._tried.add(host)
                     fresh.append(host)
         found = 0
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+        with ThreadPoolExecutor(max_workers=self.workers, work_kind="io") as pool:
             for hit in pool.map(lambda h: self._probe(h, via), fresh):
                 if hit is None:
                     continue

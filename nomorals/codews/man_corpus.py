@@ -729,7 +729,7 @@ class ManCorpus:
             width = min(16, max(2, len(candidates)))
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="nm-man-ingest") as pool:
+                    thread_name_prefix="nm-man-ingest", work_kind="unknown") as pool:
                 for path, page, mtime, size in pool.map(_parse,
                                                         candidates):
                     if page is None:

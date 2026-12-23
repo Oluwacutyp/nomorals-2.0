@@ -397,7 +397,7 @@ class AutonomyQueueClient:
                 self._lanes = PriorityLaneExecutor(
                     workers=self.workers,
                     interactive_reserve=self.owner_reserve,
-                    thread_name_prefix="nm-autonomy")
+                    thread_name_prefix="nm-autonomy", work_kind="unknown")
             return self._lanes
 
     def dispatch_stats(self) -> dict[str, Any]:

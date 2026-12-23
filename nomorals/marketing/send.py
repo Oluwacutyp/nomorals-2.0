@@ -1252,7 +1252,7 @@ class SendEngine:
 
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="nm-send") as pool:
+                    thread_name_prefix="nm-send", work_kind="io") as pool:
                 for outcome in pool.map(_work, rows):
                     stats[outcome] = stats.get(outcome, 0) + 1
             return stats
@@ -1371,7 +1371,7 @@ class SendEngine:
 
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="nm-send-seam") as pool:
+                    thread_name_prefix="nm-send-seam", work_kind="io") as pool:
                 for outcome in pool.map(_work, claimed):
                     stats[outcome] = stats.get(outcome, 0) + 1
             return stats

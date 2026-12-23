@@ -407,7 +407,7 @@ def _lane_executor(items: int, workers: int | None,
     return PriorityLaneExecutor(
         workers=resolve_workers(workers, items=items),
         interactive_reserve=1, aging_s=max(0.0, aging_s),
-        thread_name_prefix=prefix)
+        thread_name_prefix=prefix, work_kind="unknown")
 
 
 _last_lane_stats: dict[str, Any] = {}

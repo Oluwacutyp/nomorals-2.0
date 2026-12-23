@@ -335,7 +335,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
                                   PriorityLaneExecutor)
 
         lanes = PriorityLaneExecutor(
-            workers=width, thread_name_prefix="integrations-batch")
+            workers=width, thread_name_prefix="integrations-batch", work_kind="unknown")
         try:
             futures = []
             for i, job in enumerate(jobs):
@@ -355,7 +355,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
 
         with ThreadPoolExecutor(
                 max_workers=width,
-                thread_name_prefix="integrations-batch") as pool:
+                thread_name_prefix="integrations-batch", work_kind="unknown") as pool:
             futures = [pool.submit(_one, i, job)
                        for i, job in enumerate(jobs)]
             for i, future in enumerate(futures):

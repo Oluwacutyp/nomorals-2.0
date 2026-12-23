@@ -1207,7 +1207,7 @@ def guarded_fanout(monitor: ContentionMonitor | None,
         pool = PriorityLaneExecutor(
             workers=max(1, len(wave)), interactive_reserve=0,
             thread_name_prefix="nm-planning-fanout",
-            department="planning")
+            department="planning", work_kind="unknown")
         try:
             results.extend(pool.map(
                 _run, list(enumerate(wave, start=start))))

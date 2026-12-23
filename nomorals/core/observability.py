@@ -709,7 +709,7 @@ class HealthCheck:
         now = time.monotonic()
         if self.ttl > 0 and (now - self._last_run) < self.ttl and self._last_run:
             return self._report(cached=True)
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nm-health") as pool:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nm-health", work_kind="unknown") as pool:
             future = pool.submit(self._guarded)
             try:
                 ok, detail = future.result(timeout=self.timeout)

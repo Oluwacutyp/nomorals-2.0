@@ -290,7 +290,7 @@ def diff_many(pairs: Sequence[tuple[Optional[dict[str, Any]],
 
     if width == 1:
         return [_one(pair) for pair in items]
-    with ThreadPoolExecutor(max_workers=width) as pool:
+    with ThreadPoolExecutor(max_workers=width, work_kind="unknown") as pool:
         return list(pool.map(_one, items))
 
 

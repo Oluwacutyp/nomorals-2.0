@@ -264,7 +264,7 @@ def spam(prefix: str, count: int = 10, *, workers: int = 5,
             print(f"  {card.line()}")
         return card
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers, work_kind="io") as pool:
         done = list(pool.map(job, cards))
     for card in done:
         counts[card.verdict] = counts.get(card.verdict, 0) + 1

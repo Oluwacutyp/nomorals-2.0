@@ -812,7 +812,7 @@ def campaign_plan(template_body: str, subject: str, *,
             return engine.estimate_campaign(recipients, provider)
 
         with ThreadPoolExecutor(max_workers=3,
-                                thread_name_prefix="nm-mkt-plan") as pool:
+                                thread_name_prefix="nm-mkt-plan", work_kind="unknown") as pool:
             spam_f = pool.submit(spam_score, subject, template_body)
             cost_f = pool.submit(_estimate)
             warm_f = pool.submit(warmup_plan, daily_target)
@@ -872,7 +872,7 @@ class MarketingPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-marketing")
+            thread_name_prefix="nm-marketing", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()

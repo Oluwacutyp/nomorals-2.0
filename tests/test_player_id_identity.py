@@ -18,11 +18,17 @@ Covers:
 """
 from __future__ import annotations
 
+import unicodedata
 import unittest
 
 from nomorals.games.players import PlayerStore
 from nomorals.social.chat.base import ChatMessage, ChatRef, ChatKind
 from nomorals.storage.db import Database
+
+
+def fold(text: str) -> str:
+    """Chat design system renders styled unicode; fold to plain."""
+    return unicodedata.normalize("NFKC", text)
 
 
 def make_store() -> PlayerStore:
@@ -330,8 +336,8 @@ class ProfileLineDisplayNameTests(unittest.TestCase):
             games_played=222, coins=29578, points=29925, items={},
         )
         line = RuntimeGamesMixin._profile_line(prof, display_name="Peacethefirst")
-        self.assertIn("Peacethefirst", line)
-        self.assertNotIn("chfjdhx", line)
+        self.assertIn("Peacethefirst", fold(line))
+        self.assertNotIn("chfjdhx", fold(line))
 
     def test_falls_back_to_db_name(self):
         from types import SimpleNamespace
@@ -342,7 +348,7 @@ class ProfileLineDisplayNameTests(unittest.TestCase):
             games_played=1, coins=10, points=5, items={},
         )
         line = RuntimeGamesMixin._profile_line(prof)
-        self.assertIn("chfjdhx", line)
+        self.assertIn("chfjdhx", fold(line))
 
 
 class LeaderboardNameOverrideTests(unittest.TestCase):
@@ -379,8 +385,8 @@ class LeaderboardNameOverrideTests(unittest.TestCase):
     def test_render_uses_override(self):
         board = self._make_board_with([("telegram:5478650254", "chfjdhx", 5, 100)])
         text = board.render(10, name_overrides={"telegram:5478650254": "Peacethefirst"})
-        self.assertIn("Peacethefirst", text)
-        self.assertNotIn("chfjdhx", text)
+        self.assertIn("Peacethefirst", fold(text))
+        self.assertNotIn("chfjdhx", fold(text))
 
     def test_other_players_unaffected(self):
         board = self._make_board_with([

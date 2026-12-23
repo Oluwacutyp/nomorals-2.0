@@ -257,7 +257,7 @@ def parallel_proof() -> dict[str, Any]:
     from ..core.lanes import (BACKGROUND, INTERACTIVE,
                               PriorityLaneExecutor)
     started = time.perf_counter()
-    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1)
+    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1, work_kind="io")
     try:
         slow = [executor.submit(time.sleep, 0.3,
                                 priority=BACKGROUND)
@@ -302,7 +302,7 @@ def speed_proof() -> dict[str, Any]:
     t0 = time.perf_counter()
     serial = [_dept_workload(i) for i in items]
     serial_s = time.perf_counter() - t0
-    executor = PriorityLaneExecutor(workers=8, interactive_reserve=1)
+    executor = PriorityLaneExecutor(workers=8, interactive_reserve=1, work_kind="cpu")
     try:
         t0 = time.perf_counter()
         futs = [executor.submit(_dept_workload, i) for i in items]

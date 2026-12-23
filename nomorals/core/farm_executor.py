@@ -924,7 +924,7 @@ def _self_proof() -> int:
     try:
         with FarmThreadPoolExecutor(
                 max_workers=2, thread_name_prefix="nm-proof-batch",
-                farm=farm) as pool:
+                farm=farm, work_kind="unknown") as pool:
             assert list(pool.map(lambda n: n * n, range(8))) == \
                 [n * n for n in range(8)]
 

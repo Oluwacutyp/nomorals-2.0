@@ -372,7 +372,7 @@ def probe_lanes(probes: dict[str, Callable[[], Any]], *,
         return {"available": False, "gap": f"{name} probe {reason}"}
 
     pool = ThreadPoolExecutor(max_workers=width,
-                              thread_name_prefix="sysprofile-probe")
+                              thread_name_prefix="sysprofile-probe", work_kind="unknown")
     try:
         started = {name: time.perf_counter() for name in probes}
         futures = {name: pool.submit(fn) for name, fn in probes.items()}

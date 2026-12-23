@@ -263,7 +263,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                             "error": f"{type(exc).__name__}: {exc}"})
         return out
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="reviews-lane") as pool:
+                            thread_name_prefix="reviews-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         out = []
         failures = 0
@@ -546,7 +546,7 @@ def parallel_proof() -> dict[str, Any]:
     from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
     started = time.perf_counter()
-    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1)
+    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1, work_kind="io")
     try:
         slow = [executor.submit(time.sleep, 0.3, priority=BACKGROUND)
                 for _ in range(3)]

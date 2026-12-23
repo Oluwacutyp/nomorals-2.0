@@ -1151,7 +1151,7 @@ class MCPServer:
 
                 lanes = PriorityLaneExecutor(
                     workers=min(len(segment), 32),
-                    thread_name_prefix="mcp-batch")
+                    thread_name_prefix="mcp-batch", work_kind="unknown")
                 try:
                     futures = {}
                     for i in segment:
@@ -2141,7 +2141,7 @@ class MCPServer:
 
             lanes = PriorityLaneExecutor(
                 workers=max_workers or None,
-                thread_name_prefix="mcp-stdio")
+                thread_name_prefix="mcp-stdio", work_kind="unknown")
         futures: list[Any] = []
 
         def handle(msg: Any) -> None:

@@ -147,7 +147,7 @@ def integrity_report(store: Any, *, parallel: bool = True) -> dict[str, Any]:
 
             with PriorityLaneExecutor(
                     workers=workers(),
-                    thread_name_prefix="nm-wiki-qa") as lanes:
+                    thread_name_prefix="nm-wiki-qa", work_kind="unknown") as lanes:
                 futures = {name: lanes.submit(
                     run, name, priority=STANDARD,
                     key=f"wiki-qa-{name}") for name in checks}

@@ -51,7 +51,7 @@ def run_cases(cases, run_case=None, *, workers: int = 1
 
         with ThreadPoolExecutor(
                 max_workers=int(workers),
-                thread_name_prefix="nm-craftlibs-parity") as pool:
+                thread_name_prefix="nm-craftlibs-parity", work_kind="unknown") as pool:
             outcomes = list(pool.map(_one, cases))
     else:
         outcomes = [_one(case) for case in cases]

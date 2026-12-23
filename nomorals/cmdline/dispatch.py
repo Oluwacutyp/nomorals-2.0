@@ -734,11 +734,11 @@ class _CoreLaneDispatcher:
             fast_w, brain_w, reserve = 4, 8, 1
         self._fast = PriorityLaneExecutor(
             workers=fast_w, interactive_reserve=min(reserve, fast_w - 1),
-            thread_name_prefix="nm-cmd-fast")
+            thread_name_prefix="nm-cmd-fast", work_kind="unknown")
         self._brain = PriorityLaneExecutor(
             workers=brain_w,
             interactive_reserve=min(reserve, brain_w - 1),
-            thread_name_prefix="nm-cmd-brain")
+            thread_name_prefix="nm-cmd-brain", work_kind="unknown")
 
     def submit(self, fn: Any, *args: Any, lane: str = "brain",
                owner: bool = True, resource: str = "",

@@ -1332,7 +1332,7 @@ def analyze(data: bytes, *, profile_kind: str = "",
 
         workers = _analyze_workers(profile_kind, len(stages))
         pool = ThreadPoolExecutor(max_workers=workers,
-                                  thread_name_prefix="nm-vision-stage")
+                                  thread_name_prefix="nm-vision-stage", work_kind="unknown")
         try:
             futures = {name: pool.submit(_best_effort, fn)
                        for name, fn in stages.items()}

@@ -333,7 +333,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="studio-lane") as pool:
+                                thread_name_prefix="studio-lane", work_kind="unknown") as pool:
             futures = [pool.submit(fn, item) for item in seq]
             return _collect(futures, capture_errors)
     priority = INTERACTIVE if owner else STANDARD
@@ -348,7 +348,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
         interactive_reserve=max(1, width // 4) if width > 1 else 0,
         aging_s=5.0,
         max_pending={BACKGROUND: 10000, STANDARD: 10000},
-        thread_name_prefix="studio-lane")
+        thread_name_prefix="studio-lane", work_kind="unknown")
     try:
         futures = [
             executor.submit(fn, item, priority=priority,

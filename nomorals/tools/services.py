@@ -99,7 +99,7 @@ def register(registry: Any) -> None:
         capability="network",
         parameters={},
     )
-    def service_list(context: Any) -> dict[str, Any]:
+    def service_list() -> dict[str, Any]:
         from ..connectors.registry import list_connectors
         out = []
         for info in list_connectors():
@@ -129,9 +129,14 @@ def register(registry: Any) -> None:
             "params": "dict — action arguments",
         },
     )
-    def service_call(context: Any, connector: str = "",
+    def service_call(connector: str = "",
                      action: str = "",
                      params: dict | None = None) -> dict[str, Any]:
+        # Tools read the per-call context from the registry (the
+        # ``context=`` call kwarg is the override seam, never a tool
+        # parameter — declaring it here made every call fail
+        # validation with a missing positional argument).
+        context = registry.context
         from ..connectors.registry import create_connector, get_connector
         from ..core.errors import ToolError
         if not connector or not action:
@@ -230,8 +235,7 @@ def register(registry: Any) -> None:
             "query": "str — optional search text, e.g. 'pay'",
         },
     )
-    def connector_describe(context: Any,
-                           connector: str = "",
+    def connector_describe(connector: str = "",
                            query: str = "") -> dict[str, Any]:
         from ..connectors.registry import (
             describe_connector,
@@ -258,8 +262,8 @@ def register(registry: Any) -> None:
             "connector": "str — optional connector id; omit for all",
         },
     )
-    def service_status(context: Any,
-                       connector: str = "") -> dict[str, Any]:
+    def service_status(connector: str = "") -> dict[str, Any]:
+        context = registry.context
         from ..connectors.registry import list_connectors
         targets = (
             [connector] if connector

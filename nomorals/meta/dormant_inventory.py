@@ -801,7 +801,7 @@ def scan(root: str | Path | None = None, *,
             analysed = [_facts_for(item) for item in all_files]
         else:
             with ThreadPoolExecutor(max_workers=width,
-                                    thread_name_prefix="meta-scan") as pool:
+                                    thread_name_prefix="meta-scan", work_kind="unknown") as pool:
                 analysed = list(pool.map(_facts_for, all_files))
     for module, is_prod, facts in analysed:
         target = prod_facts if is_prod else test_facts

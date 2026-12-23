@@ -16,6 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools import web
 from nomorals.tools.registry import ToolRegistry
 
@@ -79,7 +80,10 @@ class WebGodtierTests(unittest.TestCase):
         web.register(self.registry)
 
     def _call(self, name, **kwargs):
-        outcome = self.registry.call(name, **kwargs)
+        # Bare registry is deny-closed: grant exactly the web
+        # tools' declared capability, nothing wider.
+        outcome = self.registry.call(
+            name, capabilities=CapabilitySet.of("net.out"), **kwargs)
         self.assertTrue(outcome.ok, f"{name} failed: {outcome.error}")
         return outcome.value
 
@@ -248,7 +252,9 @@ class WebGodtierTests(unittest.TestCase):
     def test_robots_still_enforced(self):
         self.mock_robots.allowed.return_value = False
         for tool in ("web_fetch", "web_extract"):
-            outcome = self.registry.call(tool, url="https://example.com/a")
+            outcome = self.registry.call(
+                tool, capabilities=CapabilitySet.of("net.out"),
+                url="https://example.com/a")
             self.assertFalse(outcome.ok)
             self.assertIn("robots.txt", str(outcome.error))
 

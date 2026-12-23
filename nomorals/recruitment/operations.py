@@ -166,7 +166,7 @@ def integrity_report(store: Any, *, parallel: bool = True,
 
             with PriorityLaneExecutor(
                     workers=workers(),
-                    thread_name_prefix="nm-recruit-qa") as lanes:
+                    thread_name_prefix="nm-recruit-qa", work_kind="unknown") as lanes:
                 futures = {name: lanes.submit(
                     run, name, priority=STANDARD,
                     key=f"recruit-qa-{name}") for name in checks}
@@ -300,7 +300,7 @@ def repair(store: Any, *, retier_all: bool = False,
 
                     with PriorityLaneExecutor(
                             workers=workers(),
-                            thread_name_prefix="nm-recruit-repair") as lanes:
+                            thread_name_prefix="nm-recruit-repair", work_kind="unknown") as lanes:
                         futures = [lanes.submit(
                             store.retier_vacancy, vac.id,
                             priority=STANDARD,

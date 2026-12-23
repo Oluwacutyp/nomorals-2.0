@@ -170,10 +170,18 @@ LIVE_TICK_CSP = (
 
 @dataclass
 class Principal:
-    """Who a request is acting as: a name plus an explicit capability grant."""
+    """Who a request is acting as: a name plus an explicit capability grant.
+
+    ``tenant_id`` scopes the principal to one tenant (a group /
+    workspace whose admins are principals in their own right —
+    public multi-tenant, wave 22). A tenant-scoped principal may
+    only address its own tenant in request body/query; the
+    dispatcher refuses cross-tenant addressing with 403 before
+    any handler runs. Empty = unscoped (operator/local)."""
 
     name: str
     grant: CapabilitySet = field(default_factory=CapabilitySet.none)
+    tenant_id: str = ""
 
 
 #: The configured owner token resolves to this — full power, by explicit
@@ -340,6 +348,25 @@ def _require_capability(principal: Principal, capability: str) -> None:
         )
 
 
+#: Request fields that address a tenant. A tenant-scoped
+#: principal naming a different tenant in any of them is refused
+#: before the handler runs (wave 22 tenant isolation).
+_TENANT_ADDRESS_KEYS = ("tenant_id", "tenant", "group_key",
+                        "group_id")
+
+
+def _require_tenant(principal: Principal, tenant_id: str) -> None:
+    """Raise CapabilityDenied when a tenant-scoped principal
+    addresses another tenant. Unscoped principals pass."""
+    scoped = str(getattr(principal, "tenant_id", "") or "")
+    if scoped and str(tenant_id or "") != scoped:
+        raise CapabilityDenied(
+            f"principal {principal.name!r} is scoped to tenant "
+            f"{scoped!r} and cannot address tenant "
+            f"{str(tenant_id or '')!r}",
+            capability="tenant.scope")
+
+
 def _read_panel_file(path: Any) -> Any:
     """One plug-in's ``panel.json`` as a parsed panel, or None when
     the file is missing or fails its own checks. A panel that fails
@@ -492,10 +519,30 @@ class APIServer:
         self.principals: dict[str, Principal] = {}
         for tok, entry in (principals or {}).items():
             if isinstance(entry, Principal):
-                self.principals[tok] = entry
+                principal = entry
+            elif len(entry) == 3:
+                name, grant, tenant_id = entry
+                principal = Principal(name=name, grant=grant,
+                                      tenant_id=str(tenant_id or ""))
             else:
                 name, grant = entry
-                self.principals[tok] = Principal(name=name, grant=grant)
+                principal = Principal(name=name, grant=grant)
+            # Wave 22 auth hardening: an extra principal named
+            # "owner" inherited the owner rate-limit exemption
+            # (and any name-based owner check); an empty token
+            # key or one equal to the owner token is a wiring
+            # bug that must fail loudly, not resolve creatively.
+            if not str(tok or ""):
+                raise ValueError("principal token must not be empty")
+            if token and hmac.compare_digest(str(tok), token):
+                raise ValueError(
+                    "principal token duplicates the owner token")
+            if principal.name in (OWNER_PRINCIPAL.name, "local"):
+                raise ValueError(
+                    f"principal name {principal.name!r} is reserved")
+            if not str(principal.name or "").strip():
+                raise ValueError("principal name must not be empty")
+            self.principals[tok] = principal
         if max_body_bytes is None:
             configured_mb = getattr(
                 getattr(getattr(context, "settings", None), "api", None),
@@ -572,8 +619,10 @@ class APIServer:
         into a 401.
         """
         presented = ""
-        if authorization.startswith("Bearer "):
-            presented = authorization[len("Bearer "):].strip()
+        # The auth scheme is case-insensitive (RFC 9110); a
+        # client sending "bearer <token>" is not unauthenticated.
+        if authorization[:7].lower() == "bearer ":
+            presented = authorization[7:].strip()
         if self.token:
             if presented and hmac.compare_digest(presented, self.token):
                 return OWNER_PRINCIPAL
@@ -685,8 +734,23 @@ class APIServer:
                     "allow": allowed,
                 }
             return 404, {"error": f"no route {method} {path}"}
+        effective = principal if principal is not None \
+            else self.default_principal
+        if getattr(effective, "tenant_id", ""):
+            for source in (body if isinstance(body, dict) else {},
+                           query or {}):
+                for key in _TENANT_ADDRESS_KEYS:
+                    addressed = source.get(key)
+                    if addressed not in (None, ""):
+                        try:
+                            _require_tenant(effective,
+                                            str(addressed))
+                        except CapabilityDenied as exc:
+                            return 403, {
+                                "error": str(exc),
+                                "kind": "CapabilityDenied"}
         previous = getattr(self._tls, "principal", None)
-        self._tls.principal = principal if principal is not None else self.default_principal
+        self._tls.principal = effective
         try:
             try:
                 kwargs: dict[str, Any] = {}
@@ -742,6 +806,14 @@ class APIServer:
               public: bool = False):
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
             key = (method.upper(), path)
+            existing = self._routes.get(key)
+            if existing is not None and existing is not fn:
+                # Wave 22: silently overwriting a route let a
+                # later registration replace a handler AND flip
+                # it public (auth downgrade). Duplicate
+                # registration is a wiring bug; fail loudly.
+                raise ValueError(
+                    f"route {key[0]} {key[1]} already registered")
             self._routes[key] = fn
             # A handler that declares a ``raw_body`` keyword opts into
             # receiving the raw request bytes at dispatch time (HMAC

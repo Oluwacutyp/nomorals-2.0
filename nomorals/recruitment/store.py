@@ -777,7 +777,7 @@ class RecruitmentStore:
 
                         with PriorityLaneExecutor(
                                 workers=workers(),
-                                thread_name_prefix="nm-recruit-tier") as lanes:
+                                thread_name_prefix="nm-recruit-tier", work_kind="unknown") as lanes:
                             futures = [lanes.submit(
                                 _score, cand, priority=STANDARD,
                                 key=f"recruit-tier-{cand.id}")
@@ -1047,7 +1047,7 @@ class RecruitmentStore:
 
                 with PriorityLaneExecutor(
                         workers=workers(),
-                        thread_name_prefix="nm-recruit-retier") as lanes:
+                        thread_name_prefix="nm-recruit-retier", work_kind="unknown") as lanes:
                     futures = [lanes.submit(
                         tier_candidate, cand, vac, priority=STANDARD,
                         key=f"recruit-retier-{cand.id}")

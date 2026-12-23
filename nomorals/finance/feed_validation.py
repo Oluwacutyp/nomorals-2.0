@@ -967,7 +967,7 @@ class SignalFeedEngine:
         fetched: dict[str, tuple[Any, str]] = {}
         if wanted:
             with ThreadPoolExecutor(
-                    max_workers=min(len(wanted), 32)) as pool:
+                    max_workers=min(len(wanted), 32), work_kind="io") as pool:
                 for sym, frame, error in pool.map(fetch, wanted):
                     fetched[sym] = (frame, error)
         outcomes = []

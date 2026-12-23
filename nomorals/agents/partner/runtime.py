@@ -6789,6 +6789,21 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "redteam weekly job not registered: %s", exc)
+                # Wave22: daily capability ladder on the canonical
+                # scheduler (tick tool + schedule_jobs upsert) --
+                # producers -> ladder -> velocity ledger ->
+                # failure-learning on regression.
+                try:
+                    from ...capability_ladder.daily import (
+                        ensure_daily_ladder)
+
+                    ensure_daily_ladder(
+                        self._scheduler,
+                        getattr(self.context, "tools", None))
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "capability ladder daily job not registered: %s",
+                        exc)
                 # Error system: the daily error digest (06:30 — enforces
                 # error budgets, prunes the journal per retention, and
                 # publishes frozen subsystems / critical alerts).
@@ -7908,7 +7923,8 @@ class PartnerRuntime(
             from ...anticipation.idle import anticipation_idle_schedule
             from ...tech_radar.idle import tech_radar_idle_schedule
             for _spec in (anticipation_idle_schedule()
-                          + tech_radar_idle_schedule()):
+                          + tech_radar_idle_schedule(
+                              include_producers=True)):
                 registry.register(
                     _spec.name, category=_spec.category,
                     factory=_spec.make_work,

@@ -357,7 +357,7 @@ class TriggerEngine:
             contexts = [contextvars.copy_context() for _ in items]
             with ThreadPoolExecutor(
                     max_workers=self.resolve_workers(len(items)),
-                    thread_name_prefix="nm-trigger-eval") as pool:
+                    thread_name_prefix="nm-trigger-eval", work_kind="unknown") as pool:
                 results = list(pool.map(
                     lambda pair: pair[0].run(fn, pair[1]),
                     zip(contexts, items)))
@@ -914,7 +914,7 @@ class TriggerEngine:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=self.resolve_workers(len(rows)),
-                    thread_name_prefix="nm-trigger-batch") as pool:
+                    thread_name_prefix="nm-trigger-batch", work_kind="unknown") as pool:
                 results = list(pool.map(_one, rows))
         return {"fired": any(r.get("fired") for r in results),
                 "outcome": OUTCOME_FIRED if results else OUTCOME_SKIPPED,

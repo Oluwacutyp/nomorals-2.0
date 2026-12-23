@@ -480,7 +480,7 @@ class PartnerCorePipeline:
             interactive_reserve=self.owner_reserve,
             max_pending=bounds,
             aging_s=5.0,
-            thread_name_prefix="nm-partner-dept")
+            thread_name_prefix="nm-partner-dept", work_kind="unknown")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                chat_key: str | None = None, owner: bool = False,

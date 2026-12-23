@@ -638,7 +638,7 @@ def evolution_brief(context_or_db: Any = None, *,
     else:
         pool = ThreadPoolExecutor(
             max_workers=width,
-            thread_name_prefix="self-improvement-brief")
+            thread_name_prefix="self-improvement-brief", work_kind="unknown")
         try:
             futures = {name: pool.submit(fn)
                        for name, fn in sources.items()}
@@ -737,7 +737,7 @@ def health(job: Any = None) -> dict[str, Any]:
     else:
         with ThreadPoolExecutor(
                 max_workers=width,
-                thread_name_prefix="self-improvement-health") as pool:
+                thread_name_prefix="self-improvement-health", work_kind="unknown") as pool:
             futures = {name: pool.submit(fn)
                        for name, fn in probes.items()}
             for name, fut in futures.items():

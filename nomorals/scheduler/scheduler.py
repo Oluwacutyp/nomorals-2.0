@@ -2445,7 +2445,7 @@ class Scheduler:
                 self._lanes = PriorityLaneExecutor(
                     workers=workers,
                     interactive_reserve=1 if workers >= 4 else 0,
-                    thread_name_prefix="user-sched-job")
+                    thread_name_prefix="user-sched-job", work_kind="unknown")
             return self._lanes
 
     def _dispatch_firings(self, items: list[dict[str, Any]], *,

@@ -208,7 +208,7 @@ class ConsoleCommands:
 
         width = workers if workers and workers > 0 else min(len(seq), 32)
         lanes = PriorityLaneExecutor(
-            workers=width, thread_name_prefix="console-commands")
+            workers=width, thread_name_prefix="console-commands", work_kind="unknown")
         try:
             futures = [lanes.submit(
                 one, t, priority=INTERACTIVE,

@@ -352,7 +352,7 @@ class TuiApp:
                 if self._pool is None:
                     self._pool = ThreadPoolExecutor(
                         max_workers=workers,
-                        thread_name_prefix="tui-submit")
+                        thread_name_prefix="tui-submit", work_kind="unknown")
                 pool = self._pool
             pool.submit(self._run_submit, text, seq, generation)
         else:

@@ -283,7 +283,7 @@ class AnimeService:
 
         with ThreadPoolExecutor(
                 max_workers=2,
-                thread_name_prefix="nm-anime-detail") as pool:
+                thread_name_prefix="nm-anime-detail", work_kind="io") as pool:
             detail_future = pool.submit(_fetch_detail)
             mal_future = pool.submit(_fetch_mal_score)
             try:

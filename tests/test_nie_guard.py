@@ -93,6 +93,18 @@ ALLOW_LIST: dict[tuple[str, str, str], tuple[str, list[str]]] = {
         "seam: every game implements its own moves",
         ["PokerGame"],
     ),
+    ("games/games/easy.py", "GuessSongPartyBridge", "live_tracks"): (
+        "seam: default bridge over the community party store",
+        ["DefaultGuessSongPartyBridge"],
+    ),
+    ("games/games/easy.py", "GuessSongPartyBridge", "record_scores"): (
+        "seam: default bridge over the community party store",
+        ["DefaultGuessSongPartyBridge"],
+    ),
+    ("godtier/grading.py", "_Specialist", "grade"): (
+        "seam: every component specialist grades its own component",
+        ["DocumentationSpecialist"],
+    ),
     ("hardware/robot/serial.py", "RobotBackend", "fw"): (
         "seam: serial + loopback backends implement it",
         ["LoopbackBackend"],

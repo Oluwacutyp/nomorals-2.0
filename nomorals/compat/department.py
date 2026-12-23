@@ -271,7 +271,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
         futures = [pool.submit(fn, item) for item in seq]
         return _collect(futures, capture_errors)
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="compat-lane") as pool:
+                            thread_name_prefix="compat-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         return _collect(futures, capture_errors)
 
@@ -299,7 +299,7 @@ def _lane_pool(width: int) -> ThreadPoolExecutor:
         pool = _pools.get(width)
         if pool is None:
             pool = ThreadPoolExecutor(
-                max_workers=width, thread_name_prefix="compat-lane")
+                max_workers=width, thread_name_prefix="compat-lane", work_kind="unknown")
             _pools[width] = pool
         return pool
 

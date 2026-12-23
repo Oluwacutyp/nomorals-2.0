@@ -896,7 +896,7 @@ class PriceWatcher:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(int(workers), len(watches)),
-                    thread_name_prefix="nm-travel-watch") as pool:
+                    thread_name_prefix="nm-travel-watch", work_kind="io") as pool:
                 outcomes = list(pool.map(one, watches))
         try:
             from .department import record_travel_outcome
@@ -930,7 +930,7 @@ class PriceWatcher:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(8, len(dates)),
-                    thread_name_prefix="nm-price-grid") as pool:
+                    thread_name_prefix="nm-price-grid", work_kind="io") as pool:
                 fetched = list(pool.map(one, dates))
         points = [pt for pt in fetched if pt is not None]
         if points:

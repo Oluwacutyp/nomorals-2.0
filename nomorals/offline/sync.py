@@ -398,7 +398,7 @@ class SyncEngine:
         else:
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="offline-sync") as pool:
+                    thread_name_prefix="offline-sync", work_kind="io") as pool:
                 lane_results = list(pool.map(drain_lane, lanes))
         # Reassemble in original FIFO order: the result reads exactly
         # as the serial drain's would, however the lanes finished.

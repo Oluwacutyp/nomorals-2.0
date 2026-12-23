@@ -259,7 +259,7 @@ def make_lanes(workers: int | None = None, *, owner: bool = False,
              else resolve_workers(workers, items=items))
     return PriorityLaneExecutor(
         workers=width, aging_s=aging_s, max_pending=max_pending,
-        thread_name_prefix=f"{DEPARTMENT}-lane")
+        thread_name_prefix=f"{DEPARTMENT}-lane", work_kind="unknown")
 
 
 def lane_stats(workers: int | None = None) -> dict[str, Any]:
@@ -646,7 +646,7 @@ def parallel_proof() -> dict[str, Any]:
     from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
     started = time.perf_counter()
-    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1)
+    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1, work_kind="io")
     try:
         slow = [executor.submit(time.sleep, 0.3, priority=BACKGROUND)
                 for _ in range(3)]

@@ -225,7 +225,7 @@ class UniversalLearner:
             return [_one(t) for t in techniques]
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="nm-learn-verify"
-                                ) as pool:
+                                , work_kind="unknown") as pool:
             return list(pool.map(_one, techniques))
 
     def _learn_one(self, area: str, module: str,

@@ -354,7 +354,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
                                   PriorityLaneExecutor)
 
         lanes = PriorityLaneExecutor(
-            workers=width, thread_name_prefix="cognition-batch")
+            workers=width, thread_name_prefix="cognition-batch", work_kind="unknown")
         try:
             futures = []
             for i, job in enumerate(jobs):
@@ -373,7 +373,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="cognition-batch") as pool:
+                                thread_name_prefix="cognition-batch", work_kind="unknown") as pool:
             futures = [pool.submit(_one, i, job)
                        for i, job in enumerate(jobs)]
             for i, future in enumerate(futures):

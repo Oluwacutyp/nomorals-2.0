@@ -321,7 +321,7 @@ def make_lanes(workers: int | None = None, *, owner: bool = False,
              else resolve_workers(workers, items=items))
     return PriorityLaneExecutor(
         workers=width, aging_s=aging_s, max_pending=max_pending,
-        thread_name_prefix="relay-lane")
+        thread_name_prefix="relay-lane", work_kind="unknown")
 
 
 def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,

@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-21 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,775 (`tests/test_*.py`)
-- **Test functions:** 56,929 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-22 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,779 (`tests/test_*.py`)
+- **Test functions:** 57,004 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,574,858 non-blank, non-comment lines across 6,649 files (1,715,329 lines in `nomorals/` across 3,832 files)
+- **Python in repo:** 2,578,010 non-blank, non-comment lines across 6,655 files (1,717,234 lines in `nomorals/` across 3,834 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -572,4 +572,23 @@ durations to `slow_files.json`; completeness/green still
 require every chunk done. Resume the wave-20 campaign dir
 with the command above; until a campaign lands complete
 executed == collected with zero failures/errors:
+**not green, not claimed green.**
+
+## Wave-22 — next campaign chunks + crash bisection (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Clean snapshot of
+`d3138726`, 6 chunks attempted (143/2,775 files): collected 3,497 =
+executed 3,497, passed 2,796, failed 106, errors 0, skipped 595,
+wall 1,730 s, exit 2. One chunk (shard0-chunk000) segfaulted at
+603 s in the braindispatch census derivation and produced no
+counts; `scripts/suite_shards.py` now bisects fresh crashes in the
+same invocation like fresh timeouts, naming the crashing leaf.
+Builder A root-fixed 35/106 (services-bridge context seam, web
+capability grants, pulse journal naming, games-engine silent-except
+ledger, NIE allow-list, Go-toolchain honesty, braineval zero-cost,
+styled-name folds); 71 queued by owner, dominated by the parity
+room-lane `handle_control` contract (48). Details + resume
+command: `docs/WAVE22_SUITE.md`, artifacts
+`~/workspace/suite-runs-w22/campaign/`. Until a campaign lands
+complete executed == collected with zero failures/errors:
 **not green, not claimed green.**

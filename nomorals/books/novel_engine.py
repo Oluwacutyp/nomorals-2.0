@@ -412,7 +412,7 @@ class NovelEngine:
             for cand in want:
                 _one(cand)
         else:
-            with ThreadPoolExecutor(max_workers=min(workers, len(want))) as ex:
+            with ThreadPoolExecutor(max_workers=min(workers, len(want)), work_kind="io") as ex:
                 list(ex.map(_one, want))
 
     def add(self, query: str, pick: Any = None,

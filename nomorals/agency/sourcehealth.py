@@ -573,7 +573,8 @@ class SourceHealth:
         summary["deferred"] = len(specs) - len(chosen)
         # Parallel fetches (network waits overlap), serial saves:
         # check_one is pure given prior; persistence stays ordered.
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import \
+            FarmThreadPoolExecutor as ThreadPoolExecutor
         priors = {spec.key: self.record(spec.key) for spec in chosen}
         def _check(spec):
             return check_one(spec, fetcher or self._fetcher, now=now,
@@ -583,7 +584,7 @@ class SourceHealth:
         if len(chosen) > 1:
             with ThreadPoolExecutor(
                     max_workers=min(8, len(chosen)),
-                    thread_name_prefix="nm-sourcehealth") as pool:
+                    thread_name_prefix="nm-sourcehealth", work_kind="io") as pool:
                 checked = list(pool.map(_check, chosen))
         else:
             checked = [_check(spec) for spec in chosen]

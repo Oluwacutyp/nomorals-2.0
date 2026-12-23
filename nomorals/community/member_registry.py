@@ -214,6 +214,17 @@ CREATE TABLE IF NOT EXISTS removal_audit (
     actor TEXT NOT NULL DEFAULT '',
     at REAL NOT NULL,
     PRIMARY KEY (plan_id, canonical_id));
+CREATE TABLE IF NOT EXISTS identity_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_key TEXT NOT NULL,
+    canonical_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    observed_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_identity_history_member
+    ON identity_history(group_key, canonical_id, observed_at);
 """
 
 
@@ -569,6 +580,11 @@ class MemberRegistry:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock or time.time
         self._lock = threading.RLock()
+        #: Plans this process is executing right now.  A plan left
+        #: 'executing' by a dead process is resumable; a plan in
+        #: this set is live and a concurrent confirm reports
+        #: in-progress instead of a false empty replay.
+        self._executing_plans: set[str] = set()
         self._db = sqlite3.connect(str(self._path),
                                    check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -858,6 +874,24 @@ class MemberRegistry:
         row = self._db.execute(
             "SELECT * FROM memberships WHERE group_key=?"
             " AND canonical_id=?", (group_key, canonical)).fetchone()
+        # Identity history (SangMata-class, tenant-scoped): every
+        # observed display-name / username change in THIS group is
+        # timestamped.  The old code overwrote username and kept
+        # only undated name aliases, so "who was @alice_old?" was
+        # unanswerable.  Phone is never recorded here.
+        for field_name, column in (("name", "display_name"),
+                                   ("username", "username")):
+            new_value = str(fields.get(field_name) or "").strip()
+            if field_name == "username":
+                new_value = new_value.lstrip("@")
+            old_value = str(row[column] or "") if row else ""
+            if new_value and new_value != old_value:
+                self._db.execute(
+                    "INSERT INTO identity_history(group_key,"
+                    " canonical_id, field, old_value, new_value,"
+                    " source, observed_at) VALUES(?,?,?,?,?,?,?)",
+                    (group_key, canonical, field_name, old_value,
+                     new_value, via, now))
         joined = fields.get("joined_at")
         joined_basis = "platform" if joined else ""
         if via == "join" and not joined:
@@ -1518,6 +1552,64 @@ class MemberRegistry:
                 return None
             return self.member(group_key, str(row["canonical_id"]))
 
+    def identity_history(self, group_key: str,
+                         canonical_id: str = "", *,
+                         platform: str = "", user_id: str = "",
+                         limit: int = 200) -> dict[str, Any]:
+        """Timestamped name/username history for one member, as
+        observed in THIS group only.
+
+        Benchmark bots (SangMata class) answer name history from a
+        global ledger — one group's admin learns what a person
+        called themselves in groups that admin has never seen.
+        Here history is tenant-scoped: rows exist only where the
+        change was observed, and a query for a group where the
+        member was never registered returns nothing, not the
+        person's other-group past.  History begins at first
+        observation; earlier changes are labelled unknown, never
+        implied absent.  Phone numbers are never stored/rendered.
+        """
+        canonical = str(canonical_id or "")
+        with self._lock:
+            if not canonical and platform and user_id:
+                row = self._db.execute(
+                    "SELECT canonical_id FROM identity_surfaces"
+                    " WHERE platform=? AND surface_user_id=?",
+                    (platform, str(user_id))).fetchone()
+                canonical = str(row["canonical_id"]) if row else ""
+            member = self.member(group_key, canonical) \
+                if canonical else None
+            if member is None:
+                return {"ok": False, "group_key": group_key,
+                        "canonical_id": canonical, "history": [],
+                        "error": "member not registered in this "
+                                 "group — no history is served "
+                                 "across tenants",
+                        "coverage": "unknown"}
+            rows = self._db.execute(
+                "SELECT field, old_value, new_value, source,"
+                " observed_at FROM identity_history"
+                " WHERE group_key=? AND canonical_id=?"
+                " ORDER BY observed_at, id LIMIT ?",
+                (group_key, canonical,
+                 max(1, min(1000, int(limit))))).fetchall()
+            history = [{"field": r["field"],
+                        "old": r["old_value"],
+                        "new": r["new_value"],
+                        "source": r["source"],
+                        "observed_at": r["observed_at"]}
+                       for r in rows]
+            return {"ok": True, "group_key": group_key,
+                    "canonical_id": canonical,
+                    "label": member.get("label", "a member"),
+                    "history": history,
+                    "known_since": (history[0]["observed_at"]
+                                    if history else None),
+                    "coverage": "observed-in-this-group",
+                    "note": "history begins at first observation "
+                            "in this group; earlier name/username "
+                            "changes are unknown, not absent"}
+
     def members(self, group_key: str, *,
                 include_left: bool = False) -> list[dict[str, Any]]:
         with self._lock:
@@ -1882,8 +1974,33 @@ class MemberRegistry:
                       include_bots: bool, include_owner: bool,
                       include_deleted: bool,
                       self_ids: set[str]) -> dict[str, Any]:
+        """Execute (or resume) a confirmed plan, exactly once.
+
+        Wave-22 root fix: the old code flipped the plan straight
+        to 'executed' before acting, so a process death mid-plan
+        stranded every unattempted candidate forever and a
+        re-confirm replayed an EMPTY result (the claimed member
+        stuck at 'removing', the rest silently dropped) — while a
+        concurrent confirm during a live execution also reported
+        'already executed' with zero rows.  Now: pending ->
+        executing (atomic claim) -> executed only when every
+        candidate is terminal in the audit ledger.  Re-confirming
+        an 'executing' plan that no live executor owns RESUMES it:
+        unattempted candidates are re-validated and acted on;
+        a candidate claimed ('removing') by the dead executor is
+        never re-called (the remover may already have acted —
+        exactly-once beats completeness) and resolves to
+        'removed' only if the member is provably no longer
+        present, else outcome 'unknown', labelled, for a fresh
+        scan.  A concurrent confirm against a live executor
+        reports in_progress with the partial audit, never a
+        false empty replay.  No benchmark bot (Rose/Combot
+        class) offers a resumable, audited, exactly-once
+        inactive-removal plan; this is the surpass bar.
+        """
         token_hash = hashlib.sha256(
             str(confirm_token or "").encode()).hexdigest()
+        resumed = False
         with self._lock:
             plan = self._db.execute(
                 "SELECT * FROM removal_plans WHERE group_key=?"
@@ -1896,126 +2013,256 @@ class MemberRegistry:
                                  "run /rminactive again for a "
                                  "fresh scan",
                         "removed": [], "failed": [],
-                        "skipped": []}
+                        "skipped": [], "unknown": []}
             plan_id = str(plan["plan_id"])
+            candidate_ids = json.loads(plan["candidates_json"]
+                                       or "[]")
             if plan["status"] == "executed":
-                audit = self._plan_audit(plan_id)
-                return {"ok": True, "dry_run": False,
-                        "group_key": group_key, "plan_id": plan_id,
-                        "already_executed": True,
-                        "removed": [a for a in audit
-                                    if a["outcome"] == "removed"],
-                        "failed": [a for a in audit
-                                   if a["outcome"] == "failed"],
-                        "skipped": [a for a in audit
-                                    if a["outcome"] == "skipped"],
-                        "coverage": self.coverage(group_key)}
-            if plan["status"] != "pending":
+                return self._plan_result(
+                    group_key, plan_id, candidate_ids,
+                    already_executed=True)
+            if plan["status"] == "executing" \
+                    and plan_id in self._executing_plans:
+                return self._plan_result(
+                    group_key, plan_id, candidate_ids,
+                    in_progress=True)
+            if plan["status"] not in ("pending", "executing"):
                 return {"ok": False, "dry_run": False,
                         "group_key": group_key, "plan_id": plan_id,
                         "error": f"plan is {plan['status']} — run "
                                  "/rminactive again for a fresh "
                                  "scan",
-                        "removed": [], "failed": [], "skipped": []}
-            if now > float(plan["expires_at"]):
+                        "removed": [], "failed": [], "skipped": [],
+                        "unknown": []}
+            if plan["status"] == "pending" \
+                    and now > float(plan["expires_at"]):
                 self._db.execute(
                     "UPDATE removal_plans SET status='expired'"
-                    " WHERE plan_id=?", (plan_id,))
+                    " WHERE plan_id=? AND status='pending'",
+                    (plan_id,))
                 self._db.commit()
                 return {"ok": False, "dry_run": False,
                         "group_key": group_key, "plan_id": plan_id,
                         "error": "confirm token expired — run "
                                  "/rminactive again for a fresh "
                                  "scan",
-                        "removed": [], "failed": [], "skipped": []}
+                        "removed": [], "failed": [], "skipped": [],
+                        "unknown": []}
             if remover is None:
                 return {"ok": False, "dry_run": False,
                         "group_key": group_key, "plan_id": plan_id,
                         "error": "no remover injected — nothing "
                                  "was removed",
-                        "removed": [], "failed": [], "skipped": []}
-            candidate_ids = json.loads(plan["candidates_json"]
-                                       or "[]")
-            # Consume the token before any act: exactly-once.
+                        "removed": [], "failed": [], "skipped": [],
+                        "unknown": []}
+            # Atomic claim: pending -> executing, or adopt an
+            # orphaned 'executing' plan for resume.  The
+            # per-candidate audit claim below is the cross-process
+            # exactly-once gate even if two resumers race.
+            resumed = plan["status"] == "executing"
             self._db.execute(
-                "UPDATE removal_plans SET status='executed',"
-                " executed_at=?, actor=? WHERE plan_id=?",
-                (now, actor, plan_id))
+                "UPDATE removal_plans SET status='executing',"
+                " actor=? WHERE plan_id=?",
+                (actor, plan_id))
             self._db.commit()
-        removed, failed, skipped = [], [], []
-        for canonical in candidate_ids:
-            member = self.member(group_key, canonical)
-            if member is None or member["status"] != _PRESENT:
-                outcome, reason = "skipped", "already out"
-                self._audit_once(plan_id, group_key, canonical,
-                                 outcome, reason, actor, now)
-                skipped.append({"canonical_id": canonical,
-                                "label": (member or {}).get(
-                                    "label", "a member"),
-                                "outcome": outcome,
-                                "reason": reason})
-                continue
+            self._executing_plans.add(plan_id)
             flags = json.loads(plan["flags_json"] or "{}")
-            bucket, evidence = self._classify_inactive(
-                member, days=int(plan["days"]), now=now,
-                include_admins=bool(flags.get("include_admins")),
-                include_bots=bool(flags.get("include_bots")),
-                include_owner=bool(flags.get("include_owner")),
-                include_deleted=bool(flags.get("include_deleted")),
-                self_ids=self_ids)
-            if bucket != "candidate":
-                reason = evidence.get("reason") or (
-                    "no longer inactive at act time")
-                self._audit_once(plan_id, group_key, canonical,
-                                 "skipped", reason, actor, now)
-                skipped.append({**evidence, "outcome": "skipped",
-                                "reason": reason})
-                continue
-            # Claim in the ledger before the platform act.
-            if not self._audit_once(plan_id, group_key, canonical,
-                                    "removing", "", actor, now):
-                skipped.append({**evidence, "outcome": "skipped",
-                                "reason": "already claimed by "
-                                          "this plan"})
-                continue
-            try:
-                out = remover(group_key, member)
-                ok = bool(out.get("ok")) if isinstance(out, dict) \
-                    else bool(out)
-                error = str(out.get("error") or "") \
-                    if isinstance(out, dict) else ""
-            except Exception as exc:  # noqa: BLE001 - audited
-                ok, error = False, str(exc)
-            if ok:
-                with self._lock:
-                    self._db.execute(
-                        "UPDATE memberships SET status='kicked',"
-                        " left_at=?, updated_at=? WHERE group_key=?"
-                        " AND canonical_id=?",
-                        (now, now, group_key, canonical))
-                    self._db.execute(
-                        "UPDATE removal_audit SET outcome='removed',"
-                        " at=? WHERE plan_id=? AND canonical_id=?",
-                        (now, plan_id, canonical))
-                    self._db.commit()
-                removed.append({**evidence, "outcome": "removed"})
-            else:
-                with self._lock:
-                    self._db.execute(
-                        "UPDATE removal_audit SET outcome='failed',"
-                        " reason=?, at=? WHERE plan_id=?"
-                        " AND canonical_id=?",
-                        (error or "platform refused", now, plan_id,
-                         canonical))
-                    self._db.commit()
-                failed.append({**evidence, "outcome": "failed",
-                               "reason": error
-                               or "platform refused"})
+            plan_days = int(plan["days"])
+        removed, failed, skipped, unknown = [], [], [], []
+        buckets = {"removed": removed, "failed": failed,
+                   "skipped": skipped, "unknown": unknown}
+        try:
+            for canonical in candidate_ids:
+                prior = self._audit_row(plan_id, canonical)
+                if prior is not None \
+                        and prior["outcome"] != "removing":
+                    entry = self._audit_entry(group_key, prior)
+                    buckets.setdefault(
+                        prior["outcome"], unknown).append(entry)
+                    continue
+                member = self.member(group_key, canonical)
+                if prior is not None:
+                    # Claimed by a dead executor, outcome never
+                    # recorded: never re-call the remover.
+                    if member is None or \
+                            member["status"] != _PRESENT:
+                        outcome, reason = (
+                            "removed",
+                            "claimed before interruption; member "
+                            "provably no longer present")
+                    else:
+                        outcome, reason = (
+                            "unknown",
+                            "removal was claimed before an "
+                            "interruption and its outcome is "
+                            "unknown — not retried (exactly-once);"
+                            " run a fresh /rminactive scan")
+                    with self._lock:
+                        self._db.execute(
+                            "UPDATE removal_audit SET outcome=?,"
+                            " reason=?, at=? WHERE plan_id=?"
+                            " AND canonical_id=?"
+                            " AND outcome='removing'",
+                            (outcome, reason, now, plan_id,
+                             canonical))
+                        self._db.commit()
+                    buckets[outcome].append({
+                        "canonical_id": canonical,
+                        "label": (member or {}).get(
+                            "label", "a member"),
+                        "outcome": outcome, "reason": reason})
+                    continue
+                if member is None or member["status"] != _PRESENT:
+                    outcome, reason = "skipped", "already out"
+                    self._audit_once(plan_id, group_key, canonical,
+                                     outcome, reason, actor, now)
+                    skipped.append({"canonical_id": canonical,
+                                    "label": (member or {}).get(
+                                        "label", "a member"),
+                                    "outcome": outcome,
+                                    "reason": reason})
+                    continue
+                bucket, evidence = self._classify_inactive(
+                    member, days=plan_days, now=now,
+                    include_admins=bool(flags.get("include_admins")),
+                    include_bots=bool(flags.get("include_bots")),
+                    include_owner=bool(flags.get("include_owner")),
+                    include_deleted=bool(
+                        flags.get("include_deleted")),
+                    self_ids=self_ids)
+                if bucket != "candidate":
+                    reason = evidence.get("reason") or (
+                        "no longer inactive at act time")
+                    self._audit_once(plan_id, group_key, canonical,
+                                     "skipped", reason, actor, now)
+                    skipped.append({**evidence,
+                                    "outcome": "skipped",
+                                    "reason": reason})
+                    continue
+                # Claim in the ledger before the platform act.
+                if not self._audit_once(plan_id, group_key,
+                                        canonical, "removing", "",
+                                        actor, now):
+                    # Another executor claimed this candidate;
+                    # its outcome is theirs to record.
+                    unknown.append({
+                        **evidence, "outcome": "unknown",
+                        "reason": "claimed by a concurrent "
+                                  "executor — outcome pending "
+                                  "in the audit ledger"})
+                    continue
+                try:
+                    out = remover(group_key, member)
+                    ok = bool(out.get("ok")) \
+                        if isinstance(out, dict) else bool(out)
+                    error = str(out.get("error") or "") \
+                        if isinstance(out, dict) else ""
+                except Exception as exc:  # noqa: BLE001 - audited
+                    ok, error = False, str(exc)
+                # BaseException (process death) deliberately
+                # propagates: the plan stays 'executing' with
+                # this candidate claimed, and a re-confirm
+                # resumes exactly as documented above.
+                if ok:
+                    with self._lock:
+                        self._db.execute(
+                            "UPDATE memberships SET"
+                            " status='kicked', left_at=?,"
+                            " updated_at=? WHERE group_key=?"
+                            " AND canonical_id=?",
+                            (now, now, group_key, canonical))
+                        self._db.execute(
+                            "UPDATE removal_audit SET"
+                            " outcome='removed', at=?"
+                            " WHERE plan_id=? AND canonical_id=?",
+                            (now, plan_id, canonical))
+                        self._db.commit()
+                    removed.append({**evidence,
+                                    "outcome": "removed"})
+                else:
+                    with self._lock:
+                        self._db.execute(
+                            "UPDATE removal_audit SET"
+                            " outcome='failed', reason=?, at=?"
+                            " WHERE plan_id=? AND canonical_id=?",
+                            (error or "platform refused", now,
+                             plan_id, canonical))
+                        self._db.commit()
+                    failed.append({**evidence,
+                                   "outcome": "failed",
+                                   "reason": error
+                                   or "platform refused"})
+        finally:
+            with self._lock:
+                self._executing_plans.discard(plan_id)
+        # Terminal only when every candidate is terminal in the
+        # ledger; a candidate claimed by a concurrent executor
+        # keeps the plan 'executing' for a later resume/replay.
+        audit = self._plan_audit(plan_id)
+        terminal = {a["canonical_id"] for a in audit
+                    if a["outcome"] != "removing"}
+        complete = terminal >= set(candidate_ids)
+        if complete:
+            with self._lock:
+                self._db.execute(
+                    "UPDATE removal_plans SET status='executed',"
+                    " executed_at=? WHERE plan_id=?"
+                    " AND status='executing'", (now, plan_id))
+                self._db.commit()
         return {"ok": True, "dry_run": False,
                 "group_key": group_key, "plan_id": plan_id,
-                "already_executed": False,
+                "already_executed": False, "resumed": resumed,
+                "in_progress": not complete,
                 "removed": removed, "failed": failed,
-                "skipped": skipped,
+                "skipped": skipped, "unknown": unknown,
+                "coverage": self.coverage(group_key)}
+
+    def _audit_row(self, plan_id: str,
+                   canonical: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM removal_audit WHERE plan_id=?"
+                " AND canonical_id=?",
+                (plan_id, canonical)).fetchone()
+            return dict(row) if row else None
+
+    def _audit_entry(self, group_key: str,
+                     row: Mapping[str, Any]) -> dict[str, Any]:
+        member = self.member(group_key,
+                             str(row["canonical_id"]))
+        return {"canonical_id": row["canonical_id"],
+                "label": (member or {}).get("label", "a member"),
+                "outcome": row["outcome"],
+                "reason": row["reason"] or "",
+                "actor": row["actor"] or "", "at": row["at"]}
+
+    def _plan_result(self, group_key: str, plan_id: str,
+                     candidate_ids: list[str], *,
+                     already_executed: bool = False,
+                     in_progress: bool = False) -> dict[str, Any]:
+        """Replay / live-progress view of a plan from its audit
+        ledger — every candidate accounted for, claimed-but-
+        unresolved rows surfaced as in_progress, never dropped."""
+        audit = self._plan_audit(plan_id)
+        by_outcome = {
+            name: [a for a in audit if a["outcome"] == name]
+            for name in ("removed", "failed", "skipped",
+                         "unknown")}
+        claimed = [a for a in audit
+                   if a["outcome"] == "removing"]
+        accounted = {a["canonical_id"] for a in audit}
+        pending = [c for c in candidate_ids
+                   if c not in accounted]
+        return {"ok": True, "dry_run": False,
+                "group_key": group_key, "plan_id": plan_id,
+                "already_executed": already_executed,
+                "in_progress": in_progress,
+                "removed": by_outcome["removed"],
+                "failed": by_outcome["failed"],
+                "skipped": by_outcome["skipped"],
+                "unknown": by_outcome["unknown"],
+                "claimed": claimed,
+                "pending_count": len(pending),
                 "coverage": self.coverage(group_key)}
 
     def _audit_once(self, plan_id: str, group_key: str,
@@ -2105,10 +2352,15 @@ def render_rminactive(result: Mapping[str, Any]) -> str:
         removed = result.get("removed") or []
         failed = result.get("failed") or []
         skipped = result.get("skipped") or []
+        unknown_out = result.get("unknown") or []
         if result.get("error"):
             lines.append(str(result["error"]))
+        if result.get("in_progress"):
+            lines.append("⏳ removal still in progress — counts "
+                         "below are partial, not final")
         lines.append(f"{len(removed)} removed · {len(failed)} "
-                     f"failed · {len(skipped)} skipped")
+                     f"failed · {len(skipped)} skipped · "
+                     f"{len(unknown_out)} unknown")
         for row in removed[:20]:
             lines.append(f"✓ {row['label']} — removed")
         for row in failed[:10]:
@@ -2116,6 +2368,9 @@ def render_rminactive(result: Mapping[str, Any]) -> str:
                          f"{row.get('reason') or 'refused'}")
         for row in skipped[:10]:
             lines.append(f"— {row['label']} skipped: "
+                         f"{row.get('reason') or ''}")
+        for row in unknown_out[:10]:
+            lines.append(f"? {row['label']} — outcome unknown: "
                          f"{row.get('reason') or ''}")
         lines.append("kicked, not banned — every outcome is in "
                      "the removal audit.")

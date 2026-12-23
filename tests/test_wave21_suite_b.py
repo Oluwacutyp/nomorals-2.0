@@ -199,3 +199,23 @@ def test_build_cmd_names_slowest_tests(tmp_path):
     cmd = suite_shards.build_cmd(Path(sys.executable), chunk,
                                  tmp_path / "j.xml", [], 700)
     assert "--durations=25" in cmd
+
+
+def test_fresh_crash_bisects_in_same_invocation(tmp_path):
+    """Wave-22: a segfaulting chunk (exit by signal, no junit)
+    bisects like a timeout — the crashing file is named as the
+    leaf, the other files still produce counts."""
+    root = _fake_tree(tmp_path / "repo", {
+        "test_a.py": 1, "test_b.py": 1, "test_c.py": 1})
+    (root / "tests" / "test_crash.py").write_text(
+        "import os\n\ndef test_crash():\n    os.abort()\n",
+        encoding="utf-8")
+    out = tmp_path / "campaign"
+    plan = suite_shards.build_plan(root, shards=1, chunk_files=0)
+    campaign = suite_shards.run_campaign(
+        plan, out, Path(sys.executable), parallel=1, extra_args=[],
+        chunk_timeout=60, deadline_seconds=None, resume=False)
+    assert campaign["complete"] is False
+    assert campaign["totals"]["passed"] == 3
+    assert campaign["slow_files"][0]["file"] == "tests/test_crash.py"
+    assert campaign["slow_files"][0]["status"] == "error"

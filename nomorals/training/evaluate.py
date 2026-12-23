@@ -183,7 +183,7 @@ def _parallel_map(fn: Callable[[Any], Any], items: Sequence[Any],
     if width <= 1 or len(items) <= 1:
         return [fn(item) for item in items]
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-train-eval") as pool:
+                            thread_name_prefix="nm-train-eval", work_kind="unknown") as pool:
         return list(pool.map(fn, items))
 
 

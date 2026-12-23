@@ -682,7 +682,7 @@ class PowerPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-power")
+            thread_name_prefix="nm-power", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()

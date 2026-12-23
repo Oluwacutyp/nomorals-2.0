@@ -3307,7 +3307,7 @@ class UniversalTTS:
             except Exception as exc:  # noqa: BLE001 - per-item degrade
                 return {"ok": False, "reason": str(exc), "text": text[:60]}
 
-        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
+        with ThreadPoolExecutor(max_workers=max(1, max_workers), work_kind="unknown") as ex:
             return list(ex.map(_one, texts))
 
     def _apply_auto_tags(self, text: str, backend: Any) -> str:

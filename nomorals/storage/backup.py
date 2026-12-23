@@ -1158,7 +1158,7 @@ class BackupManager:
         report: dict[str, list[str]] = {}
         with ThreadPoolExecutor(
                 max_workers=max(1, min(int(workers), len(backups))),
-                thread_name_prefix="nm-backup-verify") as pool:
+                thread_name_prefix="nm-backup-verify", work_kind="unknown") as pool:
             for name, problems in pool.map(check, backups):
                 if problems:
                     report[name] = problems

@@ -246,7 +246,7 @@ class DashboardClient:
         jobs: dict[str, JobResult] = {}
         lanes = PriorityLaneExecutor(
             workers=4, interactive_reserve=1, aging_s=5.0,
-            thread_name_prefix="nm-dashboard")
+            thread_name_prefix="nm-dashboard", work_kind="io")
         try:
             futures = {name: lanes.submit(fn, key=name)
                        for name, fn in fetchers.items()}

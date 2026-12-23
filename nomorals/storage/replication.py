@@ -559,7 +559,7 @@ class SqliteReplicator:
         report: dict[str, list[str]] = {}
         with ThreadPoolExecutor(
                 max_workers=max(1, min(int(workers), len(snapshots))),
-                thread_name_prefix="nm-replica-verify") as pool:
+                thread_name_prefix="nm-replica-verify", work_kind="unknown") as pool:
             for name, problems in pool.map(check, snapshots):
                 if problems:
                     report[name] = problems

@@ -46,9 +46,11 @@ OWNER = dict(is_owner=True)
 
 def test_matrix_counts_unchanged_and_status_wired_live_owed():
     matrix = build_matrix()
+    # wave 22: sms + webhook surfaces joined the matrix
+    # (786 x 13 = 10218 cells); verdicts still never reclassified
     assert matrix.counts() == {
-        "works": 4846, "degraded": 2921,
-        "platform-limited": 879, "missing": 0}
+        "works": 5144, "degraded": 3409,
+        "platform-limited": 1665, "missing": 0}
     assert parity_gate(matrix).passed
     for group in gap_report(matrix):
         if group.verdict == "degraded":
@@ -227,7 +229,7 @@ def test_chunking_applied_on_room_send_lossless_and_deduped():
     assert out.remedy_applied and len(sent) > 1
     assert all(len(p) <= 2000 for p in sent)
     stripped = [p.split(") ", 1)[1] for p in sent]
-    assert "\n".join(stripped) == body  # lossless
+    assert "".join(stripped) == body  # lossless (wave 22 exact concat)
     # Redelivery of the same inbound message resends nothing.
     again = d.handle("/help", ctx("discord", tenant="t", chat="g",
                                   message_id="m1", **OWNER))

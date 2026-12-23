@@ -145,7 +145,7 @@ def _run_isolated(fn: Callable[[], _T],
     deadline — distinguished via ``future.done()``).
     """
     pool = ThreadPoolExecutor(max_workers=1,
-                              thread_name_prefix="search-deadline")
+                              thread_name_prefix="search-deadline", work_kind="unknown")
     try:
         fut = pool.submit(fn)
         try:
@@ -509,7 +509,7 @@ def federated_search(
             max_workers=(len(searchable) if _workers <= 0
                          else min(len(searchable), _workers)),
             thread_name_prefix="search",
-        )
+         work_kind="io")
         try:
             futures = {name: pool.submit(_run, name) for name in searchable}
             # Collect in canonical order.  A failing source is recorded

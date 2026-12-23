@@ -650,6 +650,7 @@ class PersistedBus:
         lanes = TopicLaneExecutor(
             workers=width, owner_reserve=self.owner_reserve,
             max_pending=max_pending, name="organs-bus-dispatch")
+        lanes.work_kind = "unknown"  # arbitrary handlers; leaf lane
         try:
             futures = [
                 lanes.submit(

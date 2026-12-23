@@ -177,7 +177,7 @@ def health_many(departments: Optional[Sequence[str]] = None, *,
     if width == 1:
         rows = [department_health(name) for name in names]
     else:
-        with ThreadPoolExecutor(max_workers=width) as pool:
+        with ThreadPoolExecutor(max_workers=width, work_kind="unknown") as pool:
             rows = list(pool.map(department_health, names))
     by_name = {name: row for name, row in zip(names, rows)}
     return {"ok": all(row.get("ok") for row in rows),

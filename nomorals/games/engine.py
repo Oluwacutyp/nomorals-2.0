@@ -584,7 +584,8 @@ class GameEngine:
                 del narrated[:-24]  # bounded room memory
                 try:
                     over = bool(game.is_over(room))
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    record_failure("_drain_dm_feed:is_over", e)
                     over = bool(room.state.get("done"))
                 if over:
                     room.state["_dm_end_narrated"] = True
@@ -648,9 +649,11 @@ class GameEngine:
                     self.register(InventedGame(
                         design, suggest=self._suggest))
                     names.append(str(design.get("name", "")))
-                except Exception:  # noqa: BLE001 - one bad design
+                except Exception as e:  # noqa: BLE001 - one bad design
+                    record_failure("load_invented_designs:652", e)
                     pass           # can't block the roster
-        except Exception:  # noqa: BLE001 - no designs is not an error
+        except Exception as e:  # noqa: BLE001 - no designs is not an error
+            record_failure("load_invented_designs:654", e)
             pass
         return [n for n in names if n]
 
@@ -991,7 +994,8 @@ class GameEngine:
             return False
         try:
             return bool(blocked(chat_key))
-        except Exception:  # noqa: BLE001 - never break games
+        except Exception as e:  # noqa: BLE001 - never break games
+            record_failure("_is_blocked:995", e)
             return False
 
     def _is_send_blocked(self, chat_key: str) -> bool:
@@ -1004,7 +1008,8 @@ class GameEngine:
             return False
         try:
             return bool(blocked(chat_key))
-        except Exception:  # noqa: BLE001 - never break games
+        except Exception as e:  # noqa: BLE001 - never break games
+            record_failure("_is_send_blocked:1008", e)
             return False
 
     # ── sending ────────────────────────────────────────────────────────────
@@ -1466,7 +1471,8 @@ class GameEngine:
         try:
             from .economy import GameEconomy
             amount = int(getattr(GameEconomy, "STARTER_COINS", 0) or 0)
-        except Exception:  # noqa: BLE001 - no grant, no crash
+        except Exception as e:  # noqa: BLE001 - no grant, no crash
+            record_failure("_grant_starter_once:1470", e)
             return 0
         if amount <= 0 or host is None or getattr(host, "is_ai", False):
             return 0
@@ -1478,7 +1484,8 @@ class GameEngine:
             if int(getattr(prof, "games_played", 0) or 0) > 0 \
                     or int(getattr(prof, "coins", 0) or 0) > 0:
                 return 0
-        except Exception:  # noqa: BLE001 - unknown profile: no grant
+        except Exception as e:  # noqa: BLE001 - unknown profile: no grant
+            record_failure("_grant_starter_once:1482", e)
             return 0
         key = str(getattr(host, "key", "") or "")
         if not key:
@@ -1499,11 +1506,13 @@ class GameEngine:
                 if row:
                     granted.add(key)
                     return 0
-            except Exception:  # noqa: BLE001 - fall back to memory
+            except Exception as e:  # noqa: BLE001 - fall back to memory
+                record_failure("_grant_starter_once:1503", e)
                 pass
         try:
             credited = int(purse.credit(host, amount, "starter coins"))
-        except Exception:  # noqa: BLE001 - a failed credit grants nothing
+        except Exception as e:  # noqa: BLE001 - a failed credit grants nothing
+            record_failure("_grant_starter_once:1507", e)
             return 0
         if credited <= 0:
             return 0
@@ -1514,7 +1523,8 @@ class GameEngine:
                     "INSERT OR IGNORE INTO starter_coins_granted "
                     "(player_key, granted_at) VALUES (?, ?)",
                     (key, time.time()))
-            except Exception:  # noqa: BLE001 - memory set already guards
+            except Exception as e:  # noqa: BLE001 - memory set already guards
+                record_failure("_grant_starter_once:1518", e)
                 pass
         return credited
 
@@ -2293,7 +2303,8 @@ class GameEngine:
                 try:
                     wallet = (room.state or {}).setdefault("wallet", {})
                     wallet[key] = int(wallet.get(key, 0)) + amount
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    record_failure("_drain_wallet_spends:2297", e)
                     pass
                 out.append(f"⚠️ {player.name}'s wallet moved — the "
                            f"{amount:,} 🪙 purchase was refunded.")
@@ -2301,7 +2312,8 @@ class GameEngine:
             try:
                 room.state.setdefault("wallet", {})[key] = \
                     int(new_balance)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                record_failure("_drain_wallet_spends:2305", e)
                 pass
             try:
                 from .economy import record_ledger
@@ -2812,7 +2824,8 @@ class GameEngine:
         award_key = f"settle:{room.id}:{player.key}"
         try:
             cur_xp = int(self.store.get_for(player).xp)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            record_failure("_recover_replay_xp:2816", e)
             cur_xp = 0
         persisted = level_for_xp(cur_xp)
         if rec.get("xp_applied") is False and amount > 0 and levels:
@@ -2822,7 +2835,8 @@ class GameEngine:
                 apply_pending_xp_award(self.store, award_key)
                 try:
                     cur_xp = int(self.store.get_for(player).xp)
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    record_failure("_recover_replay_xp:2826", e)
                     pass
                 persisted = max(persisted, level_for_xp(cur_xp))
             else:
@@ -2850,7 +2864,8 @@ class GameEngine:
             try:
                 mode = StatStore(self.db).get_levelup_pref(
                     player.key)["mode"]
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                record_failure("_recover_replay_xp:2854", e)
                 mode = "auto"
             msgs.append(self._points_line(
                 int(pts), dict(spent), mode, int(stats.unspent)))
@@ -3611,7 +3626,8 @@ class GameEngine:
                                        exc_info=True)
                         try:
                             pre_xp = int(self.store.get_for(p).xp)
-                        except Exception:  # noqa: BLE001
+                        except Exception as e:  # noqa: BLE001
+                            record_failure("_finish_inner:3615", e)
                             pre_xp = 0
                         # seasonal event: the week's multiplier on XP
                         season_xp_note = ""
@@ -3711,7 +3727,8 @@ class GameEngine:
                             pct = float(equipped_title_effects(
                                 room.state.get("titles", {}),
                                 p.key).get("xp_pct") or 0)
-                        except Exception:  # noqa: BLE001
+                        except Exception as e:  # noqa: BLE001
+                            record_failure("_finish_inner:3715", e)
                             pct = 0.0
                         if pct:
                             amount = int(round(amount * (1.0 + pct)))
@@ -3738,7 +3755,8 @@ class GameEngine:
                         # when deferred, so the event is not lost.)
                         try:
                             post_xp = int(self.store.get_for(p).xp)
-                        except Exception:  # noqa: BLE001
+                        except Exception as e:  # noqa: BLE001
+                            record_failure("_finish_inner:3742", e)
                             post_xp = pre_xp
                         xp_applied = bool(post_xp >= pre_xp + amount) \
                             if amount > 0 else True
@@ -3782,7 +3800,8 @@ class GameEngine:
                             try:
                                 stats = StatStore(
                                     self.db).get(p.key)
-                            except Exception:  # noqa: BLE001
+                            except Exception as e:  # noqa: BLE001
+                                record_failure("_finish_inner:3786", e)
                                 stats = None
                         # LEVEL UP fanfare, once per (player, level)
                         # even when two finishes cross it together.
@@ -3932,7 +3951,8 @@ class GameEngine:
                     f"xp award {_award_key}",
                     lambda k=_award_key: apply_pending_xp_award(
                         self.store, k))
-            except Exception:  # noqa: BLE001 - pending row remains
+            except Exception as e:  # noqa: BLE001 - pending row remains
+                record_failure("_finish_inner:3936", e)
                 record_failure(
                     "_finish_inner:xp_retry_queue",
                     RuntimeError(f"could not queue {_award_key}"))
@@ -3968,7 +3988,8 @@ class GameEngine:
                     try:
                         won_p = self._settle_won(game, room, p, winner)
                         score_p = game.score(room, p)
-                    except Exception:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001
+                        record_failure("_finish_inner:3972", e)
                         continue
                     for line in record_game_finish(
                             self.db, self.store, room.chat_key,
@@ -4437,7 +4458,8 @@ class GameEngine:
             return []
         try:
             winner = game.winner(room)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            record_failure("_tournament_advance:4441", e)
             return []
         winner_key: str | None = None
         if winner is not None and winner not in ("draw", "all"):
@@ -4447,7 +4469,8 @@ class GameEngine:
             return []
         try:
             from .tournaments import MatchResult, list_tournaments
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            record_failure("_tournament_advance:4451", e)
             return []
         msgs: list[str] = []
         for t in list_tournaments(active_only=True):
@@ -5225,7 +5248,8 @@ class GameEngine:
             from .invent import load_designs
             invented = [d["name"] for d in load_designs()
                         if d.get("name") in self.games]
-        except Exception:  # noqa: BLE001 - no designs is not an error
+        except Exception as e:  # noqa: BLE001 - no designs is not an error
+            record_failure("list_games:5229", e)
             invented = []
         total = sum(len(g) for _label, g in groups) + len(invented)
         lines = [f"games — {total} total, start one with /game <name>:"]
@@ -5248,7 +5272,8 @@ class GameEngine:
                         if _d.get("name") == name and _d.get("promoted"):
                             promoted = " 🏆 jam winner"
                             break
-                except Exception:  # noqa: BLE001 - no designs is not an error
+                except Exception as e:  # noqa: BLE001 - no designs is not an error
+                    record_failure("list_games:5252", e)
                     pass
                 lines.append(f"  /game {g.name:<18} "
                              f"{getattr(g, 'title', g.name)} (invented){promoted}")

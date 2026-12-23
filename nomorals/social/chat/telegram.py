@@ -9242,9 +9242,15 @@ class TelegramBotAdapter(ChatAdapter):
                     _edited = self.edit_message(chat, _tapped_id, text,
                                                 origin_command=_fresh,
                                                 buttons=buttons)
-                    if _edited is not None:
+                    if _edited is not None and not (
+                            isinstance(_edited, dict)
+                            and _edited.get("not_modified")):
                         return SendResult(ok=True, platform=self.name,
                                           message_id=_tapped_id)
+                    # not_modified: tapped screen already shows this
+                    # text, but nav flow still needs its own message
+                    # (proxy intro -> progress); fall through to send.
+                    # Live-session edits keep not-modified = landed.
         started = time.perf_counter()
         last_id = ""
         try:

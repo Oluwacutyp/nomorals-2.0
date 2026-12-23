@@ -379,7 +379,7 @@ def _bash_ws_probe(leak_id: str, *, probes: int,
     deadline = time.monotonic() + timeout
     try:
         with ThreadPoolExecutor(
-                max_workers=min(probes, 30)) as ex:
+                max_workers=min(probes, 30), work_kind="io") as ex:
             list(ex.map(_resolve_one, hosts))
     except Exception as exc:  # noqa: BLE001
         _log.debug("parallel probe failed: %s", exc)

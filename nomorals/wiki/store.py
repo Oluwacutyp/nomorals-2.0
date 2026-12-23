@@ -676,7 +676,7 @@ class WikiStore:
 
                 with PriorityLaneExecutor(
                         workers=workers(),
-                        thread_name_prefix="nm-wiki-import") as lanes:
+                        thread_name_prefix="nm-wiki-import", work_kind="unknown") as lanes:
                     futures = [
                         lanes.submit(_parse, item, priority=STANDARD,
                                      key=f"wiki-import-{item[0]}")

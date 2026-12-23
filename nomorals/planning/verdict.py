@@ -826,7 +826,7 @@ def execute_verdict(
     workers = max_parallel if max_parallel and max_parallel > 0 else 8
     executor = PriorityLaneExecutor(
         workers=workers, interactive_reserve=1 if workers > 1 else 0,
-        thread_name_prefix=f"nm-{department}", department=department)
+        thread_name_prefix=f"nm-{department}", department=department, work_kind="unknown")
     in_flight: dict[Future, VerdictStep] = {}
     submitted: set[str] = set()
     halted = ""

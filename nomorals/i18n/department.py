@@ -262,7 +262,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                             "error": f"{type(exc).__name__}: {exc}"})
         return out
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="i18n-lane") as pool:
+                            thread_name_prefix="i18n-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         out = []
         for fut in futures:

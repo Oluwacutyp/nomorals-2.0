@@ -290,7 +290,7 @@ class MediaRecordTests(unittest.TestCase):
 
     def test_cancel_queued_and_running_records(self):
         db = _file_db(self)
-        mgr = JobManager(db=db)
+        mgr = JobManager(db=db, workers=1)  # serial pin: queued-cancel semantics
         gate = threading.Event()
 
         def blocker(progress):

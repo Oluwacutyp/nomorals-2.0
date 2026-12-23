@@ -636,10 +636,12 @@ class NotificationLedger:
                 f"UPDATE {_TABLE} SET state=?, delivered_at=?, "
                 "message_id=?, surface=CASE WHEN ? != '' THEN ? "
                 "ELSE surface END, error='', updated_at=? "
-                "WHERE person_key=? AND event_key=? AND claim_token=?",
+                "WHERE person_key=? AND event_key=? AND claim_token=? "
+                "AND state=?",
                 (STATE_DELIVERED, moment, str(message_id or ""),
                  surface, surface, moment,
-                 claim.person_key, claim.event_key, claim.token)))
+                 claim.person_key, claim.event_key, claim.token,
+                 STATE_CLAIMED)))
         except Exception as exc:  # noqa: BLE001
             _log.warning("notification ledger mark_delivered failed: %s", exc)
             return False
@@ -830,6 +832,24 @@ class NotificationLedger:
                 error = str(getattr(sent, "error", "") or "")
             ok = bool(sent) if isinstance(sent, bool) else bool(
                 getattr(sent, "ok", False))
+            unknown = (not ok and bool(
+                getattr(sent, "delivery_unknown", False)
+                or getattr(sent, "uncertain", False)))
+            if unknown:
+                # Wave 22: delivery unknown is NOT a real failure.
+                # Marking failed opened the one failover and the
+                # person got the notification twice. Leave the
+                # claim in flight (lease expiry is the
+                # reconciliation path) and stop the fan-out.
+                result.suppressed = True
+                result.surface = surface_l
+                result.error = "delivery_unknown"
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "uncertain",
+                    "error": "delivery unknown — failover withheld "
+                             "until reconciliation"})
+                continue
             if ok:
                 message_id = str(getattr(sent, "message_id", "") or "")
                 self.mark_delivered(claim, message_id=message_id,

@@ -289,7 +289,7 @@ def build_index(pages: Sequence[Any], *, version: Any = None,
 
             with PriorityLaneExecutor(
                     workers=width,
-                    thread_name_prefix="nm-wiki-index") as lanes:
+                    thread_name_prefix="nm-wiki-index", work_kind="cpu") as lanes:
                 futures = [
                     lanes.submit(WikiIndex._tokenise_shard, shard,
                                  priority=BACKGROUND,

@@ -461,10 +461,11 @@ def run_chunk(plan: Plan, chunk: ChunkPlan, out: Path, python: Path,
         skipped=junit["skipped"], log=str(log_path),
         junit=str(junit_path), failing_nodes=junit["failing_nodes"],
         file_durations=junit.get("file_durations", {}),
-        # A single-file chunk that times out names its file:
-        # that is the leaf bisection exists to reach.
+        # A single-file chunk that times out or crashes names
+        # its file: that is the leaf bisection exists to reach.
         slow_files=(list(chunk.files)
-                    if status == "timeout" and len(chunk.files) == 1
+                    if status in ("timeout", "error")
+                    and len(chunk.files) == 1
                     else []),
     )
     summary_path.write_text(json.dumps(asdict(result), indent=1) + "\n",
@@ -603,10 +604,14 @@ def run_chunk_managed(plan: Plan, chunk: ChunkPlan, out: Path,
                              timeout, resume=resume,
                              deadline=deadline, depth=depth)
     result = run_chunk(plan, chunk, out, python, extra_args, timeout)
-    if bisect_timeouts and result.status == "timeout" \
+    # Fresh timeout AND fresh crash (error: segfault / collection
+    # death, no junit) bisect in the same invocation — wave-22
+    # shard0-chunk000 segfaulted at 603s and, unbisected, named
+    # no file and recovered no counts from its other 21 files.
+    if bisect_timeouts and result.status in ("timeout", "error") \
             and len(chunk.files) > 1 \
             and (deadline is None or time.monotonic() < deadline):
-        print(f"[bisect] {chunk.slug}: timeout — splitting "
+        print(f"[bisect] {chunk.slug}: {result.status} — splitting "
               f"{len(chunk.files)} files", flush=True)
         return _run_bisected(plan, chunk, out, python, extra_args,
                              timeout, resume=resume,
@@ -666,7 +671,9 @@ def slow_file_ledger(results: list[ChunkResult],
         for f in r.slow_files:
             entries[f] = {
                 "file": f, "seconds": round(r.wall_seconds, 3),
-                "tests": 0, "chunk": r.slug, "status": "timeout"}
+                "tests": 0, "chunk": r.slug,
+                "status": r.status if r.status in ("timeout", "error")
+                else "timeout"}
     return sorted(entries.values(),
                   key=lambda e: (-e["seconds"], e["file"]))
 

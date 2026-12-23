@@ -1274,7 +1274,7 @@ class WorkQueue:
         handled = succeeded = failed = 0
         started = time.monotonic()
         executor = PriorityLaneExecutor(
-            workers=workers, thread_name_prefix="nm-queue")
+            workers=workers, thread_name_prefix="nm-queue", work_kind="unknown")
         try:
             while should_stop is None or not should_stop():
                 if max_jobs is not None and handled >= max_jobs:

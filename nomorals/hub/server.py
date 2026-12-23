@@ -34,6 +34,7 @@ Mined design notes (see ``HUB_SWEEP_MINING.md``):
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -213,7 +214,17 @@ ROUTE_INDEX = (
 
 
 def _is_loopback(host: str) -> bool:
-    return host in _LOOPBACK or host.startswith("127.")
+    # Wave 22: startswith("127.") accepted "127.evil.example"
+    # as loopback, allowing a tokenless hub bind to a public
+    # name. Parse the address; only real loopback IPs (and the
+    # literal localhost) count.
+    name = str(host or "").strip().lower().strip("[]")
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 
 class _Raw:
@@ -660,7 +671,7 @@ class HubServer:
         if not self.token:
             return True  # loopback-only binding enforced at construction
         presented = handler.headers.get("Authorization", "")
-        if not presented.startswith("Bearer "):
+        if presented[:7].lower() != "bearer ":
             return False
         return hmac.compare_digest(presented[7:].strip(), self.token)
 
@@ -815,14 +826,29 @@ class HubServer:
                method: str, path: str,
                query: dict[str, list[str]], body: dict[str, Any]) -> Any:
         # ── service / ops ──
+        # Auth-exempt probe paths answer minimally to
+        # unauthenticated callers when a token is configured
+        # (wave 22): version, node ids, peers and counts are
+        # deployment facts, like the API's static /live. Full
+        # payloads require auth (or a tokenless loopback hub).
+        unauthenticated = bool(self.token) \
+            and not self._authorized(handler)
         if method == "GET" and path == "/":
+            if unauthenticated:
+                return {"ok": True, "service": "nomorals-hub"}
             return {"ok": True, "service": "nomorals-hub",
                     "version": __version__, "url": self.url,
                     "tls": self.tls, "routes": list(ROUTE_INDEX)}
         if method == "GET" and path == "/health":
-            return self._health()
+            health = self._health()
+            if unauthenticated:
+                return {"ok": bool(health.get("ok"))}
+            return health
         if method == "GET" and path == "/ready":
-            return self._ready()
+            ready = self._ready()
+            if unauthenticated:
+                return {"ready": True}
+            return ready
         if method == "GET" and path == "/metrics":
             return self._metrics_text()
 

@@ -550,7 +550,7 @@ def run_housekeeping(db: Any, settings: Any = None, *,
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(
                 max_workers=min(8, len(pending)),
-                thread_name_prefix="nm-housekeeping") as pool:
+                thread_name_prefix="nm-housekeeping", work_kind="unknown") as pool:
             list(pool.map(lambda item: _run_leg(*item), pending))
 
     def leg(name: str, fn: Any, *, parallel: bool = True) -> None:

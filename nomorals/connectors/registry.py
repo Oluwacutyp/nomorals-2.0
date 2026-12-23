@@ -250,7 +250,7 @@ def health_snapshot(
             "total": 0, "connected": 0, "disconnected": 0,
             "checked_at": time.time(), "details": [],
         }
-    with ThreadPoolExecutor(max_workers=min(16, len(targets))) as pool:
+    with ThreadPoolExecutor(max_workers=min(16, len(targets)), work_kind="io") as pool:
         futures = {
             pool.submit(_check_one, cid, vault, timeout, make): cid
             for cid in targets

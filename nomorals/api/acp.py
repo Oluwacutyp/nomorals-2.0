@@ -373,7 +373,7 @@ def _acp_lanes() -> Any:
             if _ACP_LANES is None:
                 from ..core.lanes import PriorityLaneExecutor
                 _ACP_LANES = PriorityLaneExecutor(
-                    thread_name_prefix="acp-call")
+                    thread_name_prefix="acp-call", work_kind="unknown")
     return _ACP_LANES
 
 

@@ -308,7 +308,7 @@ class RelayEngine:
             # concurrently, never serially behind each other.
             with ThreadPoolExecutor(
                     max_workers=2,
-                    thread_name_prefix="relay-fetch") as pool:
+                    thread_name_prefix="relay-fetch", work_kind="io") as pool:
                 issue_fut = pool.submit(
                     self.github.get_issue, link.repo, link.issue_number)
                 comments_fut = pool.submit(
@@ -407,7 +407,7 @@ class RelayEngine:
 
             width = _sync_workers(workers, len(links), owner)
             lanes = PriorityLaneExecutor(
-                workers=width, thread_name_prefix="relay-sync")
+                workers=width, thread_name_prefix="relay-sync", work_kind="io")
             try:
                 futures = [
                     lanes.submit(

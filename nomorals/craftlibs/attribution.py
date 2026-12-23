@@ -71,7 +71,7 @@ def verify_attribution(path: str | Path | None = None,
 
         with ThreadPoolExecutor(
                 max_workers=int(workers),
-                thread_name_prefix="nm-craftlibs-attribution") as pool:
+                thread_name_prefix="nm-craftlibs-attribution", work_kind="unknown") as pool:
             outcomes = list(pool.map(_check, assets))
     else:
         outcomes = [_check(asset) for asset in assets]

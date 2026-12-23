@@ -260,7 +260,7 @@ def _evaluate(configs: Sequence[dict[str, Any]],
                 for i, c in enumerate(configs)]
     with ThreadPoolExecutor(
             max_workers=width,
-            thread_name_prefix="self-improvement-search") as pool:
+            thread_name_prefix="self-improvement-search", work_kind="unknown") as pool:
         futures = [pool.submit(run_one, start_index + i, c)
                    for i, c in enumerate(configs)]
         return [f.result() for f in futures]

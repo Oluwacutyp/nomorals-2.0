@@ -10,6 +10,7 @@ what the caller saw before, plus the record.
 """
 import ast
 import threading
+import unicodedata
 from types import SimpleNamespace as NS
 
 import pytest
@@ -31,6 +32,11 @@ def _clean_ledger():
     clear_failures()
     yield
     clear_failures()
+
+
+def fold(text):
+    """Chat design system renders styled unicode; fold to plain."""
+    return unicodedata.normalize("NFKC", text)
 
 
 def sites():
@@ -70,6 +76,8 @@ def bare_engine(**attrs):
     eng._send = lambda *a: None
     eng._by_id = {}
     eng._last_game = {}
+    eng._persist_stats = {"ok": 0, "failed": 0, "last_error": "",
+                          "last_ok_at": 0.0, "last_fail_at": 0.0}
     for k, v in attrs.items():
         setattr(eng, k, v)
     return eng
@@ -123,7 +131,8 @@ def test_direct_import_surface_and_all_unchanged():
     assert ledger.__all__ == ["Failure", "record_failure", "recent_failures",
                              "failure_count", "clear_failures",
                              "format_failures"]
-    assert engine_mod.__all__ == ["GameEngine", "SendFn"]
+    assert engine_mod.__all__ == ["GameEngine", "SendFn",
+                                  "FencedMove"]
 
 
 # ---- render_game_over_card ----------------------------------------------
@@ -131,7 +140,7 @@ def test_direct_import_surface_and_all_unchanged():
 def test_store_coins_failure_omits_bits_but_records():
     card = render_game_over_card("g", [player()], {"k": 5},
                                  store=raising_store(), db=None)
-    assert "5 score" in card
+    assert "5 score" in fold(card)
     assert "render_game_over_card:store_coins" in sites()
 
 
@@ -141,7 +150,7 @@ def test_glicko_failure_omits_tier_but_records(monkeypatch):
     monkeypatch.setattr(mm, "get_glicko", raising_fn("glicko down"))
     card = render_game_over_card("g", [player()], {"k": 5},
                                  store=ok_store(), db=object())
-    assert "5 score" in card
+    assert "5 score" in fold(card)
     assert "render_game_over_card:glicko" in sites()
 
 
@@ -279,7 +288,8 @@ def finish_game(**kw):
 
 def finish_room(players):
     return NS(status="active", state={}, players=players, game="g",
-              chat_key="c", id="1", kind="group", messages=[])
+              chat_key="c", id="1", kind="group", messages=[],
+              revision=0, turn=0, current=None, last_activity=0.0)
 
 
 def test_finish_final_message_failure_uses_generic_and_records():
@@ -373,7 +383,8 @@ def test_award_wins_100_failure_records_inside_reset_handler():
 def test_describe_state_failure_omits_extra_but_records():
     eng = bare_engine(games={"g": NS(describe_state=raising_fn("state down"))})
     room = NS(game="g", status="active", kind="group", state={},
-              players=[], current=None)
+              players=[], current=None, turn=0, revision=0,
+              last_activity=0.0)
     out = eng.describe(room)
     assert "🎮 g" in out
     assert "describe:state" in sites()

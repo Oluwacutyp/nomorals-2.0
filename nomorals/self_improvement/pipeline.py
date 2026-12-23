@@ -255,7 +255,7 @@ class SelfImprovementJob:
             return [_one(m) for m in mission_ids]
         with ThreadPoolExecutor(
                 max_workers=width,
-                thread_name_prefix="self-improvement-resume") as pool:
+                thread_name_prefix="self-improvement-resume", work_kind="unknown") as pool:
             return list(pool.map(_one, mission_ids))
 
     @property
@@ -283,7 +283,7 @@ class SelfImprovementJob:
         else:
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="self-improvement-status") as pool:
+                    thread_name_prefix="self-improvement-status", work_kind="unknown") as pool:
                 futures = {name: pool.submit(fn)
                            for name, fn in probes.items()}
                 values = {name: fut.result()
@@ -357,7 +357,7 @@ class SelfImprovementJob:
             if width > 1:
                 with ThreadPoolExecutor(
                         max_workers=width,
-                        thread_name_prefix="self-improvement-live") as pool:
+                        thread_name_prefix="self-improvement-live", work_kind="unknown") as pool:
                     found = list(pool.map(_alive, candidates))
             else:
                 found = [_alive(m) for m in candidates]
@@ -881,7 +881,7 @@ class SelfImprovementJob:
         # the golden battery (no starving evaluate behind either).
         deep_pool = ThreadPoolExecutor(
             max_workers=max(2, resolve_workers(items=2)),
-            thread_name_prefix="self-improvement-deep-eval")
+            thread_name_prefix="self-improvement-deep-eval", work_kind="unknown")
         deep_future = deep_pool.submit(
             deep_eval_evidence, self.deep_eval_responder,
             self.deep_eval_baseline,

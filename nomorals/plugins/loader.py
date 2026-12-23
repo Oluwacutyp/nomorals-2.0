@@ -505,7 +505,7 @@ class PluginHookBus:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(workers, len(tier)),
-                    thread_name_prefix="nm-plugin-hook") as pool:
+                    thread_name_prefix="nm-plugin-hook", work_kind="unknown") as pool:
                 # map preserves input order in the results.
                 results.calls.extend(pool.map(
                     lambda i: self._call_one(i, hook, args, kwargs),

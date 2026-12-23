@@ -228,12 +228,16 @@ class PulsePolicyTests(unittest.TestCase):
 
         from nomorals.agents.morning_pulse import ensure_pulse_job
         sched = MagicMock()
+        # Duck-typed scheduler: no native ensure_job upsert, so the
+        # canonical ensure seam emulates it via list_jobs + add.
+        del sched.ensure_job
         sched.list_jobs.return_value = []
         sched.add.return_value = {"id": "job-1"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             ensure_pulse_job(_ctx())
-        _, kwargs = sched.add.call_args
+        args, kwargs = sched.add.call_args
+        self.assertEqual(args[0], "morning-pulse")
         self.assertEqual(kwargs.get("missed_fire_policy"), "skip")
 
 
@@ -297,8 +301,8 @@ class BootCatchupTests(unittest.TestCase):
         ctx = _pulse_ctx(tempfile.mkdtemp(), evening_time="19:00")
         ran = []
 
-        def fake_slot(c, slot):
-            ran.append(slot)
+        def fake_slot(c, slot, scope="owner"):
+            ran.append((slot, scope))
             return {"ok": True, "delivered_text": True}
 
         with patch.object(mp, "_slot_due_today",
@@ -306,7 +310,7 @@ class BootCatchupTests(unittest.TestCase):
              patch.object(mp, "run_slot", side_effect=fake_slot):
             res = mp.check_slot_catchup(ctx, "evening", explicit=True)
         self.assertTrue(res["catchup"])
-        self.assertEqual(ran, ["evening"])
+        self.assertEqual(ran, [("evening", "owner")])
 
 
 if __name__ == "__main__":

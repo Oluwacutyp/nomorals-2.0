@@ -704,7 +704,7 @@ class CartRecovery:
             from ..core.lanes import STANDARD, PriorityLaneExecutor
             executor = PriorityLaneExecutor(
                 workers=min(8, max(1, len(rows))),
-                thread_name_prefix="nm-cart-recovery")
+                thread_name_prefix="nm-cart-recovery", work_kind="io")
             try:
                 futures = [executor.submit(
                     self.run_step, row["cart_id"], row["step"],

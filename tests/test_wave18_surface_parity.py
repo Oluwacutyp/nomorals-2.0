@@ -37,6 +37,8 @@ EXPECTED_SURFACES = {
     "telegram-personal", "telegram-public", "telegram-userbot",
     "whatsapp-self", "whatsapp-dm", "whatsapp-group",
     "whatsapp-status", "discord", "web", "cli", "voice",
+    # wave 22: SMS + webhook adapters joined the gate
+    "sms", "webhook",
 }
 
 

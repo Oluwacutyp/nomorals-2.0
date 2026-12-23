@@ -49,6 +49,7 @@ the decision, never the socket.
 from __future__ import annotations
 
 import json
+import uuid
 import sqlite3
 import threading
 import time
@@ -217,6 +218,28 @@ def default_routes() -> tuple[Route, ...]:
             capabilities=_caps("text", "file"),
             base_latency_ms=5.0, chat_kinds=frozenset({"dm"}),
             notes="local console; media prints as a path line"),
+        # Wave 22: SMS + webhook adapters existed with no route
+        # rows, so multi-route selection could not see (or
+        # honestly refuse) them. SMS is off by default and billed
+        # per segment: not provisioned until the owner opts in
+        # with a Twilio number, DM-only, text-only.
+        Route(
+            id="sms-twilio", platform="sms", transport="twilio",
+            capabilities=_caps("text"),
+            available=False, cost_per_message=1.0,
+            base_latency_ms=800.0, chat_kinds=frozenset({"dm"}),
+            notes="SMS fallback (Twilio): restricted command set, "
+                  "160-char segments, no media/buttons/edit. Not "
+                  "provisioned — remedy: NM_CHAT_SMS_ENABLED=1 + "
+                  "a configured from-number, then flip available"),
+        Route(
+            id="webhook-http", platform="webhook",
+            transport="http",
+            capabilities=_caps("text"),
+            base_latency_ms=100.0,
+            chat_kinds=frozenset({"dm", "group"}),
+            notes="inbound JSON webhook; replies via reply_url "
+                  "or captured parts, no buttons/edit/media"),
     )
 
 
@@ -341,6 +364,7 @@ class DedupeLedger(Protocol):
     """
 
     def claim(self, key: str) -> str: ...
+    def state(self, key: str) -> str: ...
     def result(self, key: str) -> RouteResult | None: ...
     def complete(self, key: str, result: RouteResult) -> None: ...
     def release(self, key: str) -> None: ...
@@ -351,13 +375,20 @@ class InMemoryDedupeLedger:
     """Thread-safe in-process ledger with TTL on completed keys."""
 
     def __init__(self, *, ttl_s: float = 3600.0,
+                 lease_s: float = 300.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._ttl = ttl_s
+        self._lease = lease_s
         self._clock = clock
         self._lock = threading.Lock()
         self._state: dict[str, tuple[str, RouteResult | None, float]] = {}
 
     def _prune(self, now: float) -> None:
+        # ttl_s <= 0 means done keys never expire (the pending-
+        # store convention); expiring them instantly would
+        # silently disable dedupe.
+        if self._ttl <= 0:
+            return
         expired = [k for k, (state, _, ts) in self._state.items()
                    if state == "done" and now - ts > self._ttl]
         for key in expired:
@@ -371,7 +402,20 @@ class InMemoryDedupeLedger:
             if entry is None:
                 self._state[key] = ("in_flight", None, now)
                 return "claimed"
+            if entry[0] == "in_flight" and self._lease \
+                    and now - entry[2] > self._lease:
+                # Sender died mid-send (parity with the SQLite
+                # ledger): delivery unknown, park uncertain —
+                # never reclaim for a duplicate, never wedge
+                # in_flight forever.
+                self._state[key] = ("uncertain", entry[1], now)
+                return "uncertain"
             return entry[0]
+
+    def state(self, key: str) -> str:
+        with self._lock:
+            entry = self._state.get(key)
+            return entry[0] if entry else ""
 
     def result(self, key: str) -> RouteResult | None:
         with self._lock:
@@ -470,9 +514,10 @@ class SqliteDedupeLedger:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE")
             try:
-                cur.execute(
-                    "DELETE FROM route_dedupe WHERE state='done'"
-                    " AND ? - updated_at > ?", (now, self._ttl))
+                if self._ttl > 0:
+                    cur.execute(
+                        "DELETE FROM route_dedupe WHERE state='done'"
+                        " AND ? - updated_at > ?", (now, self._ttl))
                 row = cur.execute(
                     "SELECT state, updated_at FROM route_dedupe"
                     " WHERE key=?", (key,)).fetchone()
@@ -496,6 +541,13 @@ class SqliteDedupeLedger:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def state(self, key: str) -> str:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT state FROM route_dedupe WHERE key=?",
+                (key,)).fetchone()
+        return str(row[0]) if row else ""
 
     def result(self, key: str) -> RouteResult | None:
         with self._lock:
@@ -760,6 +812,10 @@ class RouteRouter:
                         state.health = RouteHealth.DOWN
                     else:
                         state.health = RouteHealth.DEGRADED
+                # A definitive refusal (chat gone, permission
+                # denied) is about THAT tenant/chat, not the
+                # route: degrading route health for it punishes
+                # every other tenant's routing (wave 22).
 
     def send(
         self,
@@ -787,7 +843,17 @@ class RouteRouter:
                     message_id=stored.message_id,
                     attempts=stored.attempts, deduped=True,
                     error=stored.error)
-            claim = "claimed"  # ledger lost the result; send fresh
+            # Wave 22: a done key whose stored result is unreadable
+            # still PROVES a delivery happened. Sending fresh
+            # duplicates it. Park uncertain for reconciliation.
+            self._ledger.park_uncertain(
+                dedupe_key, RouteResult(
+                    ok=False, uncertain=True,
+                    error="done key with unreadable stored result"))
+            raise DuplicateDeliveryError(
+                f"dedupe key {dedupe_key!r} is done but its stored "
+                "result is unreadable: refusing a second send "
+                "(reconcile, never duplicate)")
         if claim in ("in_flight", "uncertain"):
             raise DuplicateDeliveryError(
                 f"dedupe key {dedupe_key!r} is {claim}: refusing a "
@@ -861,6 +927,17 @@ class RouteRouter:
         ``delivered=True`` completes the key (no resend ever);
         ``False`` releases it so a fresh send may proceed.
         """
+        # Wave 22: only an uncertain (or lease-expired in-flight)
+        # key may be reconciled. Releasing a DONE key here
+        # re-armed a duplicate send; completing a never-claimed
+        # key fabricated a delivery.
+        state_fn = getattr(self._ledger, "state", None)
+        state = state_fn(dedupe_key) if callable(state_fn) else ""
+        if state not in ("uncertain", "in_flight"):
+            raise DuplicateDeliveryError(
+                f"dedupe key {dedupe_key!r} is "
+                f"{state or 'unknown'}, not uncertain: "
+                "reconciliation does not apply")
         stored = self._ledger.result(dedupe_key)
         if delivered:
             result = RouteResult(
@@ -896,10 +973,15 @@ class RouteRouter:
         def _send(ctx: Any, text: str,
                   dedupe_key: str) -> RouteResult:
             req = request(ctx) if callable(request) else request
+            # Wave 22: the parity seam passes "" when the inbound
+            # message has no id (each dispatch is a fresh send).
+            # Minting a unique key keeps exactly-once semantics
+            # per call; raising here was misread upstream as
+            # delivery-unknown and parked a send that never ran.
             return self.send(
                 req,
                 lambda route: self._transport(route)(route, text),
-                dedupe_key=dedupe_key)
+                dedupe_key=dedupe_key or f"fresh:{uuid.uuid4().hex}")
         return _send
 
     def register_transport(
@@ -1007,6 +1089,24 @@ class RouteRouter:
         if not str(text or "").strip():
             raise ValueError("a card needs text (no silent card)")
         edited = {"value": False}
+        # Card continuity is the job: when the previous route can
+        # edit and is not degraded/down, try it first — picking a
+        # marginally faster non-edit route first would abandon
+        # the live card for a fresh message every update.
+        if (editor is not None and previous_message_id
+                and previous_route_id
+                and previous_route_id not in request.prefer):
+            with self._lock:
+                prev = self._routes.get(previous_route_id)
+                prev_health = (self._effective_health(
+                    previous_route_id) if prev is not None else None)
+            if prev is not None and "edit" in prev.capabilities \
+                    and prev_health in (RouteHealth.HEALTHY,
+                                        RouteHealth.UNKNOWN):
+                from dataclasses import replace as _replace
+                request = _replace(
+                    request,
+                    prefer=(previous_route_id,) + request.prefer)
 
         def _attempt(route: Route) -> SendOutcome:
             if (editor is not None and previous_message_id
@@ -1019,7 +1119,19 @@ class RouteRouter:
                         ok=True,
                         message_id=outcome.message_id
                         or previous_message_id)
-                return outcome
+                if outcome.delivery_unknown:
+                    # The edit may have landed: never stack a
+                    # fresh card on top of it.
+                    return outcome
+                # Wave 22: an edit that definitively did not land
+                # (message deleted, edit window expired, not
+                # modified target gone) falls back to ONE fresh
+                # card on the same route. Returning the edit
+                # refusal as the send verdict left the card
+                # silently stale — the live-edit fallback law.
+                # If the fresh send also refuses definitively
+                # (chat gone), that verdict stands honestly.
+                return sender(route, text)
             return sender(route, text)
 
         result = self.send(request, _attempt, dedupe_key=dedupe_key)

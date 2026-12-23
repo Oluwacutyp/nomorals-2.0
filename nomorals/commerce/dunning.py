@@ -195,7 +195,7 @@ def run_dunning_tick_once(context: Any, *, http: Any = None,
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=max(1, min(int(workers), len(due))),
-                    thread_name_prefix="nm-dunning") as pool:
+                    thread_name_prefix="nm-dunning", work_kind="io") as pool:
                 attempts = list(pool.map(
                     lambda sub: _attempt_one(gw, http, clock, sub), due))
             entries = []

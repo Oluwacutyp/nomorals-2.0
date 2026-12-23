@@ -253,7 +253,7 @@ def ocr_pdf(data: bytes, *, lang: str = "eng", dpi: int = 200,
     indexed = [(first_page + offset, image)
                for offset, image in enumerate(images)]
     if jobs > 1:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
+        with ThreadPoolExecutor(max_workers=jobs, work_kind="io") as pool:
             results = list(pool.map(_recognize, indexed))
     else:
         results = [_recognize(item) for item in indexed]

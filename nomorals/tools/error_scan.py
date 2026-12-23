@@ -132,7 +132,8 @@ def _body_uses_exception(body: list[ast.stmt], exc_name: str | None) -> bool:
                 fname = func.id
             # logging it, classifying it, or recording it counts as handling
             if fname in {"classify", "error", "warning", "exception", "critical",
-                         "mark_failed", "record", "report"}:
+                         "mark_failed", "record", "report",
+                         "record_failure", "record_outcome"}:
                 return True
             # A call carrying exc_info=True preserves the traceback in
             # the log, so the handler is honest even when it never binds
@@ -195,7 +196,14 @@ class _Visitor(ast.NodeVisitor):
                 self._add("E101", handler)
                 continue
             if "BaseException" in names:
-                self._add("E102", handler)
+                # A BaseException handler that re-raises (rollback-
+                # then-raise) does not swallow KeyboardInterrupt/
+                # SystemExit — it is honest, not E102. Merely
+                # naming/logging the value still swallows them.
+                if not any(isinstance(n, ast.Raise)
+                           for stmt in handler.body
+                           for n in ast.walk(stmt)):
+                    self._add("E102", handler)
                 continue
             if "KeyboardInterrupt" in names:
                 self._add("E106", handler)

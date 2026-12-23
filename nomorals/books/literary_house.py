@@ -2083,7 +2083,7 @@ class LiteraryHouse:
         _workers = limits.panel_workers()
         with ThreadPoolExecutor(max_workers=(
                 min(len(cast), _workers) if _workers > 0
-                else len(cast))) as pool:
+                else len(cast)), work_kind="unknown") as pool:
             reactions = list(pool.map(
                 lambda prof: self._reader_reaction(prof, text, genre), cast))
         scores = [r["score"] for r in reactions]

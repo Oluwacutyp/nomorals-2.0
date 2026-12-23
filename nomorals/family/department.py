@@ -447,7 +447,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                             "error_type": type(exc).__name__})
         return out
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="family-lane") as pool:
+                            thread_name_prefix="family-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         out = []
         for fut in futures:  # input order, never completion order
@@ -503,7 +503,7 @@ def keyed_parallel_map(fn: Callable[[Any], Any], items: Iterable[Any],
     else:
         with ThreadPoolExecutor(
                 max_workers=width,
-                thread_name_prefix="family-key-lane") as pool:
+                thread_name_prefix="family-key-lane", work_kind="unknown") as pool:
             grouped = list(pool.map(run_group, group_list))
     out: list[Any] = [None] * len(seq)
     for pairs in grouped:

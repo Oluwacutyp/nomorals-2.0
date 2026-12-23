@@ -458,7 +458,7 @@ class ProxyPoolConnector(Connector):
         workers = max(1, min(8, len(targets)))
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="proxypool-check"
-        ) as pool:
+        , work_kind="io") as pool:
             future_to_id = {
                 pool.submit(self._probe_via_proxy, proxy_url, url, timeout): pid
                 for pid, proxy_url in targets

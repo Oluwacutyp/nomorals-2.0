@@ -176,7 +176,7 @@ def screen_papers(papers: list[Paper],
     if width > 1 and len(items) > 1:
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="nm-research-screen") as pool:
+                                thread_name_prefix="nm-research-screen", work_kind="unknown") as pool:
             return list(pool.map(lambda p: _screen_one(p, criteria), items))
     return [_screen_one(paper, criteria) for paper in items]
 

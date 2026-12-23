@@ -770,7 +770,7 @@ class HardwarePipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-hardware")
+            thread_name_prefix="nm-hardware", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()
@@ -1135,7 +1135,7 @@ def point_cloud_parallel(calibration: Any,
     size = math.ceil(len(rows) / width)
     bands = [rows[i:i + size] for i in range(0, len(rows), size)]
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-pointcloud") as pool:
+                            thread_name_prefix="nm-pointcloud", work_kind="unknown") as pool:
         parts = list(pool.map(_band, bands))
     return [point for part in parts for point in part]
 

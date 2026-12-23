@@ -388,7 +388,7 @@ class PluginBridge:
                 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
                 with ThreadPoolExecutor(
                         max_workers=workers,
-                        thread_name_prefix="nm-plugin-load") as pool:
+                        thread_name_prefix="nm-plugin-load", work_kind="unknown") as pool:
                     outcomes = list(pool.map(self._stage, to_stage))
                 staged = {pl.name: out
                           for pl, out in zip(to_stage, outcomes)}

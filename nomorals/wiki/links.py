@@ -134,7 +134,7 @@ def build_graph(store: Any) -> dict[str, Any]:
 
             with PriorityLaneExecutor(
                     workers=workers(),
-                    thread_name_prefix="nm-wiki-links") as lanes:
+                    thread_name_prefix="nm-wiki-links", work_kind="unknown") as lanes:
                 futures = [lanes.submit(_extract, page, priority=STANDARD,
                                         key=f"wiki-links-{page.slug}")
                            for page in pages]

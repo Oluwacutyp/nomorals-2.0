@@ -712,7 +712,7 @@ def build_course(scope: CourseScope,
     if width > 1 and len(boards) > 1:
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="nm-learn-course") as pool:
+                                thread_name_prefix="nm-learn-course", work_kind="unknown") as pool:
             filled_all = list(pool.map(_fill, boards))
     else:
         filled_all = [_fill(b) for b in boards]

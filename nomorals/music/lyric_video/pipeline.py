@@ -105,7 +105,7 @@ class LyricVideoPipeline:
                          "not gated")
         # ── parallel: lyrics + timing envelope (independent) ──
         t0 = time.monotonic()
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=2, work_kind="unknown") as pool:
             fut_script = pool.submit(self._resolve_script)
             fut_env = pool.submit(TimingDept.amplitude_envelope, audio)
             script = fut_script.result()

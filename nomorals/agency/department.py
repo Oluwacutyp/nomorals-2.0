@@ -401,7 +401,7 @@ class AgencyPipeline:
             interactive_reserve=(sizing["owner_reserve"]
                                  if owner_reserve is None
                                  else owner_reserve),
-            thread_name_prefix="nm-agency", department="agency")
+            thread_name_prefix="nm-agency", department="agency", work_kind="unknown")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                objective: str = "", owner: bool = False) -> Any:

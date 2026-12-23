@@ -1273,7 +1273,7 @@ def speed_proof(reps: int = 200) -> dict[str, Any]:
         build_tune(None, profile=prof, live=live, environ={})
         times.append((_time.perf_counter() - t0) * 1000)
     t0 = _time.perf_counter()
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=8, work_kind="unknown") as pool:
         list(pool.map(
             lambda _i: build_tune(None, profile=prof, live=live,
                                   environ={}), range(64)))

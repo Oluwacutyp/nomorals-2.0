@@ -382,7 +382,7 @@ def scrape_all(
 
             with PriorityLaneExecutor(
                     workers=workers(),
-                    thread_name_prefix="nm-recruit-scrape") as lanes:
+                    thread_name_prefix="nm-recruit-scrape", work_kind="io") as lanes:
                 futures = {
                     vac.id: lanes.submit(
                         scrape_vacancy, store, vac, client=client,

@@ -247,7 +247,7 @@ def harvest(domain: str = "", *, email: str = "", ips: Iterable[str] = (),
 
     items: list[Item] = []
     failed: list[str] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers, work_kind="io") as pool:
         futures = {pool.submit(fn): name for name, fn in jobs}
         for fut in concurrent.futures.as_completed(futures):
             name = futures[fut]

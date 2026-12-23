@@ -675,7 +675,7 @@ def assess_listing(text: str, *, store: Any = None,
         if parallel_stages:
             with ThreadPoolExecutor(
                     max_workers=3,
-                    thread_name_prefix="nm-property-stage") as pool:
+                    thread_name_prefix="nm-property-stage", work_kind="unknown") as pool:
                 scam_f = pool.submit(
                     check_listing, raw, store=store, fetcher=fetcher,
                     photo_analyzer=photo_analyzer,
@@ -772,7 +772,7 @@ def cross_listing_groups(listings: Sequence[dict[str, Any]], *,
 
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="nm-property-xlist"
-                                ) as pool:
+                                , work_kind="unknown") as pool:
             for pair, verdict in pool.map(_check, pairs):
                 verdicts[pair] = verdict
     parent = list(range(len(items)))
@@ -846,7 +846,7 @@ class PropertyPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-property")
+            thread_name_prefix="nm-property", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()

@@ -533,7 +533,7 @@ def parallel_map(items: Iterable[Any], fn: Callable[[Any], Any], *,
         interactive_reserve=min(default_reserve(), max(0, width - 1))
         if width > 1 else 0,
         max_pending={BACKGROUND: bound, STANDARD: bound} if bound else {},
-        thread_name_prefix="nm-documents-lane")
+        thread_name_prefix="nm-documents-lane", work_kind="unknown")
     try:
         futures = []
         for item in seq:
@@ -677,7 +677,7 @@ def speed_proof(items: int = 24, *, sleep_s: float = 0.02) -> dict[str, Any]:
     ordering_ok = all(vals == sorted(vals) for vals in ordered.values())
 
     lanes = PriorityLaneExecutor(workers=3, interactive_reserve=1,
-                                 thread_name_prefix="nm-documents-owner")
+                                 thread_name_prefix="nm-documents-owner", work_kind="io")
     try:
         gate = threading.Event()
         blockers = [lanes.submit(gate.wait, 5, priority=BACKGROUND,
@@ -877,7 +877,7 @@ def qa_self_check() -> dict[str, Any]:
     lanes = PriorityLaneExecutor(
         workers=1, interactive_reserve=0,
         max_pending={STANDARD: 2, BACKGROUND: 2},
-        thread_name_prefix="nm-documents-qa")
+        thread_name_prefix="nm-documents-qa", work_kind="io")
     try:
         gate = threading.Event()
         lanes.submit(gate.wait, 5, priority=STANDARD, key="slow")

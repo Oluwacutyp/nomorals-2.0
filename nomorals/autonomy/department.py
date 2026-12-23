@@ -572,7 +572,7 @@ class AutonomyPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-autonomy-dept")
+            thread_name_prefix="nm-autonomy-dept", work_kind="unknown")
         self._closed = False
 
     def submit(self, fn: Callable[[], Any], *, key: str | None = None,

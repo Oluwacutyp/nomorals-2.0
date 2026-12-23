@@ -1064,7 +1064,7 @@ def dispatch(db: Any, handler: Any = None, dst: str | None = None,
         if round_others:
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="organs-lane") as pool:
+                    thread_name_prefix="organs-lane", work_kind="unknown") as pool:
                 futures = {d: pool.submit(run_destination, d, caps[d])
                            for d in round_others}
                 # Reserved owner lane: runs on the caller thread

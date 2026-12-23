@@ -2445,7 +2445,7 @@ def _self_proof() -> int:
     """Standalone run: concurrency, per-key order, priority jump."""
     import time as _t
     with PriorityLaneExecutor(workers=4, interactive_reserve=1,
-                              department="core") as ex:
+                              department="core", work_kind="unknown") as ex:
         start = _t.monotonic()
         futs = [ex.submit(lambda: _t.sleep(0.3), priority=BACKGROUND)
                 for _ in range(3)]

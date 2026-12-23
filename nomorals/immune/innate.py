@@ -187,7 +187,7 @@ def scan_many(texts: Iterable[str], patterns: Iterable[Any], *,
     width = min(width, len(text_list))
     from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-immune-scan") as pool:
+                            thread_name_prefix="nm-immune-scan", work_kind="unknown") as pool:
         return list(pool.map(
             lambda t: scan_content(t, pattern_list), text_list))
 

@@ -662,7 +662,7 @@ def dispatch_batch(server: Any, requests: Sequence[dict[str, Any]],
             PriorityLaneExecutor
 
         lanes = PriorityLaneExecutor(
-            workers=width, thread_name_prefix="api-batch")
+            workers=width, thread_name_prefix="api-batch", work_kind="unknown")
         try:
             futures = [
                 lanes.submit(
@@ -680,7 +680,7 @@ def dispatch_batch(server: Any, requests: Sequence[dict[str, Any]],
         _log.debug("api batch lanes unavailable; thread pool fallback",
                    exc_info=True)
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="api-batch") as pool:
+                                thread_name_prefix="api-batch", work_kind="unknown") as pool:
             futures = [pool.submit(_one, i, req)
                        for i, req in enumerate(items)]
             for i, future in enumerate(futures):

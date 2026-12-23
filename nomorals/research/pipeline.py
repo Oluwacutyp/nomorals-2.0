@@ -633,7 +633,7 @@ def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
                              **kwargs)
 
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-research-call") as pool:
+                            thread_name_prefix="nm-research-call", work_kind="unknown") as pool:
         futures = [pool.submit(_one, call) for call in calls]
         # Input order, deterministic failure: the first failure in
         # input order raises, exactly as the old path surfaced it.

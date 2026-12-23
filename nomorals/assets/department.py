@@ -287,7 +287,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                        latency_ms=(time.perf_counter() - _started) * 1000)
         return out
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="assets-lane") as pool:
+                            thread_name_prefix="assets-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         out = []
         failures = 0

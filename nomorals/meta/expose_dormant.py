@@ -462,7 +462,7 @@ def verify_all(workers: int | None = None
         _symbols = [_top_level_symbols(path) for path in _paths]
     else:
         with ThreadPoolExecutor(max_workers=_width,
-                                thread_name_prefix="meta-verify") as pool:
+                                thread_name_prefix="meta-verify", work_kind="cpu") as pool:
             _symbols = list(pool.map(_top_level_symbols, _paths))
     symbol_cache: dict[str, set[str] | None] = {
         str(path.relative_to(_PACKAGE_ROOT)): symbols

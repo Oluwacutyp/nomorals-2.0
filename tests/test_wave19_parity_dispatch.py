@@ -296,7 +296,7 @@ def test_chunk_reply_is_lossless_and_under_cap():
     assert len(parts) > 1
     assert all(len(p) <= 2000 for p in parts)
     stripped = [p.split(") ", 1)[1] for p in parts]
-    assert "\n".join(stripped) == body
+    assert "".join(stripped) == body  # wave 22: exact concat
     assert chunk_reply("short", "discord") == ("short",)
 
 

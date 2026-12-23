@@ -59,6 +59,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from . import control as _control
 from .platform_limits import for_platform
+from .sms import SMS_BLOCKED_REPLY, SMS_COMMANDS
 from .route_router import InMemoryDedupeLedger, RouteResult
 
 __all__ = [
@@ -255,6 +256,37 @@ SURFACES: tuple[Surface, ...] = (
                            "private_reply", "long_text"),
         evidence="LocalAdapter stdin/stdout; buttons ride as action "
                  "lines, media as a printed path line",
+    ),
+    Surface(
+        id="sms", label="SMS (Twilio, 1:1 text)",
+        platform="sms", chat_kind="dm", audience="owner",
+        routes=("sms-twilio",),
+        # Wave 22: SMSAdapter existed outside the matrix — every
+        # command typed by text was outside the parity gate. The
+        # surface is real but restricted by design (SMS_COMMANDS in
+        # sms.py: lightweight/read-only kinds only, 160-char
+        # segments, no media/buttons/edit); _verdict_for names the
+        # restriction per cell instead of pretending full parity.
+        capabilities=_caps("text_in", "text_out", "private_reply"),
+        evidence="SMSAdapter (sms.py): DM-only, SMS_COMMANDS "
+                 "restricted set with honest needs-the-app reply, "
+                 "numbered <=160-char segments, off by default "
+                 "(NM_CHAT_SMS_ENABLED + from-number)",
+    ),
+    Surface(
+        id="webhook", label="Webhook (inbound JSON POST)",
+        platform="webhook", chat_kind="mixed", audience="mixed",
+        routes=("webhook-http",),
+        # Wave 22: WebhookAdapter likewise sat outside the gate.
+        # Sender identity rides in the payload behind a shared
+        # secret, so it is a mixed-audience surface: personal
+        # replies leave via the private lane, never trust the
+        # payload's sender claim as owner proof.
+        capabilities=_caps("text_in", "text_out", "private_reply",
+                           "long_text"),
+        evidence="WebhookAdapter (webhook.py): POST /hook/<key> "
+                 "JSON in, reply_url or take_parts polling out; "
+                 "no buttons/edit/media seam in code",
     ),
     Surface(
         id="voice", label="Voice (voice-note in, spoken reply out)",
@@ -499,6 +531,31 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "status arrives as a DM",
             f"send /{kind} as a DM or in the self-chat — it runs "
             "there with the status quoted as context")
+
+    # SMS: a restricted surface by design (cost + 160-char
+    # segments). Kinds outside SMS_COMMANDS get the adapter's
+    # honest needs-the-app reply — platform-limited, never silent,
+    # never faked. Allowed catalog kinds chunk into segments.
+    if sid == "sms":
+        if kind not in SMS_COMMANDS:
+            return cell(
+                Verdict.PLATFORM_LIMITED,
+                "SMS runs a restricted lightweight command set "
+                "(sms.SMS_COMMANDS); this kind needs the app",
+                "dispatch answers the needs-the-app truth in "
+                "words; run it on a full surface (self-chat / "
+                "personal bot / web)")
+        if "catalog" in tags:
+            return cell(
+                Verdict.DEGRADED,
+                "catalog reply segments at the 160-char SMS cap, "
+                "billed per segment",
+                "numbered lossless segments (split_sms / "
+                "chunk_reply); every entry reachable, never "
+                "truncation")
+        return cell(Verdict.WORKS,
+                    "in the SMS restricted set; dispatches with a "
+                    "non-empty segmented reply")
 
     # Platform-bound kinds: honest platform truth at dispatch, named
     # here so no wave re-discovers it from a user report.
@@ -949,8 +1006,15 @@ class DispatchContext:
     #: DM. Tenant-scoped by construction: only the caller's own
     #: groups may be offered, and completion re-checks membership.
     known_groups: tuple[tuple[str, str], ...] = ()
+    #: Host chat kind (dm | group | channel | "" unknown). Voice
+    #: inherits its host chat: the full-card remedy may only land
+    #: a personal card in a DM host, never a group room.
+    chat_kind: str = ""
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "chat_kind",
+            str(self.chat_kind or "").strip().lower())
         surface_by_id(self.surface)  # unknown surface = wiring bug
         for name in ("tenant_id", "chat_id", "user_id", "addressee",
                      "message_id"):
@@ -1190,23 +1254,41 @@ def chunk_reply(text: str, surface: str | Surface, *,
     body = str(text or "")
     if len(body) <= cap:
         return (body,) if body else ()
-    # Reserve room for the widest plausible marker.
+    def _split(budget: int) -> list[str]:
+        # Pack whole lines (newline kept with its line); hard-
+        # split only a single over-long line. Concatenating the
+        # stripped parts returns the original EXACTLY, blank
+        # lines and hard splits included (wave 22: the previous
+        # join-with-newline shape collapsed blank lines and
+        # inserted newlines inside hard-split lines).
+        parts: list[str] = []
+        current = ""
+        for segment in body.splitlines(keepends=True) or [""]:
+            pieces = [segment[i:i + budget]
+                      for i in range(0, len(segment), budget)] \
+                or [""]
+            for piece in pieces:
+                if len(current) + len(piece) <= budget:
+                    current += piece
+                else:
+                    parts.append(current)
+                    current = piece
+        if current or not parts:
+            parts.append(current)
+        return parts
+
+    # Reserve room for the marker; widen the reserve and re-split
+    # when the part count outgrows the first estimate, so no part
+    # ever exceeds the cap however many parts there are.
     budget = max(20, cap - 12)
-    parts: list[str] = []
-    current = ""
-    for line in body.split("\n"):
-        pieces = [line[i:i + budget]
-                  for i in range(0, len(line), budget)] or [""]
-        for piece in pieces:
-            candidate = piece if not current \
-                else f"{current}\n{piece}"
-            if len(candidate) <= budget:
-                current = candidate
-            else:
-                parts.append(current)
-                current = piece
-    if current or not parts:
-        parts.append(current)
+    parts = _split(budget)
+    while True:
+        total = len(parts)
+        marker = len(f"({total}/{total}) ")
+        if budget + marker <= cap or budget <= 20:
+            break
+        budget = max(20, cap - marker)
+        parts = _split(budget)
     total = len(parts)
     return tuple(f"({i}/{total}) {part}"
                  for i, part in enumerate(parts, 1))
@@ -1314,6 +1396,12 @@ def remedy_kind(cell: Cell) -> str:
     text = f"{cell.reason} {cell.remedy}".lower()
     if cell.surface == "whatsapp-status":
         return "status_redirect"
+    if "personal control by voice" in text:
+        # Wave 22: a personal reply by voice is a private-lane
+        # shape, NOT spoken-summary-plus-card — classifying it as
+        # the card remedy sent the full personal text to the host
+        # chat, which may be a group room.
+        return "private_lane_pointer"
     if "chunk" in text or "reader route" in text:
         return "lossless_chunking"
     if "numbered" in text or "list-message" in text:
@@ -1576,6 +1664,15 @@ class ParityDispatcher:
                 outcome = self._dispatch(body, ctx)
                 return self._with(outcome, pending_cancelled=True)
             self.pending.discard(ctx)
+            picked_kind = self._slash_word(command.strip()) \
+                if command.strip().startswith("/") else entry.command
+            if not self._may_run(picked_kind, ctx):
+                return DispatchOutcome(
+                    reply=(f"/{picked_kind} isn't available to you "
+                           "here — nothing ran."),
+                    command=picked_kind, surface=ctx.surface,
+                    pending_cancelled=True,
+                    detail="pick grant no longer held at completion")
             outcome = self._dispatch(command, ctx)
             return self._with(outcome, pending_completed=command)
         # Free-text / choice input.
@@ -1653,6 +1750,20 @@ class ParityDispatcher:
                     remedy_applied=True,
                     detail="status tray has no command intake; "
                            "redirected, not run")
+        # SMS restricted set: a kind outside SMS_COMMANDS gets the
+        # honest needs-the-app answer and does NOT run here —
+        # the matrix cell and the dispatch must agree (wave 22).
+        if ctx.surface == "sms" and stripped.startswith("/"):
+            kind = parsed.kind if parsed is not None \
+                and parsed.kind != "error" else self._slash_word(stripped)
+            if kind not in SMS_COMMANDS:
+                return DispatchOutcome(
+                    reply=SMS_BLOCKED_REPLY,
+                    command=kind, surface=ctx.surface,
+                    remedy_kind="platform_redirect",
+                    remedy_applied=True,
+                    detail="outside the SMS restricted command "
+                           "set; redirected, not run")
         if parsed is None:
             return self._dispatch_unparsed(body, stripped, ctx)
         if parsed.kind == "error" and parsed.usage_error is not None:
@@ -1667,6 +1778,14 @@ class ParityDispatcher:
                                      chat_id=group_key)
                 return self._dispatch(cleaned, target,
                                       group_resolved=group_key)
+            # A group verb in a DM that parses as a usage error
+            # still must name its group first: running the
+            # handler here to fetch a usage reply executed it
+            # against the DM tenant (wave 22).
+            named_outcome = self._name_the_group(
+                body, ctx, parsed.usage_error.command)
+            if named_outcome is not None:
+                return named_outcome
             return self._dispatch_usage_error(body, ctx, parsed)
         # Name-the-group: a group verb in a DM must name its room.
         if not group_resolved:
@@ -1681,8 +1800,14 @@ class ParityDispatcher:
 
     def _dispatch_unparsed(self, body: str, stripped: str,
                            ctx: DispatchContext) -> DispatchOutcome:
+        # Wave 22: the side-delivery baseline is the counter
+        # BEFORE this dispatch. Reading it against 0 let a
+        # cumulative counter from an earlier message mask a
+        # silent unknown-slash / handler exception forever.
+        probes_before = self._probe_state(ctx)
         reply, error = self._call_handler(body, ctx)
-        if _reply_text(reply) or self._side_acked(ctx, 0):
+        if _reply_text(reply) or self._side_acked(
+                ctx, probes_before):
             return DispatchOutcome(reply=reply, surface=ctx.surface)
         if error is not None and stripped.startswith("/"):
             return self._silent_fallback(ctx, self._slash_word(stripped),
@@ -1706,11 +1831,12 @@ class ParityDispatcher:
                               parsed: Any) -> DispatchOutcome:
         error = parsed.usage_error
         may_run = self._may_run(error.command, ctx)
-        delivered_before = self._delivered(ctx)
+        probes_before = self._probe_state(ctx)
         reply, handler_error = self._call_handler(body, ctx)
         acked = not assess_reply(
             error.command, ctx.surface, reply,
-            delivered=max(0, self._delivered(ctx) - delivered_before),
+            delivered=max(
+                0, self._delivered(ctx) - probes_before[0]),
             media_delivered=self._probe(self._media_probe, ctx),
             ack_sent=self._probe(self._ack_probe, ctx)).is_silent
         was_silent = not acked
@@ -1748,11 +1874,12 @@ class ParityDispatcher:
 
     def _dispatch_command(self, body: str, ctx: DispatchContext,
                           kind: str) -> DispatchOutcome:
-        delivered_before = self._delivered(ctx)
+        probes_before = self._probe_state(ctx)
         reply, handler_error = self._call_handler(body, ctx)
         verdict = assess_reply(
             kind, ctx.surface, reply,
-            delivered=max(0, self._delivered(ctx) - delivered_before),
+            delivered=max(
+                0, self._delivered(ctx) - probes_before[0]),
             media_delivered=self._probe(self._media_probe, ctx),
             ack_sent=self._probe(self._ack_probe, ctx))
         if verdict.is_silent:
@@ -1816,15 +1943,26 @@ class ParityDispatcher:
         cell = cell_for(kind, ctx.surface)
         if cell is None or remedy_kind(cell) != "name_the_group":
             return None
-        lowered = body.lower()
-        for group_key, label in ctx.known_groups:
-            for needle in (group_key, label):
-                if needle and needle.lower() in lowered:
-                    start = lowered.index(needle.lower())
-                    cleaned = (body[:start]
-                               + body[start + len(needle):])
-                    cleaned = " ".join(cleaned.split()) or f"/{kind}"
-                    return group_key, cleaned
+        # Wave 22: substring matching retargeted dispatch at the
+        # wrong tenant — "crew" inside "crewmember" matched the
+        # Crew group and mangled the command, and "Alpha" beat
+        # "Alpha Crew" by list order. Match whole phrases only
+        # (non-word boundaries), longest needle first, so the
+        # named group is the group actually named.
+        needles = sorted(
+            {(group_key, needle)
+             for group_key, label in ctx.known_groups
+             for needle in (group_key, label) if needle},
+            key=lambda pair: -len(pair[1]))
+        for group_key, needle in needles:
+            match = re.search(
+                r"(?<!\w)" + re.escape(needle) + r"(?!\w)",
+                body, re.IGNORECASE)
+            if match:
+                cleaned = (body[:match.start()]
+                           + body[match.end():])
+                cleaned = " ".join(cleaned.split()) or f"/{kind}"
+                return group_key, cleaned
         return None
 
     def _name_the_group(self, body: str, ctx: DispatchContext,
@@ -1847,10 +1985,13 @@ class ParityDispatcher:
             return None  # no grant: handler denial, no prompt leak
         named = self._named_group_in_body(body, ctx, kind)
         if named is not None:
-            group_key, _cleaned = named
+            group_key, cleaned = named
             target = _dc_replace(ctx, tenant_id=group_key,
                                  chat_id=group_key)
-            return self._dispatch(body, target,
+            # Dispatch the cleaned body (name removed), matching
+            # the usage-error path — the handler acts on the
+            # command, not on command-plus-group-name text.
+            return self._dispatch(cleaned, target,
                                   group_resolved=group_key)
         if ctx.known_groups:
             prompt = (
@@ -1900,7 +2041,21 @@ class ParityDispatcher:
         if not group_key and not entry.group_choices:
             # Free-text naming (owner/admin with no candidate list):
             # the named text is the group identity; the handler
-            # still validates the grant for that room.
+            # still validates the grant for that room. The grant
+            # is re-checked HERE first (wave 22): a revoked
+            # owner/admin must not retarget dispatch at an
+            # arbitrary tenant by typing its name.
+            if not (ctx.is_owner or ctx.is_group_admin):
+                self.pending.discard(ctx)
+                return DispatchOutcome(
+                    reply=(f"you're not an admin for that group "
+                           f"anymore, so /{entry.command} didn't "
+                           "run there."),
+                    command=entry.command, surface=ctx.surface,
+                    pending_cancelled=True,
+                    remedy_kind="name_the_group",
+                    detail="group grant no longer held at "
+                           "free-text completion")
             group_key = label = answer
         if not group_key:
             attempts = self.pending.record_attempt(ctx)
@@ -2058,6 +2213,15 @@ class ParityDispatcher:
         surface = surface_by_id(ctx.surface)
         overflow = ctx.surface in ("whatsapp-group", "whatsapp-dm") \
             and len(actions) > 3
+        # Only actions this caller may actually run get numbers:
+        # a pick card must never become a grant bypass (wave 22 —
+        # a stranger's numbered pick executed a personal command
+        # because arming and completion both skipped the check).
+        actions = [(label, cmd) for label, cmd in actions
+                   if self._may_run(
+                       self._slash_word(cmd.strip())
+                       if cmd.strip().startswith("/") else kind,
+                       ctx)]
         if actions and (not surface.has("buttons") or overflow) \
                 and not outcome.pending_armed:
             armed = self.pending.arm(
@@ -2082,6 +2246,14 @@ class ParityDispatcher:
                     (outcome.detail + "; ") if outcome.detail else ""
                 ) + ("private sender not wired: caller must route "
                      "this reply private, not into the room")
+                if ctx.surface == "voice":
+                    # Speak only the pointer; the full personal
+                    # text stays in reply for the caller to route
+                    # private — never card it to the host chat,
+                    # which may be a group room (wave 22).
+                    changes["spoken_text"] = \
+                        private_lane_pointer(kind)
+                    changes["card_text"] = text
                 return self._with(outcome, reply=reply, **changes)
             state, detail = self._send_deduped(
                 self._private_sender, "private", ctx, kind, text)
@@ -2089,6 +2261,10 @@ class ParityDispatcher:
                 changes.update(
                     remedy_applied=True, private_delivered=True,
                     deduped=state == "deduped", detail=detail)
+                if ctx.surface == "voice":
+                    changes["spoken_text"] = \
+                        private_lane_pointer(kind)
+                    changes["card_text"] = text
                 return self._with(
                     outcome, reply=private_lane_pointer(kind),
                     **changes)
@@ -2240,10 +2416,22 @@ class ParityDispatcher:
         except Exception:  # noqa: BLE001 - probe never eats a reply
             return 0
 
-    def _side_acked(self, ctx: DispatchContext, before: int) -> bool:
-        return self._delivered(ctx) > before \
-            or self._probe(self._media_probe, ctx) \
-            or self._probe(self._ack_probe, ctx)
+    def _probe_state(
+            self, ctx: DispatchContext) -> tuple[int, bool, bool]:
+        """Side-delivery probe snapshot BEFORE a dispatch."""
+        return (self._delivered(ctx),
+                self._probe(self._media_probe, ctx),
+                self._probe(self._ack_probe, ctx))
+
+    def _side_acked(self, ctx: DispatchContext,
+                    before: tuple[int, bool, bool]) -> bool:
+        """True when this dispatch was acked on the side: the
+        delivered counter ADVANCED during it (a stale cumulative
+        count is not this command's ack, wave 22), or the
+        caller attests media/ack for this dispatch (a level
+        attestation closing over the parsed reply kind)."""
+        delivered, media, ack = self._probe_state(ctx)
+        return delivered > before[0] or media or ack
 
     @staticmethod
     def _probe(probe: Callable[[DispatchContext], bool] | None,

@@ -304,7 +304,7 @@ def parallel_map(items: Iterable[Any], fn: Callable[[Any], Any], *,
     width = resolve_workers(workers, items=len(seq))
     executor = PriorityLaneExecutor(
         workers=max(2, width), interactive_reserve=1,
-        thread_name_prefix="nm-immune")
+        thread_name_prefix="nm-immune", work_kind="unknown")
     try:
         futures = [executor.submit(
             fn, item,
@@ -334,7 +334,7 @@ def speed_proof(items: int = 24, *, sleep_s: float = 0.02,
     from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
     gate = threading.Event()
     executor = PriorityLaneExecutor(workers=4, interactive_reserve=1,
-                                    thread_name_prefix="nm-immune-owner")
+                                    thread_name_prefix="nm-immune-owner", work_kind="io")
     try:
         blockers = [executor.submit(gate.wait, 5, priority=BACKGROUND,
                                     key=f"bg-{i}") for i in range(3)]

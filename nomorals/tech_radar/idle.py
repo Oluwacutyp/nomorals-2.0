@@ -84,14 +84,26 @@ def _spec_for(radar: TechRadar, job: IdleJob) -> IdleScheduleSpec:
         make_work=lambda job=job: radar.run_idle_job(job))
 
 
-def tech_radar_idle_schedule(radar: Optional[TechRadar] = None,
+def tech_radar_idle_schedule(radar: Optional[TechRadar] = None, *,
+                             include_producers: bool = False,
                              ) -> list[IdleScheduleSpec]:
     """Schedule specs for every idle job the radar currently has
     (source scans, re-evaluations, prototypes, assumption audit,
     be-first benchmarks).  Re-call after scans/ingests: new signals
-    add new labelled jobs."""
+    add new labelled jobs.
+
+    ``include_producers=True`` (wave 22, the boot wiring) adds the
+    code-side producer cycle -- stale-assumption audit, dependency
+    drift, platform matrix gaps, department benchmark gaps -- as
+    labelled daily learning work against the durable radar.  Default
+    off so bare schedule construction stays hermetic (no repo scan,
+    no state writes) for tests and dry runs."""
     radar = radar or TechRadar()
-    return [_spec_for(radar, job) for job in radar.idle_jobs()]
+    specs = [_spec_for(radar, job) for job in radar.idle_jobs()]
+    if include_producers:
+        from .producers import producer_idle_schedule
+        specs = producer_idle_schedule() + specs
+    return specs
 
 
 def run_idle_cycle(radar: Optional[TechRadar] = None, *,

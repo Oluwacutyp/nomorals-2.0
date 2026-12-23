@@ -956,7 +956,7 @@ def _prefetch_metrics(rules, metrics_fn, workers=None):
 
     with ThreadPoolExecutor(
             max_workers=width,
-            thread_name_prefix="nm-guardrails") as pool:
+            thread_name_prefix="nm-guardrails", work_kind="io") as pool:
         list(pool.map(_fetch, adsets))
     live_fn = metrics_fn
 

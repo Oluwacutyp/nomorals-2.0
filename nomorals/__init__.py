@@ -264,7 +264,7 @@ def preload(*names: str, parallel: bool = False,
         from .core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         lanes = workers or min(8, len(wanted))
-        with ThreadPoolExecutor(max_workers=lanes) as pool:
+        with ThreadPoolExecutor(max_workers=lanes, work_kind="unknown") as pool:
             outcomes = list(pool.map(load_one, wanted))
         result = dict(zip(wanted, outcomes))
     else:

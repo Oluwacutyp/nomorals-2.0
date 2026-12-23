@@ -163,6 +163,9 @@ def rollback_many(names: Optional[Iterable[str]] = None, *,
             with ThreadPoolExecutor(
                     max_workers=width,
                     thread_name_prefix="tier0-lane") as pool:
+                # Arbitrary promotion rollback; layer-0 leaf pool
+                # cannot route, label is census truth only.
+                pool.work_kind = "unknown"  # type: ignore[attr-defined]
                 list(pool.map(_one, runnable))
     ordered = [results[n] for n in record_order if n in results]
     ordered += [results[n] for n in selected if n not in record_order]

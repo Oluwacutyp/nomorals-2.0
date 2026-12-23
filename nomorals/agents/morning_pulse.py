@@ -399,7 +399,11 @@ def _journal_missed_skip(context: Any, slot: str, job_name: str,
                   f"not fired (missed_fire_policy=skip); next firing "
                   f"stays on the clock")
     _log.info("pulse/%s: %s", slot, reason)
-    _ledger(context, "skipped", reason, ok=False, metadata={
+    # The ledger summary names the slot: catchup_decision's reason
+    # is slot-agnostic, and a skipped row that doesn't say WHICH
+    # pulse was missed is not journaled by name.
+    summary = reason if slot in reason else f"{slot} pulse: {reason}"
+    _ledger(context, "skipped", summary, ok=False, metadata={
         "slot": slot, "job": job_name, "lateness_s": lateness,
         "missed_fire_policy": _slot_policy(context, slot,
                                            scope=scope),

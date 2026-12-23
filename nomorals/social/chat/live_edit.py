@@ -52,6 +52,7 @@ best-effort, exactly like progress edits already are.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import threading
@@ -513,6 +514,16 @@ ROUTE_CAPABILITIES: dict[str, RouteCapability] = {
         evidence=(VERIFIED_IN_CODE, VERIFIED_DOCS),
         seam="none (SMS cannot edit a delivered message)",
         fallback="the buffered final is the only send"),
+    # WhatsApp Cloud API: no message edit verb exists; buffer
+    # and send the complete final once (templates/24h window
+    # are the route's shape, not an edit seam).
+    "whatsapp-cloud": _cap(
+        route="whatsapp-cloud", mode=LiveEditMode.NEW_MESSAGE,
+        own_only=True, edit_window_s=None, min_interval_s=0.0,
+        buttons_final="interactive", draft_private_only=False,
+        evidence=(VERIFIED_DOCS, NOT_WIRED, UNVERIFIED_LIVE),
+        seam="none (Cloud API has no edit; route not provisioned)",
+        fallback="the buffered final is the only send"),
     "webhook": _cap(
         route="webhook", mode=LiveEditMode.NEW_MESSAGE, own_only=True,
         edit_window_s=None, min_interval_s=0.0, buttons_final="none",
@@ -536,6 +547,30 @@ _ROUTE_ALIASES = {
     "telegram-mtproto": "telegram",
     "cli": "local",
     "console": "local",
+    # Wave 22: route_router route ids and parity surface ids
+    # resolve to the same rows. Before this, capability_for(
+    # "tg-bot-api-public") / ("wa-whatsmeow") fell through to
+    # the unknown-route NEW_MESSAGE contract — a route that CAN
+    # edit silently buffered instead, per-route fallback wrong
+    # for every router-named route.
+    "tg-bot-api-personal": "telegram-personal",
+    "tg-bot-api-public": "telegram-bot",
+    "tg-mtproto-bot": "telegram-mtproto-bot",
+    "tg-mtproto-userbot": "telegram",
+    "wa-whatsmeow": "whatsapp",
+    "wa-baileys": "whatsapp",
+    "discord-gateway": "discord",
+    "web-console": "web",
+    "cli-local": "local",
+    "wa-cloud": "whatsapp-cloud",
+    "sms-twilio": "sms",
+    "webhook-http": "webhook",
+    "telegram-personal": "telegram-personal",
+    "telegram-public": "telegram-bot",
+    "whatsapp-self": "whatsapp",
+    "whatsapp-dm": "whatsapp",
+    "whatsapp-group": "whatsapp",
+    "whatsapp-status": "whatsapp",
 }
 
 
@@ -607,19 +642,22 @@ def _rate_limit_from_error(text: str) -> float | None:
     return float(match.group(1)) if match else 1.0
 
 
-def _norm_send_result(result: Any) -> str | None:
+def _norm_send_result(result: Any) -> str | bool | None:
     if result is None or result is False:
         return None
     if isinstance(result, str):
         return result or None
     ok = getattr(result, "ok", None)
     if ok is not None:
-        return str(getattr(result, "message_id", "") or "") or None \
-            if ok else None
+        if not ok:
+            return None
+        # Delivered but id-less: True, not None. Reporting a
+        # landed send as refused invites a duplicate fallback.
+        return str(getattr(result, "message_id", "") or "") or True
     if isinstance(result, dict):
         if not result.get("ok"):
             return None
-        return str(result.get("message_id") or "") or None
+        return str(result.get("message_id") or "") or True
     return str(result) or None
 
 
@@ -636,14 +674,24 @@ def adapter_transport(adapter: Any, chat: Any, *,
     back exactly once). Adapters without a queue edit directly.
     """
 
-    def _send(text: str, buttons: Any) -> str | None:
+    def _accepts(fn: Any, name: str) -> bool:
         try:
-            result = adapter.send(
-                chat, text, buttons=buttons,
-                origin_command=origin_command or None)
-        except TypeError:
-            result = adapter.send(chat, text, buttons=buttons)
-        return _norm_send_result(result)
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+        return name in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD
+            for p in params.values())
+
+    def _send(text: str, buttons: Any) -> str | bool | None:
+        # Wave 22: decide kwargs from the signature, never by
+        # catching TypeError — an adapter that raises TypeError
+        # internally AFTER delivering would be retried into a
+        # duplicate send.
+        kwargs: dict[str, Any] = {"buttons": buttons}
+        if _accepts(adapter.send, "origin_command"):
+            kwargs["origin_command"] = origin_command or None
+        return _norm_send_result(adapter.send(chat, text, **kwargs))
 
     def _edit(message_id: str, text: str, buttons: Any) -> Any:
         interim = buttons is None and not _edit.final  # type: ignore[attr-defined]
@@ -663,13 +711,12 @@ def adapter_transport(adapter: Any, chat: Any, *,
         edit_message = getattr(adapter, "edit_message", None)
         if not callable(edit_message):
             return False
-        try:
-            result = edit_message(
-                chat, message_id, text, buttons=buttons,
-                parse_mode=parse_mode, origin_command=origin_command)
-        except TypeError:
-            result = edit_message(chat, message_id, text,
-                                  buttons=buttons)
+        kwargs = {"buttons": buttons}
+        if _accepts(edit_message, "parse_mode"):
+            kwargs["parse_mode"] = parse_mode
+        if _accepts(edit_message, "origin_command"):
+            kwargs["origin_command"] = origin_command
+        result = edit_message(chat, message_id, text, **kwargs)
         # Normalise the adapters' three verdict shapes.
         if isinstance(result, dict):
             if result.get("ok"):
@@ -760,6 +807,9 @@ class LiveEditSession:
         self._edit_dead = False   # interim edit refused: buffer now
         self._draft_dead = False
         self._result: LiveStreamResult | None = None
+        # Terminals are exactly-once even when a ticker thread
+        # and the caller race finish/cancel (wave 22).
+        self._lock = threading.RLock()
         self._edits_attempted = 0
         self._coalesced = 0
         self._dropped = 0
@@ -798,6 +848,13 @@ class LiveEditSession:
                 message_id = self._transport.send(text, [])
             except Exception:  # noqa: BLE001 - buffer, final sends
                 message_id = None
+            if message_id is True:
+                # Placeholder landed but the route gave no id:
+                # it cannot be edited, so buffer for the final
+                # send rather than editing a bogus "True" id.
+                self._edit_dead = True
+                self._displayed = text
+                return True
             if message_id:
                 self.message_id = str(message_id)
                 self._placeholder_at = self._clock()
@@ -950,8 +1007,18 @@ class LiveEditSession:
 
     def _terminal(self, state: str, final: str,
                   buttons: Any) -> LiveStreamResult:
+        with self._lock:
+            return self._terminal_locked(state, final, buttons)
+
+    def _terminal_locked(self, state: str, final: str,
+                         buttons: Any) -> LiveStreamResult:
         if self._result is not None:
             return self._result  # exactly one terminal, ever
+        if not str(final or "").strip():
+            # An empty final is a silent no-reply wearing a
+            # terminal costume: land an honest placeholder line
+            # instead of editing/sending nothing.
+            final = "— no reply text was produced."
         if not self._started:
             self.start()
         self._pending = None
@@ -1006,7 +1073,8 @@ class LiveEditSession:
                 message_id = None
                 error = error or str(exc)
             if message_id:
-                self.message_id = str(message_id)
+                if message_id is not True:
+                    self.message_id = str(message_id)
                 ok = True
                 error = ""
             elif not error:

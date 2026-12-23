@@ -161,7 +161,7 @@ class ResearchScheduler:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="nm-research-jobs") as pool:
+                    thread_name_prefix="nm-research-jobs", work_kind="unknown") as pool:
                 return list(pool.map(self._run_one, due))
         return [self._run_one(job) for job in due]
 

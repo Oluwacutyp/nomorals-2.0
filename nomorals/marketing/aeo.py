@@ -824,7 +824,7 @@ class AEOTracker:
 
                 with ThreadPoolExecutor(
                         max_workers=width,
-                        thread_name_prefix="nm-aeo") as pool:
+                        thread_name_prefix="nm-aeo", work_kind="io") as pool:
                     answers = list(pool.map(_ask, pairs))
             else:
                 answers = [_ask(pair) for pair in pairs]
@@ -855,7 +855,7 @@ class AEOTracker:
 
                 with ThreadPoolExecutor(
                         max_workers=width,
-                        thread_name_prefix="nm-aeo-verify") as pool:
+                        thread_name_prefix="nm-aeo-verify", work_kind="io") as pool:
                     list(pool.map(_verify, pending))
             else:
                 for item in pending:

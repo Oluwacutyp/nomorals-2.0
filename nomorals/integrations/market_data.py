@@ -2611,7 +2611,7 @@ def batch_quotes(symbols: list[str],
         from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
         lanes = PriorityLaneExecutor(
-            workers=workers, thread_name_prefix="market-quotes")
+            workers=workers, thread_name_prefix="market-quotes", work_kind="io")
         try:
             futures = [lanes.submit(
                 _one, i, sym,
@@ -2627,7 +2627,7 @@ def batch_quotes(symbols: list[str],
 
         width = workers or min(16, len(items))
         with ThreadPoolExecutor(max_workers=max(1, width),
-                                thread_name_prefix="market-quotes") as pool:
+                                thread_name_prefix="market-quotes", work_kind="io") as pool:
             list(pool.map(lambda pair: _one(*pair), enumerate(items)))
     return [r for r in results if r is not None]
 

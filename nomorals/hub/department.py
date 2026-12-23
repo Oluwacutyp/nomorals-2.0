@@ -254,7 +254,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                             "error": f"{type(exc).__name__}: {exc}"})
     else:
         with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="hub-lane") as pool:
+                                thread_name_prefix="hub-lane", work_kind="unknown") as pool:
             futures = [pool.submit(fn, item) for item in seq]
             for fut in futures:  # input order, never completion order
                 try:

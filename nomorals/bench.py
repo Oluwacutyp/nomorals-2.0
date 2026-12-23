@@ -948,7 +948,7 @@ def run_benchmarks(quick: bool = False, *, parallel: bool = False,
                 workers=max(1, width),
                 interactive_reserve=sizing["owner_reserve"],
                 aging_s=sizing["aging_s"],
-                thread_name_prefix="nm-bench") as lanes:
+                thread_name_prefix="nm-bench", work_kind="unknown") as lanes:
             futures = [lanes.submit(_run_unit, unit,
                                     priority=priority,
                                     key=f"bench:{unit['name']}")
@@ -1220,7 +1220,7 @@ def speed_proof(units: int = 12, *, workers: int = 6,
 
     with PriorityLaneExecutor(
             workers=max(2, workers), interactive_reserve=1,
-            thread_name_prefix="nm-bench-proof") as lanes:
+            thread_name_prefix="nm-bench-proof", work_kind="io") as lanes:
         started = time.perf_counter()
         futures = [lanes.submit(time.sleep, unit_s,
                                 priority=BACKGROUND,
@@ -1289,7 +1289,7 @@ def _proof_core(unit_s: float) -> dict[str, Any]:
         return i
 
     with PriorityLaneExecutor(workers=6, interactive_reserve=1,
-                              thread_name_prefix="nm-proof-core") as lanes:
+                              thread_name_prefix="nm-proof-core", work_kind="io") as lanes:
         futures = [lanes.submit(keyed, i, priority=STANDARD,
                                 key="same-conversation")
                    for i in range(6)]

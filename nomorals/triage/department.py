@@ -691,7 +691,7 @@ def assess_issue(item: dict[str, Any], *, record: bool = True,
         if parallel_stages:
             with ThreadPoolExecutor(
                     max_workers=2,
-                    thread_name_prefix="nm-triage-stage") as pool:
+                    thread_name_prefix="nm-triage-stage", work_kind="unknown") as pool:
                 classify_f = pool.submit(_classify_one, item)
                 urgency_f = pool.submit(
                     _urgency.score_issue,
@@ -761,7 +761,7 @@ class TriagePipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-triage")
+            thread_name_prefix="nm-triage", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()

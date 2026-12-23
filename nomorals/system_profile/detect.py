@@ -469,7 +469,7 @@ def detect_disks(system: str | None = None) -> dict[str, Any]:
                 width = resolve_workers(items=len(real_devs))
                 with ThreadPoolExecutor(
                         max_workers=width,
-                        thread_name_prefix="sysprofile-disk") as pool:
+                        thread_name_prefix="sysprofile-disk", work_kind="io") as pool:
                     devices = list(pool.map(_device, real_devs))
             if not devices:
                 gaps.append("no block-device identity readable under "
@@ -578,7 +578,7 @@ def detect_network_identity(
             width = resolve_workers(items=len(names))
             with ThreadPoolExecutor(
                     max_workers=width,
-                    thread_name_prefix="sysprofile-iface") as pool:
+                    thread_name_prefix="sysprofile-iface", work_kind="io") as pool:
                 interfaces = list(pool.map(_iface, names))
         if not interfaces:
             gaps.append("no network interfaces enumerated")

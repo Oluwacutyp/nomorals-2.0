@@ -46,9 +46,10 @@ import os
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -271,7 +272,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
                             "error": f"{type(exc).__name__}: {exc}"})
         return out
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="pulses-lane") as pool:
+                            thread_name_prefix="pulses-lane", work_kind="unknown") as pool:
         futures = [pool.submit(fn, item) for item in seq]
         out = []
         failures = 0

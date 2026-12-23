@@ -630,7 +630,7 @@ class CodewsPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-codews")
+            thread_name_prefix="nm-codews", work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()
@@ -1053,7 +1053,7 @@ def workspace_snapshot(root: str) -> dict[str, Any]:
     try:
         with ThreadPoolExecutor(
                 max_workers=3,
-                thread_name_prefix="nm-codews-snap") as pool:
+                thread_name_prefix="nm-codews-snap", work_kind="io") as pool:
             status_f = pool.submit(ws.status)
             branches_f = pool.submit(ws.branches)
             log_f = pool.submit(ws.log, 5)

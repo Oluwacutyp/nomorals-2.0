@@ -488,7 +488,7 @@ class DevonEndpoints:
 
         self._executor = PriorityLaneExecutor(
             workers=self.config.workers or None,
-            thread_name_prefix="devon-endpoints-job")
+            thread_name_prefix="devon-endpoints-job", work_kind="unknown")
         self._started = time.time()
 
     # -- plumbing ------------------------------------------------------

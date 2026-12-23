@@ -94,7 +94,7 @@ __all__ = [
     "EconomyPersistenceError", "BankBlacklistedError",
     "HEIST_RULES_VERSION", "BLACKLIST_FIRST_H", "BLACKLIST_REPEAT_H",
     "season_key", "current_season",
-    "format_statement",
+    "format_statement", "canonical_member_key",
 ]
 
 #: The unit. Always "sparks" in user-facing text — never "coins" (which
@@ -480,6 +480,45 @@ class LedgerEntry:
         )
 
 
+def canonical_member_key(member: Any) -> str:
+    """One person, one economy identity — across surface spellings.
+
+    Wave-22 root fix: the same human arriving as
+    ``12345@s.whatsapp.net``, ``12345@c.us``, ``12345:4@s.whatsapp.net``
+    (device suffix), ``+12345`` and bare ``12345`` was five economy
+    members: five mining cooldowns, five decaying-rate ladders,
+    five earn caps, split balances.  Phone-JID spellings collapse
+    to the bare digits.  A WhatsApp LID (``12345@lid``) does NOT
+    collapse into the phone digits: a LID is an opaque id whose
+    link to a phone number is known only to the member registry,
+    so it keeps its own ``lid:`` namespace — merging it by digits
+    could fuse two different people, and an unknown link stays
+    labelled unknown rather than guessed.  Pseudo-members
+    (``bank:…``, ``jackpot:``) and plain ids pass through.
+    """
+    text = str(member or "").strip()
+    if not text:
+        return ""
+    low = text.lower()
+    for suffix in ("@s.whatsapp.net", "@c.us"):
+        if low.endswith(suffix):
+            local = text[: -len(suffix)].split(":", 1)[0]
+            digits = "".join(c for c in local if c.isdigit())
+            return digits or text
+    if low.endswith("@lid"):
+        local = text[:-4].split(":", 1)[0]
+        digits = "".join(c for c in local if c.isdigit())
+        return f"lid:{digits}" if digits else text
+    if text.startswith("+") and text[1:].replace(" ", "").isdigit():
+        return "".join(c for c in text if c.isdigit())
+    return text
+
+
+def _same_member(a: Any, b: Any) -> bool:
+    return canonical_member_key(a) == canonical_member_key(b)
+
+
+
 class GroupEconomy:
     """Group ledger + quests + shop + treasury + seasons + mining.
 
@@ -498,12 +537,42 @@ class GroupEconomy:
 
     # ── persistence ──
     def _group_dir(self, group_id: str) -> Path:
-        safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
-                       for c in str(group_id)).strip("_") or "group"
+        # Collision-proof stem (department.safe_group_stem).
+        # Wave-22 root fix: the lossy sanitizer mapped
+        # "telegram:-100123" and "telegram_-100123" to ONE
+        # directory — two tenants sharing one ledger, balances
+        # and mining state — and ".." escaped the data dir
+        # entirely.  Canonical platform:chat keys keep their
+        # historical stem, so existing data stays put.
+        from .department import safe_group_stem
+
+        return self.data_dir / safe_group_stem(str(group_id))
+
+    def _legacy_group_dir(self, group_id: str) -> Path:
+        safe = "".join(c if c.isalnum() or c in ("_", "-", ".")
+                       else "_" for c in str(group_id)).strip("_") \
+            or "group"
+        if safe in (".", ".."):
+            # The legacy path for these escaped the data dir;
+            # never read or write there again.
+            return self._group_dir(group_id)
         return self.data_dir / safe
 
     def _path(self, group_id: str, name: str) -> Path:
         return self._group_dir(group_id) / f"{name}.json"
+
+    def _read_path(self, group_id: str, name: str) -> Path:
+        """New-stem path, else the pre-fix legacy file (migrated
+        on next save) — unless that folder carries a stem-v2
+        marker, meaning it is another key's new-format data and
+        must never be legacy-read by this tenant."""
+        path = self._path(group_id, name)
+        if not path.exists():
+            legacy = self._legacy_group_dir(group_id) / f"{name}.json"
+            if legacy != path and legacy.exists() and not (
+                    legacy.parent / ".stem-v2").exists():
+                return legacy
+        return path
 
     @contextlib.contextmanager
     def _locked(self, group_id: str):
@@ -541,9 +610,16 @@ class GroupEconomy:
         out: dict[str, Any] = {}
         unreadable: dict[str, str] = {}
         gdir = self._group_dir(group_id)
-        if not gdir.exists():
+        paths = {p.stem: p for p in gdir.glob("*.json")} \
+            if gdir.exists() else {}
+        legacy_dir = self._legacy_group_dir(group_id)
+        if legacy_dir != gdir and legacy_dir.exists() and not (
+                legacy_dir / ".stem-v2").exists():
+            for p in legacy_dir.glob("*.json"):
+                paths.setdefault(p.stem, p)
+        if not paths:
             return out, unreadable
-        for path in sorted(gdir.glob("*.json")):
+        for path in sorted(paths.values()):
             name = path.stem
             try:
                 out[name] = json.loads(
@@ -584,7 +660,7 @@ class GroupEconomy:
 
     def _load_json(self, group_id: str, name: str, default: Any) -> Any:
         try:
-            return json.loads(self._path(group_id, name).read_text(encoding="utf-8"))
+            return json.loads(self._read_path(group_id, name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return default
 
@@ -606,6 +682,15 @@ class GroupEconomy:
             raise EconomyPersistenceError(
                 f"group economy save failed for {group_id}/{name}: "
                 f"{exc} — the operation was not committed") from exc
+        # Stem-v2 marker: this folder is new-format data for
+        # exactly this key; a colliding key whose legacy stem
+        # equals this folder must not legacy-read it.
+        try:
+            (path.parent / ".stem-v2").write_text(
+                str(group_id), encoding="utf-8")
+        except OSError:
+            _log.warning("economy stem-v2 marker write failed "
+                         "for %s", group_id)
 
     # ── per-group economy limits (2026-12-11) ─────────────────────
     # Every limit is opt-in: None = unlimited, and unlimited is the
@@ -664,7 +749,7 @@ class GroupEconomy:
         # history with a single entry — unreadable raises, and the
         # caller freezes economy writes instead (DESIGN §5
         # integrity).  A missing file is a fresh group: empty.
-        path = self._path(group_id, "ledger")
+        path = self._read_path(group_id, "ledger")
         raw: Any = []
         if path.exists():
             try:
@@ -682,7 +767,11 @@ class GroupEconomy:
         for item in raw or []:
             try:
                 e = LedgerEntry.from_dict(item)
-                if e.id:
+                # Tenant filter: a legacy file shared by a
+                # colliding pair never serves the other group's
+                # entries.  Entries with no group recorded are
+                # pre-tagging history and stay readable.
+                if e.id and e.group_id in ("", group_id):
                     out.append(e)
             except (TypeError, ValueError, AttributeError):
                 continue
@@ -807,12 +896,13 @@ class GroupEconomy:
     def balance(self, group_id: str, member: str) -> int:
         """Balance reconstructed from the ledger — the only source of truth."""
         return sum(e.amount for e in self._ledger(group_id)
-                   if e.member == member)
+                   if _same_member(e.member, member))
 
     def balances(self, group_id: str) -> dict[str, int]:
         out: dict[str, int] = {}
         for e in self._ledger(group_id):
-            out[e.member] = out.get(e.member, 0) + e.amount
+            key = canonical_member_key(e.member)
+            out[key] = out.get(key, 0) + e.amount
         return {m: b for m, b in out.items() if b != 0}
 
     def verify(self, group_id: str) -> dict[str, Any]:
@@ -830,7 +920,8 @@ class GroupEconomy:
 
     def statement(self, group_id: str, member: str) -> dict[str, Any]:
         """Per-member statement: entries + balance + badges + disclaimer."""
-        entries = [e for e in self._ledger(group_id) if e.member == member]
+        entries = [e for e in self._ledger(group_id)
+                   if _same_member(e.member, member)]
         return {
             "member": member,
             "balance": sum(e.amount for e in entries),
@@ -858,7 +949,7 @@ class GroupEconomy:
 
     def is_verified(self, group_id: str, member: str) -> bool:
         verified = self._load_json(group_id, "verified", {}) or {}
-        return str(member) in verified
+        return any(_same_member(k, member) for k in verified)
 
     # ── earning ──
     def _earned_in_period(self, group_id: str, member: str,
@@ -867,7 +958,7 @@ class GroupEconomy:
         key = _period_key(period, now)
         total = 0
         for e in self._ledger(group_id):
-            if e.member != member or e.amount <= 0:
+            if not _same_member(e.member, member) or e.amount <= 0:
                 continue
             if e.kind not in ("earn", "mining"):
                 continue
@@ -2102,26 +2193,43 @@ class GroupEconomy:
 
     def claim_rate(self, group_id: str, member: str,
                    now: float | None = None) -> int:
-        """Decaying claim rate: each claim today pays less than the last."""
+        """Decaying claim rate: each claim today pays less than the last.
+
+        Counted over every spelling of the member
+        (:func:`canonical_member_key`) — a JID claim and a bare-id
+        claim are the same person's ladder, not two ladders."""
         now = now if now is not None else time.time()
         day = _period_key("daily", now)
         claims_today = sum(1 for e in self._ledger(group_id)
-                           if e.member == member and e.kind == "mining"
+                           if _same_member(e.member, member)
+                           and e.kind == "mining"
                            and _period_key("daily", e.ts) == day)
         return max(1, round(MINING_BASE_RATE * (MINING_DECAY ** claims_today)))
+
+    def _last_mining_claim(self, group_id: str,
+                           member: str) -> float:
+        """Last claim instant over all spellings of the member:
+        ledger first (the authority), mining.json as fallback."""
+        last_ledger = max(
+            (e.ts for e in self._ledger(group_id)
+             if _same_member(e.member, member)
+             and e.kind == "mining"),
+            default=0.0)
+        if last_ledger:
+            return last_ledger
+        mining = self._load_json(group_id, "mining", {}) or {}
+        return max(
+            (float((v or {}).get("last_claim") or 0)
+             for k, v in mining.items()
+             if _same_member(k, member)),
+            default=0.0)
 
     def mining_status(self, group_id: str, member: str,
                       now: float | None = None) -> dict[str, Any]:
         """Read-only mining-claim state (the claim tick's
         probe): ready or cooling down, and the next rate."""
         now = now if now is not None else time.time()
-        last_ledger = max(
-            (e.ts for e in self._ledger(group_id)
-             if e.member == member and e.kind == "mining"),
-            default=0.0)
-        mining = self._load_json(group_id, "mining", {}) or {}
-        last = last_ledger or float(
-            (mining.get(member) or {}).get("last_claim") or 0)
+        last = self._last_mining_claim(group_id, member)
         left = MINING_CLAIM_COOLDOWN_S - (now - last) \
             if last else 0.0
         return {"ready": left <= 0, "last_claim": last,
@@ -2135,30 +2243,33 @@ class GroupEconomy:
         Mining mints game points only. The rate decays within the day so
         grinding claims is pointless; the hashrate display is engagement,
         not a multiplier.
+
+        Exactly-once per person per cooldown, whatever spelling
+        the surface hands us: the claim is recorded under the
+        canonical member key, and cooldown/rate/cap checks all
+        read across spellings, so JID + bare id + ``+phone``
+        cannot multi-claim.  A LID identity stays distinct until
+        the registry links it (unknown, never guessed).
         """
         now = now if now is not None else time.time()
+        canonical = canonical_member_key(member)
         with self._locked(group_id):
             # The ledger is the cooldown authority (finding D): the
             # award IS the cooldown record, so the pair commits as
             # one save; the mining.json timestamp write remains for
             # display, as post-commit bookkeeping — and the fallback
             # authority for members with no ledger history.
-            last_ledger = max(
-                (e.ts for e in self._ledger(group_id)
-                 if e.member == member and e.kind == "mining"),
-                default=0.0)
-            mining = self._load_json(group_id, "mining", {}) or {}
-            last = last_ledger or float(
-                (mining.get(member) or {}).get("last_claim") or 0)
-            if now - last < MINING_CLAIM_COOLDOWN_S:
+            last = self._last_mining_claim(group_id, canonical)
+            if last and now - last < MINING_CLAIM_COOLDOWN_S:
                 return None
-            rate = self.claim_rate(group_id, member, now)
-            entry = self.award(group_id, member, rate,
+            rate = self.claim_rate(group_id, canonical, now)
+            entry = self.award(group_id, canonical, rate,
                                "mining claim (game points only)",
                                ref="mining", kind="mining", now=now)
             if entry is None:
                 return None  # cap hit or unverified
-            mining[member] = {"last_claim": now}
+            mining = self._load_json(group_id, "mining", {}) or {}
+            mining[canonical] = {"last_claim": now}
             self._post_commit(self._save_json, group_id, "mining",
                               mining)
             return entry
@@ -2181,16 +2292,39 @@ class PrizePool:
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
 
     def _path(self, group_id: str) -> Path:
-        safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
-                       for c in str(group_id)).strip("_") or "group"
+        # Collision-proof stem, same tenant rule as GroupEconomy:
+        # the lossy stem shared one prize pool between colliding
+        # group keys, and ".." escaped the data dir.
+        from .department import safe_group_stem
+
+        return (self.data_dir / safe_group_stem(str(group_id))
+                / "prizes.json")
+
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = "".join(c if c.isalnum() or c in ("_", "-", ".")
+                       else "_" for c in str(group_id)).strip("_") \
+            or "group"
+        if safe in (".", ".."):
+            return self._path(group_id)
         return self.data_dir / safe / "prizes.json"
 
     def _load(self, group_id: str) -> list[dict[str, Any]]:
+        path = self._path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id)
+            if legacy != path and legacy.exists() and not (
+                    legacy.parent / ".stem-v2").exists():
+                path = legacy
         try:
-            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
-            return list(raw) if isinstance(raw, list) else []
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
+        if not isinstance(raw, list):
+            return []
+        # Tenant filter: a legacy pool shared by a colliding
+        # pair never serves the other group's prizes.
+        return [p for p in raw if isinstance(p, dict)
+                and p.get("group_id") in ("", group_id, None)]
 
     def _save(self, group_id: str, prizes: list[dict[str, Any]]) -> None:
         """Persist prizes — or raise (finding B, same contract as
@@ -2206,6 +2340,11 @@ class PrizePool:
             raise EconomyPersistenceError(
                 f"prize save failed for {group_id}: {exc} — the "
                 "operation was not committed") from exc
+        try:
+            (path.parent / ".stem-v2").write_text(
+                str(group_id), encoding="utf-8")
+        except OSError:
+            pass
 
     def create_prize(self, group_id: str, description: str,
                      funded_by_owner: bool = False,
@@ -2230,8 +2369,16 @@ class PrizePool:
         """Redeem a prize to a winner. Refuses unless owner-funded."""
         with _locked_path(self._path(group_id).parent / "economy.lock"):
             prizes = self._load(group_id)
+            # Exact-or-unique-prefix only: the old startswith
+            # match let an EMPTY prize_id redeem the first prize
+            # in the pool, and an ambiguous prefix redeem an
+            # arbitrary one.
+            from .department import match_by_id
+
+            matched = match_by_id(prizes, str(prize_id or ""),
+                                  id_of=lambda p: str(p.get("id", "")))
             for prize in prizes:
-                if prize["id"] == prize_id or prize["id"].startswith(prize_id):
+                if matched is not None and prize is matched:
                     if prize.get("winner"):
                         return None  # already claimed
                     if not prize.get("funded_by_owner") or not prize.get("owner_approval"):

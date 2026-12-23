@@ -30,6 +30,13 @@ from .idle import (IdleScheduleSpec, register_idle_schedule,
                    run_idle_cycle, submit_idle_cycle,
                    tech_radar_idle_schedule)
 from .sandbox import Sandbox
+from .producers import (DepartmentBenchmarkProducer,
+                        DependencyDriftProducer, LiveFetcherProducer,
+                        PlatformMatrixProducer, ProducerContext,
+                        StaleAssumptionProducer, default_producers,
+                        ladder_inputs, producer_idle_schedule,
+                        run_local_producers, run_producers,
+                        write_ladder_inputs)
 
 __all__ = [
     "Assumption", "AssumptionRegistry", "BeFirstMission", "Benchmark",
@@ -39,6 +46,12 @@ __all__ = [
     "IdleScheduleSpec", "Verdict", "default_departments",
     "register_idle_schedule", "run_idle_cycle", "seed_assumptions",
     "submit_idle_cycle", "tech_radar_idle_schedule",
+    # wave 22 producers
+    "DepartmentBenchmarkProducer", "DependencyDriftProducer",
+    "LiveFetcherProducer", "PlatformMatrixProducer", "ProducerContext",
+    "StaleAssumptionProducer", "default_producers", "ladder_inputs",
+    "producer_idle_schedule", "run_local_producers", "run_producers",
+    "write_ladder_inputs",
 ]
 
 
@@ -67,9 +80,22 @@ class TechRadarDepartment:
     def submit_idle(self, farm: Any) -> list[Any]:
         return self.radar.submit_idle(farm)
 
+    # -- producers (wave 22): code-side signals, no network --
+    def run_producers(self, producers: Any = None, **kw: Any
+                      ) -> dict[str, Any]:
+        return run_producers(
+            self.radar,
+            producers if producers is not None else default_producers(),
+            **kw)
+
+    def ladder_inputs(self, **kw: Any) -> dict[str, Any]:
+        return ladder_inputs(self.radar, **kw)
+
     # -- idle scheduling (wave 19): labelled, preemptible farm work --
-    def idle_schedule(self) -> list[IdleScheduleSpec]:
-        return tech_radar_idle_schedule(self.radar)
+    def idle_schedule(self, *, include_producers: bool = False
+                      ) -> list[IdleScheduleSpec]:
+        return tech_radar_idle_schedule(
+            self.radar, include_producers=include_producers)
 
     def submit_idle_cycle(self, farm: Any) -> list[dict[str, Any]]:
         return submit_idle_cycle(farm, self.radar)
