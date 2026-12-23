@@ -6,11 +6,48 @@ Chemistry between cast members matters as much as individual fit.
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .character import Character
 from .relationships import RelationshipGraph
 from .failures import record_failure
+
+__all__ = ["chemistry", "cast_for", "cast_preset", "cast_against",
+           "cast_for_audience", "ROLE_PRESETS"]
+
+
+def _finite(value: Any, default: float) -> float:
+    """Finite float or default — NaN traits used to poison sorting
+    (every comparison false, order arbitrary) and clamp to max."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
+def _clamp01(value: Any, default: float = 0.5) -> float:
+    return max(0.0, min(1.0, _finite(value, default)))
+
+
+def _score_parallel(cands, fn):
+    """Score candidates in parallel for big rosters, order kept.
+
+    Small rosters stay inline (lane overhead would dominate);
+    scoring itself is pure per character, so parallel results are
+    identical, including stable tie order after sorting.
+    """
+    if len(cands) <= 8:
+        return [(c, *fn(c)) for c in cands]
+    from ..core.lanes import PriorityLaneExecutor
+    with PriorityLaneExecutor(
+            workers=min(16, max(4, len(cands))),
+            interactive_reserve=1,
+            aging_s=5.0,
+            thread_name_prefix="nm-characters-cast") as pool:
+        futures = [pool.submit(fn, c, key=c.id) for c in cands]
+        return [(c, *f.result()) for c, f in zip(cands, futures)]
 
 
 def _trait_fit(char: Character, want: dict[str, float]) -> float:
@@ -18,15 +55,19 @@ def _trait_fit(char: Character, want: dict[str, float]) -> float:
         return 0.5
     total, weight = 0.0, 0.0
     for trait, w in want.items():
-        total += char.persona.get(trait, 0.3) * w
-        weight += w
+        weight_w = _finite(w, 0.0)
+        if weight_w <= 0:
+            continue  # non-positive weights carry no signal
+        total += _clamp01(char.persona.get(trait, 0.3), 0.3) * weight_w
+        weight += weight_w
     return total / weight if weight else 0.5
 
 
 def _skill_fit(char: Character, skills: list[str]) -> float:
     if not skills:
         return 0.5
-    return sum(char.skills.get(s, 0.2) for s in skills) / len(skills)
+    return sum(_clamp01(char.skills.get(s, 0.2), 0.2)
+               for s in skills) / len(skills)
 
 
 def _role_fit(char: Character, role: str) -> float:
@@ -47,20 +88,24 @@ def chemistry(a: Character, b: Character,
         e = graph.edge(a.id, b.id)
         d = e.dims
         # warmth + respect help, friction hurts (unless it's fun friction)
-        score = (d["warmth"] * 0.35 + d["respect"] * 0.25
-                 + d["familiarity"] * 0.2 + (1.0 - d["friction"]) * 0.2)
+        score = (_clamp01(d.get("warmth", 0.5)) * 0.35
+                 + _clamp01(d.get("respect", 0.5)) * 0.25
+                 + _clamp01(d.get("familiarity", 0.5)) * 0.2
+                 + (1.0 - _clamp01(d.get("friction", 0.5))) * 0.2)
     # complementary traits: one high-energy + one grounded = good radio
-    ea = a.persona.get("energetic", a.persona.get("extroverted", 0.5))
-    eb = b.persona.get("energetic", b.persona.get("extroverted", 0.5))
+    ea = _clamp01(a.persona.get("energetic",
+                                a.persona.get("extroverted", 0.5)))
+    eb = _clamp01(b.persona.get("energetic",
+                                b.persona.get("extroverted", 0.5)))
     diff = abs(ea - eb)
     if 0.2 < diff < 0.6:
         score = min(1.0, score + 0.1)   # complementary energy sparks
     # shared humor bonds
-    ha = a.persona.get("witty", a.persona.get("humorous", 0.3))
-    hb = b.persona.get("witty", b.persona.get("humorous", 0.3))
+    ha = _clamp01(a.persona.get("witty", a.persona.get("humorous", 0.3)), 0.3)
+    hb = _clamp01(b.persona.get("witty", b.persona.get("humorous", 0.3)), 0.3)
     if ha > 0.6 and hb > 0.6:
         score = min(1.0, score + 0.08)  # banter duo
-    return max(0.0, min(1.0, score))
+    return _clamp01(score)
 
 
 def cast_for(chars: list[Character], *, role: str = "",
@@ -80,6 +125,8 @@ def cast_for(chars: list[Character], *, role: str = "",
     so recurring shows rotate the spotlight instead of running the
     same faces every time.
     """
+    if n <= 0:
+        return []  # negative n used to slice almost the whole bank
     exclude = exclude or set()
     recent = recent or set()
     cands = [c for c in chars if c.id not in exclude and c.name not in exclude]
@@ -95,14 +142,15 @@ def cast_for(chars: list[Character], *, role: str = "",
         tf = _trait_fit(c, traits or {})
         s += tf * 0.3
         if traits:
-            top = max(traits, key=lambda k: traits[k])
-            if c.persona.get(top, 0) > 0.6:
+            top = max(traits, key=lambda k: _finite(traits[k], 0.0))
+            if _clamp01(c.persona.get(top, 0), 0.0) > 0.6:
                 reasons.append(f"strong {top}")
         sf = _skill_fit(c, skills or [])
         s += sf * 0.3
         if skills:
-            best = max(skills, key=lambda sk: c.skills.get(sk, 0))
-            if c.skills.get(best, 0) > 0.6:
+            best = max(skills,
+                       key=lambda sk: _clamp01(c.skills.get(sk, 0), 0.0))
+            if _clamp01(c.skills.get(best, 0), 0.0) > 0.6:
                 reasons.append(f"knows {best}")
         # topic resonance from knowledge
         if topic:
@@ -114,11 +162,11 @@ def cast_for(chars: list[Character], *, role: str = "",
                 reasons.append("knows the topic")
         # rotation: the recently-cast pay a penalty
         if c.id in recent or c.name in recent:
-            s = max(0.0, s - rotation_penalty)
+            s = max(0.0, s - _finite(rotation_penalty, 0.0))
             reasons.append("rotation pick — fresh face")
-        return min(1.0, s), "; ".join(reasons) or "solid all-rounder"
+        return _clamp01(s, 0.0), "; ".join(reasons) or "solid all-rounder"
 
-    scored = [(c, *fit(c)) for c in cands]
+    scored = _score_parallel(cands, fit)
     scored.sort(key=lambda t: -t[1])
 
     if n <= 1:
@@ -192,6 +240,8 @@ def cast_against(chars: list[Character], *,
     energy out, or invert it to find deliberate chaos picks.
     Returns [(character, badness_score, reason)] — higher = worse fit.
     """
+    if n <= 0:
+        return []
     exclude = exclude or set()
     cands = [c for c in chars if c.id not in exclude and c.name not in exclude]
     if not cands:
@@ -202,13 +252,13 @@ def cast_against(chars: list[Character], *,
         s = 0.0
         if avoid_traits:
             for trait, w in avoid_traits.items():
-                v = c.persona.get(trait, 0.3)
-                s += v * w
+                v = _clamp01(c.persona.get(trait, 0.3), 0.3)
+                s += v * max(0.0, _finite(w, 0.0))
                 if v > 0.7:
                     reasons.append(f"too {trait}")
         if avoid_skills:
             for sk in avoid_skills:
-                v = c.skills.get(sk, 0.0)
+                v = _clamp01(c.skills.get(sk, 0.0), 0.0)
                 s += v * 0.5
                 if v > 0.7:
                     reasons.append(f"brings {sk} energy")
@@ -219,9 +269,9 @@ def cast_against(chars: list[Character], *,
             if hits:
                 s += 0.3
                 reasons.append("will hijack the topic")
-        return min(1.0, s), "; ".join(reasons) or "wrong room, wrong time"
+        return _clamp01(s, 0.0), "; ".join(reasons) or "wrong room, wrong time"
 
-    scored = [(c, *badness(c)) for c in cands]
+    scored = _score_parallel(cands, badness)
     scored.sort(key=lambda t: -t[1])
     return scored[:n]
 
@@ -234,6 +284,8 @@ def cast_for_audience(chars: list[Character],
     """Audience-aware casting: pick the characters THIS audience will
     love. Matches character traits to what the audience vibes with —
     a hype crowd wants energy, a late-night crowd wants depth."""
+    if n <= 0:
+        return []
     exclude = exclude or set()
     cands = [c for c in chars if c.id not in exclude and c.name not in exclude]
     if not cands:
@@ -241,19 +293,18 @@ def cast_for_audience(chars: list[Character],
 
     def appeal(c: Character) -> tuple[float, str]:
         s = _trait_fit(c, audience_traits)
-        top = max(audience_traits, key=lambda k: audience_traits[k]) \
+        top = max(audience_traits,
+                  key=lambda k: _finite(audience_traits[k], 0.0)) \
             if audience_traits else ""
         reason = (f"the crowd wants {top} — {c.name} brings it"
-                  if top and c.persona.get(top, 0) > 0.6
+                  if top and _clamp01(c.persona.get(top, 0), 0.0) > 0.6
                   else "crowd-pleaser")
         # extraverts play better to a crowd
-        try:
-            s = min(1.0, s + float(c.ocean.get("extraversion", 0.5)) * 0.1)
-        except Exception as e:
-            record_failure("casting.appeal:min", e)
+        s = _clamp01(s + _clamp01(
+            c.ocean.get("extraversion", 0.5)) * 0.1, 0.0)
         return s, reason
 
-    scored = [(c, *appeal(c)) for c in cands]
+    scored = _score_parallel(cands, appeal)
     scored.sort(key=lambda t: -t[1])
     if n <= 1 or len(scored) <= 1:
         return scored[:n]

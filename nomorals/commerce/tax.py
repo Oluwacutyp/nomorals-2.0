@@ -80,14 +80,29 @@ def jurisdictions(overrides: dict[str, int] | None = None) -> dict[str, Jurisdic
                 env_overrides[code] = int(value)
             except (TypeError, ValueError):
                 continue
-    merged = {**env_overrides, **(overrides or {})}
+    # Wave 9: validate every override.  A negative rate for a NEW
+    # jurisdiction used to sail through the ``elif`` and produce
+    # negative tax (total < net); ``True`` passed isinstance(int) as
+    # 1bp.  Explicit overrides raise; a bad env pin is ignored (env
+    # must never crash a sale) — owner rates are otherwise unlimited.
+    for code, bps in env_overrides.items():
+        if bps < 0:
+            env_overrides[code] = -1  # sentinel: dropped below
+    merged = {**{k: v for k, v in env_overrides.items() if v >= 0},
+              **(overrides or {})}
     for code, bps in merged.items():
         key = (code or "").strip().upper()
-        if key in table and isinstance(bps, int) and bps >= 0:
+        if not key:
+            continue
+        if isinstance(bps, bool) or not isinstance(bps, int) or bps < 0:
+            raise ValueError(
+                f"tax rate override for {key} must be a non-negative "
+                f"integer bps, got {bps!r}")
+        if key in table:
             old = table[key]
             table[key] = Jurisdiction(old.code, old.name, old.tax_name,
                                        bps, old.notes + " (operator override)")
-        elif key:
+        else:
             table[key] = Jurisdiction(key, key, "VAT", bps,
                                        "Operator-added jurisdiction.")
     return table
@@ -101,6 +116,8 @@ def compute_tax(amount_minor: int, jurisdiction: str = "NG", *,
     total_minor, net_minor}``. Integer math: ``tax = amount * bps // 10000``.
     Raises ValueError on unknown jurisdiction / negative amount.
     """
+    if isinstance(amount_minor, bool) or not isinstance(amount_minor, int):
+        raise ValueError("amount_minor must be an integer (minor units)")
     if amount_minor < 0:
         raise ValueError("amount_minor must be non-negative")
     code = (jurisdiction or "").strip().upper()

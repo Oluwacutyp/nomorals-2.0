@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__all__ = ['main']
+
 import argparse
 
 from bot import Bot, ConsoleRunner

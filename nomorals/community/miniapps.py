@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -132,8 +133,36 @@ def __getattr__(name: str) -> str:  # PEP 562 — lazy default dirs
 
 
 def _sanitize_group_key(group_key: str) -> str:
-    """Make a group key safe as a filename (platform:chat_id → platform_chat_id)."""
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", group_key).strip("_") or "group"
+    """Collision-proof filename stem for a group key.
+
+    The historical lossy stem merged telegram:-100 / telegram_-100
+    / telegram-100 into one file (cross-group leak by filename);
+    department.safe_group_stem keeps safe keys exact and hashes
+    the rest.  Loaders fall back to the legacy stem so existing
+    group data is read and migrated on save."""
+    from .department import safe_group_stem
+
+    return safe_group_stem(str(group_key))
+
+
+def _legacy_group_key(group_key: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(group_key)).strip("_") or "group"
+
+
+# Process-wide per-(dir, group) locks: parallel groups write
+# concurrently; same-group read-modify-write (two votes landing
+# at once) serialises instead of losing one update.
+_STORE_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_STORE_LOCKS_GUARD = threading.Lock()
+
+
+def _store_lock(data_dir: Path, key: str) -> threading.RLock:
+    ident = (str(data_dir), str(key))
+    with _STORE_LOCKS_GUARD:
+        lock = _STORE_LOCKS.get(ident)
+        if lock is None:
+            lock = _STORE_LOCKS[ident] = threading.RLock()
+        return lock
 
 
 def web_url(app: "MiniApp") -> None:
@@ -195,14 +224,22 @@ class MiniAppStore:
         and the failure is logged + ledgered before the empty list is
         returned, so the next save cannot silently overwrite the only
         copy (data-loss family guard)."""
+        path = self._path(group_key)
+        if not path.exists():
+            legacy = self.data_dir / f"{_legacy_group_key(group_key)}.json"
+            if legacy != path and legacy.exists():
+                path = legacy
         raw, _exc = read_json_file(
-            self._path(group_key), site="community.miniapps.MiniAppStore.load",
+            path, site="community.miniapps.MiniAppStore.load",
             logger=_log, expect=list, record=record_failure)
         apps: list[MiniApp] = []
         for item in raw or []:
             try:
                 app = MiniApp.from_dict(item)
-                if app.id and app.kind in KINDS:
+                # Group filter: a legacy file shared by colliding
+                # keys never serves another group's apps.
+                if app.id and app.kind in KINDS \
+                        and app.group_key == group_key:
                     apps.append(app)
             except (TypeError, ValueError, AttributeError):
                 continue
@@ -227,22 +264,44 @@ class MiniAppStore:
         return True
 
     def get(self, group_key: str, app_id: str) -> MiniApp | None:
-        for app in self.load(group_key):
-            if app.id == app_id or app.id.startswith(app_id):
-                return app
-        return None
+        from .department import match_by_id
+
+        return match_by_id(self.load(group_key), app_id)
 
     def put(self, app: MiniApp) -> bool:
-        apps = [a for a in self.load(app.group_key) if a.id != app.id]
-        apps.append(app)
-        return self.save(app.group_key, apps)
+        with _store_lock(self.data_dir, app.group_key):
+            apps = [a for a in self.load(app.group_key)
+                    if a.id != app.id]
+            apps.append(app)
+            return self.save(app.group_key, apps)
 
     def remove(self, group_key: str, app_id: str) -> bool:
-        apps = self.load(group_key)
-        kept = [a for a in apps if not (a.id == app_id or a.id.startswith(app_id))]
-        if len(kept) == len(apps):
-            return False
-        return self.save(group_key, kept)
+        from .department import match_by_id
+
+        with _store_lock(self.data_dir, group_key):
+            apps = self.load(group_key)
+            target = match_by_id(apps, app_id)
+            if target is None:
+                return False
+            kept = [a for a in apps if a.id != target.id]
+            return self.save(group_key, kept)
+
+    def mutate(self, group_key: str, app_id: str, fn: Any) -> Any:
+        """Atomic load→mutate→save for one app under the group lock.
+
+        ``fn(app) -> result`` runs inside the lock, so concurrent
+        votes/expenses/RSVPs in one group cannot lose each
+        other's updates; other groups proceed in parallel.
+        Returns ``(app_or_None, result_or_None)``."""
+        with _store_lock(self.data_dir, group_key):
+            app = self.get(group_key, app_id)
+            if app is None:
+                return None, None
+            result = fn(app)
+            apps = [a for a in self.load(group_key) if a.id != app.id]
+            apps.append(app)
+            self.save(group_key, apps)
+            return app, result
 
 
 # ── creation ───────────────────────────────────────────────────────────────
@@ -326,10 +385,13 @@ def due_polls(store: MiniAppStore, group_key: str,
 
 
 def _parse_cents(raw: str) -> int | None:
-    m = re.fullmatch(r"\s*(\d+(?:[.,]\d{1,2})?)\s*", str(raw or ""))
+    # Exact integer parse: float() rounding loses cents on large
+    # amounts (999999999999.99 -> ...98), money must not drift.
+    m = re.fullmatch(r"\s*(\d+)(?:[.,](\d{1,2}))?\s*", str(raw or ""))
     if not m:
         return None
-    return int(round(float(m.group(1).replace(",", ".")) * 100))
+    frac = (m.group(2) or "").ljust(2, "0")
+    return int(m.group(1)) * 100 + int(frac or 0)
 
 
 def _fmt_money(cents: int, symbol: str = "") -> str:
@@ -802,8 +864,13 @@ def _expense_action(app, user_id, user_name, action, args):
         if cents is None or cents <= 0:
             return app, f"Couldn't parse amount {args[1]!r}."
         what = " ".join(args[2:]).strip()[:200] or "expense"
+        from .department import match_by_id
+
+        _target = match_by_id(
+            st["expenses"], exp_id,
+            id_of=lambda e: str(e.get("id", "")))
         for exp in st["expenses"]:
-            if exp.get("id") == exp_id or str(exp.get("id", "")).startswith(exp_id):
+            if _target is not None and exp is _target:
                 old = exp["amount_cents"]
                 exp["amount_cents"] = cents
                 exp["what"] = what
@@ -819,10 +886,14 @@ def _expense_action(app, user_id, user_name, action, args):
         if not args:
             return app, f"Usage: /miniapp del {app.id} <exp_id>"
         exp_id = args[0]
+        from .department import match_by_id
+
+        _target = match_by_id(
+            st["expenses"], exp_id,
+            id_of=lambda e: str(e.get("id", "")))
         before = len(st["expenses"])
         st["expenses"] = [e for e in st["expenses"]
-                          if not (e.get("id") == exp_id
-                                  or str(e.get("id", "")).startswith(exp_id))]
+                          if _target is None or e is not _target]
         if len(st["expenses"]) == before:
             return app, f"No expense {exp_id!r} here."
         return app, "🗑️ Expense deleted. Balances recomputed."
@@ -1211,6 +1282,9 @@ class PanelStore:
         self.data_dir = Path(data_dir) if data_dir else Path(_panel_dir())
 
     def _path(self, user_key: str) -> Path:
+        return self.data_dir / f"{_sanitize_group_key(user_key)}.json"
+
+    def _legacy_path(self, user_key: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", user_key).strip("_") or "owner"
         return self.data_dir / f"{safe}.json"
 
@@ -1222,8 +1296,13 @@ class PanelStore:
         and the failure is logged + ledgered before the empty list is
         returned, so the next save cannot silently overwrite the only
         copy (data-loss family guard)."""
+        path = self._path(user_key)
+        if not path.exists():
+            legacy = self._legacy_path(user_key)
+            if legacy != path and legacy.exists():
+                path = legacy
         raw, _exc = read_json_file(
-            self._path(user_key), site="community.miniapps.PanelStore.load",
+            path, site="community.miniapps.PanelStore.load",
             logger=_log, expect=list, record=record_failure)
         panels: list[Panel] = []
         for item in raw or []:
@@ -1254,10 +1333,9 @@ class PanelStore:
         return True
 
     def get(self, user_key: str, panel_id: str) -> Panel | None:
-        for panel in self.load(user_key):
-            if panel.id == panel_id or panel.id.startswith(panel_id):
-                return panel
-        return None
+        from .department import match_by_id
+
+        return match_by_id(self.load(user_key), panel_id)
 
     def find_by_name(self, user_key: str, name: str) -> Panel | None:
         needle = (name or "").strip().lower()
@@ -1267,16 +1345,22 @@ class PanelStore:
         return None
 
     def put(self, panel: Panel) -> bool:
-        panels = [p for p in self.load(panel.user_key) if p.id != panel.id]
-        panels.append(panel)
-        return self.save(panel.user_key, panels)
+        with _store_lock(self.data_dir, panel.user_key):
+            panels = [p for p in self.load(panel.user_key)
+                      if p.id != panel.id]
+            panels.append(panel)
+            return self.save(panel.user_key, panels)
 
     def remove(self, user_key: str, panel_id: str) -> bool:
-        panels = self.load(user_key)
-        kept = [p for p in panels if not (p.id == panel_id or p.id.startswith(panel_id))]
-        if len(kept) == len(panels):
-            return False
-        return self.save(user_key, kept)
+        from .department import match_by_id
+
+        with _store_lock(self.data_dir, user_key):
+            panels = self.load(user_key)
+            target = match_by_id(panels, panel_id)
+            if target is None:
+                return False
+            kept = [p for p in panels if p.id != target.id]
+            return self.save(user_key, kept)
 
 
 # ── creation ───────────────────────────────────────────────────────────────

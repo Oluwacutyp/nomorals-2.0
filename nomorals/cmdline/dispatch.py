@@ -405,7 +405,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             # in _dispatch() was unreachable for typos — `nm statuss`
             # dumped the whole 350-choice usage and nothing else.
             # Append the suggestion here, after argparse's own error.
-            words = [a for a in (argv or []) if not str(a).startswith("-")]
+            raw = list(sys.argv[1:] if argv is None else argv)
+            words = []
+            skip_next = False
+            for token in raw:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if str(token) in ("--config", "--log-level"):
+                    skip_next = True
+                    continue
+                if not str(token).startswith("-"):
+                    words.append(str(token))
             if words:
                 suggestions = _suggest_command(words[0])
                 if suggestions:
@@ -456,7 +467,24 @@ def _terminal_refusal(argv: list[str]) -> str | None:
     """
     if not argv:
         return None
-    first = argv[0].lower()
+    # Skip global options (and their values) and resolve aliases:
+    # `nm --json serve`, `srv`, `ui`, `r`, `strm` used to bypass the
+    # refusal and block/nest inside the GodConsole.
+    words = [str(a) for a in argv]
+    i = 0
+    while i < len(words):
+        token = words[i].lower()
+        if token in ("--config", "--log-level") and i + 1 < len(words):
+            i += 2
+            continue
+        if token.startswith("--"):
+            i += 1
+            continue
+        break
+    if i >= len(words):
+        return None
+    argv = words[i:]
+    first = _canonical_command(argv[0].lower())
     if first in TERMINAL_COMMANDS:
         reasons = {
             "run": "it runs an agent goal to completion and blocks the console",
@@ -558,6 +586,22 @@ def run_command_string(cmd: str) -> str:
 # state-conflict shape — stay serial while different commands fly.
 
 _capture_local = threading.local()
+_dispatch_many_lock = threading.Lock()
+
+
+class _CaptureBuffer:
+    """Bytes view over a text capture buffer (stdout.buffer twin)."""
+
+    def __init__(self, buf: io.StringIO) -> None:
+        self._buf = buf
+
+    def write(self, data: bytes) -> int:
+        text = bytes(data).decode("utf-8", errors="replace")
+        self._buf.write(text)
+        return len(data)
+
+    def flush(self) -> None:
+        pass
 
 
 class _ThreadRoutedStream(io.TextIOBase):
@@ -576,6 +620,27 @@ class _ThreadRoutedStream(io.TextIOBase):
         if buf is not None:
             return buf.write(text)
         return self._real.write(text)
+
+    def writelines(self, lines: Any) -> None:
+        for line in lines:
+            self.write(line)
+
+    @property
+    def buffer(self) -> Any:
+        # Handlers writing bytes (sys.stdout.buffer) must not crash
+        # only under parallel dispatch; route to the capture buffer's
+        # bytes view when captured, else the real buffer.
+        buf = getattr(_capture_local, self._slot, None)
+        if buf is not None:
+            return _CaptureBuffer(buf)
+        return getattr(self._real, "buffer", None)
+
+    @property
+    def errors(self) -> str:
+        return getattr(self._real, "errors", "strict") or "strict"
+
+    def fileno(self) -> int:
+        return self._real.fileno()
 
     def flush(self) -> None:
         buf = getattr(_capture_local, self._slot, None)
@@ -625,6 +690,42 @@ def cli_command_lane(name: str) -> str:
     return lane
 
 
+class _CoreLaneDispatcher:
+    """CommandLaneDispatcher-shaped fallback on core.lanes only."""
+
+    def __init__(self, settings: Any = None) -> None:
+        from ..core.lanes import PriorityLaneExecutor
+        from ..core.runtune import build_tune
+        try:
+            sizing = build_tune(settings).sizing
+            fast_w = max(2, sizing.command_fast_lane_width)
+            brain_w = max(2, sizing.lane_workers)
+            reserve = max(1, sizing.owner_reserve)
+        except Exception:  # noqa: BLE001 - base sizing
+            fast_w, brain_w, reserve = 4, 8, 1
+        self._fast = PriorityLaneExecutor(
+            workers=fast_w, interactive_reserve=min(reserve, fast_w - 1),
+            thread_name_prefix="nm-cmd-fast")
+        self._brain = PriorityLaneExecutor(
+            workers=brain_w,
+            interactive_reserve=min(reserve, brain_w - 1),
+            thread_name_prefix="nm-cmd-brain")
+
+    def submit(self, fn: Any, *args: Any, lane: str = "brain",
+               owner: bool = True, resource: str = "",
+               **kwargs: Any) -> Any:
+        from ..core.lanes import BACKGROUND, INTERACTIVE
+        executor = self._fast if lane == "deterministic" else self._brain
+        return executor.submit(
+            fn, *args,
+            priority=INTERACTIVE if owner else BACKGROUND,
+            key=f"res:{resource}" if resource else None, **kwargs)
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._fast.shutdown(wait=wait)
+        self._brain.shutdown(wait=wait)
+
+
 def dispatch_many(commands: Sequence[str], *, owner: bool = True,
                   dispatcher: Any = None) -> list[str]:
     """Run independent ``nm`` command strings in parallel.
@@ -640,15 +741,41 @@ def dispatch_many(commands: Sequence[str], *, owner: bool = True,
     cmds = [str(c) for c in commands]
     if not cmds:
         return []
+    if getattr(_capture_local, "active", False):
+        # Nested dispatch_many from inside a parallel command would
+        # deadlock on the same-command resource lane and clobber the
+        # routed streams; run inline serially instead (still full
+        # surface, no starvation of the outer batch).
+        return [run_command_string(c) for c in cmds]
+    # One batch at a time owns the process-global routed streams;
+    # parallelism is within the batch.  Concurrent batches queue
+    # here rather than interleaving into each other's buffers.
+    with _dispatch_many_lock:
+        return _dispatch_many_locked(cmds, owner=owner,
+                                     dispatcher=dispatcher)
+
+
+def _dispatch_many_locked(cmds: list[str], *, owner: bool,
+                          dispatcher: Any) -> list[str]:
     own_dispatcher = dispatcher is None
     if own_dispatcher:
-        from ..agents.partner.command_lanes import CommandLaneDispatcher
         from ..core.config import load_settings
         try:
             settings = load_settings(None)
         except Exception:  # noqa: BLE001 - sizing falls back to base
             settings = None
-        dispatcher = CommandLaneDispatcher(settings=settings)
+        try:
+            from ..agents.partner.command_lanes import (
+                CommandLaneDispatcher)
+            dispatcher = CommandLaneDispatcher(settings=settings)
+        except Exception:  # noqa: BLE001 - light fallback below
+            # The partner command-lanes module drags the agents
+            # package (and optional deps like PIL) into what should
+            # be a light CLI surface.  Fall back to the same
+            # two-department shape directly on core.lanes: fast
+            # department for deterministic, brain department for
+            # the rest, owner reserve in both, per-command FIFO.
+            dispatcher = _CoreLaneDispatcher(settings=settings)
     real_out, real_err = sys.stdout, sys.stderr
     routed_out = _ThreadRoutedStream(real_out, "out")
     routed_err = _ThreadRoutedStream(real_err, "err")
@@ -663,18 +790,29 @@ def dispatch_many(commands: Sequence[str], *, owner: bool = True,
             _capture_local.out = None
             _capture_local.err = None
 
+    futures = []
     try:
-        futures = []
         for cmd in cmds:
             words = cmd.strip().split()
-            name = words[1] if words and words[0].lower() == "nm" \
-                and len(words) > 1 else (words[0] if words else "")
+            # Skip leading global flags when naming the command, so
+            # `--json fx ...` lanes/resources as fx, not as --json.
+            tokens = [w for w in words if not w.startswith("-")]
+            if tokens and tokens[0].lower() == "nm":
+                tokens = tokens[1:]
+            name = tokens[0] if tokens else ""
             canonical = _canonical_command(name.lower().lstrip("/"))
             futures.append(dispatcher.submit(
                 _run, cmd, lane=cli_command_lane(canonical),
                 owner=owner, resource=f"cli:{canonical}"))
         return [f.result() for f in futures]
     finally:
+        # Drain before restoring streams: a submit failure mid-batch
+        # must not leave workers writing into restored real stdout.
+        for future in futures:
+            try:
+                future.result()
+            except Exception:  # noqa: BLE001 - already surfaced
+                pass
         sys.stdout, sys.stderr = real_out, real_err
         if own_dispatcher:
             dispatcher.shutdown(wait=False)
@@ -738,18 +876,26 @@ def _attach_timeline(context: Any) -> None:
         _log.debug("CLI timeline attach skipped", exc_info=True)
 
 
+_CANONICAL_MAP: dict[str, str] | None = None
+
+
 def _canonical_command(name: str) -> str:
     """Resolve a CLI alias to its canonical command name (``st`` → ``status``).
 
     argparse leaves the typed alias in ``args.command``; dispatch works on
     canonical names only, so this runs first inside ``_dispatch``.
+    Reverse map is built once (the linear alias scan ran per dispatch
+    and per lane classification).
     """
-    from .parser import CLI_ALIASES
+    global _CANONICAL_MAP
+    if _CANONICAL_MAP is None:
+        from .parser import CLI_ALIASES
 
-    for canonical, aliases in CLI_ALIASES.items():
-        if name == canonical or name in aliases:
-            return canonical
-    return name
+        _CANONICAL_MAP = {
+            alias: canonical
+            for canonical, aliases in CLI_ALIASES.items()
+            for alias in (canonical, *aliases)}
+    return _CANONICAL_MAP.get(name, name)
 
 
 class _CommandSpec:
@@ -850,6 +996,46 @@ def _dispatch_commands(args: argparse.Namespace, settings: Any) -> int:
             _attach_timeline(context)
             return _resolve("_cmd_commands")(args, context)
     return _resolve("_cmd_commands")(args, settings)
+
+
+_PROFILE_LIGHT_ACTIONS = {"runtime", "env", "tune", "meanings",
+                          "gaps", "doctor", "health", "capability"}
+
+
+def _dispatch_profile(args: argparse.Namespace, settings: Any) -> int:
+    """``nm profile`` — environment-profile verbs are settings-only
+    (they must not boot the full brain/DB to print the tune);
+    per-person verbs build the full context as before."""
+    action = str(getattr(args, "profile_action", "") or "list").lower()
+    if action in _PROFILE_LIGHT_ACTIONS:
+        from types import SimpleNamespace
+        light = SimpleNamespace(settings=settings, db=None, bus=None,
+                                router=None, tools=None)
+        return _resolve("_cmd_profile")(args, light)
+    from ..agents.context import build_context
+    with build_context(settings) as context:
+        _attach_cli_session(context)
+        _attach_timeline(context)
+        return _resolve("_cmd_profile")(args, context)
+
+
+_MESH_LIGHT_VERBS = {"shard", "department"}
+
+
+def _dispatch_mesh(args: argparse.Namespace, settings: Any) -> int:
+    """``nm mesh`` — shard/department proof verbs are standalone
+    (in-process/loopback, no DB boot); node/task verbs use context."""
+    words = list(getattr(args, "task", None) or [])
+    if words and str(words[0]).lower() in _MESH_LIGHT_VERBS:
+        from types import SimpleNamespace
+        light = SimpleNamespace(settings=settings, db=None, bus=None,
+                                router=None, tools=None)
+        return _resolve("_cmd_mesh")(args, light)
+    from ..agents.context import build_context
+    with build_context(settings) as context:
+        _attach_cli_session(context)
+        _attach_timeline(context)
+        return _resolve("_cmd_mesh")(args, context)
 
 
 def _dispatch_workspace(args: argparse.Namespace, context: Any) -> int:
@@ -1006,7 +1192,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "prompt": _CommandSpec("_cmd_prompt"),
     "doc": _CommandSpec("_cmd_doc", needs_context=False),
     "wisdom": _CommandSpec("_cmd_wisdom"),
-    "mesh": _CommandSpec("_cmd_mesh"),
+    "mesh": _CommandSpec(_dispatch_mesh, needs_context=False),
     "kinect": _CommandSpec("_cmd_kinect", needs_context=False),
     "hardware": _CommandSpec("_cmd_hardware", needs_context=False),
     "hubserver": _CommandSpec("_cmd_hubserver"),
@@ -1071,7 +1257,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "life": _CommandSpec("_cmd_life"),
     "people": _CommandSpec("_cmd_people"),
     "prefs": _CommandSpec("_cmd_prefs", needs_context=False),
-    "profile": _CommandSpec("_cmd_profile"),
+    "profile": _CommandSpec(_dispatch_profile, needs_context=False),
     "focus": _CommandSpec("_cmd_focus"),
     "workflow": _CommandSpec("_cmd_workflow"),
     "plan": _CommandSpec("_cmd_plan"),
@@ -1162,13 +1348,19 @@ def register_command(name: str, handler: Callable[[Any, Any], int] | None = None
         def _cmd_mything(args, context): ...
     """
     def _register(fn: Callable[[Any, Any], int]) -> Callable[[Any, Any], int]:
-        if not name or not isinstance(name, str):
-            raise ValueError("command name must be a non-empty string")
+        if not name or not isinstance(name, str) or name != name.strip() \
+                or name != name.lower() or " " in name:
+            raise ValueError(
+                "command name must be a lowercase single token")
         if not callable(fn):
             raise ValueError(f"handler for {name!r} is not callable")
         if name in _COMMANDS:
             raise ValueError(f"command {name!r} is already registered")
+        if _canonical_command(name) != name:
+            raise ValueError(
+                f"command {name!r} collides with an existing alias")
         _COMMANDS[name] = _CommandSpec(fn, needs_context)
+        _CLI_LANE_CACHE.pop(name, None)
         return fn
 
     if handler is None:
@@ -1180,22 +1372,33 @@ def _suggest_command(name: str) -> list[str]:
     """Closest command names to *name* (canonicals + aliases), for typos."""
     from difflib import get_close_matches
 
-    candidates: list[str] = []
     from .parser import CLI_ALIASES
 
-    for cand in list(_COMMANDS) + list(CLI_ALIASES):
-        if cand not in candidates:
-            candidates.append(cand)
-    for aliases in CLI_ALIASES.values():
-        for alias in aliases:
-            if alias not in candidates:
-                candidates.append(alias)
+    candidates = list(dict.fromkeys(
+        list(_COMMANDS) + list(CLI_ALIASES)
+        + [a for aliases in CLI_ALIASES.values() for a in aliases]))
     return get_close_matches(name, candidates, n=3, cutoff=0.6)
 
 
+def _record_cmdline(command: str, success: bool, *,
+                    detail: str = "", status: str | None = None,
+                    latency_ms: float | None = None) -> None:
+    """Department learning, true labels, fail-open."""
+    try:
+        from ..core.department_learning import record_outcome
+        record_outcome("cmdline", command or "unknown", success,
+                       detail=detail, status=status,
+                       latency_ms=latency_ms)
+    except Exception:  # noqa: BLE001 - learning never breaks CLI
+        pass
+
+
 def _dispatch(args: argparse.Namespace) -> int:
+    import time as _time
+
     from ..core.config import load_settings
 
+    _started = _time.perf_counter()
     settings = load_settings(args.config)
     # The log.file / NM_LOG_FILE setting was silently ignored — the
     # RotatingFileHandler was never attached, so file logging never
@@ -1214,17 +1417,37 @@ def _dispatch(args: argparse.Namespace) -> int:
             lines.append(f"did you mean: {did}?")
         lines.append("run `nm help cli` for the full command list.")
         print("\n".join(lines), file=sys.stderr)
+        # Unknown command = access-path denial, never success and
+        # never department incompetence.
+        _record_cmdline(str(args.command), False,
+                        detail="unknown command", status="denied")
         return 2
 
-    if not spec.needs_context:
-        return spec.handler(args, settings)
+    try:
+        if not spec.needs_context:
+            result = spec.handler(args, settings)
+        else:
+            from ..agents.context import build_context
 
-    from ..agents.context import build_context
-
-    with build_context(settings) as context:
-        _attach_cli_session(context)  # best-effort os.Session for this run
-        _attach_timeline(context)  # best-effort: persist bus events to the timeline
-        return spec.handler(args, context)
+            with build_context(settings) as context:
+                _attach_cli_session(context)
+                _attach_timeline(context)
+                result = spec.handler(args, context)
+    except Exception as exc:
+        _record_cmdline(str(args.command), False,
+                        detail=f"{type(exc).__name__}: {exc}",
+                        status="errored",
+                        latency_ms=(_time.perf_counter() - _started)
+                        * 1000)
+        raise
+    # Handlers returning None mean success (print-based handlers);
+    # normalise so exit-code contract is always an int.
+    rc = 0 if result is None else int(result)
+    _record_cmdline(str(args.command), rc == 0,
+                    detail="" if rc == 0 else f"exit {rc}",
+                    latency_ms=(_time.perf_counter() - _started)
+                    * 1000)
+    return rc
 
 
 def _render_config(settings: Any) -> str:
@@ -1284,6 +1507,10 @@ def _configure_log_file(args: Any = None, settings: Any = None) -> None:
     for h in list(root_logger.handlers):
         if isinstance(h, RotatingFileHandler):
             root_logger.removeHandler(h)
+            try:
+                h.close()  # repeated dispatch must not leak fds
+            except Exception:  # noqa: BLE001 - best effort
+                pass
 
     # Add new rotating file handler
     handler = RotatingFileHandler(

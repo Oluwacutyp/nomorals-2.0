@@ -301,7 +301,11 @@ class StoreManager:
                                   "webhook_subscribers": write_subscribers})
             self._port = port
         else:
-            self._db = sqlite3.connect(path)
+            # Wave 9: thread-local hardened connection (WAL +
+            # busy_timeout) — a bare raw connect crashed
+            # cross-thread and locked under parallel groups.
+            from ..storage.db import organ_connection
+            self._db = organ_connection(path)
             self._db.row_factory = sqlite3.Row
             self._db.executescript(_SCHEMA)
             try:

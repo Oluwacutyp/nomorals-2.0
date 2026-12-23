@@ -27,11 +27,35 @@ def _transport(context: Any, words: list[str]):
     from ...storage.db import Database
     db = getattr(context, "db", None)
     if db is None:
-        from pathlib import Path
-        home = Path.home() / ".nomorals"
-        home.mkdir(parents=True, exist_ok=True)
-        db = Database(str(home / "nomorals.db"))
+        db = Database(str(_home(context) / "nomorals.db"))
     return LocalTransport(db)
+
+
+def _home(context: Any):
+    """NM_HOME / settings.home — never silently the real ~/.nomorals
+    (isolated runs and owner-pinned homes must be honoured)."""
+    import os
+    from pathlib import Path
+    settings = getattr(context, "settings", None)
+    raw = (getattr(settings, "home", "") or ""
+           or os.environ.get("NM_HOME") or "~/.nomorals")
+    home = Path(str(raw)).expanduser()
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def _csv_flag(words: list[str], name: str) -> list[str]:
+    raw = _flag(words, name)
+    return [x.strip() for x in (raw or "").split(",") if x.strip()]
+
+
+def _labels_flag(words: list[str], name: str = "--labels") -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for pair in _csv_flag(words, name):
+        if "=" in pair:
+            key, _, value = pair.partition("=")
+            labels[key.strip()] = value.strip()
+    return labels
 
 
 def _flag(words: list[str], name: str) -> str | None:
@@ -55,21 +79,34 @@ def _cmd_mesh(args: Any, context: Any) -> int:
     """Route ``nm mesh <verb>``."""
     words = list(getattr(args, "task", None) or [])
     if not words:
-        print("usage: nm mesh nodes [--json] [--hub]\n"
+        print("usage: nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
               "       nm mesh serve [--host H] [--port P]  (start the device hub)\n"
-              "       nm mesh register <name> [--platform P] [--hub]\n"
+              "       nm mesh register <name> [--platform P] "
+              "[--capabilities a,b] [--labels k=v,..] [--hub]\n"
               "       nm mesh heartbeat <node-id> [--hub]\n"
-              "       nm mesh dispatch <task-type> [--target NODE] [--json-args '{}'] [--hub]\n"
+              "       nm mesh deregister <node-id>\n"
+              "       nm mesh dispatch <task-type> [--target NODE] "
+              "[--capabilities a,b] [--labels k=v] [--priority N] "
+              "[--delay S] [--dedupe KEY] [--expire S] "
+              "[--json-args '{}'] [--hub]\n"
               "       nm mesh poll <node-id> [--batch N] [--json] [--hub]\n"
               "       nm mesh complete <job-id> [--result JSON] [--hub]\n"
               "       nm mesh fail <job-id> [--error MSG] [--no-retry] [--hub]\n"
+              "       nm mesh cancel <job-id> | result <job-id> | "
+              "wait <job-id> [--timeout S]\n"
+              "       nm mesh stats [--json] | dead [--json] | "
+              "retry-dead <job-id>\n"
               "       nm mesh pending [--node ID] [--json]\n"
-              "       nm mesh prune [--stale-after SEC]\n"
+              "       nm mesh prune [--stale-after SEC] [--retarget]\n"
+              "       nm mesh shard [health|qa|speed|demo|learning] [--json]\n"
+              "       nm mesh department [health|qa|speed|learning] [--json]\n"
               "  --hub uses the remote hub (NM_HUB_URL) instead of the local database.",
               file=sys.stderr)
         return 2
     verb = words[0]
     as_json = bool(getattr(args, "json", False))
+    if verb in ("shard", "department"):
+        return _cmd_mesh_department(words, as_json)
     if verb == "serve":
         # Start the device hub: mesh + sync endpoints for remote devices.
         # This machine's database becomes the shared rendezvous point —
@@ -81,7 +118,12 @@ def _cmd_mesh(args: Any, context: Any) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     if verb == "nodes":
-        nodes = t.active_nodes()
+        if "--all" in words:
+            nodes = t.all_nodes()
+        elif "--suspect" in words:
+            nodes = t.suspect_nodes()
+        else:
+            nodes = t.active_nodes()
         if as_json:
             print(json.dumps([n.to_dict() for n in nodes], indent=2, default=str))
         else:
@@ -95,7 +137,10 @@ def _cmd_mesh(args: Any, context: Any) -> int:
         if len(words) < 2:
             print("usage: nm mesh register <name> [--platform P]", file=sys.stderr)
             return 2
-        node = t.register(words[1], platform=_flag(words, "--platform") or "")
+        node = t.register(
+            words[1], platform=_flag(words, "--platform") or "",
+            capabilities=_csv_flag(words, "--capabilities") or None,
+            labels=_labels_flag(words) or None)
         print(node.node_id)
         return 0
     if verb == "heartbeat":
@@ -130,8 +175,22 @@ def _cmd_mesh(args: Any, context: Any) -> int:
                 print("--json-args must be a JSON object", file=sys.stderr)
                 return 2
         origin = getattr(context, "device_id", None) or socket.gethostname()
-        job_id = t.dispatch(words[1], payload, origin_node=origin,
-                            target_node=target)
+        try:
+            job_id = t.dispatch(
+                words[1], payload, origin_node=origin,
+                target_node=target,
+                priority=int(_flag(rest, "--priority") or 0),
+                delay=float(_flag(rest, "--delay") or 0.0),
+                max_attempts=int(_flag(rest, "--max-attempts") or 5),
+                dedupe_key=_flag(rest, "--dedupe"),
+                expire_after=(float(_flag(rest, "--expire"))
+                              if _flag(rest, "--expire") else None),
+                target_capabilities=(
+                    _csv_flag(rest, "--capabilities") or None),
+                target_labels=_labels_flag(rest) or None)
+        except Exception as exc:  # noqa: BLE001 - console sentence
+            print(f"mesh dispatch: {exc}", file=sys.stderr)
+            return 1
         print(job_id)
         return 0
     if verb == "poll":
@@ -189,6 +248,93 @@ def _cmd_mesh(args: Any, context: Any) -> int:
                retry="--no-retry" not in words)
         print("ok")
         return 0
+    if verb == "deregister":
+        if len(words) < 2:
+            print("usage: nm mesh deregister <node-id>", file=sys.stderr)
+            return 2
+        try:
+            t.deregister(words[1])
+        except Exception as exc:  # noqa: BLE001 - console sentence
+            print(str(exc), file=sys.stderr)
+            return 1
+        print("ok")
+        return 0
+    if verb == "cancel":
+        if len(words) < 2:
+            print("usage: nm mesh cancel <job-id>", file=sys.stderr)
+            return 2
+        try:
+            cancelled = t.cancel(words[1])
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        print("cancelled" if cancelled else "not cancelled "
+              "(already terminal or unknown)")
+        return 0 if cancelled else 1
+    if verb == "result":
+        if len(words) < 2:
+            print("usage: nm mesh result <job-id>", file=sys.stderr)
+            return 2
+        try:
+            result = t.result(words[1])
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, default=str)
+              if as_json or not isinstance(result, str)
+              else result)
+        return 0
+    if verb == "wait":
+        if len(words) < 2:
+            print("usage: nm mesh wait <job-id> [--timeout S]",
+                  file=sys.stderr)
+            return 2
+        try:
+            timeout = float(_flag(words, "--timeout") or 30.0)
+            result = t.wait_for_result(words[1], timeout=timeout)
+        except TimeoutError:
+            print("timed out waiting for task", file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    if verb == "stats":
+        try:
+            stats = t.stats()
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(stats, indent=2, default=str))
+        return 0
+    if verb == "dead":
+        try:
+            dead = t.dead_tasks()
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        if as_json:
+            print(json.dumps([x.to_dict() for x in dead], indent=2,
+                             default=str))
+        elif not dead:
+            print("no dead-letter tasks")
+        else:
+            for x in dead:
+                print(x.describe())
+        return 0
+    if verb == "retry-dead":
+        if len(words) < 2:
+            print("usage: nm mesh retry-dead <job-id>", file=sys.stderr)
+            return 2
+        try:
+            replayed = t.retry_dead(words[1])
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
+        print("replayed" if replayed else "not replayed "
+              "(not in dead-letter queue)")
+        return 0 if replayed else 1
     if verb == "pending":
         tasks = getattr(t, "tasks", None)
         if tasks is None:
@@ -214,9 +360,54 @@ def _cmd_mesh(args: Any, context: Any) -> int:
             return 2
         removed = nodes.prune(stale_after=stale_after)
         print(f"pruned {removed} node(s)")
+        if "--retarget" in words:
+            tasks = getattr(t, "tasks", None)
+            if tasks is not None:
+                moved = tasks.retarget_orphans(nodes)
+                print(f"retargeted {moved} orphaned task(s) "
+                      f"to broadcast")
         return 0
     print(f"unknown mesh verb: {verb}", file=sys.stderr)
     return 2
+
+
+def _cmd_mesh_department(words: list[str], as_json: bool) -> int:
+    """``nm mesh shard|department [health|qa|speed|demo|learning]``
+    — standalone multi-box shard proof, no DB/context boot."""
+    verb = words[0]
+    action = words[1].lower() if len(words) > 1 else "health"
+    if verb == "shard":
+        from ...mesh import shard as shard_mod
+        actions = {"health": shard_mod.health, "qa": shard_mod.qa_self_check,
+                   "speed": shard_mod.speed_proof,
+                   "demo": shard_mod.demo,
+                   "learning": shard_mod.learning_stats}
+    else:
+        from ...mesh import department as dept_mod
+        actions = {"health": dept_mod.health,
+                   "qa": dept_mod.qa_self_check,
+                   "speed": dept_mod.speed_proof,
+                   "demo": dept_mod.demo,
+                   "learning": dept_mod.learning_stats,
+                   "status": dept_mod.department_status}
+    fn = actions.get(action)
+    if fn is None:
+        print(f"usage: nm mesh {verb} "
+              f"[{'|'.join(sorted(actions))}] [--json]",
+              file=sys.stderr)
+        return 2
+    data = fn()
+    if as_json:
+        print(json.dumps(data, indent=2, default=str))
+    else:
+        ok = data.get("ok", True)
+        print(f"mesh {verb} {action}: {'ok' if ok else 'FAILED'}")
+        for check in data.get("checks") or []:
+            mark = "ok  " if check.get("ok") else "FAIL"
+            print(f"  {mark} {check.get('name')}")
+        if action in ("speed", "demo", "learning"):
+            print(json.dumps(data, indent=2, default=str))
+    return 0 if data.get("ok", True) is not False else 1
 
 
 def _cmd_mesh_serve(context: Any, words: list[str]) -> int:
@@ -240,10 +431,7 @@ def _cmd_mesh_serve(context: Any, words: list[str]) -> int:
     db = getattr(context, "db", None)
     own_db = False
     if db is None:
-        from pathlib import Path
-        home = Path.home() / ".nomorals"
-        home.mkdir(parents=True, exist_ok=True)
-        db = Database(str(home / "nomorals.db"))
+        db = Database(str(_home(context) / "nomorals.db"))
         own_db = True
     try:
         serve(db, host=host, port=port, token=token, background=False)

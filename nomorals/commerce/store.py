@@ -62,11 +62,16 @@ def default_commerce_path(home: Path | str | None = None) -> Path:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (tmp file + ``os.replace``)."""
-    tmp = path.with_name(
-        f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    """Write ``text`` atomically AND durably (wave 9).
+
+    The old tmp+replace had no fsync: a power loss could resurrect
+    the previous file (or a zero-length one) despite the replace —
+    for a money store that is a silent rollback of payments.  Route
+    through storage's ``atomic_write_bytes`` (unique tmp, fsync,
+    replace, directory fsync)."""
+    from ..storage.db import atomic_write_bytes
+
+    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 _SECTIONS: tuple[str, ...] = (
@@ -102,6 +107,15 @@ class CommerceStore:
         self._lock = threading.RLock()
         self._data: dict[str, list[dict[str, Any]]] = {
             section: [] for section in _SECTIONS}
+        #: Unknown top-level keys from a newer/older writer, preserved
+        #: verbatim on save (wave 9: they used to be silently dropped
+        #: on the first mutation — forward-compat data loss).
+        self._unknown: dict[str, Any] = {}
+        #: Rows skipped by tolerant load, counted per section and
+        #: surfaced via :meth:`load_report` instead of vanishing.
+        self._dropped: dict[str, int] = {}
+        self._batch_depth = 0
+        self._batch_dirty = False
         if self.path is not None:
             self._load()
 
@@ -127,11 +141,18 @@ class CommerceStore:
             raise ValueError(
                 f"commerce store must hold an object, found "
                 f"{type(raw).__name__}")
+        self._unknown = {k: v for k, v in raw.items()
+                         if k not in _SECTIONS}
         for section in _SECTIONS:
             rows = raw.get(section, []) or []
+            if not isinstance(rows, list):
+                self._dropped[section] = 1
+                rows = []
             kept = []
             for row in rows:
                 if not isinstance(row, dict):
+                    self._dropped[section] = \
+                        self._dropped.get(section, 0) + 1
                     continue
                 # Journal/unreconciled rows key on reference, not id.
                 if section in ("journal", "unreconciled"):
@@ -145,20 +166,89 @@ class CommerceStore:
                     continue
                 if _is_row(section, row):
                     kept.append(dict(row))
+            dropped = len(rows) - len(kept)
+            if dropped:
+                self._dropped[section] = max(
+                    self._dropped.get(section, 0), dropped)
             self._data[section] = kept
 
+    def load_report(self) -> dict[str, Any]:
+        """Honest load accounting: kept/dropped rows, unknown keys."""
+        with self._lock:
+            return {
+                "path": str(self.path) if self.path else None,
+                "sections": {s: len(self._data[s]) for s in _SECTIONS},
+                "dropped_rows": dict(self._dropped),
+                "unknown_keys_preserved": sorted(self._unknown),
+            }
+
     def _save(self) -> None:
+        if self._batch_depth > 0:
+            # Inside batch(): one durable write at the end, not one
+            # whole-file rewrite per record (dunning paid two per
+            # subscription; sales recording was O(n^2) in file size).
+            self._batch_dirty = True
+            return
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {**self._unknown,
+                   **{section: list(rows)
+                      for section, rows in self._data.items()}}
         _atomic_write_text(
-            self.path,
-            json.dumps({section: list(rows)
-                        for section, rows in self._data.items()},
-                       indent=2, sort_keys=True))
+            self.path, json.dumps(payload, indent=2, sort_keys=True))
+
+    def batch(self) -> Any:
+        """Context manager: defer the durable write to one flush.
+
+        Mutations inside apply in memory immediately (reads see them);
+        the file is written once on exit — including on exception, so
+        a half-finished tick's completed charges are never stranded
+        only in RAM.  Nesting is counted."""
+        store = self
+
+        class _Batch:
+            def __enter__(self) -> CommerceStore:
+                with store._lock:
+                    store._batch_depth += 1
+                return store
+
+            def __exit__(self, *exc: object) -> None:
+                with store._lock:
+                    store._batch_depth = max(0, store._batch_depth - 1)
+                    if store._batch_depth == 0 and store._batch_dirty:
+                        store._batch_dirty = False
+                        store._save()
+
+        return _Batch()
+
+    def record_many(self, section: str, rows: list[dict[str, Any]],
+                    *, key: str = "id") -> int:
+        """Upsert many rows into ``section`` with ONE save.
+
+        Keyed upsert (later row wins, order of first appearance kept
+        for existing rows; new rows append in input order)."""
+        if section not in _SECTIONS:
+            raise ValueError(f"unknown commerce section {section!r}")
+        with self._lock, self.batch():
+            existing = {str(r.get(key)): i
+                        for i, r in enumerate(self._data[section])}
+            for row in rows:
+                entry = dict(row)
+                k = str(entry.get(key) or "")
+                if not k:
+                    raise ValueError(f"{section} row needs {key}")
+                if k in existing:
+                    self._data[section][existing[k]] = entry
+                else:
+                    existing[k] = len(self._data[section])
+                    self._data[section].append(entry)
+            self._save()
+        return len(rows)
 
     def _rows(self, section: str) -> list[dict[str, Any]]:
-        return [dict(row) for row in self._data[section]]
+        with self._lock:
+            return [dict(row) for row in self._data[section]]
 
     def _set(self, section: str, rows: list[dict[str, Any]]) -> None:
         with self._lock:
@@ -279,7 +369,7 @@ class CommerceStore:
         return self._rows("shipments")
 
     def find_shipment(self, carrier: str, waybill: str) -> dict[str, Any] | None:
-        for row in self._data["shipments"]:
+        for row in self._rows("shipments"):
             if (str(row.get("carrier", "")).lower()
                     == (carrier or "").strip().lower()
                     and str(row.get("waybill", "")).strip()
@@ -356,7 +446,7 @@ class CommerceStore:
         return self._rows("stock")
 
     def get_stock_row(self, product_id: str) -> dict[str, Any] | None:
-        for row in self._data["stock"]:
+        for row in self._rows("stock"):
             if str(row.get("product_id")) == str(product_id):
                 return dict(row)
         return None

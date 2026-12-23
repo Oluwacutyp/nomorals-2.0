@@ -28,6 +28,15 @@ from typing import Any
 from ..core.limits import register_cap
 from .failures import record_failure
 
+__all__ = [
+    "MAX_MEMORIES",
+    "max_memories",
+    "max_reflections",
+    "OCEAN_TRAITS",
+    "derive_ocean",
+    "Character",
+]
+
 SuggestFn = Callable[[str], str]  # (prompt) -> model text, may return ""
 
 #: Legacy retention defaults, kept for compatibility (tests and
@@ -113,9 +122,13 @@ _OCEAN_DESCRIBE = {
 
 def _clamp01(v: Any) -> float:
     try:
-        return max(0.0, min(1.0, float(v)))
+        value = float(v)
     except (TypeError, ValueError):
         return 0.5
+    # max(0, min(1, nan)) == 1.0: non-finite must not max a trait.
+    if value != value or abs(value) == float("inf"):
+        return 0.5
+    return max(0.0, min(1.0, value))
 
 
 def derive_ocean(persona: dict[str, float]) -> dict[str, float]:

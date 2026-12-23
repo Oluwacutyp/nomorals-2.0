@@ -1184,14 +1184,21 @@ class PriceHistoryStore:
         if fresh is not None:
             watch = fresh
         fetch = fetcher if fetcher is not None else self._fetcher
-        if self._port is not None:
-            self._port.tables["price_watches"].update(
-                watch.id, {"last_checked": now})
-        else:
-            self._db.execute(
-                "UPDATE price_watches SET last_checked = ? WHERE id = ?",
-                (now, watch.id))
+        # Wave 9: last_checked is written ONCE, batched with the
+        # check's other writes below (it used to be its own routed
+        # write before the fetch, serialising parallel checks on the
+        # write agents).  Early-return paths stamp it via _stamp().
+        def _stamp() -> None:
+            if self._port is not None:
+                self._port.tables["price_watches"].update(
+                    watch.id, {"last_checked": now})
+            else:
+                self._db.execute(
+                    "UPDATE price_watches SET last_checked = ? "
+                    "WHERE id = ?", (now, watch.id))
+
         if fetch is None:
+            _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": "no price source wired — pass a "
@@ -1200,10 +1207,12 @@ class PriceHistoryStore:
             observations = fetch(watch.product_ref, watch.marketplace)
         except Exception as exc:  # noqa: BLE001 - fetch failure is a report
             _log.debug("price fetch failed", exc_info=True)
+            _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": f"price fetch failed: {exc}"}
         if not observations:
+            _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": "no price observed for this product "
@@ -1211,6 +1220,7 @@ class PriceHistoryStore:
         points = 0
         observed: list[str] = []
         followed: dict[str, Any] | None = None
+        collected: list[PricePoint] = []
         for obs in observations:
             series = str(obs.get("series") or watch.series)
             price = _obs_minor(obs)
@@ -1219,7 +1229,7 @@ class PriceHistoryStore:
             currency = str(obs.get("currency") or watch.currency or "")
             in_stock = obs.get("in_stock", True)
             in_stock = bool(in_stock) if in_stock is not None else True
-            self._record_point(watch.id, PricePoint(
+            collected.append(PricePoint(
                 ts=now, series=series, price_minor=price,
                 currency=currency, in_stock=in_stock))
             points += 1
@@ -1227,6 +1237,40 @@ class PriceHistoryStore:
             if series == watch.series:
                 followed = {"price_minor": price, "currency": currency,
                             "in_stock": in_stock}
+        if self._port is not None:
+            _stamp()
+            for point in collected:
+                self._record_point(watch.id, point)
+        elif collected or followed is not None:
+            # One transaction: points + prune + last_checked (+ seen
+            # fields when the followed series was observed).
+            with self._db.transaction():
+                if collected:
+                    self._db.executemany(
+                        "INSERT INTO price_points (watch_id, ts, "
+                        "series, price_minor, currency, in_stock) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        [(watch.id, pt.ts, pt.series,
+                          int(pt.price_minor), pt.currency or "",
+                          int(bool(pt.in_stock)))
+                         for pt in collected])
+                    self._db.execute(
+                        "DELETE FROM price_points WHERE watch_id = ?"
+                        " AND ts < ?", (watch.id, now - 120 * 86400))
+                if followed is not None:
+                    self._db.execute(
+                        "UPDATE price_watches SET last_checked = ?, "
+                        "last_minor = ?, last_currency = ?, "
+                        "last_in_stock = ? WHERE id = ?",
+                        (now, int(followed["price_minor"]),
+                         followed["currency"] or "",
+                         int(bool(followed["in_stock"])), watch.id))
+                else:
+                    self._db.execute(
+                        "UPDATE price_watches SET last_checked = ? "
+                        "WHERE id = ?", (now, watch.id))
+        else:
+            _stamp()
         if followed is None:
             return {"ok": True, "watch_id": watch.id, "alert": None,
                     "points": points, "observed_series": observed,
@@ -1237,7 +1281,8 @@ class PriceHistoryStore:
         in_stock = followed["in_stock"]
         prev_minor = watch.last_minor
         prev_stock = watch.last_in_stock
-        self._update_seen(watch, current, currency, in_stock)
+        if self._port is not None:
+            self._update_seen(watch, current, currency, in_stock)
         alert: PriceAlert | None = None
         if prev_minor:
             alert = self._drop_alert(watch, prev_minor, current, currency,
@@ -1301,18 +1346,54 @@ class PriceHistoryStore:
 
     def check_all(
         self,
-        fetcher: Callable[[str, str], list[dict[str, Any]] | None] | None = None
+        fetcher: Callable[[str, str], list[dict[str, Any]] | None] | None = None,
+        *, workers: int = 8,
     ) -> list[dict[str, Any]]:
-        results: list[dict[str, Any]] = []
-        for w in self.list_watches():
+        """Check every watch in parallel lanes (wave 9).
+
+        Fetches are network round-trips; serial checking queued every
+        watch behind the slowest marketplace.  The store rides the
+        thread-safe storage Database / seam locks, results keep watch
+        order, one bad watch never kills the beat, and every outcome
+        teaches the commerce department (no price source wired =
+        denied access path, never department failure)."""
+        watches = self.list_watches()
+        if not watches:
+            return []
+
+        def one(w: PriceWatch) -> dict[str, Any]:
             try:
-                results.append(self.check(w, fetcher))
-            except Exception as exc:  # noqa: BLE001 - one bad watch never kills the beat
+                return self.check(w, fetcher)
+            except Exception as exc:  # noqa: BLE001
                 _log.debug("price watch check failed", exc_info=True)
-                results.append({"ok": False, "watch_id": w.id,
-                                "alert": None, "points": 0,
-                                "observed_series": [],
-                                "fetch_error": f"check failed: {exc}"})
+                return {"ok": False, "watch_id": w.id,
+                        "alert": None, "points": 0,
+                        "observed_series": [],
+                        "fetch_error": f"check failed: {exc}"}
+
+        if len(watches) == 1 or workers <= 1:
+            results = [one(w) for w in watches]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(int(workers), len(watches)),
+                    thread_name_prefix="nm-price-history") as pool:
+                results = list(pool.map(one, watches))
+        try:
+            from .department import record_commerce_outcome
+            for r in results:
+                if r.get("ok"):
+                    record_commerce_outcome("price_history_check", True)
+                elif "no price source" in str(r.get("fetch_error")):
+                    record_commerce_outcome(
+                        "price_history_check", False, status="denied",
+                        detail=str(r.get("fetch_error")))
+                else:
+                    record_commerce_outcome(
+                        "price_history_check", False,
+                        detail=str(r.get("fetch_error")))
+        except Exception:  # noqa: BLE001
+            _log.debug("price history learning failed", exc_info=True)
         return results
 
 

@@ -199,10 +199,39 @@ class AudioStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
     def _group_dir(self, group_key: str) -> Path:
-        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
-        folder = self.data_dir / (safe or "default")
+        from .department import safe_group_stem
+
+        folder = self.data_dir / safe_group_stem(str(group_key))
         folder.mkdir(parents=True, exist_ok=True)
         return folder
+
+    def _legacy_group_dir(self, group_key: str) -> Path:
+        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
+        return self.data_dir / (safe or "default")
+
+    def _read_list(self, group_key: str, name: str) -> list[dict[str, Any]]:
+        path = self._group_dir(group_key) / name
+        if not path.exists():
+            legacy = self._legacy_group_dir(group_key) / name
+            # A stem-v2 marker means that folder is another key's
+            # new-format data, not this key's legacy data.
+            if legacy != path and legacy.exists() and not (
+                    legacy.parent / ".stem-v2").exists():
+                path = legacy
+        return self._load_list(path)
+
+    def _mark_stem_v2(self, group_key: str) -> None:
+        try:
+            (self._group_dir(group_key) / ".stem-v2").write_text(
+                str(group_key), encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _write_list(path: Path, items: list[dict[str, Any]]) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp.replace(path)
 
     def _load_list(self, path: Path) -> list[dict[str, Any]]:
         if not path.exists():
@@ -217,20 +246,25 @@ class AudioStore:
     def put_recording(self, recording: Recording) -> None:
         folder = self._group_dir(recording.group_key)
         path = folder / "recordings.json"
-        items = [i for i in self._load_list(path) if i.get("id") != recording.id]
+        items = [i for i in self._read_list(recording.group_key,
+                                            "recordings.json")
+                 if i.get("id") != recording.id]
         items.append(recording.to_dict())
-        path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        self._write_list(path, items)
+        self._mark_stem_v2(recording.group_key)
 
     def get_recording(self, group_key: str, recording_id: str) -> Recording | None:
-        for item in self._load_list(self._group_dir(group_key) / "recordings.json"):
-            if item.get("id") == recording_id:
+        for item in self._read_list(group_key, "recordings.json"):
+            if item.get("id") == recording_id \
+                    and item.get("group_key") == group_key:
                 return Recording.from_dict(item)
         return None
 
     def list_recordings(self, group_key: str) -> list[Recording]:
         return [
             Recording.from_dict(i)
-            for i in self._load_list(self._group_dir(group_key) / "recordings.json")
+            for i in self._read_list(group_key, "recordings.json")
+            if i.get("group_key") == group_key
         ]
 
     # ── clips ─────────────────────────────────────────────────────
@@ -262,15 +296,16 @@ class AudioStore:
         )
         folder = self._group_dir(recording.group_key)
         path = folder / "clips.json"
-        items = self._load_list(path)
+        items = self._read_list(recording.group_key, "clips.json")
         items.append(clip.to_dict())
-        path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        self._write_list(path, items)
+        self._mark_stem_v2(recording.group_key)
         return clip
 
     def list_clips(self, group_key: str, recording_id: str = "") -> list[Clip]:
         clips = [
             Clip.from_dict(i)
-            for i in self._load_list(self._group_dir(group_key) / "clips.json")
+            for i in self._read_list(group_key, "clips.json")
         ]
         if recording_id:
             clips = [c for c in clips if c.recording_id == recording_id]

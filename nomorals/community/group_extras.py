@@ -262,8 +262,26 @@ class Poll:
 # BirthdayStore, same never-raises contract).
 
 def _safe_group_file(root: Path, group_id: str, suffix: str) -> Path:
+    # Collision-proof stem (department.safe_group_stem): the old
+    # strip-punctuation stem merged distinct groups into one file.
+    from .department import safe_group_stem
+
+    return root / f"{safe_group_stem(str(group_id))}{suffix}"
+
+
+def _legacy_group_file(root: Path, group_id: str, suffix: str) -> Path:
     safe = "".join(c for c in str(group_id) if c.isalnum() or c in "-_") or "group"
     return root / f"{safe}{suffix}"
+
+
+def _read_group_json(root: Path, group_id: str, suffix: str) -> Any:
+    """Read a per-group JSON file, legacy path as fallback."""
+    path = _safe_group_file(root, group_id, suffix)
+    if not path.exists():
+        legacy = _legacy_group_file(root, group_id, suffix)
+        if legacy != path and legacy.exists():
+            path = legacy
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class PollStore:
@@ -279,14 +297,16 @@ class PollStore:
 
     def load(self, group_id: str) -> list[Poll]:
         try:
-            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
+            raw = _read_group_json(self.root, group_id, ".json")
         except (OSError, ValueError):
             return []
         out: list[Poll] = []
         for item in raw if isinstance(raw, list) else []:
             try:
                 p = Poll(**item)
-                if p.id and p.question:
+                # Group filter: a legacy file shared by colliding
+                # keys never serves another group's polls.
+                if p.id and p.question and p.group_id == group_id:
                     out.append(p)
             except (TypeError, ValueError):
                 continue
@@ -313,10 +333,9 @@ class PollStore:
         return poll
 
     def get(self, group_id: str, poll_id: str) -> Poll | None:
-        for p in self.load(group_id):
-            if p.id == poll_id or p.id.startswith(poll_id):
-                return p
-        return None
+        from .department import match_by_id
+
+        return match_by_id(self.load(group_id), poll_id)
 
     def put(self, poll: Poll) -> None:
         polls = [p for p in self.load(poll.group_id) if p.id != poll.id]
@@ -337,14 +356,14 @@ class MeetingStore:
 
     def load(self, group_id: str) -> list[Meeting]:
         try:
-            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
+            raw = _read_group_json(self.root, group_id, ".json")
         except (OSError, ValueError):
             return []
         out: list[Meeting] = []
         for item in raw if isinstance(raw, list) else []:
             try:
                 m = Meeting(**item)
-                if m.id and m.title:
+                if m.id and m.title and m.group_id == group_id:
                     out.append(m)
             except (TypeError, ValueError):
                 continue
@@ -372,10 +391,9 @@ class MeetingStore:
         return meeting
 
     def get(self, group_id: str, meeting_id: str) -> Meeting | None:
-        for m in self.load(group_id):
-            if m.id == meeting_id or m.id.startswith(meeting_id):
-                return m
-        return None
+        from .department import match_by_id
+
+        return match_by_id(self.load(group_id), meeting_id)
 
     def put(self, meeting: Meeting) -> None:
         meetings = [m for m in self.load(meeting.group_id)
@@ -448,13 +466,18 @@ class BirthdayStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, group_id: str) -> Path:
-        safe = "".join(c for c in group_id if c.isalnum() or c in "-_") or "group"
-        return self.root / f"{safe}.json"
+        return _safe_group_file(self.root, group_id, ".json")
 
     def _load(self, group_id: str) -> dict[str, str]:
+        # Birthday rows carry no group id, so legacy fallback is
+        # guarded by the stem-v2 marker: a marked legacy file is
+        # another key's new-format data, never this group's.
         path = self._path(group_id)
         if not path.exists():
-            return {}
+            legacy = _legacy_group_file(self.root, group_id, ".json")
+            if legacy != path and legacy.exists() and not (
+                    legacy.with_suffix(".stem-v2")).exists():
+                path = legacy
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
@@ -468,7 +491,15 @@ class BirthdayStore:
             raise ValueError(f"bad month_day {month_day!r} (expected MM-DD)")
         data = self._load(group_id)
         data[member] = month_day.strip()
-        self._path(group_id).write_text(json.dumps(data, indent=1), encoding="utf-8")
+        path = self._path(group_id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        tmp.replace(path)
+        try:
+            path.with_suffix(".stem-v2").write_text(
+                str(group_id), encoding="utf-8")
+        except OSError:
+            pass
 
     def upcoming(self, group_id: str, *, within_days: int = 7,
                  today: str = "") -> list[dict[str, str]]:
@@ -593,11 +624,22 @@ class EmergencyBroadcast:
 
     def broadcast(self, text: str,
                   senders: dict[str, Callable[[str, str], bool]] | None = None,
+                  *, pipeline: Any = None,
                   ) -> list[dict[str, Any]]:
+        """Broadcast to every group in parallel on the OWNER lane.
+
+        An emergency broadcast is owner-interactive work: it rides
+        the reserved lane so background ticks can never queue in
+        front of it, groups send concurrently (per-target FIFO),
+        and results keep input order.  Aggregate outcome teaches
+        department learning (counts only, never group ids/text)."""
+        import time as _time
+
+        started = _time.perf_counter()
         prefixed = (f"{SEMANTIC_MARKERS['emergency']} 🚨 EMERGENCY BROADCAST\n{text}")
         senders = senders or {}
-        results: list[dict[str, Any]] = []
-        for group in self.groups:
+
+        def _send(group: dict[str, str]) -> dict[str, Any]:
             platform, target = group.get("platform", ""), group.get("target", "")
             sender = senders.get(platform)
             sent, error = False, ""
@@ -608,9 +650,25 @@ class EmergencyBroadcast:
                     sent = bool(sender(target, prefixed))
                 except Exception as exc:  # noqa: BLE001 — sender is caller code
                     error = str(exc)
-            results.append({"group_id": group.get("group_id", ""),
-                            "platform": platform, "target": target,
-                            "sent": sent, "error": error})
+            return {"group_id": group.get("group_id", ""),
+                    "platform": platform, "target": target,
+                    "sent": sent, "error": error}
+
+        from .department import map_parallel, record_community_outcome
+
+        results = map_parallel(
+            list(self.groups), _send,
+            keys=[f"broadcast:{g.get('platform', '')}:"
+                  f"{g.get('target', '')}" for g in self.groups],
+            owner=True, pipeline=pipeline)
+        if results:
+            sent_n = sum(1 for r in results if r["sent"])
+            record_community_outcome(
+                "emergency_broadcast", sent_n == len(results),
+                detail=f"groups={len(results)} sent={sent_n} "
+                       f"failed={len(results) - sent_n}",
+                status=None if sent_n == len(results) else "errored",
+                latency_ms=(_time.perf_counter() - started) * 1000)
         return results
 
 

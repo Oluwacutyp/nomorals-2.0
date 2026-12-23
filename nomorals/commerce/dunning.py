@@ -107,13 +107,74 @@ def _explain(context: Any, result: dict[str, Any]) -> None:
         _log.debug("dunning why record failed", exc_info=True)
 
 
+def _attempt_one(gw: Any, http: Any, clock: Any, sub: Any) -> dict[str, Any]:
+    """One subscription's dunning attempt on its own gateway clone.
+
+    Charges are network round-trips: they run in parallel lanes, each
+    worker with a private gateway (shared http/keys/clock, private
+    payment list) so no list mutation races.  The subscription object
+    is mutated only by its own worker.  Merge + persistence happen
+    once, deterministically, on the tick thread.
+    """
+    from .payments import PaymentGateway
+
+    clone = PaymentGateway(keys=dict(getattr(gw, "_keys", {}) or {}),
+                           http=http, now=clock)
+    attempt_no = sub.failed_attempts
+    reference = f"{sub.id}-retry-{attempt_no}"
+    outcome = ""
+    reason = ""
+    try:
+        clone.require_configured(sub.provider)
+    except PaymentError as exc:
+        reason = str(exc)
+        outcome = ("skipped_no_key" if "secret key missing" in reason
+                   else "skipped_bad_record")
+    else:
+        if sub.amount_minor <= 0:
+            outcome = "skipped_bad_record"
+            reason = (f"amount_minor {sub.amount_minor} is not "
+                      "chargeable — refusing to charge a bad record")
+        else:
+            try:
+                payment = clone.charge(
+                    sub.provider, sub.amount_minor,
+                    currency=sub.currency, customer=sub.customer,
+                    reference=reference, channel="online")
+            except PaymentError as exc:
+                reason = str(exc)
+                clone.record_failed_charge(sub)
+                outcome = ("past_due" if sub.status == "past_due"
+                           else "failed_retry")
+            else:
+                clone.record_successful_charge(sub)
+                outcome = "charged"
+                reference = payment.reference
+                reason = f"payment {payment.id}"
+    return {"sub": sub, "outcome": outcome, "reason": reason,
+            "attempt": attempt_no, "reference": reference,
+            "payments": list(clone.payments)}
+
+
 def run_dunning_tick_once(context: Any, *, http: Any = None,
-                          now: Any = None) -> dict[str, Any]:
+                          now: Any = None,
+                          workers: int = 8) -> dict[str, Any]:
     """Run one dunning tick. Never raises.
 
     ``http`` is the gateway's HTTP client (``http(method, url, headers,
     json_body)``). None builds the live HttpClient adapter — production.
     Tests inject a fake. ``now`` is an injectable ``() -> float`` clock.
+
+    Wave 9: due subscriptions charge in parallel lanes (one slow
+    gateway no longer queues every retry behind it) and the whole
+    tick persists with ONE durable store write (it used to rewrite
+    the whole commerce file twice per subscription).  Crash safety
+    rests on the same idempotent reference as before
+    (``<sub>-retry-<attempt>``): a crash before the flush retries the
+    same reference, never a second distinct charge.  Outcomes teach
+    the commerce department under true labels: charged=success,
+    failed/past_due=failure, skipped_no_key=denied (access path,
+    never incompetence), skipped_bad_record=failure.
     """
     clock = now or time.time
     result: dict[str, Any] = {
@@ -129,65 +190,67 @@ def run_dunning_tick_once(context: Any, *, http: Any = None,
             http = _gateway_http()
         gw = store.gateway(http=http, now=clock)
         due = gw.dunning_due()
-        for sub in due:
-            result["attempted"] += 1
-            attempt_no = sub.failed_attempts
-            reference = f"{sub.id}-retry-{attempt_no}"
-            outcome = ""
-            reason = ""
-            try:
-                gw.require_configured(sub.provider)
-            except PaymentError as exc:
-                reason = str(exc)
-                outcome = ("skipped_no_key" if "secret key missing" in reason
-                           else "skipped_bad_record")
-            else:
-                if sub.amount_minor <= 0:
-                    outcome = "skipped_bad_record"
-                    reason = (f"amount_minor {sub.amount_minor} is not "
-                              "chargeable — refusing to charge a bad record")
-                else:
-                    try:
-                        payment = gw.charge(
-                            sub.provider, sub.amount_minor,
-                            currency=sub.currency, customer=sub.customer,
-                            reference=reference, channel="online")
-                    except PaymentError as exc:
-                        reason = str(exc)
-                        gw.record_failed_charge(sub)
-                        outcome = ("past_due" if sub.status == "past_due"
-                                   else "failed_retry")
-                    else:
-                        gw.record_successful_charge(sub)
-                        outcome = "charged"
-                        reference = payment.reference
-                        reason = f"payment {payment.id}"
-            result[_OUTCOME_COUNTS[outcome]] += 1
-            entry = {
-                "id": "dun_" + uuid.uuid4().hex[:12],
-                "subscription_id": sub.id,
-                "customer": sub.customer,
-                "provider": sub.provider,
-                "amount_minor": sub.amount_minor,
-                "currency": sub.currency,
-                "outcome": outcome,
-                "attempt": attempt_no,
-                "reference": reference,
-                "reason": reason,
-                "ts": clock(),
-            }
-            result["outcomes"].append({
-                "subscription_id": sub.id, "outcome": outcome,
-                "attempt": attempt_no, "reason": reason,
-            })
-            store.save_gateway(gw)
-            store.record_dunning_attempt(entry)
-            _log.info("dunning %s %s (%s): %s",
-                      sub.id, sub.customer, outcome, reason)
+        result["attempted"] = len(due)
+        if due:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=max(1, min(int(workers), len(due))),
+                    thread_name_prefix="nm-dunning") as pool:
+                attempts = list(pool.map(
+                    lambda sub: _attempt_one(gw, http, clock, sub), due))
+            entries = []
+            for attempt in attempts:
+                sub = attempt["sub"]
+                gw.payments.extend(attempt["payments"])
+                result[_OUTCOME_COUNTS[attempt["outcome"]]] += 1
+                entries.append({
+                    "id": "dun_" + uuid.uuid4().hex[:12],
+                    "subscription_id": sub.id,
+                    "customer": sub.customer,
+                    "provider": sub.provider,
+                    "amount_minor": sub.amount_minor,
+                    "currency": sub.currency,
+                    "outcome": attempt["outcome"],
+                    "attempt": attempt["attempt"],
+                    "reference": attempt["reference"],
+                    "reason": attempt["reason"],
+                    "ts": clock(),
+                })
+                result["outcomes"].append({
+                    "subscription_id": sub.id,
+                    "outcome": attempt["outcome"],
+                    "attempt": attempt["attempt"],
+                    "reason": attempt["reason"],
+                })
+                _log.info("dunning %s %s (%s): %s",
+                          sub.id, sub.customer, attempt["outcome"],
+                          attempt["reason"])
+            with store.batch():
+                store.save_gateway(gw)
+                store.record_many("dunning", entries)
+            _learn(attempts)
     except Exception as exc:  # noqa: BLE001 - the tick never dies
         return {"ok": False, "error": f"dunning tick failed: {exc}"}
     _explain(context, result)
     return result
+
+
+def _learn(attempts: list[dict[str, Any]]) -> None:
+    try:
+        from .department import record_commerce_outcome
+        for attempt in attempts:
+            outcome = attempt["outcome"]
+            if outcome == "charged":
+                record_commerce_outcome("dunning_charge", True)
+            elif outcome == "skipped_no_key":
+                record_commerce_outcome("dunning_charge", False,
+                                        status="denied",
+                                        detail=attempt["reason"])
+            else:
+                record_commerce_outcome("dunning_charge", False,
+                                        detail=attempt["reason"])
+    except Exception:  # noqa: BLE001 - learning never breaks the tick
+        _log.debug("dunning learning record failed", exc_info=True)
 
 
 def ensure_dunning_job(scheduler: Any, *,

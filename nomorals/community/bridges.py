@@ -260,6 +260,9 @@ def bridge_message(
     text: str,
     targets: dict[str, str],
     senders: dict[str, Callable[[str, str], Any]] | None = None,
+    *,
+    pipeline: Any = None,
+    owner: bool = False,
 ) -> list[Delivery]:
     """Route a message to the other platforms via injected senders.
 
@@ -271,18 +274,44 @@ def bridge_message(
     captured per-delivery (``error``) instead of aborting the other
     platforms; the caller decides whether to retry.
     """
+    import time as _time
+
+    started = _time.perf_counter()
     deliveries = plan_bridge(roster, origin_platform, origin_user_id, text, targets)
     senders = senders or {}
-    for delivery in deliveries:
+
+    def _send(delivery: Delivery) -> Delivery:
         sender = senders.get(delivery.to_platform)
         if sender is None:
-            continue  # no injected sender → never auto-send
+            return delivery  # no injected sender → never auto-send
         try:
             sender(delivery.to_target, delivery.text)
             delivery.sent = True
         except Exception as exc:  # noqa: BLE001 — captured per delivery
             delivery.sent = False
             delivery.error = str(exc)
+        return delivery
+
+    # Platforms in parallel on the department lanes (per-target
+    # FIFO); one slow platform never delays the others.  Order
+    # of the returned plan is unchanged.
+    from .department import map_parallel, record_community_outcome
+
+    deliveries = map_parallel(
+        deliveries, _send,
+        keys=[f"bridge:{d.to_platform}:{d.to_target}"
+              for d in deliveries],
+        owner=owner, pipeline=pipeline)
+    attempted = [d for d in deliveries
+                 if senders.get(d.to_platform) is not None]
+    if attempted:
+        sent_n = sum(1 for d in attempted if d.sent)
+        record_community_outcome(
+            "bridge_message", sent_n == len(attempted),
+            detail=f"platforms={len(attempted)} sent={sent_n} "
+                   f"failed={len(attempted) - sent_n}",
+            status=None if sent_n == len(attempted) else "errored",
+            latency_ms=(_time.perf_counter() - started) * 1000)
     return deliveries
 
 
@@ -294,22 +323,56 @@ class BridgeStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, group_key: str) -> Path:
-        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
-        folder = self.data_dir / (safe or "default")
+        # Collision-proof stem: the old strip-punctuation stem
+        # mapped telegram:-100 / telegram-100 / telegram_-100 to
+        # one folder — one group's roster served to another.
+        from .department import safe_group_stem
+
+        folder = self.data_dir / safe_group_stem(group_key)
         folder.mkdir(parents=True, exist_ok=True)
         return folder / "roster.json"
 
+    def _legacy_path(self, group_key: str) -> Path:
+        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
+        return self.data_dir / (safe or "default") / "roster.json"
+
     def save(self, group_key: str, roster: UnifiedRoster) -> None:
-        self._path(group_key).write_text(
-            json.dumps(roster.to_dicts(), indent=2), encoding="utf-8"
-        )
+        path = self._path(group_key)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(roster.to_dicts(), indent=2),
+                       encoding="utf-8")
+        tmp.replace(path)  # atomic: a crash never truncates the roster
+        # Stem-v2 marker: this folder is new-format data for
+        # exactly this key, so another key whose LEGACY stem
+        # equals this folder must not legacy-read it.
+        (path.parent / ".stem-v2").write_text(group_key,
+                                              encoding="utf-8")
 
     def load(self, group_key: str) -> UnifiedRoster:
         path = self._path(group_key)
         if not path.exists():
-            return UnifiedRoster()
+            legacy = self._legacy_path(group_key)
+            if legacy != path and legacy.exists() and not (
+                    legacy.parent / ".stem-v2").exists():
+                path = legacy  # pre-stem-fix data, migrated on save
+            else:
+                return UnifiedRoster()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            # Corrupt is not empty: quarantine the bytes (the
+            # storeguard family rule) so the next save cannot
+            # silently overwrite the only copy of the roster.
+            try:
+                from ..core.logging_setup import get_logger
+                from ..core.storeguard import quarantine_file
+                from .failures import record_failure
+
+                quarantine_file(
+                    path, site="community.bridges.BridgeStore.load",
+                    exc=exc, logger=get_logger(__name__),
+                    record=record_failure)
+            except Exception:  # noqa: BLE001 - never break the load
+                pass
             return UnifiedRoster()
         return UnifiedRoster.from_dicts(data if isinstance(data, list) else [])

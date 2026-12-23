@@ -698,15 +698,27 @@ class EventStore:
         for member in ev.attendees():
             if member not in already:
                 owed.append((member, "event_attend"))
-        paid: list[tuple[str, str]] = []
-        failed: list[str] = []
-        for member, kind in owed:
+        # Members pay in PARALLEL on the department lanes
+        # (per-member FIFO): the economy hook may do I/O per
+        # member, and one slow member no longer queues the rest
+        # of the event.  Results keep owed order.
+        def _pay(item: tuple[str, str]) -> tuple[str, str, bool]:
+            member, kind = item
             try:
-                ok = bool(self._activity(ev.group_id, member, kind))
+                return member, kind, bool(
+                    self._activity(ev.group_id, member, kind))
             except Exception as exc:  # noqa: BLE001 - one member's failure is reported, not raised
                 _log.warning("event attendance pay failed for %s: %s",
                              member, exc)
-                ok = False
+                return member, kind, False
+
+        from .department import map_parallel
+
+        paid: list[tuple[str, str]] = []
+        failed: list[str] = []
+        for member, kind, ok in map_parallel(
+                owed, _pay,
+                keys=[f"member:{m}" for m, _k in owed]):
             if ok:
                 paid.append((member, kind))
             else:
@@ -895,16 +907,45 @@ class EventStore:
 
 def run_event_reminders_once(context: Any = None, *,
                              store: Any = None,
-                             sender: Any = None) -> dict[str, Any]:
+                             sender: Any = None,
+                             pipeline: Any = None) -> dict[str, Any]:
     """One reminder sweep: due event reminders, delivered via
-    ``sender(text)`` when given, always returned as alert texts."""
+    ``sender(text)`` when given, always returned as alert texts.
+
+    Deliveries run in PARALLEL on the department lanes and one
+    failing send no longer kills the sweep (the old serial loop
+    raised out of the tick and every later alert was lost);
+    failures are counted in ``failed`` and taught to learning
+    as aggregate counts only."""
+    import time as _time
+
+    started = _time.perf_counter()
     s = store or EventStore()
     due = s.check_reminders()
     alerts = [str(d.get("text") or "") for d in due if d.get("text")]
-    if sender is not None:
-        for text in alerts:
-            sender(text)
-    return {"ok": True, "alerts": alerts, "count": len(alerts)}
+    failed = 0
+    if sender is not None and alerts:
+        def _send(text: str) -> bool:
+            try:
+                sender(text)
+                return True
+            except Exception as exc:  # noqa: BLE001 - one alert
+                _log.warning("event reminder send failed: %s", exc)
+                return False
+
+        from .department import map_parallel, record_community_outcome
+
+        results = map_parallel(alerts, _send, background=True,
+                               pipeline=pipeline)
+        failed = sum(1 for ok in results if not ok)
+        record_community_outcome(
+            "event_reminders", failed == 0,
+            detail=f"alerts={len(alerts)} sent={len(alerts) - failed} "
+                   f"failed={failed}",
+            status=None if failed == 0 else "errored",
+            latency_ms=(_time.perf_counter() - started) * 1000)
+    return {"ok": failed == 0, "alerts": alerts,
+            "count": len(alerts), "failed": failed}
 
 
 def ensure_schedule(scheduler: Any) -> bool:

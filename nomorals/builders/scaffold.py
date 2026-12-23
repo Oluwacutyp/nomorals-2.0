@@ -268,7 +268,13 @@ def scaffold(kind: str, name: str, dest: str | Path, *,
         if dry_run else project_dir
     target = render_root if dry_run else project_dir
     try:
-        shutil.copytree(src, target, dirs_exist_ok=True)
+        # Never ship bytecode caches that happen to sit in the
+        # template tree (a stray __pycache__ broke export round-trip
+        # and pollutes the owner's fresh project).
+        shutil.copytree(
+            src, target, dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(
+                "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"))
         manifest_path = target / ".builders.json"
         manifest_path.write_text(
             json.dumps({"kind": kind, "name": name, "template": kind,

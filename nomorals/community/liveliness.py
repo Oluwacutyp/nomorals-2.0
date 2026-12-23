@@ -346,11 +346,34 @@ class LivelinessLeague:
 
     def standings(self, season: str, *, now: float | None = None,
                   weights: dict[str, int] | None = None,
-                  save: bool = True) -> list[dict[str, Any]]:
+                  save: bool = True,
+                  pipeline: Any = None) -> list[dict[str, Any]]:
         """Ranked rows for one season, with movement vs the
-        previous season's snapshot (▲/▼/–/new)."""
-        rows = [self.collect(gid, season, now=now, weights=weights)
-                for gid in self.group_ids()]
+        previous season's snapshot (▲/▼/–/new).
+
+        Groups are scored in PARALLEL on the department lanes
+        (per-group FIFO): collect() is per-group file reads, so
+        a hundred groups no longer queue behind each other's
+        ledgers.  Ranking/movement stay deterministic."""
+        import time as _time
+
+        started = _time.perf_counter()
+        from .department import map_parallel, record_community_outcome
+
+        gids = self.group_ids()
+        rows = map_parallel(
+            gids,
+            lambda gid: self.collect(gid, season, now=now,
+                                     weights=weights),
+            keys=[f"group:{g}" for g in gids],
+            background=True, pipeline=pipeline)
+        if gids:
+            errors = sum(1 for r in rows if r.get("error"))
+            record_community_outcome(
+                "liveliness_standings", errors == 0,
+                detail=f"groups={len(gids)} errors={errors}",
+                status=None if errors == 0 else "errored",
+                latency_ms=(_time.perf_counter() - started) * 1000)
         rows.sort(key=lambda r: (-int(r.get("points") or 0),
                                  str(r.get("group_id") or "")))
         prev = {str(r.get("group_id") or ""): i

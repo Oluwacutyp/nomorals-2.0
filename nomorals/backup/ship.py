@@ -30,6 +30,8 @@ rate limit (429/403) -> typed error carrying ``retry_after``.
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -352,10 +354,23 @@ class Outbox:
     the evidence, and :meth:`pending` is what the next run drains first.
     """
 
+    # One lock per outbox directory, process-wide: parallel drain
+    # lanes, the current generation's enqueue, and retention's
+    # queued_ids() all read-modify-write the same queue file. Without
+    # serialising that cycle (and with a fixed tmp name), concurrent
+    # writers overwrote each other's tmp and silently lost queued
+    # generations — the exact silent skip this outbox exists to
+    # prevent. Different outboxes never block each other.
+    _locks: dict[str, threading.RLock] = {}
+    _locks_guard = threading.Lock()
+
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self._file = self.directory / "outbox.json"
+        key = str(self.directory.resolve())
+        with Outbox._locks_guard:
+            self._lock = Outbox._locks.setdefault(key, threading.RLock())
 
     def _load(self) -> list[dict[str, Any]]:
         if not self._file.is_file():
@@ -380,23 +395,46 @@ class Outbox:
         return list(data)
 
     def _save(self, items: list[dict[str, Any]]) -> None:
-        tmp = self._file.with_name(self._file.name + ".tmp")
+        # Unique tmp per writer + fsync: atomic rename can never
+        # publish another writer's half-written queue.
+        tmp = self._file.with_name(
+            f"{self._file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        with open(tmp, "rb") as fh:
+            os.fsync(fh.fileno())
         tmp.rename(self._file)
 
     def enqueue(self, entry: dict[str, Any]) -> dict[str, Any]:
-        items = self._load()
-        entry = {**entry, "queued_at": time.time(), "attempts": 0,
-                 "next_retry_at": time.time() + BACKOFF_SECONDS[0]}
-        items.append(entry)
-        self._save(items)
+        """Queue a generation; re-queueing the same id updates in place.
+
+        Dedupe by ``backup_id``: a cancelled-then-recovered run, a
+        network failure inside ``ship_snapshot``, and the coordinator
+        can all queue the same generation — it is owed one ship, not
+        three, and duplicate entries made mark_sent/mark_failed
+        ambiguous.
+        """
+        with self._lock:
+            items = self._load()
+            entry = {**entry, "queued_at": time.time(), "attempts": 0,
+                     "next_retry_at": time.time() + BACKOFF_SECONDS[0]}
+            backup_id = entry.get("backup_id")
+            for i, existing in enumerate(items):
+                if backup_id and existing.get("backup_id") == backup_id:
+                    entry["attempts"] = int(existing.get("attempts", 0))
+                    items[i] = entry
+                    break
+            else:
+                items.append(entry)
+            self._save(items)
         _log.warning("backup queued in outbox: %s (retry in %ss)",
                      entry.get("backup_id"), BACKOFF_SECONDS[0])
         return entry
 
     def pending(self, *, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
-        return [i for i in self._load() if i.get("next_retry_at", 0) <= now]
+        with self._lock:
+            return [i for i in self._load()
+                    if i.get("next_retry_at", 0) <= now]
 
     def queued_ids(self) -> set[str]:
         """Every backup id still owed a ship, due or not.
@@ -404,29 +442,33 @@ class Outbox:
         Retention uses this: a queued generation's local blobs are the
         only copy until it ships, so they must survive pruning.
         """
-        return {str(i.get("backup_id")) for i in self._load()
-                if i.get("backup_id")}
+        with self._lock:
+            return {str(i.get("backup_id")) for i in self._load()
+                    if i.get("backup_id")}
 
     def mark_sent(self, backup_id: str) -> None:
-        self._save([i for i in self._load()
-                    if i.get("backup_id") != backup_id])
+        with self._lock:
+            self._save([i for i in self._load()
+                        if i.get("backup_id") != backup_id])
 
     def mark_failed(self, backup_id: str) -> dict[str, Any] | None:
-        items = self._load()
-        for item in items:
-            if item.get("backup_id") == backup_id:
-                item["attempts"] = int(item.get("attempts", 0)) + 1
-                delay = BACKOFF_SECONDS[min(
-                    item["attempts"] - 1, len(BACKOFF_SECONDS) - 1
-                )]
-                item["next_retry_at"] = time.time() + delay
-                item["last_error_at"] = time.time()
-                self._save(items)
-                return item
-        return None
+        with self._lock:
+            items = self._load()
+            for item in items:
+                if item.get("backup_id") == backup_id:
+                    item["attempts"] = int(item.get("attempts", 0)) + 1
+                    delay = BACKOFF_SECONDS[min(
+                        item["attempts"] - 1, len(BACKOFF_SECONDS) - 1
+                    )]
+                    item["next_retry_at"] = time.time() + delay
+                    item["last_error_at"] = time.time()
+                    self._save(items)
+                    return item
+            return None
 
     def depth(self) -> int:
-        return len(self._load())
+        with self._lock:
+            return len(self._load())
 
 
 def _is_network_failure(exc: Exception) -> bool:

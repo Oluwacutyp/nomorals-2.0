@@ -56,7 +56,10 @@ def _sqlite_counts(path: Path, tables: dict[str, str]) -> dict[str, Any] | None:
         return None
     out: dict[str, Any] = {}
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # Hardened read-only probe (busy_timeout, quoted URI, sees WAL).
+        from ..storage.db import connect_hardened
+
+        conn = connect_hardened(path, readonly=True, immutable=False)
         try:
             for label, query in tables.items():
                 try:

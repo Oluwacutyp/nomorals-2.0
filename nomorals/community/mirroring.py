@@ -26,6 +26,7 @@ Isolation — the hard rules, enforced by construction:
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -76,6 +77,22 @@ class MirrorDelivery:
         return asdict(self)
 
 
+class _SeenIds(set):
+    """Scoped dedup keys with a legacy bare-id membership probe.
+
+    Elements are ``(group_id, origin_platform, message_id)``
+    tuples.  Older callers probe ``message_id in engine.seen_ids``
+    with a bare id; that probe keeps working (True when any
+    scoped key carries the id) while the engine itself only ever
+    checks the full scoped key — new callers should use
+    :meth:`MirrorEngine.has_seen`."""
+
+    def __contains__(self, item: Any) -> bool:
+        if isinstance(item, str):
+            return any(key[2] == item for key in self)
+        return super().__contains__(item)
+
+
 class MirrorEngine:
     """Mirror one message across platforms via injected senders.
 
@@ -93,56 +110,126 @@ class MirrorEngine:
             platform: ([target] if isinstance(target, str) else list(target))
             for platform, target in (targets or {}).items()
         }
-        self.seen_ids: set[str] = set()
+        # Dedup keys are (group_id, origin_platform, message_id):
+        # platform message ids are only unique inside one chat,
+        # so the old bare-id set suppressed the same id arriving
+        # in a different group.  Guarded by a lock — parallel
+        # groups mirror through one engine.
+        self.seen_ids: _SeenIds = _SeenIds()
+        self._in_flight: set[tuple[str, str, str]] = set()
+        self._seen_lock = threading.Lock()
+
+    def has_seen(self, group_id: str, origin_platform: str,
+                 message_id: str) -> bool:
+        """True if this (group, origin, message_id) already
+        mirrored successfully.  Callers must use this instead of
+        probing ``seen_ids`` with a bare message id — ids are
+        only unique inside one chat."""
+        if not message_id:
+            return False
+        with self._seen_lock:
+            return (str(group_id or ""), str(origin_platform or ""),
+                    str(message_id)) in self.seen_ids
 
     def mirror(self, message: dict[str, Any], *,
                sleep: Callable[[float], None] | None = None,
-               pace_seconds: float = 0.0) -> list[MirrorDelivery]:
+               pace_seconds: float = 0.0,
+               pipeline: Any = None,
+               owner: bool = False) -> list[MirrorDelivery]:
         """Mirror one message to every target except its origin.
 
-        ``sleep``/``pace_seconds`` pace the deliveries (a pause
-        between them, never before the first); with no sleep the
-        mirror is immediate. Dedup + loop protection run first, so
-        a repeated or already-bridged message returns [].
-        """
+        Deliveries run in PARALLEL on the department lanes
+        (per-target FIFO) — one slow platform/group no longer
+        delays the rest.  ``sleep``/``pace_seconds`` explicitly
+        pace deliveries (a pause between them, never before the
+        first): pacing is the caller's chosen rate limit, so a
+        paced mirror stays serial by design.  Dedup + loop
+        protection run first, so a repeated or already-bridged
+        message returns [].
+
+        Dedup is scoped (group, origin, message_id) and only a
+        mirror that actually delivered somewhere is marked seen:
+        a mirror whose senders all failed (or were absent) stays
+        retryable instead of being silently swallowed forever.
+        A concurrent duplicate of an in-flight mirror returns []
+        (the first attempt owns it; if it fails, a later retry
+        is admitted)."""
         payload = mirrored_payload(message)
         if message.get("bridged"):
             return []  # loop protection: already bridged, don't re-mirror
         msg_id = str(payload.get("message_id") or "")
-        if msg_id and msg_id in self.seen_ids:
-            return []  # dedup
+        dedup_key = (str(payload.get("group_id") or ""),
+                     str(payload.get("origin_platform") or ""),
+                     msg_id)
         if msg_id:
-            self.seen_ids.add(msg_id)
-        origin = str(payload.get("origin_platform", ""))
-        text = format_bridged(str(payload.get("author_name", "")),
-                              origin, str(payload.get("text", "")))
-        deliveries: list[MirrorDelivery] = []
-        first = True
-        for platform, targets in self.targets.items():
-            if platform == origin:
-                continue  # never echo back to the origin platform
-            sender = self.senders.get(platform)
-            for target in targets:
-                if not first and sleep is not None and pace_seconds > 0:
-                    sleep(float(pace_seconds))
-                first = False
+            with self._seen_lock:
+                if dedup_key in self.seen_ids \
+                        or dedup_key in self._in_flight:
+                    return []  # dedup (scoped to this group+origin)
+                self._in_flight.add(dedup_key)
+        started = time.perf_counter()
+        try:
+            origin = str(payload.get("origin_platform", ""))
+            text = format_bridged(str(payload.get("author_name", "")),
+                                  origin, str(payload.get("text", "")))
+            jobs: list[tuple[str, str]] = []
+            for platform, targets in self.targets.items():
+                if platform == origin:
+                    continue  # never echo back to the origin platform
+                for target in targets:
+                    jobs.append((platform, target))
+
+            def _deliver(job: tuple[str, str]) -> MirrorDelivery:
+                platform, target = job
+                sender = self.senders.get(platform)
                 if sender is None:
-                    deliveries.append(MirrorDelivery(
-                        to_platform=platform, to_target=target, text=text,
-                        sent=False, error="no sender injected for platform"))
-                    continue
+                    return MirrorDelivery(
+                        to_platform=platform, to_target=target,
+                        text=text, sent=False,
+                        error="no sender injected for platform")
                 try:
                     sent = bool(sender(target, text))
                 except Exception as exc:  # noqa: BLE001 — sender is caller code
-                    _log.warning("mirror sender failed for %s: %s", platform, exc)
-                    deliveries.append(MirrorDelivery(
-                        to_platform=platform, to_target=target, text=text,
-                        sent=False, error=str(exc)))
-                    continue
-                deliveries.append(MirrorDelivery(
-                    to_platform=platform, to_target=target, text=text, sent=sent))
-        return deliveries
+                    _log.warning("mirror sender failed for %s: %s",
+                                 platform, exc)
+                    return MirrorDelivery(
+                        to_platform=platform, to_target=target,
+                        text=text, sent=False, error=str(exc))
+                return MirrorDelivery(
+                    to_platform=platform, to_target=target,
+                    text=text, sent=sent)
 
+            if sleep is not None and pace_seconds > 0 and len(jobs) > 1:
+                deliveries = []
+                for i, job in enumerate(jobs):
+                    if i:
+                        sleep(float(pace_seconds))
+                    deliveries.append(_deliver(job))
+            else:
+                from .department import map_parallel
+
+                deliveries = map_parallel(
+                    jobs, _deliver,
+                    keys=[f"mirror:{plat}:{tgt}" for plat, tgt in jobs],
+                    owner=owner, pipeline=pipeline)
+        finally:
+            if msg_id:
+                with self._seen_lock:
+                    self._in_flight.discard(dedup_key)
+        sent_n = sum(1 for d in deliveries if d.sent)
+        if msg_id and sent_n:
+            with self._seen_lock:
+                self.seen_ids.add(dedup_key)
+        if deliveries:
+            from .department import record_community_outcome
+
+            record_community_outcome(
+                "mirror_message", sent_n == len(deliveries),
+                detail=f"targets={len(deliveries)} sent={sent_n} "
+                       f"failed={len(deliveries) - sent_n}",
+                status=None if sent_n == len(deliveries) else "errored",
+                latency_ms=(time.perf_counter() - started) * 1000)
+        return deliveries
 
 @dataclass
 class GroupMirror:

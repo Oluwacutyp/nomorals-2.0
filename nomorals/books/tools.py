@@ -2799,16 +2799,19 @@ def register(registry: Any) -> None:
             "unverified story sources, the six novel modes, library "
             "counts and registered job names. card_text is the "
             "designed render with individually copyable commands — "
-            "the same report /book caps and nm book caps show."
+            "the same report /book caps and nm book caps show. "
+            "action=health|qa|speed|demo|learning|capabilities "
+            "runs the books department surfaces instead."
         ),
         capability=Capability.FS_READ,
+        parameters={"action": "str — status (default) | health | "
+                              "qa | speed | demo | learning | "
+                              "capabilities"},
     )
-    def books_status() -> dict[str, Any]:
-        from .standalone import books_status as _status
-        from .standalone import render_books_status
+    def books_status(action: str = "status") -> dict[str, Any]:
+        from .standalone import books_action
 
-        status = _status(context)
-        return {**status, "card_text": render_books_status(status)}
+        return books_action(action, context)
 
     @registry.register(
         "book_review",

@@ -142,3 +142,6 @@ __all__ = [
     "ensure_price_history_job", "check_price_watches",
     "PRICE_HISTORY_ACTION", "PRICE_HISTORY_JOB", "PRICE_HISTORY_SPEC",
 ]
+
+# Wave 9 department corporation (registry/lanes/learning/QA/proofs).
+from . import department as department  # noqa: E402,F401

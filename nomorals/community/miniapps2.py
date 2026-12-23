@@ -644,27 +644,41 @@ class MiniApp2Store:
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, group_key: str, kind: str) -> Path:
-        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
-        folder = self.data_dir / (safe or "default")
+        from .department import safe_group_stem
+
+        folder = self.data_dir / safe_group_stem(str(group_key))
         folder.mkdir(parents=True, exist_ok=True)
         return folder / f"{kind}.json"
+
+    def _legacy_path(self, group_key: str, kind: str) -> Path:
+        safe = "".join(c for c in group_key if c.isalnum() or c in "-_")
+        return self.data_dir / (safe or "default") / f"{kind}.json"
 
     def _load_raw(self, group_key: str, kind: str) -> list[dict[str, Any]]:
         path = self._path(group_key, kind)
         if not path.exists():
-            return []
+            legacy = self._legacy_path(group_key, kind)
+            if legacy != path and legacy.exists():
+                path = legacy
+            else:
+                return []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return []
-        return data if isinstance(data, list) else []
+        rows = data if isinstance(data, list) else []
+        # Group filter: legacy shared folders never leak rows
+        # whose record carries a different group_key.
+        return [r for r in rows if not isinstance(r, dict)
+                or r.get("group_key", group_key) == group_key]
 
     def _save_raw(
         self, group_key: str, kind: str, items: list[dict[str, Any]]
     ) -> None:
-        self._path(group_key, kind).write_text(
-            json.dumps(items, indent=2), encoding="utf-8"
-        )
+        path = self._path(group_key, kind)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp.replace(path)
 
     # Generic put/get per kind, keyed on the object's ``id``.
     def put(self, group_key: str, kind: str, obj: Any) -> None:

@@ -28,6 +28,7 @@ Isolation: stdlib + ``nomorals.core`` only. No owner-data imports.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -358,19 +359,38 @@ class AjoStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, ajo_id: str) -> Path:
+        from .department import safe_group_stem
+
+        return self.data_dir / f"{safe_group_stem(str(ajo_id))}.json"
+
+    def _legacy_path(self, ajo_id: str) -> Path:
         safe = "".join(c for c in ajo_id if c.isalnum() or c in "-_")
         return self.data_dir / f"{safe}.json"
 
     def put(self, group: AjoGroup) -> None:
-        self._path(group.id).write_text(
-            json.dumps(group.to_dict(), indent=2), encoding="utf-8"
-        )
+        path = self._path(group.id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(group.to_dict(), indent=2),
+                       encoding="utf-8")
+        tmp.replace(path)
 
     def get(self, ajo_id: str) -> AjoGroup | None:
         path = self._path(ajo_id)
         if not path.exists():
-            return None
-        return AjoGroup.from_dict(json.loads(path.read_text(encoding="utf-8")))
+            legacy = self._legacy_path(ajo_id)
+            if legacy != path and legacy.exists():
+                path = legacy
+            else:
+                return None
+        try:
+            group = AjoGroup.from_dict(
+                json.loads(path.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError, KeyError,
+                TypeError, ValueError):
+            return None  # corrupt reads as absent, never a crash
+        # Id verify: a legacy stem collision must not serve a
+        # different circle under this id.
+        return group if group.id == ajo_id else None
 
     def list(self, group_key: str = "") -> list[AjoGroup]:
         groups = []
@@ -384,11 +404,14 @@ class AjoStore:
         return groups
 
     def remove(self, ajo_id: str) -> bool:
-        path = self._path(ajo_id)
-        if path.exists():
-            path.unlink()
-            return True
-        return False
+        if self.get(ajo_id) is None:
+            return False
+        removed = False
+        for path in (self._path(ajo_id), self._legacy_path(ajo_id)):
+            if path.exists():
+                path.unlink()
+                removed = True
+        return removed
 
 
 # ── chat surface: /ajo (AA-22) ───────────────────────────────────────────
@@ -416,6 +439,12 @@ def _fmt_money(cents: int) -> str:
 
 
 def _parse_money(text: str) -> int | None:
+    # Exact integer parse (float loses cents on large amounts).
+    m = re.fullmatch(r"\s*(\d[\d,]*)(?:\.(\d{1,2}))?\s*",
+                     str(text or ""))
+    if m:
+        frac = (m.group(2) or "").ljust(2, "0")
+        return int(m.group(1).replace(",", "")) * 100 + int(frac or 0)
     try:
         return int(round(float(str(text).replace(",", "")) * 100))
     except (TypeError, ValueError):

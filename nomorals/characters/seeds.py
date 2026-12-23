@@ -15,6 +15,12 @@ from .relationships import RelationshipGraph, BRAIN_ID, OWNER_ID
 from .store import CharacterStore
 from .failures import record_failure
 
+__all__ = [
+    "seed_characters",
+    "seed_relationships",
+    "seed_bank",
+]
+
 
 def _c(name: str, **kw: Any) -> Character:
     return Character(name=name, **kw)

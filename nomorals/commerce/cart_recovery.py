@@ -256,7 +256,11 @@ class CartRecovery:
             self._import_into(port)
             self._port = port
             return
-        self._db = sqlite3.connect(db_path)
+        # Wave 9: thread-local hardened connection (WAL +
+        # busy_timeout) — a bare raw connect crashed
+        # cross-thread and locked under parallel groups.
+        from ..storage.db import organ_connection
+        self._db = organ_connection(db_path)
         self._db.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -694,10 +698,28 @@ class CartRecovery:
                          AND attempts < ? AND run_at <= ?""",
                     (retry_cap, now),
                 ).fetchall()
-            sent = 0
-            for row in rows:
-                if self.run_step(row["cart_id"], row["step"]):
-                    sent += 1
+            # Wave 9: due steps send in parallel lanes keyed by cart
+            # (steps of one cart stay FIFO; different carts never
+            # queue behind one slow sender).
+            from ..core.lanes import STANDARD, PriorityLaneExecutor
+            executor = PriorityLaneExecutor(
+                workers=min(8, max(1, len(rows))),
+                thread_name_prefix="nm-cart-recovery")
+            try:
+                futures = [executor.submit(
+                    self.run_step, row["cart_id"], row["step"],
+                    priority=STANDARD, key=f"cart:{row['cart_id']}")
+                    for row in rows]
+                sent = sum(1 for f in futures if f.result())
+            finally:
+                executor.shutdown(wait=True)
+            try:
+                from .department import record_commerce_outcome
+                record_commerce_outcome(
+                    "cart_recovery_due_steps", True,
+                    detail=f"sent {sent}/{len(rows)}")
+            except Exception:  # noqa: BLE001
+                pass
             return sent
         except Exception:  # noqa: BLE001
             _log.debug("run_due_steps failed", exc_info=True)

@@ -16,6 +16,17 @@ from dataclasses import dataclass, field
 from typing import Any
 from .failures import record_failure
 
+__all__ = [
+    "DIMS",
+    "LEARNING_RATE",
+    "DECAY_PER_DAY",
+    "BRAIN_ID",
+    "OWNER_ID",
+    "Edge",
+    "EVENT_DELTAS",
+    "RelationshipGraph",
+]
+
 DIMS = ("trust", "warmth", "friction", "respect", "familiarity")
 
 # how much a single interaction can move a dimension (slow by design)

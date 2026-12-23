@@ -26,15 +26,75 @@ _USAGE = (
     "       nm profile delete <id>\n"
     "       nm profile status [--chat <chat_key>]\n"
     "       nm profile runtime [--json]   (environment tune beside "
-    "the per-person profile)"
+    "the per-person profile)\n"
+    "       nm profile meanings [--json]  (the five profile meanings "
+    "+ switchable, truthfully)\n"
+    "       nm profile gaps [--json]      (department gaps + closed "
+    "census items)\n"
+    "       nm profile doctor|health [--json]  (capability "
+    "invariants + sizing QA)\n"
+    "       nm profile capability [--json]     (invariant capability "
+    "knobs)"
 )
 
 
 def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
     """``nm profile [list|show|switch|create|delete|status]``."""
-    from ...tools.profile_standalone import handle_profile
-
+    # handle_profile import is deferred below the light verbs:
+    # tools.profile_standalone drags the whole tools registry
+    # (~300ms import) into `nm profile runtime/capability`, which
+    # need only core.runtune.
     action = (getattr(args, "profile_action", None) or "list").lower()
+    if action in ("meanings", "gaps", "doctor", "health",
+                  "capability"):
+        from ...core.runtune import (
+            CAPABILITY_INVARIANTS, health as _health,
+            profile_department_gap)
+        as_json = bool(getattr(args, "json", False))
+        if action == "meanings":
+            data = profile_department_gap()["meanings"]
+            if as_json:
+                print(json.dumps(data, indent=2, default=str))
+            else:
+                for meaning in data:
+                    print(f"{meaning['id']}: {meaning['meaning']}")
+                    print(f"  handle: {meaning['handle']}")
+                    print(f"  status: {meaning['status']}")
+            return 0
+        if action == "gaps":
+            data = profile_department_gap()
+            if as_json:
+                print(json.dumps(data, indent=2, default=str))
+            else:
+                print(data["capability_rule"])
+                print("gaps:")
+                for gap in data["gaps"]:
+                    print(f"  - {gap}")
+                print("closed since census:")
+                for closed in data.get("closed_since_census") or []:
+                    print(f"  - {closed}")
+            return 0
+        if action == "capability":
+            data = {"capability_invariants":
+                    dict(CAPABILITY_INVARIANTS),
+                    "rule": "invariant across profiles; only "
+                            "scheduling adapts; owner override wins"}
+            print(json.dumps(data, indent=2, default=str)
+                  if as_json else
+                  "\n".join(f"{k} = {v}" for k, v in
+                            CAPABILITY_INVARIANTS.items()))
+            return 0
+        data = _health(getattr(context, "settings", None))
+        if as_json:
+            print(json.dumps(data, indent=2, default=str))
+        else:
+            print(f"profile-runtime health: "
+                  f"{'ok' if data['ok'] else 'FAILED'} "
+                  f"({data['profile_kind']}, "
+                  f"pressure {data['pressure']})")
+            for failed in data["checks_failed"]:
+                print(f"  FAIL {failed}")
+        return 0 if data["ok"] else 1
     if action in ("runtime", "env", "tune"):
         # The environment/runtime profile beside the per-person
         # one: effective tune + live signals + sizing envelope +
@@ -82,6 +142,7 @@ def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
     elif action not in ("list", "status"):
         print(_USAGE, file=sys.stderr)
         return 2
+    from ...tools.profile_standalone import handle_profile
     try:
         payload = handle_profile(context, **kwargs)
     except Exception as exc:  # noqa: BLE001 - console never tracebacks

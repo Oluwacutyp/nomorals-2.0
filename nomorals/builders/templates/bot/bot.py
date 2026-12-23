@@ -11,6 +11,8 @@ Run with zero credentials against the console:
 
 from __future__ import annotations
 
+__all__ = ['Bot', 'ConsoleRunner', 'main']
+
 
 class Bot:
     """Message handler.  Stateless, synchronous, dependency-free."""

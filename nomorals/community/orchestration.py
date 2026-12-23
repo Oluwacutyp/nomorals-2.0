@@ -26,6 +26,7 @@ Only stdlib + ``nomorals.core``. No platform SDKs, no owner data.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -107,9 +108,11 @@ class SessionRegistry:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(
                 {d: s.to_dict() for d, s in self.sessions.items()},
                 indent=1), encoding="utf-8")
+            tmp.replace(self.path)
         except OSError as exc:
             _log.warning("session registry persist failed: %s", exc)
 
@@ -192,13 +195,15 @@ class RoutingLog:
             default_orchestration_dir() / "routing.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.entries: list[RoutingDecision] = []
+        self._lock = threading.Lock()
 
     def record(self, decision: RoutingDecision) -> RoutingDecision:
         if not decision.at:
             decision.at = time.time()
-        self.entries.append(decision)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(decision.to_dict()) + "\n")
+        with self._lock:
+            self.entries.append(decision)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(decision.to_dict()) + "\n")
         return decision
 
     def recent(self, n: int = 50) -> list[RoutingDecision]:
@@ -350,10 +355,13 @@ class OrchestratorStore:
         return self.root / "orchestration.json"
 
     def save(self, posts: list[ScheduledPost], sequences: list[Sequence]) -> None:
-        self._path().write_text(json.dumps(
+        path = self._path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(
             {"posts": [p.to_dict() for p in posts],
              "sequences": [s.to_dict() for s in sequences]}, indent=1),
             encoding="utf-8")
+        tmp.replace(path)  # atomic: crash never truncates the plan
 
     def load(self) -> tuple[list[ScheduledPost], list[Sequence]]:
         path = self._path()
@@ -361,7 +369,20 @@ class OrchestratorStore:
             return [], []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            if not isinstance(data, dict):
+                raise ValueError("orchestration store shape is wrong")
+        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            # Corrupt is not empty: quarantine so the next save
+            # cannot overwrite the only copy of scheduled posts.
+            try:
+                from ..core.storeguard import quarantine_file
+                from .failures import record_failure
+
+                quarantine_file(
+                    path, site="community.orchestration.load",
+                    exc=exc, logger=_log, record=record_failure)
+            except Exception:  # noqa: BLE001 - never break load
+                pass
             return [], []
         posts = [ScheduledPost.from_dict(d) for d in data.get("posts", [])]
         seqs = [Sequence.from_dict(d) for d in data.get("sequences", [])]
@@ -440,30 +461,26 @@ class Orchestrator:
         """Cancel one scheduled post by id (prefix ok).  A sent
         one-shot is history, not cancellable; a recurring post
         cancels its future occurrences."""
-        wanted = str(post_id or "").strip()
-        if not wanted:
+        from .department import match_by_id
+
+        post = match_by_id(list(self.posts), post_id)
+        if post is None:
             return None
-        for post in list(self.posts):
-            if post.id == wanted or post.id.startswith(wanted):
-                if post.sent and post.recurrence_s is None:
-                    return None
-                self.posts.remove(post)
-                self.store.save(self.posts, self.sequences)
-                return post
-        return None
+        if post.sent and post.recurrence_s is None:
+            return None
+        self.posts.remove(post)
+        self.store.save(self.posts, self.sequences)
+        return post
 
     def cancel_sequence(self, sequence_id: str) -> Sequence | None:
-        wanted = str(sequence_id or "").strip()
-        if not wanted:
+        from .department import match_by_id
+
+        seq = match_by_id(list(self.sequences), sequence_id)
+        if seq is None or seq.done:
             return None
-        for seq in self.sequences:
-            if seq.id == wanted or seq.id.startswith(wanted):
-                if seq.done:
-                    return None
-                seq.done = True
-                self.store.save(self.posts, self.sequences)
-                return seq
-        return None
+        seq.done = True
+        self.store.save(self.posts, self.sequences)
+        return seq
 
     def due(self, now: float | None = None) -> dict[str, list[Any]]:
         now = now if now is not None else time.time()
@@ -473,62 +490,111 @@ class Orchestrator:
 
     def dispatch(self, now: float | None = None,
                  sender: Callable[[str, str, str], bool] | None = None,
-                 device_id: str | None = None) -> list[dict[str, Any]]:
+                 device_id: str | None = None,
+                 pipeline: Any = None) -> list[dict[str, Any]]:
         """Send everything due now. ``sender(platform, target, text) -> bool``.
 
         No sender → nothing sent; the returned plan still lists what
         *would* go out. One-shot posts already sent are skipped
         (idempotency within this process). Recurring posts advance
         their ``due_ts`` instead of being marked done.
-        """
+
+        Sends run in PARALLEL on the department lanes, per-target
+        FIFO (posts to one chat stay ordered; different chats/
+        platforms never wait on each other — one slow platform no
+        longer serialises the schedule).  Planning (routing) and
+        state application stay on this thread, results keep plan
+        order, and the store saves once at the end."""
+        started = time.perf_counter()
         now = now if now is not None else time.time()
-        results: list[dict[str, Any]] = []
+        # Plan first (routing decisions are cheap and ordered).
+        jobs: list[dict[str, Any]] = []
         for post in list(self.posts):
             if not post.is_due(now) or post.id in self._sent_ids:
                 continue
             if self.router is not None:
                 decision = self.router.route(f"post:{post.id}", now=now)
                 if decision.chosen_device is None:
-                    results.append({"id": post.id, "kind": "post", "sent": False,
-                                    "reason": decision.reason})
+                    jobs.append({"kind": "post", "post": post,
+                                 "blocked": decision.reason})
                     continue
-            sent = False
-            if sender is not None:
-                try:
-                    sent = bool(sender(post.platform, post.target, post.text))
-                except Exception as exc:  # noqa: BLE001 — sender is caller code
-                    _log.warning("orchestration sender failed: %s", exc)
-            if sent:
-                self._sent_ids.add(post.id)
-                post.sent = True
-                post.sent_at = now
-                post.sent_count += 1
-                if post.recurrence_s:
-                    post.due_ts = now + post.recurrence_s
-                    post.sent = False
-                    self._sent_ids.discard(post.id)
-            results.append({"id": post.id, "kind": "post", "sent": sent,
-                            "platform": post.platform, "target": post.target})
+            jobs.append({"kind": "post", "post": post})
         for seq in list(self.sequences):
             step = seq.due_step(now)
             if step is None:
                 continue
-            sent = False
-            if sender is not None:
-                try:
-                    sent = bool(sender(step.platform or seq.platform,
-                                       seq.target, step.text))
-                except Exception as exc:  # noqa: BLE001 — sender is caller code
-                    _log.warning("orchestration sender failed: %s", exc)
-            if sent:
-                seq.advance(now)
-            results.append({"id": seq.id, "kind": "sequence_step",
-                            "step_index": seq.step_index, "sent": sent,
-                            "platform": step.platform or seq.platform,
-                            "target": seq.target})
-        self.store.save(self.posts, self.sequences)
-        return results
+            jobs.append({"kind": "sequence_step", "seq": seq,
+                         "step": step,
+                         "step_index": seq.step_index})
 
+        def _send(job: dict[str, Any]) -> bool:
+            if sender is None or job.get("blocked"):
+                return False
+            if job["kind"] == "post":
+                post = job["post"]
+                platform, target, text = post.platform, post.target, post.text
+            else:
+                seq, step = job["seq"], job["step"]
+                platform = step.platform or seq.platform
+                target, text = seq.target, step.text
+            try:
+                return bool(sender(platform, target, text))
+            except Exception as exc:  # noqa: BLE001 — sender is caller code
+                _log.warning("orchestration sender failed: %s", exc)
+                return False
+
+        def _key(job: dict[str, Any]) -> str:
+            if job["kind"] == "post":
+                return f"target:{job['post'].platform}:{job['post'].target}"
+            seq, step = job["seq"], job["step"]
+            return f"target:{step.platform or seq.platform}:{seq.target}"
+
+        from .department import map_parallel, record_community_outcome
+
+        sent_flags = map_parallel(
+            jobs, _send, keys=[_key(j) for j in jobs],
+            background=True, pipeline=pipeline)
+        results: list[dict[str, Any]] = []
+        for job, sent in zip(jobs, sent_flags):
+            if job["kind"] == "post":
+                post = job["post"]
+                if job.get("blocked"):
+                    results.append({"id": post.id, "kind": "post",
+                                    "sent": False,
+                                    "reason": job["blocked"]})
+                    continue
+                if sent:
+                    self._sent_ids.add(post.id)
+                    post.sent = True
+                    post.sent_at = now
+                    post.sent_count += 1
+                    if post.recurrence_s:
+                        post.due_ts = now + post.recurrence_s
+                        post.sent = False
+                        self._sent_ids.discard(post.id)
+                results.append({"id": post.id, "kind": "post",
+                                "sent": sent,
+                                "platform": post.platform,
+                                "target": post.target})
+            else:
+                seq, step = job["seq"], job["step"]
+                if sent:
+                    seq.advance(now)
+                results.append({
+                    "id": seq.id, "kind": "sequence_step",
+                    "step_index": job["step_index"], "sent": sent,
+                    "platform": step.platform or seq.platform,
+                    "target": seq.target})
+        self.store.save(self.posts, self.sequences)
+        if jobs and sender is not None:
+            sent_n = sum(1 for r in results if r.get("sent"))
+            record_community_outcome(
+                "orchestration_dispatch", sent_n == len(results),
+                detail=f"jobs={len(results)} sent={sent_n} "
+                       f"failed={len(results) - sent_n}",
+                status=None if sent_n == len(results) else "errored",
+                latency_ms=(time.perf_counter() - started) * 1000)
+        return results
 
 # ───────────────────────── runtime wiring (AA-18) ─────────────────────────
 #

@@ -38,12 +38,33 @@ messages / activity. Callers must never store owner-derived facts here.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.logging_setup import get_logger
+
+_log = get_logger(__name__)
+
+# Process-wide per-(root, group) writer locks: parallel groups
+# write their own files concurrently, but two writers of the
+# SAME group (two store instances, lane workers, chat handlers)
+# can no longer read-modify-write over each other and lose
+# entries.  Keyed by resolved root + group id.
+_GROUP_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_GROUP_LOCKS_GUARD = threading.Lock()
+
+
+def _group_lock(root: Path, group_id: str) -> threading.RLock:
+    key = (str(root), group_id)
+    with _GROUP_LOCKS_GUARD:
+        lock = _GROUP_LOCKS.get(key)
+        if lock is None:
+            lock = _GROUP_LOCKS[key] = threading.RLock()
+        return lock
 
 __all__ = [
     "MemoryEntry",
@@ -149,7 +170,19 @@ class GroupMemoryStore:
             return []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            # Corrupt is not empty: quarantine the bytes so the
+            # next remember() cannot silently overwrite the only
+            # copy of the group's memory (storeguard family rule).
+            try:
+                from ..core.storeguard import quarantine_file
+                from .failures import record_failure
+
+                quarantine_file(
+                    path, site="community.group_memory.load",
+                    exc=exc, logger=_log, record=record_failure)
+            except Exception:  # noqa: BLE001 - never break the load
+                pass
             return []
         entries = []
         for item in data if isinstance(data, list) else []:
@@ -160,10 +193,13 @@ class GroupMemoryStore:
         return entries
 
     def _save(self, group_id: str, entries: list[MemoryEntry]) -> None:
-        self._path(group_id).write_text(
+        path = self._path(group_id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
             json.dumps([e.to_dict() for e in entries], indent=2),
             encoding="utf-8",
         )
+        tmp.replace(path)  # atomic: crash never truncates memory
 
     @staticmethod
     def _enforce(entry: MemoryEntry, group_id: str) -> None:
@@ -190,6 +226,14 @@ class GroupMemoryStore:
         group_id = _sanitize_group_id(group_id)
         if not key.strip():
             raise ValueError("key must not be empty")
+        with _group_lock(self.root, group_id):
+            return self._remember_locked(
+                group_id, key, value, author_id=author_id,
+                author_name=author_name, tags=tags)
+
+    def _remember_locked(self, group_id, key, value, *,
+                         author_id="", author_name="",
+                         tags=None) -> MemoryEntry:
         entries = self._load(group_id)
         now = time.time()
         for entry in entries:
@@ -263,18 +307,20 @@ class GroupMemoryStore:
     def forget(self, group_id: str, key: str) -> bool:
         """Delete one fact from this group. Other groups untouched."""
         group_id = _sanitize_group_id(group_id)
-        entries = self._load(group_id)
-        kept = [e for e in entries if e.key != key]
-        if len(kept) == len(entries):
-            return False
-        self._save(group_id, kept)
-        return True
+        with _group_lock(self.root, group_id):
+            entries = self._load(group_id)
+            kept = [e for e in entries if e.key != key]
+            if len(kept) == len(entries):
+                return False
+            self._save(group_id, kept)
+            return True
 
     def forget_group(self, group_id: str) -> bool:
         """Delete ALL of one group's memory. Scoped to that group only."""
         group_id = _sanitize_group_id(group_id)
-        path = self._path(group_id)
-        if path.exists():
-            path.unlink()
-            return True
-        return False
+        with _group_lock(self.root, group_id):
+            path = self._path(group_id)
+            if path.exists():
+                path.unlink()
+                return True
+            return False

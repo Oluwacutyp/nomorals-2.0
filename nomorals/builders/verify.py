@@ -14,7 +14,6 @@ god-tier styled ``fancy_summary()``.
 from __future__ import annotations
 
 import json
-import py_compile
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -42,12 +41,18 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     fail-open, never blocks or breaks a build.
     """
     try:
-        from ..core.department_learning import record_outcome as _shared
+        from .department import record_builders_outcome
 
-        _shared("builders", action, success, detail=detail,
-                latency_ms=latency_ms, status=status)
+        record_builders_outcome(action, success, detail=detail,
+                                latency_ms=latency_ms, status=status)
     except Exception:  # noqa: BLE001 — learning never breaks work
-        pass
+        try:
+            from ..core.department_learning import (
+                record_outcome as _shared)
+            _shared("builders", action, success, detail=detail,
+                    latency_ms=latency_ms, status=status)
+        except Exception:  # noqa: BLE001
+            pass
 
 __all__ = ["BuildStep", "BuildReport", "build_and_verify", "run_project_tests",
            "STEP_NAMES"]
@@ -119,26 +124,51 @@ class BuildReport:
         }
 
     def save(self, path: str | Path) -> Path:
-        """Persist the report as JSON (reload with :meth:`load`)."""
+        """Persist the report as JSON (reload with :meth:`load`).
+
+        Atomic store write (temp + fsync + replace, parents created):
+        a crash mid-save never tears the previous report."""
+        import os
         path = Path(path).expanduser()
-        path.write_text(json.dumps(self.to_dict(), indent=2) + "\n",
-                        encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + f".tmp-{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.to_dict(), indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
         return path
 
     @classmethod
     def load(cls, path: str | Path) -> "BuildReport":
-        """Reload a report saved with :meth:`save`."""
+        """Reload a report saved with :meth:`save`. Malformed fields
+        coerce honestly instead of crashing the recovery path."""
         data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
-        report = cls(kind=data.get("kind", ""), name=data.get("name", ""),
-                     elapsed=data.get("elapsed", 0.0))
+        if not isinstance(data, dict):
+            raise ValueError("build report file is not a JSON object")
+        def _float(value: Any) -> float:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return 0.0
+        def _int(value: Any, default: int = 1) -> int:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return default
+        report = cls(kind=str(data.get("kind", "")),
+                     name=str(data.get("name", "")),
+                     elapsed=_float(data.get("elapsed", 0.0)))
         if data.get("project_dir"):
-            report.project_dir = Path(data["project_dir"])
-        for s in data.get("steps", []):
+            report.project_dir = Path(str(data["project_dir"]))
+        for s in data.get("steps", []) or []:
+            if not isinstance(s, dict):
+                continue
             report.steps.append(BuildStep(
-                name=s.get("name", ""), ok=bool(s.get("ok")),
-                detail=s.get("detail", ""),
-                elapsed=float(s.get("elapsed", 0.0)),
-                attempts=int(s.get("attempts", 1))))
+                name=str(s.get("name", "")), ok=bool(s.get("ok")),
+                detail=str(s.get("detail", "")),
+                elapsed=_float(s.get("elapsed", 0.0)),
+                attempts=max(1, _int(s.get("attempts", 1)))))
         return report
 
     def as_markdown(self) -> str:
@@ -151,6 +181,7 @@ class BuildReport:
         for s in self.steps:
             mark = "✅" if s.ok else "❌"
             first = s.detail.splitlines()[0] if s.detail else ""
+            first = first.replace("|", "\\|")  # keep the table intact
             lines.append(f"| {s.name} | {mark} | {s.elapsed:.1f}s | {first} |")
         if self.project_dir:
             lines += ["", f"project: `{self.project_dir}`"]
@@ -175,27 +206,59 @@ class BuildReport:
         return "\n".join([head, body, kv])
 
 
-def validate_sources(project_dir: str | Path) -> BuildStep:
-    """Byte-compile every ``.py`` file in the project (static validation).
+_VALIDATE_SKIP_DIRS = frozenset({
+    "__pycache__", ".git", ".venv", "venv", "node_modules",
+    ".tox", ".mypy_cache", ".pytest_cache", "site-packages"})
 
-    The AppBuilder validator applied to scaffolded projects: catches
-    syntax errors before the test suite even runs.  Projects with no
-    Python files pass trivially (``skipped`` in the detail).
-    """
+
+def validate_sources(project_dir: str | Path,
+                     workers: int | None = None) -> BuildStep:
+    """Compile-check every ``.py`` file in the project (static QA).
+
+    Parallel across files (owner-pinnable width via ``workers`` /
+    ``NM_BUILDERS_VALIDATE_WORKERS``), vendor trees excluded
+    (.venv/node_modules/site-packages are dependencies, not the
+    project — validating them was slow and blamed the project for
+    vendor syntax), and compilation happens in memory via
+    ``compile()`` so validation never pollutes the project with
+    ``__pycache__``. Projects with no Python files pass trivially
+    (``skipped`` in the detail)."""
+    import os
     started = time.monotonic()
     project_dir = Path(project_dir).expanduser().resolve()
-    py_files = sorted(p for p in project_dir.rglob("*.py")
-                      if p.is_file() and "__pycache__" not in p.parts
-                      and ".git" not in p.parts)
+    py_files = sorted(
+        p for p in project_dir.rglob("*.py")
+        if p.is_file()
+        and not (_VALIDATE_SKIP_DIRS & set(p.relative_to(
+            project_dir).parts[:-1])))
     if not py_files:
         return BuildStep("validate", True, "skipped: no Python files",
                          time.monotonic() - started)
-    bad: list[str] = []
-    for path in py_files:
+    if workers is None:
+        raw = (os.environ.get("NM_BUILDERS_VALIDATE_WORKERS")
+               or "").strip()
         try:
-            py_compile.compile(str(path), doraise=True)
-        except (py_compile.PyCompileError, OSError) as exc:
-            bad.append(f"{path.relative_to(project_dir)}: {exc}")
+            workers = max(1, int(raw)) if raw else 8
+        except ValueError:
+            workers = 8
+
+    def _check(path: Path) -> str | None:
+        try:
+            compile(path.read_bytes(), str(path), "exec",
+                    dont_inherit=True)
+        except (SyntaxError, ValueError, OSError) as exc:
+            return f"{path.relative_to(project_dir)}: {exc}"
+        return None
+
+    if workers > 1 and len(py_files) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(
+                max_workers=min(workers, len(py_files)),
+                thread_name_prefix="nm-builders-validate") as pool:
+            results = list(pool.map(_check, py_files))
+    else:
+        results = [_check(p) for p in py_files]
+    bad = [r for r in results if r]
     ok = not bad
     detail = (f"{len(py_files)} files compile ok" if ok
               else f"{len(bad)}/{len(py_files)} failed: " + "; ".join(bad[:5]))
@@ -203,8 +266,18 @@ def validate_sources(project_dir: str | Path) -> BuildStep:
 
 
 def run_project_tests(result: ScaffoldResult, timeout: float = 120.0) -> BuildStep:
-    """Run the rendered project's own test suite; capture the outcome."""
+    """Run the rendered project's own test suite; capture the outcome.
+    Never raises: an empty test command or a non-positive timeout is
+    a failed step with the reason, not a crash."""
     started = time.monotonic()
+    if not getattr(result, "test_cmd", None):
+        return BuildStep("tests", False,
+                         "no test command configured for this project",
+                         time.monotonic() - started)
+    if timeout is not None and float(timeout) <= 0:
+        return BuildStep("tests", False,
+                         f"invalid test timeout {timeout!r}",
+                         time.monotonic() - started)
     try:
         proc = subprocess.run(
             result.test_cmd, cwd=str(result.project_dir),
@@ -214,7 +287,7 @@ def run_project_tests(result: ScaffoldResult, timeout: float = 120.0) -> BuildSt
         return BuildStep("tests", False,
                          f"test suite timed out after {timeout:.0f}s",
                          time.monotonic() - started)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return BuildStep("tests", False, f"could not spawn tests: {exc}",
                          time.monotonic() - started)
     tail = (proc.stdout + proc.stderr).strip().splitlines()
@@ -259,6 +332,15 @@ def _build_and_verify_impl(kind: str, name: str, dest: str | Path, *,
     report = BuildReport(kind=kind, name=name)
     dest = Path(dest).expanduser()
 
+    # Unknown phase names are refused loudly: silently dropping a
+    # typo'd step ("test" for "tests") produced a green report for
+    # a lifecycle that never ran the phase the owner asked for.
+    unknown = [s for s in list(steps or []) + list(skip or [])
+               if s not in STEP_NAMES]
+    if unknown:
+        raise ValueError(
+            f"unknown build step(s) {unknown}; "
+            f"known steps: {', '.join(STEP_NAMES)}")
     if steps is None:
         phases = list(_DEFAULT_PHASES)
     else:
@@ -303,6 +385,12 @@ def _build_and_verify_impl(kind: str, name: str, dest: str | Path, *,
                                     project_dir=report.project_dir)
 
     if result is None or report.project_dir is None:
+        # No scaffold step and no existing project: say so in the
+        # report (an empty report read as unexplained failure).
+        report.steps.append(BuildStep(
+            "scaffold", False,
+            f"project not found at {dest / name} and scaffold step "
+            f"not selected", time.monotonic() - started))
         report.elapsed = time.monotonic() - started
         return report
 

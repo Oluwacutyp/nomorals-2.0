@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -100,7 +101,34 @@ _ICEBREAKERS = (
 
 
 def _sanitize(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("_") or "group"
+    # Collision-proof stem: the lossy original merged distinct
+    # group ids into one posts/rituals file.  Loaders fall back
+    # to the legacy stem; records are group-filtered on load.
+    from .department import safe_group_stem
+
+    return safe_group_stem(str(value))
+
+
+def _legacy_sanitize(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value)).strip("_") or "group"
+
+
+# Process-wide locks: the groups registry file is one shared
+# document (its mutations serialise briefly — no I/O beyond the
+# file itself), while posts/rituals lock per group so parallel
+# groups never wait on each other and same-group writers cannot
+# lose each other's posts.
+_STORE_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+_STORE_LOCKS_GUARD = threading.Lock()
+
+
+def _store_lock(data_dir: Path, key: str) -> threading.RLock:
+    ident = (str(data_dir), str(key))
+    with _STORE_LOCKS_GUARD:
+        lock = _STORE_LOCKS.get(ident)
+        if lock is None:
+            lock = _STORE_LOCKS[ident] = threading.RLock()
+        return lock
 
 
 def _now() -> float:
@@ -216,6 +244,16 @@ class GroupStore:
     def _posts_path(self, group_id: str) -> Path:
         return self.data_dir / f"posts_{_sanitize(group_id)}.json"
 
+    def group_lock(self, group_id: str) -> threading.RLock:
+        """The per-group writer lock (ticks hold it across a
+        load→post→save sequence for one group)."""
+        return _store_lock(self.data_dir, f"group:{group_id}")
+
+    def _read_json(self, path: Path, legacy: Path) -> Any:
+        if not path.exists() and legacy != path and legacy.exists():
+            path = legacy
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def _load_groups(self) -> list[ThemedGroup]:
         try:
             raw = json.loads(self._groups_path().read_text(encoding="utf-8"))
@@ -246,14 +284,17 @@ class GroupStore:
 
     def _load_posts(self, group_id: str) -> list[GroupPost]:
         try:
-            raw = json.loads(self._posts_path(group_id).read_text(encoding="utf-8"))
+            raw = self._read_json(
+                self._posts_path(group_id),
+                self.data_dir / f"posts_{_legacy_sanitize(group_id)}.json")
         except (OSError, ValueError):
             return []
         posts: list[GroupPost] = []
         for item in raw if isinstance(raw, list) else []:
             try:
                 p = GroupPost.from_dict(item)
-                if p.id and p.group_id:
+                # Group filter: legacy shared files never leak.
+                if p.id and p.group_id == group_id:
                     posts.append(p)
             except (TypeError, ValueError, AttributeError):
                 continue
@@ -280,15 +321,17 @@ class GroupStore:
         none was saved yet. A corrupt file (or all-bad rows) degrades
         to the defaults; never raises."""
         try:
-            raw = json.loads(
-                self._rituals_path(group_id).read_text(encoding="utf-8"))
+            raw = self._read_json(
+                self._rituals_path(group_id),
+                self.data_dir
+                / f"rituals_{_legacy_sanitize(group_id)}.json")
         except (OSError, ValueError):
             return _default_rituals(group_id)
         rituals: list[Ritual] = []
         for item in raw if isinstance(raw, list) else []:
             try:
                 r = Ritual.from_dict(item)
-                if r.name:
+                if r.name and r.group_id in ("", group_id):
                     rituals.append(r)
             except (TypeError, ValueError, AttributeError):
                 continue
@@ -310,66 +353,69 @@ class GroupStore:
             _log.warning("group-rituals save failed: %s", exc)
 
     def system_post(self, group_id: str, text: str) -> GroupPost | None:
-        """Post as Devon herself — the ritual delivery path. Bypasses
-        the membership check (Devon is not a member of themed groups);
-        same atomic save and 200-post cap as post(). The member-post
-        guard is untouched. Never raises."""
-        text = (text or "").strip()
-        if not text:
-            return None
-        group = self.get(group_id)
-        if group is None:
-            return None
-        p = GroupPost(
-            id="post_" + new_short_id(),
-            group_id=group_id,
-            author="Devon",
-            text=text[:2000],
-            created_at=_now(),
-        )
-        posts = self._load_posts(group_id)
-        posts.append(p)
-        self._save_posts(group_id, posts[-_POSTS_PER_GROUP:])
-        return p
+        with self.group_lock(group_id):
+            """Post as Devon herself — the ritual delivery path. Bypasses
+            the membership check (Devon is not a member of themed groups);
+            same atomic save and 200-post cap as post(). The member-post
+            guard is untouched. Never raises."""
+            text = (text or "").strip()
+            if not text:
+                return None
+            group = self.get(group_id)
+            if group is None:
+                return None
+            p = GroupPost(
+                id="post_" + new_short_id(),
+                group_id=group_id,
+                author="Devon",
+                text=text[:2000],
+                created_at=_now(),
+            )
+            posts = self._load_posts(group_id)
+            posts.append(p)
+            self._save_posts(group_id, posts[-_POSTS_PER_GROUP:])
+            return p
 
     def _mutate(self, group_id: str, fn) -> ThemedGroup | None:
-        """Load → apply fn(group) → save → return group, or None."""
-        groups = self._load_groups()
-        for g in groups:
-            if g.id == group_id:
-                try:
-                    fn(g)
-                except Exception as exc:  # noqa: BLE001 — mutation must not blow up
-                    _log.warning("group mutation failed: %s", exc)
-                    return None
-                self._save_groups(groups)
-                return g
-        return None
+        with _store_lock(self.data_dir, "__groups__"):
+            """Load → apply fn(group) → save → return group, or None."""
+            groups = self._load_groups()
+            for g in groups:
+                if g.id == group_id:
+                    try:
+                        fn(g)
+                    except Exception as exc:  # noqa: BLE001 — mutation must not blow up
+                        _log.warning("group mutation failed: %s", exc)
+                        return None
+                    self._save_groups(groups)
+                    return g
+            return None
 
     # ── groups ─────────────────────────────────────────────────────────
 
     def create_group(self, name: str, topic: str, created_by: str = "",
                      visibility: str = DEFAULT_VISIBILITY) -> ThemedGroup | None:
-        """Create a themed room. Returns None when the name is empty."""
-        name = (name or "").strip()
-        if not name:
-            return None
-        now = _now()
-        group = ThemedGroup(
-            id="grp_" + new_short_id(),
-            name=name[:80],
-            topic=(topic or "").strip()[:200],
-            members=[created_by] if created_by else [],
-            created_by=created_by,
-            created_at=now,
-            roles={created_by: ROLE_OWNER} if created_by else {},
-            joined_at={created_by: now} if created_by else {},
-            visibility=normalize_visibility(visibility),
-        )
-        groups = self._load_groups()
-        groups.append(group)
-        self._save_groups(groups)
-        return group
+        with _store_lock(self.data_dir, "__groups__"):
+            """Create a themed room. Returns None when the name is empty."""
+            name = (name or "").strip()
+            if not name:
+                return None
+            now = _now()
+            group = ThemedGroup(
+                id="grp_" + new_short_id(),
+                name=name[:80],
+                topic=(topic or "").strip()[:200],
+                members=[created_by] if created_by else [],
+                created_by=created_by,
+                created_at=now,
+                roles={created_by: ROLE_OWNER} if created_by else {},
+                joined_at={created_by: now} if created_by else {},
+                visibility=normalize_visibility(visibility),
+            )
+            groups = self._load_groups()
+            groups.append(group)
+            self._save_groups(groups)
+            return group
 
     def get(self, group_id: str) -> ThemedGroup | None:
         for g in self._load_groups():
@@ -576,35 +622,36 @@ class GroupStore:
 
     def post(self, group_id: str, author: str, text: str,
              announcement: bool = False) -> GroupPost | None:
-        """Post to a group feed. Author must be a member. Never raises."""
-        text = (text or "").strip()
-        if not text or not author:
-            return None
-        group = self.get(group_id)
-        if group is None or author not in group.members:
-            return None
-        if announcement and group.role_of(author) not in (ROLE_OWNER, ROLE_ADMIN):
-            return None  # announcements are role-gated
-        if announcement:
-            # Announcements carry the group's semantic marker + lead
-            # emoji (group_extras, AA-40): the stored post renders
-            # marked in every feed.  Lazy import, same pattern as the
-            # events linkage below — no module-level cycle.
-            from .group_extras import mark_semantics
+        with self.group_lock(group_id):
+            """Post to a group feed. Author must be a member. Never raises."""
+            text = (text or "").strip()
+            if not text or not author:
+                return None
+            group = self.get(group_id)
+            if group is None or author not in group.members:
+                return None
+            if announcement and group.role_of(author) not in (ROLE_OWNER, ROLE_ADMIN):
+                return None  # announcements are role-gated
+            if announcement:
+                # Announcements carry the group's semantic marker + lead
+                # emoji (group_extras, AA-40): the stored post renders
+                # marked in every feed.  Lazy import, same pattern as the
+                # events linkage below — no module-level cycle.
+                from .group_extras import mark_semantics
 
-            text = mark_semantics(text, "announcement")
-        p = GroupPost(
-            id="post_" + new_short_id(),
-            group_id=group_id,
-            author=author,
-            text=text[:2000],
-            created_at=_now(),
-            announcement=announcement,
-        )
-        posts = self._load_posts(group_id)
-        posts.append(p)
-        self._save_posts(group_id, posts[-_POSTS_PER_GROUP:])
-        return p
+                text = mark_semantics(text, "announcement")
+            p = GroupPost(
+                id="post_" + new_short_id(),
+                group_id=group_id,
+                author=author,
+                text=text[:2000],
+                created_at=_now(),
+                announcement=announcement,
+            )
+            posts = self._load_posts(group_id)
+            posts.append(p)
+            self._save_posts(group_id, posts[-_POSTS_PER_GROUP:])
+            return p
 
     def announce(self, group_id: str, author: str, text: str) -> GroupPost | None:
         """Owner/admin announcement — rendered first in the feed."""
@@ -1755,16 +1802,24 @@ def _save_digest_watermarks(store: GroupStore,
 
 def run_themed_group_digest_tick_once(
         *, store: Any = None, now: float | None = None,
-        min_messages: int = THEMED_DIGEST_MIN_MESSAGES) -> dict[str, Any]:
+        min_messages: int = THEMED_DIGEST_MIN_MESSAGES,
+        pipeline: Any = None) -> dict[str, Any]:
     """One themed-digest tick over every themed group: a group with
     at least ``min_messages`` posts in the last 6h and no digest
     published in that window gets its digest rendered and posted
     into the group feed as Devon, then watermarked.  Upcoming
     birthdays ride the same post.  A group with nothing new is
     skipped silently; one bad group never kills the pass.  The
-    store is injected (tests) or built lazily.  Never raises."""
+    store is injected (tests) or built lazily.  Never raises.
+
+    Groups tick in PARALLEL on the department lanes (background,
+    per-group FIFO); the shared watermark file is updated under
+    its own brief lock after each publish (so a crash never
+    re-publishes a group whose digest already landed), and the
+    summary merges deterministically in group order."""
     from .group_extras import BirthdayStore, should_send_quiet
 
+    started = time.perf_counter()
     tick_now = now if now is not None else time.time()
     summary: dict[str, Any] = {"ok": True, "groups": 0, "published": [],
                                "skipped": 0, "failed": []}
@@ -1773,21 +1828,26 @@ def run_themed_group_digest_tick_once(
         groups = store.list_groups()
     except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
         return {"ok": False, "error": f"themed digest tick failed: {exc}"}
+    summary["groups"] = len(groups)
     marks = _load_digest_watermarks(store)
+    marks_lock = threading.Lock()
     window_s = 6 * 3600.0
-    for group in groups:
-        summary["groups"] += 1
+
+    def _tick_group(group: Any) -> dict[str, Any]:
+        part: dict[str, Any] = {"published": [], "skipped": 0,
+                                "failed": []}
         try:
-            last = marks.get(group.id, 0.0)
+            with marks_lock:
+                last = marks.get(group.id, 0.0)
             if tick_now - last < window_s:
-                summary["skipped"] += 1
-                continue
+                part["skipped"] += 1
+                return part
             posts = store.feed(group.id, limit=_POSTS_PER_GROUP)
             recent = [p for p in posts
                       if p.created_at >= tick_now - window_s]
             if len(recent) < min_messages:
-                summary["skipped"] += 1
-                continue
+                part["skipped"] += 1
+                return part
             messages = [{"id": p.id, "sender": p.author, "text": p.text,
                          "ts": p.created_at, "reply_to": ""}
                         for p in posts]
@@ -1810,22 +1870,43 @@ def run_themed_group_digest_tick_once(
             if not gate["send_now"]:
                 # Quiet mode holds routine digests: record the hold
                 # by NOT watermarking, so the next tick retries.
-                summary["skipped"] += 1
-                continue
+                part["skipped"] += 1
+                return part
             posted = store.system_post(group.id, text)
             if posted is None:
                 raise RuntimeError(f"digest post failed for {group.id}")
-            marks[group.id] = tick_now
-            _save_digest_watermarks(store, marks)
-            summary["published"].append(
+            with marks_lock:
+                marks[group.id] = tick_now
+                _save_digest_watermarks(store, dict(marks))
+            part["published"].append(
                 {"group": group.id, "group_name": group.name,
                  "post_id": posted.id,
                  "messages": len(recent)})
         except Exception as exc:  # noqa: BLE001 - one bad group never kills the pass
-            summary["failed"].append({"group": group.id,
-                                     "error": str(exc)})
-    return summary
+            part["failed"].append({"group": group.id,
+                                   "error": str(exc)})
+        return part
 
+    from .department import map_parallel, record_community_outcome
+
+    parts = map_parallel(
+        list(groups), _tick_group,
+        keys=[f"group:{g.id}" for g in groups],
+        background=True, pipeline=pipeline)
+    for part in parts:
+        summary["published"].extend(part["published"])
+        summary["skipped"] += part["skipped"]
+        summary["failed"].extend(part["failed"])
+    if groups:
+        record_community_outcome(
+            "themed_digest_tick", not summary["failed"],
+            detail=f"groups={len(groups)} "
+                   f"published={len(summary['published'])} "
+                   f"skipped={summary['skipped']} "
+                   f"failed={len(summary['failed'])}",
+            status=None if not summary["failed"] else "errored",
+            latency_ms=(time.perf_counter() - started) * 1000)
+    return summary
 
 def ensure_themed_group_digest_job(scheduler: Any, *,
                                    spec: str = THEMED_DIGEST_SPEC) -> Any:

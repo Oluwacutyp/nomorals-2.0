@@ -8,6 +8,8 @@ Usage:
 
 from __future__ import annotations
 
+__all__ = ['cmd_greet', 'build_parser', 'main']
+
 import argparse
 
 VERSION = "0.1.0"

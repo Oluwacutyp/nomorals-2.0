@@ -585,7 +585,8 @@ def ensure_group_ritual_job(scheduler: Any, *,
 
 
 def run_group_ritual_tick_once(*, store: Any = None,
-                               now: datetime | None = None) -> dict[str, Any]:
+                               now: datetime | None = None,
+                               pipeline: Any = None) -> dict[str, Any]:
     """One ritual tick over every themed group: rituals due within
     ``RITUAL_WINDOW_S`` of ``now`` are rendered and posted into the
     group feed as Devon, then marked delivered. A group with nothing
@@ -593,9 +594,17 @@ def run_group_ritual_tick_once(*, store: Any = None,
     store is injected (tests) or built lazily from
     ``.groups.GroupStore`` — a module-level import would cycle, since
     groups.py imports this module for the /cgroup verbs. Never
-    raises."""
+    raises.
+
+    Groups tick in PARALLEL on the department lanes (background
+    lane, per-group FIFO + the store's per-group lock): one slow
+    group no longer serialises every other group's rituals, and
+    the summary merges deterministically in group order."""
+    import time as _time
+
     from .groups import GroupStore
 
+    started = _time.perf_counter()
     tick_now = now or datetime.now(tz=UTC)
     summary: dict[str, Any] = {"ok": True, "groups": 0, "delivered": [],
                                "skipped": 0, "failed": []}
@@ -604,32 +613,65 @@ def run_group_ritual_tick_once(*, store: Any = None,
         groups = store.list_groups()
     except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
         return {"ok": False, "error": f"group ritual tick failed: {exc}"}
-    for group in groups:
-        summary["groups"] += 1
+    summary["groups"] = len(groups)
+
+    def _tick_group(group: Any) -> dict[str, Any]:
+        part: dict[str, Any] = {"delivered": [], "skipped": 0,
+                                "failed": []}
         try:
-            rituals = store.load_rituals(group.id)
-            scheduler = RitualScheduler(rituals)
-            due = scheduler.due(tick_now, window_s=RITUAL_WINDOW_S)
-            if not due:
-                summary["skipped"] += 1
-                continue
-            for ritual in due:
-                text = render_ritual(ritual, tick_now)
-                posted = store.system_post(group.id, text)
-                if posted is None:
-                    raise RuntimeError(
-                        f"ritual post failed for {group.id}")
-                scheduler.mark_delivered(ritual, tick_now)
-                # Save after each delivery, so a later ritual failing
-                # in the same pass never re-delivers an earlier one.
-                store.save_rituals(group.id, rituals)
-                summary["delivered"].append({
-                    "group": group.id,
-                    "group_name": group.name,
-                    "ritual": ritual.name,
-                    "post_id": posted.id,
-                })
+            lock = store.group_lock(group.id) \
+                if hasattr(store, "group_lock") else None
+            if lock is not None:
+                lock.acquire()
+            try:
+                rituals = store.load_rituals(group.id)
+                scheduler = RitualScheduler(rituals)
+                due = scheduler.due(tick_now, window_s=RITUAL_WINDOW_S)
+                if not due:
+                    part["skipped"] += 1
+                    return part
+                for ritual in due:
+                    text = render_ritual(ritual, tick_now)
+                    posted = store.system_post(group.id, text)
+                    if posted is None:
+                        raise RuntimeError(
+                            f"ritual post failed for {group.id}")
+                    scheduler.mark_delivered(ritual, tick_now)
+                    # Save after each delivery, so a later ritual
+                    # failing in the same pass never re-delivers
+                    # an earlier one.
+                    store.save_rituals(group.id, rituals)
+                    part["delivered"].append({
+                        "group": group.id,
+                        "group_name": group.name,
+                        "ritual": ritual.name,
+                        "post_id": posted.id,
+                    })
+            finally:
+                if lock is not None:
+                    lock.release()
         except Exception as exc:  # noqa: BLE001 - one bad group never kills the pass
-            summary["failed"].append({"group": group.id,
-                                     "error": str(exc)})
+            part["failed"].append({"group": group.id,
+                                   "error": str(exc)})
+        return part
+
+    from .department import map_parallel, record_community_outcome
+
+    parts = map_parallel(
+        list(groups), _tick_group,
+        keys=[f"group:{g.id}" for g in groups],
+        background=True, pipeline=pipeline)
+    for part in parts:
+        summary["delivered"].extend(part["delivered"])
+        summary["skipped"] += part["skipped"]
+        summary["failed"].extend(part["failed"])
+    if groups:
+        record_community_outcome(
+            "ritual_tick", not summary["failed"],
+            detail=f"groups={len(groups)} "
+                   f"delivered={len(summary['delivered'])} "
+                   f"skipped={summary['skipped']} "
+                   f"failed={len(summary['failed'])}",
+            status=None if not summary["failed"] else "errored",
+            latency_ms=(_time.perf_counter() - started) * 1000)
     return summary

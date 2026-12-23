@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -252,12 +253,27 @@ def take_snapshot(
     root = Path(root).expanduser()
     work_dir = Path(work_dir).expanduser()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    backup_id = f"backup-{stamp}" + (f"-{label}" if label else "")
+    # The label is owner/tool input riding into a filesystem path:
+    # unsanitised, "../../x" staged a generation outside the work
+    # dir (and retention/inventory never saw it). Keep the readable
+    # label, strip every path-hostile character.
+    safe_label = re.sub(r"[^A-Za-z0-9._-]+", "-", str(label or "")).strip("-.")
+    backup_id = f"backup-{stamp}" + (f"-{safe_label}" if safe_label else "")
+    work_dir.mkdir(parents=True, exist_ok=True)
     staging = work_dir / backup_id
-    if staging.exists():
-        staging = work_dir / f"{backup_id}-{os.getpid()}"
-        backup_id = staging.name
-    staging.mkdir(parents=True)
+    # Same-second runs (manual + scheduled) must not collide: the old
+    # pid suffix collided again on the second same-process run and
+    # mkdir raised. Walk suffixes until a fresh staging dir wins.
+    suffix = 0
+    while True:
+        try:
+            staging.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            suffix += 1
+            staging = work_dir / f"{backup_id}-{os.getpid()}-{suffix}"
+    backup_id = staging.name
+    assert staging.parent == work_dir
     plan = build_plan(root)
     entries = snapshot_databases(root, staging, plan)
     entries.extend(snapshot_files(root, staging, plan))

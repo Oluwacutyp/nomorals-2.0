@@ -12,6 +12,16 @@ from typing import Any
 from .character import Character
 from .failures import record_failure
 
+__all__ = [
+    "add_belief",
+    "challenge_belief",
+    "drop_belief",
+    "milestone",
+    "arc_summary",
+    "arc_story",
+    "grow_from_interaction",
+]
+
 
 def add_belief(char: Character, text: str,
                confidence: float = 0.6) -> dict[str, Any]:

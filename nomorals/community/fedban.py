@@ -111,6 +111,8 @@ def fan_out(
     *,
     unban: bool = False,
     exclude: Iterable[str] = (),
+    pipeline: Any = None,
+    owner: bool = False,
 ) -> list[FedGroupOutcome]:
     """Ban (or unban) ``user_id`` in every group in ``groups``.
 
@@ -121,30 +123,65 @@ def fan_out(
     Excluded groups are not attempted at all.  Every other group
     is attempted even when siblings fail, and a transport that
     raises is an outcome (``failed``), never a crash that stops
-    the fan-out halfway."""
+    the fan-out halfway.
+
+    Groups run in PARALLEL on the department lanes (per-group
+    FIFO: a duplicated group key never overlaps itself; different
+    groups never wait on each other — one slow platform no longer
+    serialises the federation).  Outcomes keep fed order.
+    ``owner=True`` rides the reserved owner lane.  The outcome
+    teaches department learning under its true label with
+    aggregate counts only (never a group/user id): all acted =
+    success; none acted and every refusal access-class
+    (not_admin/protected/unsupported) = denied access-path slice;
+    anything else partial/failed = failure."""
+    import time as _time
+
+    started = _time.perf_counter()
     excluded = {str(g) for g in (exclude or ())}
-    outcomes: list[FedGroupOutcome] = []
-    for group_key in groups:
-        key = str(group_key)
-        if key in excluded:
-            continue
+    keys = [str(g) for g in groups if str(g) not in excluded]
+
+    def _one(key: str) -> FedGroupOutcome:
         try:
             ok, error = call(key, str(user_id), unban)
         except Exception as exc:  # noqa: BLE001 - one group's
             # transport fault must not stop the rest.
-            outcomes.append(FedGroupOutcome(
+            return FedGroupOutcome(
                 group_key=key, status="failed",
-                detail=f"{type(exc).__name__}: {exc}"))
-            continue
+                detail=f"{type(exc).__name__}: {exc}")
         if ok:
-            outcomes.append(FedGroupOutcome(
+            return FedGroupOutcome(
                 group_key=key,
                 status="unbanned" if unban else "banned",
-                detail=str(error or "")))
-        else:
-            status, detail = classify_error(error, unban=unban)
-            outcomes.append(FedGroupOutcome(
-                group_key=key, status=status, detail=detail))
+                detail=str(error or ""))
+        status, detail = classify_error(error, unban=unban)
+        return FedGroupOutcome(group_key=key, status=status,
+                               detail=detail)
+
+    from .department import map_parallel, record_community_outcome
+
+    outcomes = map_parallel(
+        keys, _one, keys=[f"group:{k}" for k in keys],
+        owner=owner, pipeline=pipeline)
+    acted = sum(1 for o in outcomes if o.acted)
+    refused = len(outcomes) - acted
+    access = {"not_admin", "protected", "unsupported"}
+    if outcomes and acted == 0 and all(
+            o.status in access for o in outcomes):
+        record_community_outcome(
+            "fedban_unban" if unban else "fedban_ban", False,
+            detail=f"groups={len(outcomes)} acted=0 "
+                   f"refused={refused} access-path",
+            status="denied",
+            latency_ms=(_time.perf_counter() - started) * 1000)
+    elif outcomes:
+        record_community_outcome(
+            "fedban_unban" if unban else "fedban_ban",
+            refused == 0,
+            detail=f"groups={len(outcomes)} acted={acted} "
+                   f"refused={refused}",
+            status=None if refused == 0 else "errored",
+            latency_ms=(_time.perf_counter() - started) * 1000)
     return outcomes
 
 

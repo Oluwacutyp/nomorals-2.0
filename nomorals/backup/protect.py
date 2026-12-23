@@ -322,13 +322,50 @@ def protect_entry(entry: Any, out_dir: Path, key: bytes) -> ProtectedFile:
     return protected
 
 
-def protect_snapshot(snapshot: Any, out_dir: Path, key: bytes) -> list[ProtectedFile]:
-    """Protect every entry of a snapshot. Returns the protected blobs."""
+def protect_snapshot(snapshot: Any, out_dir: Path, key: bytes,
+                     *, workers: int | None = None) -> list[ProtectedFile]:
+    """Protect every entry of a snapshot, in parallel lanes.
+
+    Entries are independent files; the old one-at-a-time loop encrypted a
+    multi-GB database while every other entry waited. Lanes are
+    per-entry keyed with aging/backpressure and an owner-interactive
+    reserve; result order matches entry order (manifest stability).
+    ``workers=0``/``NM_BACKUP_WORKERS=0`` sizes lanes to the work —
+    capability invariant, only width adapts. A failing entry fails
+    the snapshot (never a partial generation), with the entry named.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    protected: list[ProtectedFile] = []
-    for entry in snapshot.entries:
-        protected.append(protect_entry(entry, out_dir, key))
+    entries = list(snapshot.entries)
+    if len(entries) <= 1:
+        protected = [protect_entry(e, out_dir, key) for e in entries]
+    else:
+        from ..core.lanes import BACKGROUND, PriorityLaneExecutor
+        from .department import resolve_workers
+
+        try:
+            aging_s = float(os.environ.get("NM_BACKUP_AGING_S") or 5.0)
+        except ValueError:
+            aging_s = 5.0
+        executor = PriorityLaneExecutor(
+            workers=resolve_workers(workers, items=len(entries)),
+            interactive_reserve=1, aging_s=max(0.0, aging_s),
+            thread_name_prefix="backup-protect")
+        try:
+            futures = [executor.submit(
+                protect_entry, entry, out_dir, key,
+                priority=BACKGROUND, key=f"entry:{entry.rel}")
+                for entry in entries]
+            protected = []
+            for entry, fut in zip(entries, futures):
+                try:
+                    protected.append(fut.result())
+                except Exception as exc:
+                    raise type(exc)(
+                        f"protecting {entry.rel} failed: {exc}"
+                    ) from exc
+        finally:
+            executor.shutdown(wait=True)
     _log.info("protected %d snapshot entries -> %s",
               len(protected), out_dir)
     return protected

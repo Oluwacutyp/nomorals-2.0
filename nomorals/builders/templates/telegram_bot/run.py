@@ -18,6 +18,8 @@ Run:
 
 from __future__ import annotations
 
+__all__ = ['TelegramError', 'TelegramClient', 'Bot', 'poll', 'self_test', 'main']
+
 import argparse
 import json
 import os

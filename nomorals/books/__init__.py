@@ -22,7 +22,14 @@ The expansion (Phase 2 §10):
   serial modes, WisdomKeeper thematic weave.
 """
 
+from .department import capability_matrix as books_capability_matrix
+from .department import health as books_health
+from .department import learning_stats as books_learning_stats
+from .department import qa_self_check as books_qa_self_check
+from .department import record_books_outcome
 from .forge import BookForge
 from .model import Book, Chapter
 
-__all__ = ["BookForge", "Book", "Chapter"]
+__all__ = ["BookForge", "Book", "Chapter", "record_books_outcome",
+           "books_capability_matrix", "books_health",
+           "books_learning_stats", "books_qa_self_check"]

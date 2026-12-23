@@ -50,3 +50,23 @@ __all__ += ["orchestration", "mirroring", "group_extras"]
 # Groups Tier 2 (parties, group economy, media tools) — same isolation
 # contract as above: stdlib + nomorals.core + sibling community modules.
 __all__ += ["parties", "group_economy", "media_tools"]
+
+# Wave 8: the department organ + every remaining specialist module
+# is named here so the package surface is complete (names only —
+# submodules load lazily on attribute access via the import system,
+# boot stays fast).  department.py is the corporation: specialist
+# registry covering every module, per-group lanes with an owner
+# lane, learning, metrics/doctor/QA, standalone proof.  Its tool
+# is owner-side and deliberately NOT in the community allowlist.
+__all__ += [
+    "department", "ajo", "audio", "bridges", "devon_fm",
+    "economy_jobs", "failures", "fedban", "fedban_global",
+    "federations", "group_conflict", "group_exchange",
+    "group_gangs", "group_growth", "group_memory",
+    "group_real_estate", "growth", "insights", "liveliness",
+    "meetups", "miniapps2", "mirroring", "orchestration",
+    "parties_quick", "party_jobs", "persona", "token_economy",
+]
+# De-duplicate while keeping order (earlier waves named some twice
+# across tiers); __all__ is a surface list, not a set.
+__all__ = list(dict.fromkeys(__all__))

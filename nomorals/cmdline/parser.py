@@ -8,7 +8,9 @@ tree for census surfaces; ``parse_cli_args`` is the fast boot path.
 from __future__ import annotations
 
 import argparse
+import copy
 import sys
+import threading
 from collections.abc import Sequence
 from typing import Any
 
@@ -21,7 +23,7 @@ __all__ = ["CLI_ALIASES", "_parser", "parse_cli_args", "command_index"]
 # renders this table. Aliases never collide with a canonical command name.
 CLI_ALIASES: dict[str, list[str]] = {
     "status": ["st"],
-    "sysprofile": [],
+    "sysprofile": ["system_profile", "system-profile"],
     "mcp": [],
     "session": ["sess"],
     "chat": ["ch"],
@@ -190,7 +192,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "update": [],
     "snapshot": [],
     "recover": [],
-    "organs": [],
+    "organs": ["organs_bus", "organs-bus"],
     "kg": [],
     "golden": [],
     "director": [],
@@ -229,7 +231,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "partner": [],
     "zip": ["z"],
     "deliver": ["dlv"],
-    "doc": ["docs"],
+    "doc": ["docs", "documents"],
     "wisdom": ["wis"],
     "trigger": ["trig"],
     "browse": ["brw"],
@@ -3863,8 +3865,12 @@ def _build_cmd_profile_93(sub: Any, _shared: dict[str, Any]) -> None:
         help="switchable per-person profile (same service as chat /profile)")
     profile_p.add_argument("profile_action", nargs="?", default="list",
                            choices=["list", "show", "switch", "create",
-                                    "delete", "status"],
-                           help="Action to perform")
+                                    "delete", "status", "runtime",
+                                    "env", "tune", "meanings", "gaps",
+                                    "doctor", "health", "capability"],
+                           help="Action to perform (runtime/env/tune = "
+                                "environment profile beside the "
+                                "per-person profile)")
     profile_p.add_argument("profile_rest", nargs="*", default=[],
                            help="action arguments")
     profile_p.add_argument("--chat", default="",
@@ -9832,15 +9838,27 @@ def _build_cmd_mesh_221(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: mesh."""
     mesh = sub.add_parser("mesh", aliases=CLI_ALIASES["mesh"],
         help="device mesh: nodes, presence, task dispatch",
-        description=("nm mesh nodes [--json]\n"
-                     "nm mesh register <name> [--platform P]\n"
-                     "nm mesh heartbeat <node-id>\n"
-                     "nm mesh dispatch <task-type> [--target NODE] [--json-args '{}']\n"
-                     "nm mesh poll <node-id> [--batch N] [--json]\n"
-                     "nm mesh complete <job-id> [--result JSON]\n"
-                     "nm mesh fail <job-id> [--error MSG] [--no-retry]\n"
+        description=("nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
+                     "nm mesh register <name> [--platform P] "
+                     "[--capabilities a,b] [--labels k=v,..] [--hub]\n"
+                     "nm mesh heartbeat <node-id> [--hub]\n"
+                     "nm mesh deregister <node-id>\n"
+                     "nm mesh dispatch <task-type> [--target NODE] "
+                     "[--capabilities a,b] [--labels k=v] [--priority N] "
+                     "[--delay S] [--dedupe KEY] [--expire S] "
+                     "[--json-args '{}'] [--hub]\n"
+                     "nm mesh poll <node-id> [--batch N] [--json] [--hub]\n"
+                     "nm mesh complete <job-id> [--result JSON] [--hub]\n"
+                     "nm mesh fail <job-id> [--error MSG] [--no-retry] [--hub]\n"
+                     "nm mesh cancel <job-id> | result <job-id> | "
+                     "wait <job-id> [--timeout S]\n"
+                     "nm mesh stats [--json] | dead [--json] | "
+                     "retry-dead <job-id>\n"
                      "nm mesh pending [--node ID] [--json]\n"
-                     "nm mesh prune [--stale-after SEC]"),
+                     "nm mesh prune [--stale-after SEC] [--retarget]\n"
+                     "nm mesh shard [health|qa|speed|demo|learning] "
+                     "[--json]  (multi-box shard forwarding proof)\n"
+                     "nm mesh department [health|qa|speed|learning]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     mesh.add_argument("task", nargs="*", default=[], help="verb and arguments")
@@ -10656,6 +10674,44 @@ def _scan_command(argv: Sequence[str]) -> str | None:
     return None
 
 
+# ── parser cache (console / dispatch_many boot speed) ───────────────
+# Building 244 placeholder subparsers costs ~20-30ms; parsing with a
+# built parser costs ~0.04ms.  A one-shot `nm` process parses once
+# (cache is neutral there), but the GodConsole / dispatch_many /
+# chat bridge parse repeatedly in one process — rebuilding the tree
+# per command was the queue.  Parsers are cached per command and
+# parse under a lock (argparse is not documented thread-safe; the
+# lock is held for the ~0.04ms parse, never for handler execution,
+# so parallel dispatch still flies).  Mutable namespace defaults
+# (task=[] etc.) are copied on return so a handler mutating
+# args.task cannot pollute the cached parser's default for the
+# next parse — the exact bug naive parser reuse introduces.
+_PARSER_CACHE: dict[str, argparse.ArgumentParser] = {}
+_PARSER_CACHE_LOCK = threading.RLock()
+
+
+def _cached_parser(command: str | None) -> argparse.ArgumentParser:
+    key = command or "__shallow__"
+    with _PARSER_CACHE_LOCK:
+        parser = _PARSER_CACHE.get(key)
+        if parser is None:
+            parser = (_shallow_parser() if command is None
+                      else _lazy_parser(command))
+            _PARSER_CACHE[key] = parser
+        return parser
+
+
+def _parse_cached(command: str | None,
+                  args: list[str]) -> argparse.Namespace:
+    parser = _cached_parser(command)
+    with _PARSER_CACHE_LOCK:
+        namespace = parser.parse_args(args)
+    for name, value in list(vars(namespace).items()):
+        if isinstance(value, (list, dict, set)):
+            setattr(namespace, name, copy.copy(value))
+    return namespace
+
+
 def parse_cli_args(argv: Sequence[str] | None = None
                    ) -> argparse.Namespace:
     """Parse ``nm`` arguments on the fast boot path.
@@ -10671,6 +10727,4 @@ def parse_cli_args(argv: Sequence[str] | None = None
     command = _scan_command(args)
     if command == "":
         return _parser().parse_args(args)
-    if command is None:
-        return _shallow_parser().parse_args(args)
-    return _lazy_parser(command).parse_args(args)
+    return _parse_cached(command, args)

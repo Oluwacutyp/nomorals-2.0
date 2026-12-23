@@ -31,7 +31,11 @@ import importlib.util
 import os
 from typing import Any
 
-__all__ = ["books_status", "render_books_status"]
+__all__ = ["books_status", "render_books_status", "books_action",
+           "ACTIONS"]
+
+ACTIONS = ("status", "health", "qa", "speed", "demo", "learning",
+           "capabilities")
 
 #: Commands every status render offers, each individually copyable.
 _STATUS_COMMANDS = (
@@ -260,6 +264,8 @@ def _jobs() -> list[str]:
 def books_status(context: Any = None) -> dict[str, Any]:
     """The honest books-system status (see module docstring)."""
     caps = _caps()
+    from .department import record_books_outcome
+    record_books_outcome("status", True)
     return {
         "ok": True,
         "caps": caps["caps"],
@@ -350,3 +356,31 @@ def render_books_status(status: dict[str, Any]) -> str:
     for cmd in status.get("commands") or _STATUS_COMMANDS:
         lines.append(f"`{cmd}`")
     return "\n".join(lines)
+
+
+def books_action(action: str = "status",
+                 context: Any = None) -> dict[str, Any]:
+    """Department dispatch: status + health/QA/speed/demo/learning.
+
+    Unknown actions refuse honestly (ValueError) and record a
+    denied access-path outcome — never a guessed success.
+    """
+    from . import department as _dept
+    from .department import record_books_outcome
+
+    verb = (action or "status").strip().lower()
+    if verb == "status":
+        status = books_status(context)
+        return {**status, "card_text": render_books_status(status)}
+    verbs = {"health": _dept.health, "qa": _dept.qa_self_check,
+             "speed": _dept.speed_proof, "demo": _dept.demo,
+             "learning": _dept.learning_stats,
+             "capabilities": _dept.capability_matrix}
+    if verb not in verbs:
+        record_books_outcome(f"action_{verb}", False,
+                             detail="unknown books action",
+                             status="denied")
+        raise ValueError(
+            f"unknown books action {action!r} — "
+            + "|".join(ACTIONS))
+    return {"ok": True, **verbs[verb]()}

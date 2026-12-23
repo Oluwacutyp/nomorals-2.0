@@ -83,4 +83,19 @@ __all__ = [
     "score_candidates", "extract_features",
     "DEFAULT_WEIGHTS", "MAX_ENTRIES", "SESSION_GRADES",
     "GRADE_SOURCES", "FEATURES", "DECIDE_OUTCOMES",
+    "CharactersPipeline", "cast_batch",
+    "run_characters_department", "characters_department_health",
 ]
+
+
+# Department corporation surface (wave 10), loaded lazily so
+# `python -m nomorals.characters.department` stays warning-free and
+# package import never pays for the department organ.
+_DEPARTMENT_EXPORTS = {'CharactersPipeline': 'CharactersPipeline', 'cast_batch': 'cast_batch', 'run_characters_department': 'run_characters_department', 'characters_department_health': 'health'}
+
+
+def __getattr__(name: str):
+    if name in _DEPARTMENT_EXPORTS:
+        from . import department as _dept
+        return getattr(_dept, _DEPARTMENT_EXPORTS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

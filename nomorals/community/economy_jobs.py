@@ -106,6 +106,15 @@ def run_economy_claim_tick_once(
     no transport) but nudges hold — a nudge stamp is only
     written when its card actually went out, so an undelivered
     reminder is retried next pass, never consumed silently.
+
+    NOTE on parallelism: this pass stays serial per group BY
+    DESIGN until the group surface is thread-safe — it mutates
+    shared surface state (``surface.store`` whole-file save,
+    ``_extras``, ``_audit``) with no locking, so fanning groups
+    out here would race the store file.  The department lanes
+    parallelise every fan-out whose state is per-group; this
+    one's blocker is named, not hidden.  The pass outcome still
+    teaches department learning (aggregate counts only).
     """
     from ..social.chat.base import ChatRef
 
@@ -161,6 +170,19 @@ def run_economy_claim_tick_once(
         except Exception as exc:  # noqa: BLE001 - one bad group
             summary["failed"].append({"group": key,
                                       "error": str(exc)})
+    try:
+        from .department import record_community_outcome
+
+        record_community_outcome(
+            "economy_claim_tick", not summary["failed"],
+            detail=f"groups={summary['groups']} "
+                   f"auto_claimed={summary['auto_claimed']} "
+                   f"nudged={summary['nudged_groups']} "
+                   f"held={summary['held']} "
+                   f"failed={len(summary['failed'])}",
+            status=None if not summary["failed"] else "errored")
+    except Exception:  # noqa: BLE001 - learning never breaks a tick
+        pass
     return summary
 
 
