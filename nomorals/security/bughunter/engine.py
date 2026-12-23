@@ -34,7 +34,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse

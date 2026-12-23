@@ -802,7 +802,7 @@ def campaign_plan(template_body: str, subject: str, *,
     """
     started = time.perf_counter()
     try:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         from .send import spam_score, warmup_plan
 

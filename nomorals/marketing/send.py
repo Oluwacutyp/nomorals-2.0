@@ -1239,7 +1239,7 @@ class SendEngine:
                     outcome = self._attempt_claimed(r)
                     stats[outcome] = stats.get(outcome, 0) + 1
                 return stats
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
             local = threading.local()
 
@@ -1355,7 +1355,7 @@ class SendEngine:
                         self._rate_release()
                     stats[outcome] = stats.get(outcome, 0) + 1
                 return stats
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
             local = threading.local()
 

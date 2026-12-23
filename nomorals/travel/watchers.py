@@ -893,7 +893,7 @@ class PriceWatcher:
         if len(watches) == 1 or workers <= 1:
             outcomes = [one(w) for w in watches]
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(int(workers), len(watches)),
                     thread_name_prefix="nm-travel-watch") as pool:
@@ -927,7 +927,7 @@ class PriceWatcher:
         if len(dates) <= 1:
             fetched = [one(d) for d in dates]
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(8, len(dates)),
                     thread_name_prefix="nm-price-grid") as pool:

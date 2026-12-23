@@ -19,6 +19,7 @@ from ..core.http import HttpClient
 from ..core.policy import Capability
 from ..core.logging_setup import get_logger
 from .scope import Governor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 __all__ = ["RaceResult", "wave", "register"]
@@ -71,7 +72,7 @@ def wave(url: str, *, governor: Governor, method: str = "POST",
         _log.debug("race %s %s %.2fs", resp.status, url, elapsed)
         return resp.status, (resp.text or "")[:400]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+    with ThreadPoolExecutor(max_workers=count) as pool:
         for status, body in pool.map(fire, payloads):
             result.answered += 1
             result.statuses[status] = result.statuses.get(status, 0) + 1

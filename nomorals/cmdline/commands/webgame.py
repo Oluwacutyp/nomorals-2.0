@@ -115,10 +115,10 @@ def _cmd_webgame(args: argparse.Namespace, context: Any) -> int:
         if (runner.config.max_slots
                 and runner.config.slots > runner.config.max_slots):
             runner.config.slots = runner.config.max_slots
+        ceiling = ("unlimited" if not runner.config.max_slots
+                   else runner.config.max_slots)
         _emit(args, {"max_slots": runner.config.max_slots},
-              "slot ceiling set to "
-              f"{'unlimited' if not runner.config.max_slots
-                  else runner.config.max_slots}")
+              f"slot ceiling set to {ceiling}")
         return 0
     if action == "cap":
         try:
@@ -127,10 +127,10 @@ def _cmd_webgame(args: argparse.Namespace, context: Any) -> int:
             _emit(args, {"error": "cap needs a number, 0 = unlimited"},
                   "cap needs a number, 0 = unlimited")
             return 2
+        cap = ("unlimited" if not runner.config.daily_cap
+               else f"{runner.config.daily_cap:,}")
         _emit(args, {"daily_cap": runner.config.daily_cap},
-              "daily cap set to "
-              f"{'unlimited' if not runner.config.daily_cap
-                  else f'{runner.config.daily_cap:,}'}")
+              f"daily cap set to {cap}")
         return 0
     _emit(args, {"error": f"unknown action {action!r}"},
           "usage: nm webgame status|start|stop|provision|target|amount|"

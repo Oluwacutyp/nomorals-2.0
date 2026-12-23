@@ -40,6 +40,7 @@ from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..core.platform import detect_platform
 from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["ExecutionReport", "HybridExecutor", "MAX_SUBAGENTS",
            "max_subagents_live", "run_pickled", "run_pickled_timed"]
@@ -269,7 +270,7 @@ class HybridExecutor:
         )
         self.poll_interval = poll_interval
 
-        self._thread_pool = cf.ThreadPoolExecutor(
+        self._thread_pool = ThreadPoolExecutor(
             max_workers=self.threads, thread_name_prefix="nm-io"
         )
         self._process_pool: cf.ProcessPoolExecutor | None = None

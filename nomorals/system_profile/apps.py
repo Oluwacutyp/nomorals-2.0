@@ -94,7 +94,7 @@ def _parallel(fn: Any, items: list[Any]) -> list[Any]:
     """Order-preserving parallel lanes (profile-aware width)."""
     if len(items) <= 1:
         return [fn(item) for item in items]
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     from .department import resolve_workers
 

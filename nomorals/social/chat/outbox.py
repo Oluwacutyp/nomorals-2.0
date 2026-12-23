@@ -222,6 +222,9 @@ class Outbox:
         output_meta: dict[str, Any] | None = None,
         origin_command: str | None = None,
         mentions: list[str] | None = None,
+        system_notification: bool = False,
+        notification_event_id: str = "",
+        notification_class: str = "",
     ) -> str:
         """Enqueue one send. Returns the job id (the receipt handle).
 
@@ -287,6 +290,20 @@ class Outbox:
             # The ping list (see gateway.send): the drain forwards
             # it on the row's first delivery, like ``fresh``.
             payload["mentions"] = [str(m) for m in mentions if m]
+        if system_notification or notification_event_id:
+            # Wave 17 marking: this row is our own system/economy
+            # notification, claimed exactly-once in the notification
+            # ledger at submit time (gateway.send).  The marking
+            # rides the durable row so receipts and any drain-side
+            # consumer can tell it from conversation, and a retry of
+            # this row is recognisably the same notification — never
+            # a new conversational turn when it echoes back inbound.
+            payload["system_notification"] = True
+            if notification_event_id:
+                payload["notification_event_id"] = str(
+                    notification_event_id)
+            if notification_class:
+                payload["notification_class"] = str(notification_class)
         job_id = self.queue.enqueue(
             topic, payload,
             max_attempts=self.max_attempts,
@@ -613,6 +630,12 @@ class Outbox:
                 "created_at": created,
                 "sent_at": float(row.get("updated_at") or 0),
                 "durable_kind": str(payload.get("durable_kind") or ""),
+                "system_notification": bool(
+                    payload.get("system_notification")),
+                "notification_event_id": str(
+                    payload.get("notification_event_id") or ""),
+                "notification_class": str(
+                    payload.get("notification_class") or ""),
                 "text_preview": (str(payload.get("text") or "")[:120]),
             })
             if len(out) >= max(1, int(limit)):

@@ -174,8 +174,8 @@ def live_sessions(*, probe_timeout_s: float = 2.0) -> list[dict[str, Any]]:
     if len(specs) <= 1:
         out = [_build(spec) for spec in specs]
     else:
-        from concurrent.futures import (ThreadPoolExecutor,
-                                        TimeoutError as _FutTimeout)
+        from concurrent.futures import TimeoutError as _FutTimeout
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         pool = ThreadPoolExecutor(
             max_workers=min(16, len(specs)),
             thread_name_prefix="browser-session-probe")

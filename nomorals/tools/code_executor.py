@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 # Deferred: EditLoop is instantiated in __init__ only, and EditResult /
 # TestResult appear only in annotations. Importing edit_loop at module top
@@ -848,7 +849,7 @@ def _run_async(coro: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
 
 

@@ -73,40 +73,70 @@ PlanStep = OrchestratorPlanStep
 
 @dataclass
 class OrchestratorPlan:
-    """A decomposed goal."""
+    """A decomposed goal.
+
+    Wave 17: the orchestrator is a plan *producer* — its plan
+    carries the ONE plan verdict (``verdict``) every producer emits,
+    and execution compiles that verdict to the canonical TaskGraph.
+    """
 
     goal: str
     steps: list[OrchestratorPlanStep] = field(default_factory=list)
     rationale: str = ""
     model: str = ""
+    plan_error: str = ""
+    verdict: Any = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "goal": self.goal,
             "rationale": self.rationale,
             "model": self.model,
             "steps": [s.to_dict() for s in self.steps],
         }
+        if self.verdict is not None:
+            out["verdict"] = self.verdict.to_dict()
+        return out
+
+    def produce_verdict(self, *, mission_id: str = "",
+                        owner_override: dict[str, Any] | None = None):
+        """The ONE verdict shape for this plan (cached on the plan)."""
+        if self.verdict is not None and not owner_override:
+            if mission_id:
+                self.verdict.mission_id = mission_id
+            return self.verdict
+        from ..planning.verdict import verdict_from_steps
+        self.verdict = verdict_from_steps(
+            "orchestrator", self.goal, self.steps,
+            plan_error=self.plan_error, mission_id=mission_id,
+            owner_override=owner_override,
+            evidence={"rationale": self.rationale, "model": self.model})
+        return self.verdict
 
     def as_task_graph(self, name: str = "mission") -> TaskGraph:
-        """Convert to a TaskGraph. Handlers are attached by the orchestrator."""
-        graph = TaskGraph(name=name)
+        """Compile the verdict to the canonical TaskGraph.
+
+        Handlers are attached by the orchestrator. Dependencies on
+        undefined steps (a hand-built plan that skipped repair) are
+        dropped with the drop recorded in verdict evidence — the
+        historical lenient behaviour, now labelled, never silent.
+        """
+        verdict = self.produce_verdict()
+        known = {s.id for s in verdict.steps}
+        dropped = {s.id: [d for d in s.depends_on if d not in known]
+                   for s in verdict.steps}
+        dropped = {k: v for k, v in dropped.items() if v}
+        if dropped:
+            verdict.evidence["dropped_unknown_deps"] = dropped
+            for s in verdict.steps:
+                s.depends_on = [d for d in s.depends_on if d in known]
+            verdict.refresh_status()
+        graph = verdict.to_task_graph(name=name)
+        # Task payloads keep the historical shape (goal + step payload).
         for step in self.steps:
-            graph.add(
-                Task(
-                    name=step.name,
-                    kind=step.kind,
-                    role=step.role,
-                    payload={"goal": step.goal, **step.payload},
-                )
-            )
-        # Wire dependencies by name after every task exists.
-        for step in self.steps:
-            for dep in step.depends_on:
-                target = graph.get(step.name)
-                resolved = graph.get(dep)
-                if target is not None and resolved is not None and resolved.id not in target.deps:
-                    target.deps.append(resolved.id)
+            task = graph.get(step.name)
+            if task is not None:
+                task.payload = {"goal": step.goal, **step.payload}
         return graph
 
 
@@ -231,6 +261,15 @@ class OrchestrationResult:
         return self.report.failed == 0
 
     def to_dict(self) -> dict[str, Any]:
+        verdict = self.plan.produce_verdict()
+        if verdict.status in ("ready", "degraded", "running"):
+            verdict.status = "done" if self.ok else "failed"
+            if not self.ok:
+                from ..planning.verdict import FailureLabel
+                for name, error in (self.report.failures or {}).items():
+                    verdict.failure_labels.append(FailureLabel(
+                        "step_failed", str(error)[:500], step_id=name,
+                        source="orchestrator"))
         return {
             "goal": self.goal,
             "ok": self.ok,
@@ -240,6 +279,7 @@ class OrchestrationResult:
             "seconds": round(self.seconds, 3),
             "reevaluations": self.reevaluations,
             "plan": self.plan.to_dict(),
+            "verdict": verdict.to_dict(),
             "report": self.report.to_dict(),
         }
 
@@ -417,7 +457,26 @@ class MasterOrchestrator:
         # template fallback ran, so callers (mission runner, telemetry) can
         # tell a degraded plan from a model-made one.
         plan.plan_error = plan_error
-        return self._repair(plan)
+        plan = self._repair(plan)
+        plan.plan_error = plan_error
+        # Producer verdict: degraded template plans carry the
+        # degraded_producer label; clean model plans are ready.
+        plan.verdict = None
+        plan.produce_verdict()
+        return plan
+
+    def produce_verdict(self, goal: str, *, context_hint: str = "",
+                        mission_id: str = "",
+                        owner_override: dict[str, Any] | None = None):
+        """Plan a goal and return ONLY the ONE verdict shape.
+
+        The producer contract (wave 17): orchestrator, planning
+        runner and planner subagent all emit this shape; missions
+        execute it on the canonical TaskGraph.
+        """
+        plan = self.plan(goal, context_hint=context_hint)
+        return plan.produce_verdict(mission_id=mission_id,
+                                    owner_override=owner_override)
 
     def repair_step(self, goal: str, subtask: str,
                     failures: list[dict[str, Any]]) -> dict[str, Any]:

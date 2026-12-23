@@ -66,12 +66,18 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
            "callback_may_run", "private_reply_required",
+           "command_audience",
            "callback_command_kind",
            "public_menu_text", "menu_home_text", "register_dynamic_command",
            "unregister_dynamic_command", "dynamic_commands",
            "MAX_STACK_DEPTH", "NON_STACKABLE_COMMANDS", "STACK_DENIAL_REPLY",
            "split_command_stack", "expand_prev_placeholders", "stack_header",
-           "WHATSAPP_UNSUPPORTED_KINDS", "TELEGRAM_CLEANUP_KINDS"]
+           "WHATSAPP_UNSUPPORTED_KINDS", "TELEGRAM_CLEANUP_KINDS",
+           "UsageError", "DeclaredAction", "PendingInput",
+           "PendingInputStore", "USAGE_ERROR_REASONS",
+           "usage_error_for", "unknown_command_error",
+           "usage_error_from_text", "declared_bare_verbs",
+           "declared_bare_verbs_from_usage"]
 
 PLATFORMS = ("telegram", "discord", "whatsapp", "local")
 
@@ -421,6 +427,17 @@ def command_scope(kind: str, tail: str = "") -> str:
         if len(parts) >= 3 and parts[0].lower() in ("go", "get"):
             return "continuation"
         return "personal"
+    if kind == "pulse":
+        # Wave-17 per-group slots: "/pulse group ..." is the
+        # GROUP's own pulse (its admins edit it in the room,
+        # handler enforces admin/owner) — group_admin scope,
+        # answered in place.  Plain "/pulse ..." stays the
+        # owner's personal control on every surface.  The two
+        # scopes never share slots (pulses.slots scoped store).
+        parts = str(tail or "").strip().split()
+        if parts and parts[0].lower() == "group":
+            return "group_admin"
+        return "personal"
     if kind in GROUP_DECISION_COMMANDS:
         return "group_decision"
     if kind in GROUP_ADMIN_COMMANDS:
@@ -454,6 +471,56 @@ def private_reply_required(kind: str, tail: str = "") -> bool:
     if str(kind or "").strip().lower() in EPHEMERAL_GROUP_KINDS:
         return True
     return command_scope(kind, tail) == "personal"
+
+
+def command_audience(kind: str, tail: str = "", *,
+                     in_group: bool = False,
+                     is_owner: bool = False,
+                     is_group_admin: bool = False) -> dict:
+    """The audience matrix for one invocation (wave-17).
+
+    One pure decision the dispatcher + handler containment share:
+    ``may_run`` (grant), ``reply`` where the answer lands
+    (``room`` / ``private`` / ``dm``), and ``side_sends`` how
+    handler side sends are contained (``room`` / ``private``).
+    Identity authorizes personal controls on every surface; the
+    audience only routes delivery — never a blanket group
+    refusal, never personal data in the room.
+
+    * public / continuation: anyone, answered in the room.
+    * group_admin / group_decision: in a group, the group's
+      admins (or the owner) run it and the room sees the answer;
+      a plain member is told plainly it is an admins' control
+      (the handler's own admin gate stays the authority — this
+      matrix only routes, dispatch still passes group forms to
+      the handler in a group); in a DM it is owner-only.
+    * personal: owner only, everywhere; from a group the reply
+      AND every handler side send go private (ephemeral/DM).
+    """
+    scope = command_scope(kind, tail)
+    if scope in ("public", "continuation"):
+        return {"scope": scope, "may_run": True,
+                "reply": "room" if in_group else "dm",
+                "side_sends": "room", "reason": ""}
+    if scope in ("group_admin", "group_decision"):
+        if in_group:
+            return {"scope": scope,
+                    "may_run": bool(is_owner or is_group_admin),
+                    "handler_gate": True,
+                    "reply": "room", "side_sends": "room",
+                    "reason": ("" if (is_owner or is_group_admin)
+                               else "group admins only")}
+        return {"scope": scope, "may_run": bool(is_owner),
+                "handler_gate": False,
+                "reply": "dm", "side_sends": "room",
+                "reason": "" if is_owner else "just for the owner"}
+    # personal
+    private = private_reply_required(kind, tail)
+    return {"scope": scope, "may_run": bool(is_owner),
+            "reply": "private" if (in_group and private) else "dm",
+            "side_sends": "private" if (in_group and private)
+            else "room",
+            "reason": "" if is_owner else "just for the owner"}
 
 
 #: Colon-stamp callback families whose stamp head is NOT their
@@ -1668,6 +1735,559 @@ _HELP_TEXT = "\n".join(
 )
 
 
+# ── command usage errors (wave 17) ─────────────────────────────────────────
+# Owner live report: bare ``/search`` answered "/search needs 1
+# argument(s) — /help search shows the usage" and the button layer
+# auto-turned that error PROSE into truncated nonsense buttons
+# ("Search Needs 1 Argument(s)", "Help Search Shows The Usa…").
+# Root cause, two halves: (1) the arity error was a bare prose
+# string — no usage, no example, no way forward but retyping;
+# (2) content_buttons mined outgoing text for "/command …" spans,
+# so any sentence starting with a command name became a button.
+#
+# The fix is structural, here in the registry module:
+# * every usage failure is a structured :class:`UsageError` —
+#   reason, the command's DECLARED usage + example (COMMAND_DETAILS,
+#   never prose), a prompt that captures the missing piece as the
+#   next message (:class:`PendingInput` + :class:`PendingInputStore`,
+#   the seam the dispatcher wires), and DECLARED actions only
+#   (bare-runnable usage verbs, declared choices, /help) — buttons
+#   are built from this structure, never mined from the rendered
+#   sentence;
+# * the rendered text keeps the historical head ("/search needs 1
+#   argument(s)") so existing consumers keep matching, then shows
+#   Usage / Example / the prompt on their own lines;
+# * scope is preserved: a personal command's usage/example/actions
+#   render only for the owner — ``render(public_only=True)`` /
+#   ``buttons(public_only=True)`` collapse to the owner denial +
+#   catalog navigation, so a stranger who types a personal command
+#   wrong learns nothing about it;
+# * :func:`usage_error_from_text` recognises a rendered usage error
+#   (including the pre-wave-17 one-line form still in flight) and
+#   rebuilds the SAME declared actions from the registry — the
+#   button layers call it first and never mine error prose.
+#
+# Integrator wiring (dispatcher, agents.partner.runtime):
+#   cmd = parse_control(text)
+#   if cmd.kind == "error" and cmd.usage_error is not None:
+#       if not caller_may_run(cmd.usage_error.command, is_owner):
+#           return cmd.usage_error.render(public_only=True)
+#       if cmd.usage_error.pending is not None:
+#           pending_store.put((chat_key, sender_id),
+#                             cmd.usage_error.pending)
+#       return actionable(cmd.arg, cmd.usage_error.buttons(
+#           public_only=not is_owner))
+#   …and before normal dispatch of a non-slash message:
+#       completed = pending_store.take((chat_key, sender_id), text)
+#       if completed is not None:
+#           text = completed   # e.g. "/search backup tips"
+# The key MUST include the sender: a pending prompt belongs to the
+# person who was asked, never to whoever speaks next in the room.
+
+#: How long a pending-input prompt stays armed (seconds; 0 = never
+#: expires). A prompt answered tomorrow is a surprise command, not
+#: a continuation.
+PENDING_INPUT_TTL_S = register_cap(
+    "NM_SOCIAL_CONTROL_PENDING_INPUT_TTL_S", 300, area="social",
+    what="seconds a command usage prompt captures the next message "
+         "(0 = never expires)",
+)
+
+#: Most armed prompts kept at once (oldest evicted; 0 = unlimited).
+PENDING_INPUT_MAX = register_cap(
+    "NM_SOCIAL_CONTROL_PENDING_INPUT_MAX", 1024, area="social",
+    what="most armed command usage prompts kept (0 = unlimited)",
+)
+
+#: The usage-failure reasons every command shares — one path for
+#: arity, unknown kinds, and invalid choices, so no handler invents
+#: its own error prose (or its own buttons).
+USAGE_ERROR_REASONS = ("missing_args", "too_many_args",
+                       "unknown_command", "invalid_choice")
+
+
+@dataclass(frozen=True)
+class DeclaredAction:
+    """One tappable next step, declared — never mined from prose.
+
+    ``command`` is the exact invocation a tap runs (``/search
+    status``); ``label`` is authored for it. An action is only
+    ever built from the registry (a bare-runnable usage verb, a
+    declared choice, /help, catalog navigation) and only when the
+    invocation itself satisfies the command's arity — a tap must
+    never land on another usage error.
+    """
+
+    label: str
+    command: str
+
+    @property
+    def data(self) -> str:
+        """Callback payload form (no leading slash)."""
+        return self.command.lstrip("/")
+
+    @property
+    def kind(self) -> str:
+        return self.data.split(None, 1)[0].lower() if self.data else ""
+
+
+@dataclass(frozen=True)
+class PendingInput:
+    """An armed prompt: the next plain message completes the command.
+
+    ``prefix`` is the invocation so far (``/search ``, ``/predict
+    50 ``); :meth:`complete` joins the user's next message onto it.
+    A slash message cancels (returns None — it is a new command,
+    not an answer), as does a blank one. ``scope``/``addressee``
+    ride along so the dispatcher re-checks the grant and the
+    cross-surface claim on the completed invocation exactly as if
+    it had been typed whole.
+    """
+
+    command: str
+    prefix: str
+    prompt: str
+    scope: str = "personal"
+    addressee: str = ""
+
+    def complete(self, text: str) -> str | None:
+        answer = str(text or "").strip()
+        if not answer or answer.startswith("/"):
+            return None
+        return f"{self.prefix}{answer}"
+
+
+class PendingInputStore:
+    """Thread-safe armed-prompt store — the capture seam.
+
+    Keys are opaque to the store; the dispatcher keys by
+    ``(chat_key, sender_id)`` so a prompt is answered only by the
+    person who was asked. One-shot: :meth:`take` consumes the
+    prompt whether the answer completes it, cancels it (a slash
+    command), or arrives after the TTL. Never raises on a bad key
+    or a stale entry — a lost prompt degrades to ordinary chat.
+    """
+
+    def __init__(self, ttl_s: float | None = None,
+                 max_entries: int | None = None) -> None:
+        self._ttl = PENDING_INPUT_TTL_S if ttl_s is None else ttl_s
+        self._max = PENDING_INPUT_MAX if max_entries is None \
+            else max_entries
+        self._lock = threading.Lock()
+        # key -> (pending, armed_at_monotonic); insertion-ordered
+        # so eviction drops the oldest armed prompt first.
+        self._armed: dict = {}
+
+    def put(self, key, pending: PendingInput, *,
+            now: float | None = None) -> None:
+        import time as _time
+
+        stamp = _time.monotonic() if now is None else now
+        with self._lock:
+            self._prune(stamp)
+            self._armed.pop(key, None)
+            self._armed[key] = (pending, stamp)
+            if self._max:
+                while len(self._armed) > self._max:
+                    self._armed.pop(next(iter(self._armed)))
+
+    def peek(self, key, *, now: float | None = None
+             ) -> PendingInput | None:
+        import time as _time
+
+        stamp = _time.monotonic() if now is None else now
+        with self._lock:
+            self._prune(stamp)
+            entry = self._armed.get(key)
+            return entry[0] if entry else None
+
+    def take(self, key, text: str, *, now: float | None = None
+             ) -> str | None:
+        """Consume the prompt for *key*; the completed command, or
+        None when nothing was armed / it expired / the message
+        cancels it (slash command or blank)."""
+        import time as _time
+
+        stamp = _time.monotonic() if now is None else now
+        with self._lock:
+            self._prune(stamp)
+            entry = self._armed.pop(key, None)
+        if entry is None:
+            return None
+        return entry[0].complete(text)
+
+    def clear(self, key) -> bool:
+        with self._lock:
+            return self._armed.pop(key, None) is not None
+
+    def _prune(self, stamp: float) -> None:
+        if not self._ttl:
+            return
+        stale = [k for k, (_p, armed_at) in self._armed.items()
+                 if stamp - armed_at > self._ttl]
+        for k in stale:
+            del self._armed[k]
+
+
+def _arity_ok(kind: str, n_args: int) -> bool:
+    spec = CONTROL_COMMANDS.get(kind)
+    if spec is None:
+        return False
+    min_args, max_args = spec
+    return n_args >= min_args and (max_args is None
+                                   or n_args <= max_args)
+
+
+def declared_bare_verbs_from_usage(cmd: str, usage: str) -> list[str]:
+    """The command's bare-runnable verbs from its declared usage.
+
+    ``/monitor add <target> | /monitor list | /monitor tick`` →
+    ``[list, tick]`` (``add`` needs its target — a tap would land
+    on usage text). ``/drafts [list] | show <n>`` → ``[list]``.
+    ``/registry [dashboard|audit|explain <tool>]`` →
+    ``[dashboard, audit]``. ``/proposals [show|approve|deny] <id>``
+    → ``[]`` (every verb needs the id). This is the ONE derivation
+    of declared verbs — content_buttons delegates here so the
+    usage-error strip and the content strip can never disagree
+    about what is declared.
+    """
+    verbs: list[str] = []
+    seen: set[str] = set()
+    text = str(usage or "")
+
+    def _take(verb: str) -> None:
+        verb = verb.strip().lower()
+        if verb and verb not in seen and verb != cmd:
+            seen.add(verb)
+            verbs.append(verb)
+
+    # Bracket alternations: [dashboard|audit|explain <tool>] — a
+    # verb inside is bare only when it carries no placeholder and
+    # no required argument follows the bracket.
+    for m in re.finditer(r"\[([^\]]+)\](\s*<)?", text):
+        inner, required_after = m.group(1), bool(m.group(2))
+        if "|" not in inner or required_after:
+            continue
+        for part in inner.split("|"):
+            part = part.strip()
+            vm = re.fullmatch(r"([a-z][a-z0-9-]*)", part)
+            if vm:
+                _take(vm.group(1))
+
+    # Segments between top-level | separators: a segment naming
+    # /cmd <verb> or a bare <verb>, with no <placeholder> anywhere
+    # in it, is bare-runnable. Optional [..] tails are fine.
+    for segment in text.split("|"):
+        seg = segment.strip()
+        if "<" in seg:
+            continue
+        m = re.match(
+            rf"^/{re.escape(cmd)}\s+(?:\[)?([a-z][a-z0-9-]*)(?:\])?"
+            r"(?:\s|$)", seg)
+        if m:
+            _take(m.group(1))
+            continue
+        m = re.fullmatch(r"(?:\[)?([a-z][a-z0-9-]*)(?:\])?", seg)
+        if m and f"/{cmd}" in text:
+            _take(m.group(1))
+    return verbs
+
+
+def declared_bare_verbs(kind: str) -> list[str]:
+    """Bare-runnable verbs of a registered command, from its
+    declared usage — and only verbs whose one-argument invocation
+    also satisfies the command's arity (a verb on a min-2 command
+    is not bare-runnable whatever the usage string implies)."""
+    kind = str(kind or "").strip().lower()
+    details = COMMAND_DETAILS.get(kind) or {}
+    return [v for v in declared_bare_verbs_from_usage(
+                kind, str(details.get("usage") or ""))
+            if _arity_ok(kind, 1)]
+
+
+def _usage_placeholders(usage: str) -> list[str]:
+    """``<placeholder>`` names in declared order, first segment
+    only — the missing piece a prompt asks for by name."""
+    first = str(usage or "").split("|")[0]
+    return re.findall(r"<([^<>]+)>", first)
+
+
+#: Authored prompts for the commands whose missing piece has a
+#: natural name a placeholder cannot say. Everything else derives
+#: from the declared placeholder ("Send the <query> …").
+_USAGE_PROMPTS = {
+    "search": "What should I search for? Send the query as your "
+              "next message and I'll run /search with it.",
+    "searchdeep": "What should I research deeply? Send the query "
+                  "as your next message and I'll run /searchdeep "
+                  "with it.",
+}
+
+
+@dataclass(frozen=True)
+class UsageError:
+    """A structured command usage failure — the one error shape.
+
+    ``command`` is the kind that failed (the typed name for
+    ``unknown_command``); ``usage``/``example`` are the declared
+    registry strings; ``actions`` are declared-only next steps;
+    ``pending`` is the capture prompt when the missing piece can
+    be supplied as the next message. Render with :meth:`render`,
+    button with :meth:`buttons` — neither ever derives anything
+    from the rendered prose.
+    """
+
+    command: str
+    reason: str
+    given_tail: str = ""
+    usage: str = ""
+    example: str = ""
+    prompt: str = ""
+    pending: PendingInput | None = None
+    actions: tuple[DeclaredAction, ...] = ()
+    choices: tuple[str, ...] = ()
+    suggestions: tuple[str, ...] = ()
+    scope: str = "personal"
+    addressee: str = ""
+
+    def render(self, *, public_only: bool = False) -> str:
+        """The user-facing text: what failed, the declared usage
+        and example, and the prompt. ``public_only`` on a personal
+        command collapses to the owner denial — usage, example
+        and choices are owner surface."""
+        if public_only and self.scope == "personal":
+            return STACK_DENIAL_REPLY
+        kind = self.command
+        min_args, max_args = CONTROL_COMMANDS.get(kind, (0, None))
+        if self.reason == "missing_args":
+            head = f"/{kind} needs {min_args} argument(s)."
+        elif self.reason == "too_many_args":
+            head = f"/{kind} takes at most {max_args} argument(s)."
+        elif self.reason == "invalid_choice":
+            given = self.given_tail.split()[0] if self.given_tail \
+                else ""
+            head = (f"/{kind} doesn't take '{given}'."
+                    if given else f"/{kind} needs a valid choice.")
+            if self.choices:
+                head += " Choices: " + " | ".join(self.choices) + "."
+        elif self.reason == "unknown_command":
+            head = f"I don't know /{kind}."
+            if self.suggestions:
+                head += " Did you mean " + " or ".join(
+                    f"/{s}" for s in self.suggestions) + "?"
+        else:  # pragma: no cover - reasons are a closed set
+            head = f"/{kind} didn't parse."
+        lines = [head]
+        if self.usage:
+            lines.append(f"Usage: {self.usage}")
+        if self.example:
+            lines.append(f"Example: {self.example}")
+        if self.prompt:
+            lines.append(self.prompt)
+        return "\n".join(lines)
+
+    def buttons(self, *, public_only: bool = False
+                ) -> list[list[tuple[str, str]]]:
+        """Declared actions as a keyboard (label, callback) rows,
+        two per row. ``public_only`` keeps only public-scope
+        actions; a personal command's strip collapses to catalog
+        navigation. Labels and payloads are exactly as declared —
+        an over-budget payload drops its button, never truncates
+        (the 47-byte callback budget, enforced here so no surface
+        has to re-derive it)."""
+        actions = list(self.actions)
+        if public_only:
+            if self.scope == "personal":
+                actions = [DeclaredAction("❓ Help", "/help"),
+                           DeclaredAction("📋 Commands", "/list")]
+            else:
+                actions = [a for a in actions
+                           if command_scope(
+                               a.kind,
+                               a.data.split(None, 1)[1]
+                               if " " in a.data else "")
+                           in ("public", "continuation")]
+        pairs = [(a.label, a.data) for a in actions
+                 if len(a.data.encode("utf-8")) <= 47]
+        return [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+
+
+def _declared_actions(kind: str, reason: str,
+                      choices: tuple[str, ...] = (),
+                      suggestions: tuple[str, ...] = ()
+                      ) -> tuple[DeclaredAction, ...]:
+    """The declared next steps for a usage failure. Choice buttons
+    only when the choice invocation satisfies arity; bare usage
+    verbs next; /help for the command last. The example is NEVER
+    a button — examples carry sample ids and side effects."""
+    actions: list[DeclaredAction] = []
+    seen: set[str] = set()
+
+    def _add(label: str, command: str) -> None:
+        if command not in seen:
+            seen.add(command)
+            actions.append(DeclaredAction(label, command))
+
+    if reason == "unknown_command":
+        for name in suggestions:
+            _add(f"❓ /help {name}", f"/help {name}")
+        _add("❓ Help", "/help")
+        _add("📋 Commands", "/list")
+        return tuple(actions)
+    for choice in choices:
+        n = len(choice.split())
+        if _arity_ok(kind, n):
+            _add(f"▸ /{kind} {choice}", f"/{kind} {choice}")
+    for verb in declared_bare_verbs(kind)[:3]:
+        _add(f"▸ /{kind} {verb}", f"/{kind} {verb}")
+    _add(f"❓ /help {kind}", f"/help {kind}")
+    return tuple(actions)
+
+
+def usage_error_for(kind: str, reason: str, *, tail: str = "",
+                    choices=(), addressee: str = "") -> UsageError:
+    """Build the structured usage error for a registered command.
+
+    The one builder every failure path shares: parse_control's
+    arity gate calls it, and a handler that rejects a choice calls
+    ``usage_error_for(kind, "invalid_choice", tail=tail,
+    choices=[...])`` instead of inventing prose — the reply then
+    carries usage + example + declared choice buttons + a capture
+    prompt by construction. Unknown kinds route to
+    :func:`unknown_command_error`.
+    """
+    kind = str(kind or "").strip().lstrip("/").lower()
+    tail = str(tail or "").strip()
+    if kind not in CONTROL_COMMANDS:
+        return unknown_command_error(kind, tail=tail,
+                                     addressee=addressee)
+    if reason not in USAGE_ERROR_REASONS:
+        raise ValueError(f"unknown usage-error reason: {reason!r}")
+    details = COMMAND_DETAILS.get(kind) or {}
+    usage = str(details.get("usage") or f"/{kind}")
+    example = str(details.get("example") or f"/{kind}")
+    scope = command_scope(kind, tail)
+    choice_tuple = tuple(str(c).strip() for c in (choices or ())
+                         if str(c).strip())
+    n_given = len(tail.split()) if tail else 0
+    prompt = ""
+    pending: PendingInput | None = None
+    if reason == "missing_args":
+        placeholders = _usage_placeholders(usage)
+        missing = placeholders[n_given] \
+            if n_given < len(placeholders) else ""
+        prompt = _USAGE_PROMPTS.get(kind, "")
+        if not prompt:
+            what = f"the {missing}" if missing \
+                and "|" not in missing else "the missing part"
+            prompt = (f"Send {what} as your next message and "
+                      f"I'll run /{kind} with it — or send any "
+                      f"/command instead to cancel.")
+        elif tail:
+            prompt = (f"Send the missing part as your next message "
+                      f"and I'll finish /{kind} with it — or send "
+                      f"any /command instead to cancel.")
+        prefix = f"/{kind} {tail} " if tail else f"/{kind} "
+        pending = PendingInput(command=kind, prefix=prefix,
+                               prompt=prompt, scope=scope,
+                               addressee=addressee)
+    elif reason == "too_many_args":
+        prompt = (f"Send /{kind} again with fewer arguments — "
+                  f"the example shows the shape.")
+    elif reason == "invalid_choice":
+        if choice_tuple:
+            prompt = ("Tap a choice below, or send it as your "
+                      "next message.")
+            # Capture only when the bad token is the whole tail:
+            # replacing one token of a longer invocation by guess
+            # would run a command the user never typed.
+            if n_given <= 1:
+                pending = PendingInput(
+                    command=kind, prefix=f"/{kind} ",
+                    prompt=prompt, scope=scope,
+                    addressee=addressee)
+        else:
+            prompt = f"Send /help {kind} for the valid forms."
+    return UsageError(
+        command=kind, reason=reason, given_tail=tail, usage=usage,
+        example=example, prompt=prompt, pending=pending,
+        actions=_declared_actions(kind, reason, choice_tuple),
+        choices=choice_tuple, scope=scope, addressee=addressee)
+
+
+def unknown_command_error(name: str, *, tail: str = "",
+                          addressee: str = "",
+                          public_only: bool = False) -> UsageError:
+    """The structured error for an unregistered /kind.
+
+    parse_control still returns None for unknown slashes (ordinary
+    conversation — "/shrug" is chat, not a failed command); this
+    builder is for a surface that has decided the slash WAS a
+    command attempt (a bot menu tap, an addressed group command).
+    Suggestions are catalog names only, scope-filtered under
+    ``public_only`` so a stranger is never pointed at owner
+    controls; their buttons open /help pages, never run a guessed
+    command with missing arguments.
+    """
+    import difflib
+
+    name = str(name or "").strip().lstrip("/").lower()
+    name = name.partition("@")[0]
+    pool = [k for k in CONTROL_COMMANDS
+            if not public_only or command_scope(k) == "public"]
+    suggestions = tuple(difflib.get_close_matches(
+        name, pool, n=3, cutoff=0.6))
+    if not suggestions:
+        suggestions = tuple(sorted(
+            k for k in pool
+            if k.startswith(name) or name.startswith(k))[:3]) \
+            if name else ()
+    prompt = ("Tap a suggestion for its help page, or /list for "
+              "the full catalog." if suggestions else
+              "Send /list for the full catalog.")
+    return UsageError(
+        command=name, reason="unknown_command",
+        given_tail=str(tail or "").strip(), prompt=prompt,
+        actions=_declared_actions(name, "unknown_command",
+                                  suggestions=suggestions),
+        suggestions=suggestions,
+        scope="public" if public_only else "personal",
+        addressee=addressee)
+
+
+#: Rendered usage-error heads — the recogniser the button layers
+#: run BEFORE any text mining. It reads back only the command kind
+#: and the reason (both registry facts); every button is then
+#: rebuilt from declared actions, so error prose can never become
+#: a button again, including the pre-wave-17 one-line form.
+_USAGE_ERROR_HEAD = re.compile(
+    r"^/([a-z0-9][a-z0-9_-]*) (needs \d+ argument\(s\)"
+    r"|takes at most \d+ argument\(s\)|doesn't take '[^']*'"
+    r"|needs a valid choice)", re.M)
+_UNKNOWN_ERROR_HEAD = re.compile(
+    r"^I don't know /([a-z0-9][a-z0-9_-]*)\.", re.M)
+
+
+def usage_error_from_text(text: str) -> UsageError | None:
+    """Rebuild the structured error a rendered usage reply came
+    from, or None when *text* is not one. Kind + reason only —
+    choices/suggestions are re-derived from the registry, never
+    parsed out of the sentence."""
+    body = str(text or "")
+    m = _USAGE_ERROR_HEAD.search(body)
+    if m and m.group(1) in CONTROL_COMMANDS:
+        head = m.group(2)
+        reason = ("missing_args" if head.startswith("needs ")
+                  and "argument" in head else
+                  "too_many_args" if head.startswith("takes")
+                  else "invalid_choice")
+        return usage_error_for(m.group(1), reason)
+    m = _UNKNOWN_ERROR_HEAD.search(body)
+    if m and m.group(1) not in CONTROL_COMMANDS:
+        return unknown_command_error(m.group(1))
+    return None
+
+
 @dataclass(frozen=True)
 class ControlCommand:
     kind: str
@@ -1679,6 +2299,11 @@ class ControlCommand:
     #: other surface stands down (owner order 2026-11-05 — one
     #: command, one handling, across all surfaces).
     addressee: str = ""
+    #: for kind == "error": the structured usage failure (reason,
+    #: declared usage/example, capture prompt, declared actions).
+    #: ``arg`` stays its rendered text for existing consumers; new
+    #: wiring reads this — see the usage-error section above.
+    usage_error: UsageError | None = None
 
     def to_dict(self) -> dict[str, str]:
         return {"kind": self.kind, "arg": self.arg, "tail": self.tail}
@@ -1722,10 +2347,18 @@ def parse_control(text: str) -> ControlCommand | None:
     arg = tail.split()[0] if tail else ""
     n = len(tail.split()) if tail else 0
     min_args, max_args = CONTROL_COMMANDS[kind]
-    if n < min_args:
-        return ControlCommand(kind="error", arg=f"/{kind} needs {min_args} argument(s) — /help {kind} shows the usage", addressee=addressee)
-    if max_args is not None and n > max_args:
-        return ControlCommand(kind="error", arg=f"/{kind} takes at most {max_args} argument(s) — /help {kind} shows the usage", addressee=addressee)
+    if n < min_args or (max_args is not None and n > max_args):
+        # One structured usage error for every command (wave 17):
+        # declared usage + example + capture prompt in the text,
+        # declared actions + pending-input seam on the command —
+        # never bare prose the button layer can mine into nonsense.
+        error = usage_error_for(
+            kind,
+            "missing_args" if n < min_args else "too_many_args",
+            tail=tail, addressee=addressee)
+        return ControlCommand(kind="error", arg=error.render(),
+                              tail=tail, addressee=addressee,
+                              usage_error=error)
     return ControlCommand(kind=kind, arg=arg, tail=tail,
                           addressee=addressee)
 
@@ -4023,7 +4656,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "example": "/yeet",
             "related": "/gif · /react"},
     "pulse": {"what": "briefing slots (morning, afternoon, evening, midnight, plus any you add): status is HEALTH (last/next runs, stale flags, job + model), config is the EDITABLE settings — different answers, never the same render. Edit time/timezone/voice/policy right here; each briefing covers what's new since the last one and long briefings arrive in full, paginated. The anchor verbs (anchor|confirm|drift|adopt) report the timezone anchor the slots hang on.",
-             "usage": "/pulse status [slot] (health) · /pulse config [slot] (editable) · /pulse set <slot> time 07:00 tz Africa/Lagos · /pulse set <slot> timezone Africa/Lagos · /pulse set owner timezone Africa/Lagos · /pulse add <name> <time> [tz <timezone>] [voice] · /pulse remove <slot> · /pulse rename <slot> <name> · /pulse voice <slot> on|off · /pulse on|off <slot> · /pulse policy [slot] skip|catchup|window:6 · /pulse run [slot|all] · /pulse catchup [slot|all] · /pulse ensure · /pulse stories [batch] [page] | anchor|confirm|drift|adopt", "example": "/pulse set morning time 07:00 tz Africa/Lagos",
+             "usage": "/pulse status [slot] (health) · /pulse config [slot] (editable) · /pulse set <slot> time 07:00 tz Africa/Lagos · /pulse set <slot> timezone Africa/Lagos · /pulse set owner timezone Africa/Lagos · /pulse add <name> <time> [tz <timezone>] [voice] · /pulse remove <slot> · /pulse rename <slot> <name> · /pulse voice <slot> on|off · /pulse on|off <slot> · /pulse policy [slot] skip|catchup|window:6 · /pulse edit <slot> time (button asks, type the answer; cancel safe) · /pulse group status|config|set|edit|run (this group's own slots, group admins) · /pulse run [slot|all] · /pulse catchup [slot|all] · /pulse ensure · /pulse stories [batch] [page] | anchor|confirm|drift|adopt", "example": "/pulse set morning time 07:00 tz Africa/Lagos",
              "related": "/news · /brief"},
     "motivation": {"what": "daily motivation, morning and evening: the armed rolls, the last runs and whether the pool is stocked — or a fresh piece now, written for you from the Library, never a bare news headline.",
              "usage": "/motivation [status|now|history] [morning|evening]", "example": "/motivation now",

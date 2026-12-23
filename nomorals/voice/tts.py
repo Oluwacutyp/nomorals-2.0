@@ -3296,7 +3296,7 @@ class UniversalTTS:
         not thread-safe, so failures degrade per-item (``{"ok": False,
         "reason": ...}``) instead of killing the batch.
         """
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         def _one(text: str) -> dict:
             try:

@@ -684,7 +684,7 @@ def assess_issue(item: dict[str, Any], *, record: bool = True,
         return {"ok": False, "department": DEPARTMENT,
                 "error": "empty issue"}
     try:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         from . import urgency as _urgency
 

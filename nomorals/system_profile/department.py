@@ -50,7 +50,8 @@ import logging
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FTimeout
+from concurrent.futures import TimeoutError as _FTimeout
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable, Optional, Sequence
 
 __all__ = [

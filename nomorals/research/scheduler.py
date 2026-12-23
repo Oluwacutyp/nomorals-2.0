@@ -158,7 +158,7 @@ class ResearchScheduler:
                 width = 8
         width = max(1, min(len(due), width)) if due else 1
         if width > 1 and len(due) > 1:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=width,
                     thread_name_prefix="nm-research-jobs") as pool:

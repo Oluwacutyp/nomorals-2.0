@@ -29,7 +29,7 @@ import os
 import platform
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Iterable, Optional, Sequence
 
 __all__ = [

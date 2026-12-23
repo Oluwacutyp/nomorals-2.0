@@ -209,7 +209,7 @@ class OccupancyGrid:
         beams = list(zip(scan.angles, scan.ranges, strict=True))
         width = _grid_workers(workers, len(beams))
         if width > 1 and len(beams) > 8:
-            from concurrent.futures import ThreadPoolExecutor
+            from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
             with ThreadPoolExecutor(
                     max_workers=width,
@@ -280,7 +280,7 @@ class OccupancyGrid:
                       for dt in (-math.radians(step_deg), 0.0,
                                  math.radians(step_deg))]
             if width > 1:
-                from concurrent.futures import ThreadPoolExecutor
+                from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
                 with ThreadPoolExecutor(
                         max_workers=width,

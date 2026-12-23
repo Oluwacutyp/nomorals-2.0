@@ -78,6 +78,12 @@ __all__ = [
     "ErrorKnowledgeBase",
     "analyze_error",
     "add_breadcrumb",
+    "Hypothesis",
+    "Probe",
+    "InvestigationPlan",
+    "RootFixProposal",
+    "extract_remedy",
+    "build_investigation",
 ]
 
 _log = get_logger(__name__)
@@ -964,6 +970,11 @@ class ErrorAnalysis:
     # a state the owner can resolve by configuring (or disabling).
     config_missing: bool = False
     remedy_env_var: str = ""
+    # Wave-17 causal investigation: hypotheses + discriminating safe
+    # probes + remedy extracted from the message itself.  Unknown is
+    # never answered with "check the logs" again.
+    investigation: dict[str, Any] = field(default_factory=dict)
+    remedy: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -996,6 +1007,8 @@ class ErrorAnalysis:
             "needs_escalation": self.needs_escalation,
             "config_missing": self.config_missing,
             "remedy_env_var": self.remedy_env_var,
+            "investigation": self.investigation,
+            "remedy": self.remedy,
         }
 
     def to_user_message(self) -> str:
@@ -1017,14 +1030,23 @@ class ErrorAnalysis:
             msg += ("\n⚙️ This is a configuration state, not a "
                     "failure — configure it or disable the feature; "
                     "no escalation needed.")
+        if self.remedy:
+            msg += f"\n🛠 The error itself says: {self.remedy}"
         if self.needs_escalation:
-            msg += "\n🚨 I don't have a known fix for this — escalating."
+            inv = self.investigation or {}
+            nxt = inv.get("next_probe") or {}
+            if nxt:
+                msg += (f"\n🔎 No known fix yet — investigating: "
+                        f"first probe '{nxt.get('name')}' "
+                        f"({nxt.get('question')}).")
+            else:
+                msg += "\n🔎 No known fix yet — investigation plan attached."
         return msg.strip()
 
     def escalation_message(self) -> str:
         """Operator-ready summary for when the catcher can't fix it."""
         lines = [
-            "🚨 ERROR ESCALATION — no known fix",
+            "🚨 ERROR ESCALATION — no known fix yet, investigation plan attached",
             f"Type: {self.exception_type}",
             f"Fingerprint: {self.fingerprint or 'n/a'} "
             f"(seen {self.group_count}x, status: {self.group_status})",
@@ -1042,6 +1064,18 @@ class ErrorAnalysis:
         op = self.context.get("operation")
         if op:
             lines.append(f"Operation: {op}")
+        if self.remedy:
+            lines.append(f"Remedy stated in the error: {self.remedy}")
+        inv = self.investigation or {}
+        if inv.get("hypotheses"):
+            lines.append("Causal hypotheses (ranked):")
+            for h in inv["hypotheses"][:4]:
+                lines.append(f"  · {h['id']} p={h['posterior']:.2f} "
+                             f"{h['statement']}")
+        if inv.get("probes"):
+            lines.append("Discriminating safe probes (in order):")
+            for pr in inv["probes"][:4]:
+                lines.append(f"  · {pr['name']}: {pr['question']}")
         if self.stack_trace:
             lines.append("Traceback (tail):")
             lines.extend(self.stack_trace.strip().splitlines()[-12:])
@@ -1193,6 +1227,36 @@ class ErrorIntelligence:
         # Extract retry-after if available (shared helper: one dialect)
         retry_after = self._extract_retry_after(exception)
 
+        # Wave-17: causal investigation.  Unknown never gets a shrug:
+        # ranked hypotheses + discriminating safe probes + any remedy
+        # the message itself states, extracted and repeated.
+        remedy = extract_remedy(exc_message)
+        investigation: dict[str, Any] = {}
+        if match is None and learned is None:
+            try:
+                plan = build_investigation(
+                    exception, context=context, chained=chained,
+                    group_count=self.learning.get_group(fingerprint).count
+                    if self.learning.get_group(fingerprint) else 1)
+                investigation = plan.to_dict()
+                if remedy:
+                    suggested_fix = (f"The error states its remedy: "
+                                     f"{remedy}. Verify with probe "
+                                     f"'{plan.probes[0].name}' "
+                                     f"({plan.probes[0].question}), then "
+                                     f"apply the remedy at the root.")
+                elif plan.hypotheses:
+                    top = plan.hypotheses[0]
+                    suggested_fix = (
+                        f"Investigate, don't guess: top hypothesis "
+                        f"'{top.id}' ({top.statement}); discriminate "
+                        f"with safe probe '{plan.probes[0].name}': "
+                        f"{plan.probes[0].question}")
+                    root_cause = (f"unproven — leading hypothesis "
+                                  f"{top.id}: {top.statement}")
+            except Exception:  # noqa: BLE001 - investigation never breaks analysis
+                _log.debug("investigation build failed", exc_info=True)
+
         # Honest escalation: no pattern, no learned fix, unknown category —
         # say so instead of a confident-sounding guess.
         needs_escalation = (
@@ -1203,6 +1267,13 @@ class ErrorIntelligence:
 
         with self._lock:
             breadcrumbs = list(self._breadcrumbs)
+        # Related errors: clustered family members (same type, shared
+        # normalised tokens) — one root fix should close the family.
+        try:
+            related_errors = [g["fingerprint"]
+                              for g in self.cluster(fingerprint)][:5]
+        except Exception:  # noqa: BLE001
+            related_errors = []
 
         # Build analysis
         analysis = ErrorAnalysis(
@@ -1215,6 +1286,7 @@ class ErrorIntelligence:
             suggested_fix=suggested_fix,
             context=context,
             stack_trace=stack_trace,
+            related_errors=related_errors,
             retryable=retryable,
             retry_after=retry_after,
             error_code=error_code,
@@ -1233,6 +1305,8 @@ class ErrorIntelligence:
             needs_escalation=needs_escalation,
             config_missing=config_missing,
             remedy_env_var=remedy_env_var,
+            investigation=investigation,
+            remedy=remedy,
         )
 
         if config_missing and is_new:
@@ -1309,6 +1383,149 @@ class ErrorIntelligence:
         """Rate-trend analysis for one error fingerprint — see
         :meth:`LearningKnowledgeBase.trend`."""
         return self.learning.trend(fingerprint, window, buckets)
+
+    # -- causal investigation (wave 17) ----------------------------------
+    def investigate(self, exception: Exception, *,
+                    context: dict[str, Any] | None = None,
+                    ) -> InvestigationPlan:
+        """Observe → cluster → hypothesise.  Returns the plan; run its
+        probes (or hand it to :meth:`run_probes`) to discriminate."""
+        fp = ErrorFingerprint.of(exception)
+        group = self.learning.get_group(fp)
+        return build_investigation(
+            exception, context=context,
+            chained=self._exception_chain(exception),
+            group_count=group.count if group else 1)
+
+    def cluster(self, fingerprint: str) -> list[dict[str, Any]]:
+        """Other error groups that look like the same underlying fault
+        (shared type / normalised tokens) — clustering before
+        diagnosing, so one root fix closes the family."""
+        groups = self.learning.groups()
+        me = next((g for g in groups if g.fingerprint == fingerprint),
+                  None)
+        if me is None:
+            return []
+        my_tokens = set(re.findall(
+            r"[a-z]{4,}", " ".join(me.examples or []).lower()))
+        out = []
+        for g in groups:
+            if g.fingerprint == fingerprint:
+                continue
+            tokens = set(re.findall(
+                r"[a-z]{4,}", " ".join(g.examples or []).lower()))
+            overlap = len(my_tokens & tokens)
+            if g.exc_type == me.exc_type and overlap >= 2:
+                out.append({**g.to_dict(), "token_overlap": overlap})
+        return sorted(out, key=lambda d: -d["token_overlap"])
+
+    def run_probes(self, plan: InvestigationPlan,
+                   probe_fns: dict[str, Callable[[], Any]], *,
+                   max_probes: int = 4) -> InvestigationPlan:
+        """Execute safe probes the caller supplies (name → callable
+        returning an outcome label), most discriminating first,
+        updating posteriors after each.  Probes with no supplied
+        implementation stay in the plan as honest open questions —
+        never silently skipped."""
+        for _ in range(max_probes):
+            nxt = plan.next_probe
+            if nxt is None or nxt.name not in probe_fns:
+                # Try the next runnable probe by information gain.
+                done = {r["probe"] for r in plan.probe_results}
+                runnable = [p for p in plan.probes
+                            if p.name in probe_fns
+                            and p.name not in done]
+                if not runnable:
+                    break
+                nxt = max(runnable,
+                          key=lambda p: p.information_gain(
+                              plan.hypotheses))
+            try:
+                outcome = str(probe_fns[nxt.name]())
+            except Exception as exc:  # noqa: BLE001 - probe failure is data
+                outcome = f"probe_error:{type(exc).__name__}"
+            plan.record_probe_result(nxt.name, outcome)
+            lead = plan.leading()
+            if lead is not None and lead.posterior >= 0.75:
+                break
+        return plan
+
+    def propose_fix(self, plan: InvestigationPlan) -> RootFixProposal:
+        """Root-fix proposal from the leading hypothesis, with verify
+        and rollback stated before anything is applied."""
+        lead = plan.leading()
+        if lead is None:
+            return RootFixProposal(plan.fingerprint, "none",
+                                   "no hypothesis — gather evidence",
+                                   0.0)
+        return RootFixProposal(
+            fingerprint=plan.fingerprint, hypothesis_id=lead.id,
+            fix=lead.root_fix, confidence=lead.posterior,
+            verify=("re-run the failing operation and the capability "
+                    "probe; success = effect observed, not ack trusted"),
+            rollback=("revert the fix; the investigation plan and its "
+                      "probe results remain as the case record"))
+
+    def apply_fix(self, proposal: RootFixProposal,
+                  applier: Callable[[RootFixProposal], Any], *,
+                  verifier: Callable[[], bool] | None = None,
+                  ) -> RootFixProposal:
+        """Apply seam: apply → verify outcome → learn the case.
+        A fix that does not verify is recorded as a failure so it is
+        demoted, never repeated on faith."""
+        try:
+            applier(proposal)
+            proposal.applied = True
+        except Exception as exc:  # noqa: BLE001
+            proposal.detail = f"applier raised {type(exc).__name__}: {exc}"
+            self.record_outcome(proposal.fingerprint, fixed=False,
+                                fix=proposal.fix)
+            return proposal
+        if verifier is not None:
+            try:
+                proposal.verified = bool(verifier())
+            except Exception as exc:  # noqa: BLE001
+                proposal.verified = False
+                proposal.detail = f"verifier raised {exc}"
+        else:
+            proposal.verified = None
+            proposal.detail = "applied; no verifier supplied — unverified"
+        if proposal.verified is not None:
+            self.record_outcome(proposal.fingerprint,
+                                fixed=proposal.verified,
+                                fix=proposal.fix)
+            if proposal.verified:
+                self.learn_fix(proposal.fingerprint, proposal.fix)
+        return proposal
+
+    # -- facade (executor + system health) --------------------------------
+    def heal(self, subsystem: str = "default"):
+        """A SelfHealingExecutor wired to THIS intelligence, so the
+        learning loop closes on one journal."""
+        from .selfheal import SelfHealingExecutor
+        return SelfHealingExecutor(subsystem, intelligence=self)
+
+    def system_health(self) -> dict[str, Any]:
+        """One-screen health: error groups, top failing, and the
+        budget/ladder surfaces the error system exposes."""
+        groups = self.top_groups(10)
+        health: dict[str, Any] = {
+            "groups": len(self.groups()),
+            "top_failing_24h": groups,
+            "budgets": {},
+            "ladders": {},
+        }
+        try:
+            from .budgets import budget_health
+            health["budgets"] = budget_health()
+        except Exception:  # noqa: BLE001 - health never raises
+            pass
+        try:
+            from .degradation import ladder_health
+            health["ladders"] = ladder_health()
+        except Exception:  # noqa: BLE001
+            pass
+        return health
 
     def flush(self) -> None:
         """Persist learned knowledge. Called on shutdown paths."""
@@ -1475,17 +1692,17 @@ class ErrorIntelligence:
         exception: Exception,
         category: ErrorCategory,
     ) -> str:
-        """Suggest fix for unknown error."""
-        if category == ErrorCategory.NETWORK:
-            return "Check your internet connection and try again."
-        elif category == ErrorCategory.AUTH:
-            return "Verify your credentials are correct and not expired."
-        elif category == ErrorCategory.RESOURCE:
-            return "Check available system resources (disk space, memory)."
-        elif category == ErrorCategory.TIMEOUT:
-            return "The operation took too long. Try again or increase timeout."
-        else:
-            return "This is an unexpected error. Check the logs for details or try again."
+        """First move for an unknown error: the remedy the message
+        itself states, else the top discriminating probe of the
+        causal investigation.  Never a generic shrug."""
+        remedy = extract_remedy(str(exception))
+        if remedy:
+            return f"The error states its remedy: {remedy}"
+        plan = build_investigation(exception)
+        if plan.probes:
+            return (f"Run safe probe '{plan.probes[0].name}': "
+                    f"{plan.probes[0].question}")
+        return "Build an investigation plan from the exception chain."
 
     def _is_retryable(self, exception: Exception) -> bool:
         """Decide retryable-ness from the shared error hierarchy (one dialect).
@@ -1543,7 +1760,7 @@ class ErrorIntelligence:
             _log.info(f"Suggested fix: {analysis.suggested_fix}")
 
         if analysis.needs_escalation:
-            _log.warning("No known fix for %s — escalation recommended",
+            _log.warning("No known fix for %s — investigation plan attached",
                          analysis.exception_type)
 
 
@@ -1668,3 +1885,395 @@ def add_breadcrumb(
 ) -> None:
     """Leave a breadcrumb on the global intelligence instance."""
     _global_ei.add_breadcrumb(message, category=category, data=data)
+
+
+# ── Wave 17: causal investigation engine ────────────────────────────────
+#
+# Stephanie: "an error intelligence that's not intelligent is the
+# worst."  Classification + "check the logs" is not intelligence.
+# Intelligence is: observe/cluster → causal hypotheses → safe probes
+# that discriminate between them → root-fix proposal/apply seam →
+# verify the outcome → learn the case.  Unknown errors get an
+# investigation plan with evidence, never a generic escalation shrug,
+# and a remedy stated in the message is extracted and repeated, not
+# buried.
+
+_REMEDY_PATTERNS = (
+    re.compile(r"(?:to fix|fix:|remedy:|solution:)[:\s]+(.+)", re.I),
+    re.compile(r"\b(?:run|execute|try running)[:\s]+`?([^`\n;]+)`?", re.I),
+    re.compile(r"\b(pip install [^\n;]+|npm install [^\n;]+|"
+               r"apt(?:-get)? install [^\n;]+)", re.I),
+    re.compile(r"\b(set [A-Z][A-Z0-9_]{2,}=[^\s;]+)", re.I),
+    re.compile(r"\b(recalibrate [^\n;]+|restart [^\n;]+|"
+               r"reinstall [^\n;]+|upgrade [^\n;]+|"
+               r"create (?:the )?[^\n;]+ (?:file|directory|folder))", re.I),
+    re.compile(r"\btry[:\s]+(.+)", re.I),
+)
+
+
+def extract_remedy(message: str) -> str:
+    """Extract a remedy the error message itself states.
+
+    Errors frequently carry their own cure ("run X", "set VAR=...",
+    "pip install ...", "to fix: ...").  Burying that under a generic
+    suggestion is the opposite of intelligence; surface it verbatim."""
+    text = (message or "").strip()
+    for pat in _REMEDY_PATTERNS:
+        m = pat.search(text)
+        if m:
+            remedy = m.group(1).strip().rstrip(".")
+            if 3 <= len(remedy) <= 300:
+                return remedy
+    return ""
+
+
+@dataclass
+class Hypothesis:
+    """One causal explanation, with the evidence for/against it and
+    the root fix it implies if true."""
+    id: str
+    statement: str
+    prior: float
+    evidence: list[str] = field(default_factory=list)
+    root_fix: str = ""
+    posterior: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.posterior:
+            self.posterior = self.prior
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "statement": self.statement,
+                "prior": round(self.prior, 3),
+                "posterior": round(self.posterior, 3),
+                "evidence": list(self.evidence),
+                "root_fix": self.root_fix}
+
+
+@dataclass
+class Probe:
+    """A safe (read-only by default) observation that discriminates
+    between hypotheses: each hypothesis predicts an outcome label;
+    observing one boosts the hypotheses that predicted it."""
+    name: str
+    question: str
+    discriminates: tuple[str, ...] = ()
+    expected: dict[str, str] = field(default_factory=dict)
+    kind: str = "read_only"      # read_only | bounded | mutating
+    cost: float = 1.0
+
+    def information_gain(self, hypotheses: list[Hypothesis]) -> float:
+        """Expected posterior movement: probes whose predicted
+        outcomes split the probability mass rank first."""
+        by_outcome: dict[str, float] = {}
+        for h in hypotheses:
+            outcome = self.expected.get(h.id)
+            if outcome:
+                by_outcome[outcome] = by_outcome.get(outcome, 0.0) \
+                    + h.posterior
+        if len(by_outcome) < 2:
+            return 0.0
+        total = sum(by_outcome.values()) or 1.0
+        # 1 - sum(p^2): maximal when outcomes split mass evenly.
+        return (1.0 - sum((v / total) ** 2
+                          for v in by_outcome.values())) / self.cost
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "question": self.question,
+                "discriminates": list(self.discriminates),
+                "expected": dict(self.expected), "kind": self.kind,
+                "cost": self.cost}
+
+
+@dataclass
+class InvestigationPlan:
+    """Ranked hypotheses + ordered discriminating probes + evidence.
+    The answer to "unknown error" — a plan, not a shrug."""
+    fingerprint: str
+    exception_type: str
+    message: str
+    hypotheses: list[Hypothesis]
+    probes: list[Probe]
+    remedy: str = ""
+    evidence: list[str] = field(default_factory=list)
+    probe_results: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def next_probe(self) -> Probe | None:
+        done = {r["probe"] for r in self.probe_results}
+        ranked = sorted(
+            (p for p in self.probes if p.name not in done),
+            key=lambda p: -p.information_gain(self.hypotheses))
+        return ranked[0] if ranked else None
+
+    def leading(self) -> Hypothesis | None:
+        return max(self.hypotheses, key=lambda h: h.posterior,
+                   default=None)
+
+    def record_probe_result(self, probe_name: str, outcome: str) -> None:
+        """Bayesian-ish update: hypotheses that predicted the observed
+        outcome gain, those that predicted otherwise lose, silent
+        hypotheses barely move.  Posteriors renormalise."""
+        probe = next((p for p in self.probes if p.name == probe_name),
+                     None)
+        self.probe_results.append({"probe": probe_name,
+                                   "outcome": outcome})
+        if probe is None:
+            return
+        for h in self.hypotheses:
+            predicted = probe.expected.get(h.id)
+            if predicted is None:
+                h.posterior *= 0.95
+            elif predicted == outcome:
+                h.posterior *= 3.0
+                h.evidence.append(
+                    f"probe {probe_name}={outcome} as predicted")
+            else:
+                h.posterior *= 0.25
+                h.evidence.append(
+                    f"probe {probe_name}={outcome}, predicted "
+                    f"{predicted} — weakened")
+        total = sum(h.posterior for h in self.hypotheses) or 1.0
+        for h in self.hypotheses:
+            h.posterior /= total
+        self.hypotheses.sort(key=lambda h: -h.posterior)
+
+    def to_dict(self) -> dict[str, Any]:
+        nxt = self.next_probe
+        return {"fingerprint": self.fingerprint,
+                "exception_type": self.exception_type,
+                "message": self.message[:500],
+                "remedy": self.remedy,
+                "evidence": list(self.evidence),
+                "hypotheses": [h.to_dict() for h in self.hypotheses],
+                "probes": [p.to_dict() for p in self.probes],
+                "next_probe": nxt.to_dict() if nxt else None,
+                "probe_results": list(self.probe_results)}
+
+
+@dataclass
+class RootFixProposal:
+    """A root-cause fix ready for the apply seam: what, why (which
+    hypothesis), how to verify, how to roll back."""
+    fingerprint: str
+    hypothesis_id: str
+    fix: str
+    confidence: float
+    verify: str = ""
+    rollback: str = ""
+    applied: bool = False
+    verified: bool | None = None
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"fingerprint": self.fingerprint,
+                "hypothesis_id": self.hypothesis_id, "fix": self.fix,
+                "confidence": round(self.confidence, 3),
+                "verify": self.verify, "rollback": self.rollback,
+                "applied": self.applied, "verified": self.verified,
+                "detail": self.detail}
+
+
+# Hypothesis generators: (id, statement template, prior, root fix,
+# evidence tokens that raise the prior).  These are causal *shapes*,
+# not message checklists: a novel fault still lands hypotheses whose
+# probes discriminate, because the shapes are about how systems fail.
+_HYPOTHESIS_SHAPES = (
+    ("remedy_in_message",
+     "the error message itself states the remedy; the stated "
+     "precondition/action has not been done", 0.55,
+     "apply the stated remedy at its root, then verify",
+     ("run ", "set ", "install", "to fix", "recalibrate")),
+    ("assumed_artifact_absent",
+     "an artifact/state the code assumes (file, directory, config, "
+     "row, member) does not exist in this environment/tenant yet",
+     0.30,
+     "create-on-first-use at the owning layer; first-run is a "
+     "supported path",
+     ("no such", "not found", "missing", "does not exist", "enoent")),
+    ("wedged_dependency",
+     "a dependency is alive but unresponsive (deadlock, hung call, "
+     "no progress) rather than down", 0.26,
+     "deadline capability probe + isolate the wedged leg; fix the "
+     "blocking call, never restart-loop",
+     ("timeout", "timed out", "hang", "no response", "deadlock")),
+    ("stale_state",
+     "the decision rested on state that changed before the effect "
+     "(revoked role, moved value, expired token)", 0.24,
+     "re-validate preconditions at effect time with version/epoch",
+     ("stale", "expired", "revoked", "changed", "conflict")),
+    ("identity_or_permission",
+     "the acting principal lacks (or lost) authority in this "
+     "tenant/surface, or identity resolved to the wrong principal",
+     0.22,
+     "resolve principal per tenant/surface at effect time; surface "
+     "permission loss visibly",
+     ("permission", "forbidden", "unauthorized", "denied", "403")),
+    ("contract_drift",
+     "an input/payload/schema shape changed; the parser's assumption "
+     "no longer matches reality", 0.22,
+     "validate shape at the boundary; adapt the parser to the real "
+     "contract with a golden-payload test",
+     ("unexpected", "invalid", "schema", "type", "attribute",
+      "keyerror", "has no attribute")),
+    ("resource_exhaustion",
+     "a bounded resource (disk, memory, quota, pool, budget) is "
+     "exhausted or nearly so", 0.20,
+     "bound the growth, add headroom alarms, degrade honestly",
+     ("quota", "disk", "memory", "limit", "exhausted", "429")),
+    ("race_or_duplication",
+     "concurrent/replayed execution interleaved inside a "
+     "check-then-act window, duplicating or corrupting the effect",
+     0.20,
+     "atomic claim/single-flight per key + idempotency ledger",
+     ("duplicate", "already exists", "race", "twice", "conflict")),
+    ("partial_failure",
+     "some legs of a multi-leg operation committed and others did "
+     "not, leaving inconsistent state the next step tripped on",
+     0.20,
+     "per-leg outcome ledger; resume failed legs only",
+     ("partial", "some", "half", "inconsistent")),
+    ("environment_difference",
+     "this environment differs from the one the code was proven in "
+     "(fresh install, new tenant, different cwd/version/config)",
+     0.20,
+     "make the differing assumption explicit and self-provisioning",
+     ("first", "fresh", "new ", "version", "cwd")),
+    ("chain_root_elsewhere",
+     "the visible exception wraps the true root cause in its chain; "
+     "fixing the wrapper changes nothing", 0.18,
+     "fix the innermost cause; keep the wrapper honest",
+     ("caused by", "during handling")),
+    ("novel_mechanism",
+     "a mechanism not in the known shapes — evidence must be "
+     "gathered before any fix is proposed", 0.15,
+     "run discriminating probes; promote the discovered mechanism "
+     "into the shape library as a learned case",
+     ()),
+)
+
+_PROBE_SHAPES = (
+    ("artifact_exists_probe",
+     "Does the named artifact/state exist here, and who was supposed "
+     "to create it?",
+     {"assumed_artifact_absent": "absent",
+      "environment_difference": "absent_wrong_place",
+      "contract_drift": "present_wrong_shape",
+      "stale_state": "present"}),
+    ("capability_progress_probe",
+     "Does the dependency make progress under a deadline probe "
+     "(work counter moves), or is it alive-but-wedged?",
+     {"wedged_dependency": "no_progress",
+      "resource_exhaustion": "slow_progress",
+      "contract_drift": "progress_wrong_result"}),
+    ("precondition_recheck_probe",
+     "Are the decision's preconditions still true right now, "
+     "re-read live?",
+     {"stale_state": "precondition_false",
+      "identity_or_permission": "authority_missing",
+      "race_or_duplication": "already_done_by_other"}),
+    ("shape_inspection_probe",
+     "What shape is the actual input/payload, diffed against the "
+     "shape the code assumes?",
+     {"contract_drift": "shape_differs",
+      "assumed_artifact_absent": "input_absent",
+      "novel_mechanism": "shape_as_assumed"}),
+    ("resource_headroom_probe",
+     "What is the headroom of the bounded resources on this path "
+     "(disk/memory/quota/pool)?",
+     {"resource_exhaustion": "exhausted",
+      "wedged_dependency": "headroom_fine",
+      "partial_failure": "headroom_fine"}),
+    ("effect_ledger_probe",
+     "What does the effect/outcome ledger say already happened, "
+     "per leg and per surface?",
+     {"partial_failure": "some_legs_committed",
+      "race_or_duplication": "effect_duplicated",
+      "silent_drop_shape": "no_effect_recorded"}),
+    ("remedy_precondition_probe",
+     "Has the remedy stated in the message actually been applied, "
+     "and does its precondition hold?",
+     {"remedy_in_message": "remedy_not_applied",
+      "environment_difference": "remedy_applied_wrong_env"}),
+    ("chain_root_probe",
+     "What is the innermost exception in the chain, and does it "
+     "reproduce alone?",
+     {"chain_root_elsewhere": "inner_reproduces",
+      "novel_mechanism": "no_inner_cause"}),
+    ("minimal_repro_probe",
+     "Does a minimal reproduction (smallest input, fresh state) "
+     "still fail?",
+     {"novel_mechanism": "reproduces_minimal",
+      "environment_difference": "passes_fresh",
+      "stale_state": "passes_fresh"}),
+)
+
+
+def build_investigation(exception: BaseException, *,
+                        context: dict[str, Any] | None = None,
+                        chained: list[dict[str, str]] | None = None,
+                        group_count: int = 1) -> InvestigationPlan:
+    """Build a causal investigation for any exception — known shape or
+    novel.  Priors move with evidence (message tokens, chain depth,
+    recurrence, context); probes are ordered by information gain."""
+    context = context or {}
+    message = str(exception)
+    low = f"{type(exception).__name__} {message}".lower()
+    remedy = extract_remedy(message)
+    evidence: list[str] = []
+    if remedy:
+        evidence.append(f"message states remedy: {remedy}")
+    if chained and len(chained) > 1:
+        evidence.append(
+            f"exception chain depth {len(chained)}; innermost "
+            f"{chained[-1]['type']}: {chained[-1]['message'][:120]}")
+    if group_count > 1:
+        evidence.append(f"seen {group_count}x before (clustered "
+                        "fingerprint) — recurrence is evidence")
+    if context.get("operation"):
+        evidence.append(f"during operation {context['operation']}")
+    # Entities named in the message are evidence, not decoration.
+    for token in re.findall(r"[\w./-]+\.(?:py|json|jsonl|db|toml|yaml|"
+                            r"yml|log|txt)\b", message)[:3]:
+        evidence.append(f"names artifact {token}")
+    for token in re.findall(r"\b[A-Z][A-Z0-9_]{3,}\b", message)[:3]:
+        evidence.append(f"names setting/constant {token}")
+
+    hypotheses: list[Hypothesis] = []
+    for hid, statement, prior, root_fix, tokens in _HYPOTHESIS_SHAPES:
+        p = prior
+        hits = [t for t in tokens if t in low]
+        if hits:
+            p = min(0.9, p + 0.18 * len(hits))
+        if hid == "remedy_in_message" and not remedy:
+            continue
+        if hid == "chain_root_elsewhere" and not (
+                chained and len(chained) > 1):
+            p *= 0.4
+        if group_count > 3 and hid in ("race_or_duplication",
+                                       "stale_state",
+                                       "resource_exhaustion"):
+            p = min(0.9, p + 0.1)
+        hypotheses.append(Hypothesis(
+            id=hid, statement=statement, prior=p,
+            evidence=[f"message evidence: {t!r}" for t in hits],
+            root_fix=(f"apply stated remedy: {remedy}"
+                      if hid == "remedy_in_message" else root_fix)))
+    total = sum(h.prior for h in hypotheses) or 1.0
+    for h in hypotheses:
+        h.posterior = h.prior / total
+    hypotheses.sort(key=lambda h: -h.posterior)
+
+    probes = [Probe(name=name, question=q,
+                    discriminates=tuple(expected.keys()),
+                    expected=dict(expected))
+              for name, q, expected in _PROBE_SHAPES]
+    probes.sort(key=lambda pr: -pr.information_gain(hypotheses))
+    try:
+        fp = ErrorFingerprint.of(exception)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001
+        fp = ""
+    return InvestigationPlan(
+        fingerprint=fp, exception_type=type(exception).__name__,
+        message=message, hypotheses=hypotheses, probes=probes,
+        remedy=remedy, evidence=evidence)

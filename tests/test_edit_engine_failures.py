@@ -329,19 +329,45 @@ def test_auto_broll_healthy_records_nothing():
 # --- subsystem remainder = exactly the deliberate _is_still probe ----------
 
 def test_subsystem_remainder_is_only_is_still_probe(tmp_path):
+    from pathlib import Path
+
+    import nomorals.media.edit_engine as edit_engine_pkg
     from nomorals.tools import error_scan as es
-    # Suppression-off: the deliberate site is noqa-tagged, so only the
-    # true-estate scan sees it. Assert it is the SOLE remaining site.
+    # Suppression-off true-estate scan of THIS checkout (the old pin
+    # scanned a hardcoded dev-tree path that does not exist in CI, so
+    # it silently scanned nothing). Every remaining site must be a
+    # deliberate, noqa-tagged probe whose fallback is the contract;
+    # any new silent except — or a probe that stops being deliberate
+    # — fails here by name. Real failures record to the ledger
+    # (audio/beat_cut/qa_measure sites converted wave 17).
+    pkg_dir = Path(edit_engine_pkg.__file__).resolve().parent
     original = es._noqa_suppresses
     es._noqa_suppresses = lambda line, rule: False
     try:
-        report = es.scan(["/home/hatch/workspace/nm113-tree/nomorals/media/edit_engine"])
+        report = es.scan([str(pkg_dir)])
     finally:
         es._noqa_suppresses = original
-    mine = [(f.file.split("/")[-1], f.rule, f.context)
-            for f in report.findings]
-    assert mine == [("render.py", "E104",
-                     "except Exception:  # noqa: BLE001 — not an image, or PIL disagrees")]
+    assert report.files_scanned > 0
+    mine = sorted((f.file.split("/")[-1], f.rule, f.context)
+                  for f in report.findings)
+    assert mine == sorted([
+        ("host.py", "E104",
+         "except Exception:  # noqa: BLE001 — probe, None is a valid answer"),
+        ("qa_measure.py", "E103",
+         "except Exception:  # noqa: BLE001 — optional engine probe, absence is data"),
+        ("render.py", "E104",
+         "except Exception:  # noqa: BLE001 — hold, count, continue"),
+        ("render.py", "E104",
+         "except Exception:  # noqa: BLE001 — not an image, or PIL disagrees"),
+        ("render3d_blender.py", "E104",
+         "except Exception:  # noqa: BLE001 — an unrunnable binary"),
+        ("render3d_blender.py", "E104",
+         "except Exception:  # noqa: BLE001 — no marker, no opinion"),
+        ("render3d_blender.py", "E104",
+         "except Exception:  # noqa: BLE001 — the data filter"),
+        ("video_four.py", "E104",
+         "except Exception:  # noqa: BLE001 — shots are provenance, not a gate"),
+    ])
     # Functional proof the deliberate site is a probe, not a failure:
     # a non-image answers False by design, with no ledger entry.
     from nomorals.media.edit_engine.render import _is_still

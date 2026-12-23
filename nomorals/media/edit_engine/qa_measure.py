@@ -68,6 +68,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .failures import record_failure
+
 # ── pass bars (comparison census §4.3, verbatim) ─────────────────────────────
 WORD_SYNC_MEDIAN_MAX_S = 0.15   # median absolute word offset
 WORD_SYNC_SINGLE_MAX_S = 0.40   # no single word further off than this
@@ -122,7 +124,7 @@ def ocr_engine_name() -> str | None:
         import rapidocr_onnxruntime  # noqa: F401
         _OCR_ENGINE = "rapidocr"
         return _OCR_ENGINE
-    except Exception:
+    except Exception:  # noqa: BLE001 — optional engine probe, absence is data
         pass
     if shutil.which("tesseract"):
         _OCR_ENGINE = "tesseract"
@@ -237,7 +239,8 @@ def _frame_series(path: str | Path, *, sample_fps: float = 10.0,
     from ...media_edit.videos import ffmpeg_path, video_probe
     try:
         duration = float(video_probe(str(path)).get("duration") or 0.0)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - duration falls back to frame count
+        record_failure("qa_measure._frame_series:duration", exc)
         duration = 0.0
     proc = subprocess.run(
         [ffmpeg_path(), "-v", "error", "-i", str(path), "-vf",
@@ -256,7 +259,8 @@ def _frame_series(path: str | Path, *, sample_fps: float = 10.0,
         vw = int(vid.get("width") or width)
         vh = int(vid.get("height") or width)
         h = max(1, round(width * vh / max(1, vw)))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - square-frame fallback, recorded
+        record_failure("qa_measure._frame_series:geometry", exc)
         h = width
     frame_bytes = width * h
     n = len(raw) // frame_bytes
@@ -345,7 +349,8 @@ def check_word_sync(path: str | Path, words: list[Any], *,
                          int((y1 - y0) * OCR_UPSCALE)))
         try:
             return [r["text"] for r in ocr_image(big)]
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - OCR miss reads as no text
+            record_failure("qa_measure.check_word_sync:ocr", exc)
             return []
 
     offsets: list[float] = []
@@ -460,7 +465,8 @@ def check_lighting_palette(path: str | Path,
     from ...media_edit.videos import video_probe
     try:
         duration = float(video_probe(str(path)).get("duration") or 0.0)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - unprobable reads as unmeasured
+        record_failure("qa_measure.check_lighting_palette:duration", exc)
         duration = 0.0
     if duration <= 0:
         return {"measured": False, "ok": None,
@@ -573,7 +579,8 @@ def check_typography(path: str | Path, *,
     try:
         duration = float(duration_s) or float(
             video_probe(str(path)).get("duration") or 0.0)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - unprobable reads as unmeasured
+        record_failure("qa_measure.check_typography:duration", exc)
         duration = float(duration_s) or 0.0
     if duration <= 0:
         return {"measured": False, "ok": None,
@@ -603,7 +610,8 @@ def check_typography(path: str | Path, *,
                          int((y1 - y0) * OCR_UPSCALE)))
             try:
                 boxes = ocr_image(big)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - OCR miss, edge check stands
+                record_failure("qa_measure.check_typography:ocr", exc)
                 boxes = []
             for b in boxes:
                 box = b.get("box")

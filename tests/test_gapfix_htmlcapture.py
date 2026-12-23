@@ -18,6 +18,7 @@ import pytest
 from PIL import Image
 
 from nomorals.browser import provision
+from nomorals.browser.provision import playwright_usable
 from nomorals.media.videogen.capabilities import VideogenError
 from nomorals.media.videogen.codegen import render_code_scene
 
@@ -58,6 +59,9 @@ def _close_enough(a: tuple[int, int, int], b: tuple[int, int, int],
 # ── the real browser, end to end ──────────────────────────────────────────
 
 
+@pytest.mark.skipif(not playwright_usable(),
+                    reason="playwright + chromium not installed; "
+                           "real-browser capture cannot run here")
 def test_html_scene_renders_real_frames_with_a_real_browser(tmp_path):
     scene = {"engine": "html", "html": ANIMATED_HTML}
     rec = render_code_scene(scene, tmp_path / "real.mp4",
@@ -80,6 +84,9 @@ def test_html_scene_renders_real_frames_with_a_real_browser(tmp_path):
     assert len(set(centers)) >= 3
 
 
+@pytest.mark.skipif(not playwright_usable(),
+                    reason="playwright + chromium not installed; "
+                           "real-browser capture cannot run here")
 def test_html_scene_render_is_deterministic(tmp_path):
     scene = {"engine": "html", "html": ANIMATED_HTML}
     first = render_code_scene(scene, tmp_path / "a.mp4",

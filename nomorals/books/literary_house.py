@@ -2061,7 +2061,7 @@ class LiteraryHouse:
         """Spawn N reader-simulation personas in parallel (no cap on N),
         aggregate consensus/divergence + predicted drop-off curve."""
         import statistics
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         text = str(text or "")
         if profiles:
             cast = [(str(p[0]), str(p[1]) if len(p) > 1 else "")

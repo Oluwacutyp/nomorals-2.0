@@ -1,0 +1,1040 @@
+"""Exactly-once notification ledger (wave 17, owner report 2026-12-23).
+
+The bug this organ exists to kill: one event (a sparks claim) arrived
+FOUR times — personal bot, public bot, userbot, and the group — because
+every fan-out path treated "deliver to the person" as "deliver on every
+surface that can reach the person", and no path could see what another
+path (or another process) had already sent.  A double-send then quoted
+itself, and Devon answered her own system notification with "say that
+again? i spaced" because nothing marked it as hers/system rather than
+conversation.
+
+The contract, enforced here at one shared choke point:
+
+* **Canonical identity.**  Every notification is one event for one
+  person: ``(person_key, event_key)`` where ``event_key`` is the
+  producer's canonical ``event_id`` when it has one, else a content
+  fingerprint (class + normalized title/body) inside a dedupe window.
+  The same claim re-fired by the economy job, the group surface, the
+  notifier and a retry all resolve to the same row.
+* **Atomic claim.**  Claiming is a single ``INSERT ... ON CONFLICT DO
+  NOTHING`` (or a compare-and-swap ``UPDATE`` for takeover/failover)
+  against a durable SQLite table, so concurrent surfaces *and*
+  concurrent processes sharing the database elect exactly one sender.
+  Losers are told ``already_delivered`` / ``in_flight`` — a terminal
+  answer, never a reason to retry on their surface.
+* **One preferred surface.**  Surfaces are ranked by the owner's
+  per-class preference (``telegram-personal`` > ``telegram-bot`` >
+  ``telegram`` userbot by default: the userbot speaks *as* the owner
+  account, which is exactly how Devon ended up conversing with her own
+  notifications).  Only the winner sends.
+* **Failover once, on real failure.**  If the preferred surface's send
+  actually fails, exactly one failover surface may claim and try.  A
+  second failure exhausts the pass (a later redelivery pass, after a
+  backoff, may try again — that is a new pass, not a third copy).
+  Skipped/unavailable surfaces never consume the failover.
+* **Groups never get the personal copy.**  A group surface is not a
+  personal delivery target.  Groups may receive at most one aggregate
+  summary per event+group, claimed under a separate group scope
+  (:meth:`NotificationLedger.claim_group_summary`).
+* **Own notifications are not conversation.**
+  :func:`is_own_system_notification` recognises meta-stamped, ledger-
+  recorded, banner/stamp-formatted and economy/system-templated
+  messages so the gateway (and, via the same predicate, the runtime)
+  never feeds Devon her own notifications as a turn.
+
+Storage is one lazily-created table in the caller's database (the same
+shape as ``gateway_drops``), a standalone SQLite file when a path is
+given (cross-process), or a process-shared in-memory ledger when no
+database exists (CLI contexts still dedupe within the process).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
+
+from ...core.logging_setup import get_logger
+
+__all__ = [
+    "NotificationLedger",
+    "ClaimResult",
+    "DeliveryResult",
+    "canonical_event_key",
+    "classify_notification",
+    "content_fingerprint",
+    "normalize_notification_text",
+    "surface_preference",
+    "rank_surfaces",
+    "is_group_chat_id",
+    "is_own_system_notification",
+    "mark_system_notification",
+    "notification_ledger_for",
+    "shared_memory_ledger",
+    "DEFAULT_SURFACE_PREFERENCE",
+    "NOTIFICATION_CLASSES",
+    "STATE_CLAIMED",
+    "STATE_DELIVERED",
+    "STATE_FAILED",
+    "STATE_EXHAUSTED",
+]
+
+_log = get_logger(__name__)
+
+STATE_CLAIMED = "claimed"
+STATE_DELIVERED = "delivered"
+STATE_FAILED = "failed"          # one real failure; one failover may claim
+STATE_EXHAUSTED = "exhausted"    # preferred + failover both failed this pass
+
+#: Notification classes the preference/fan-out policy distinguishes.
+#: Producers may pass any class string; these are the ones with
+#: first-class routing (the audited fan-out families).
+NOTIFICATION_CLASSES = (
+    "sparks", "mining", "economy", "pulse", "failure",
+    "briefing", "watcher", "system", "general",
+)
+
+#: Default surface ranking.  Personal bot first (owner-only surface),
+#: public/gated bot second, userbot last — it sends as the owner's own
+#: account, so its copies read as the owner talking to herself and are
+#: the ones Devon mistook for conversation.  Groups are absent on
+#: purpose: a group is never a personal-delivery surface.
+DEFAULT_SURFACE_PREFERENCE: tuple[str, ...] = (
+    "telegram-personal",
+    "telegram-bot",
+    "whatsapp",
+    "discord",
+    "telegram",
+    "sms",
+    "webhook",
+    "web",
+    "local",
+)
+
+#: Fingerprint-identity window: identical content for the same person
+#: inside this window is the same event re-fired, not a new event.
+#: Matches the notifier's historical (kind, title) dedupe window.
+DEFAULT_FINGERPRINT_WINDOW_SECONDS = 600.0
+#: Outbound system-send fingerprint window (gateway double-send guard).
+#: Shorter: it guards retries/quoted re-sends of one send, not events.
+DEFAULT_OUTBOUND_WINDOW_SECONDS = 180.0
+#: A claim whose sender died mid-send may be taken over after this.
+DEFAULT_CLAIM_LEASE_SECONDS = 120.0
+#: After preferred+failover both fail, a fresh pass may claim after this
+#: (the notifier's own redelivery backoff is >= 60s, so this never
+#: blocks a legitimate redelivery while still stopping surface ping-pong).
+DEFAULT_EXHAUSTED_RETRY_SECONDS = 60.0
+#: Event-id rows are kept this long (exactly-once across restarts);
+#: fingerprint rows expire with their window.  Pruned opportunistically.
+RETENTION_SECONDS = 60.0 * 86400.0
+
+_TABLE = "notification_ledger"
+_DDL = f"""
+CREATE TABLE IF NOT EXISTS {_TABLE} (
+    person_key TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    notification_class TEXT NOT NULL DEFAULT 'general',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'claimed',
+    surface TEXT NOT NULL DEFAULT '',
+    chat_key TEXT NOT NULL DEFAULT '',
+    claim_token TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    claimed_at REAL NOT NULL DEFAULT 0,
+    delivered_at REAL NOT NULL DEFAULT 0,
+    retry_after REAL NOT NULL DEFAULT 0,
+    expires_at REAL NOT NULL DEFAULT 0,
+    message_id TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (person_key, event_key)
+)
+"""
+_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS idx_{_TABLE}_fingerprint "
+    f"ON {_TABLE} (fingerprint, updated_at)"
+)
+
+# ── text normalization / fingerprint ─────────────────────────────────────
+
+_HTML_TAG = re.compile(r"<[^>]+>")
+_MD_MARKS = re.compile(r"(\*\*|__|`{1,3}|~~)")
+_QUOTE_PREFIX = re.compile(r"^\s*(?:>\s?|▎\s?|│\s?)+", re.M)
+_WS = re.compile(r"\s+")
+# The typography stamp (plain + sans-bold face) and banner decoration are
+# presentation, not identity: the same event with/without them is one event.
+_STAMP_LINE = re.compile(
+    r"(?:powered by peacethefirst|𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁)\s*$",
+    re.I,
+)
+
+
+def normalize_notification_text(text: Any) -> str:
+    """Canonical form for fingerprinting: HTML/markdown/quote/stamp
+    decoration stripped, whitespace collapsed, case-folded.  A quoted
+    re-send of a notification normalizes to the original — that is the
+    double-send shape this must collapse."""
+    body = html.unescape(str(text or ""))
+    body = _HTML_TAG.sub(" ", body)
+    body = _QUOTE_PREFIX.sub("", body)
+    body = _MD_MARKS.sub("", body)
+    body = _STAMP_LINE.sub("", body.strip())
+    return _WS.sub(" ", body).strip().casefold()
+
+
+def content_fingerprint(*parts: Any) -> str:
+    """Stable fingerprint of normalized content parts."""
+    joined = "\x1f".join(
+        normalize_notification_text(p) for p in parts
+        if normalize_notification_text(p))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:32]
+
+
+def canonical_event_key(
+    *,
+    event_id: str = "",
+    notification_class: str = "general",
+    title: str = "",
+    body: str = "",
+    text: str = "",
+    fingerprint: str = "",
+) -> str:
+    """The one identity every surface/process computes for an event.
+
+    A producer-supplied ``event_id`` is canonical forever (``id:...``);
+    without one, identity is the content fingerprint (``fp:...``) and
+    the ledger applies the dedupe window to it."""
+    eid = str(event_id or "").strip()
+    if eid:
+        return f"id:{eid}"
+    fp = str(fingerprint or "").strip() or content_fingerprint(
+        notification_class, title, body or text)
+    return f"fp:{fp}"
+
+
+# ── classification ───────────────────────────────────────────────────────
+
+_CLASS_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("mining", ("mining", "mine", "hashrate", "⛏")),
+    ("sparks", ("sparks", "daily claim", "claim", "✨", "🪙")),
+    ("pulse", ("pulse", "morning pulse", "daily pulse")),
+    ("failure", ("failure", "failed", "error", "crash", "dead-letter",
+                 "❌", "🚨", "⚠️")),
+    ("briefing", ("briefing", "digest")),
+    ("watcher", ("watcher", "watch", "price_alert", "alert")),
+    ("economy", ("economy", "balance", "quest", "shop", "gift")),
+)
+
+
+def classify_notification(
+    kind: str = "", title: str = "", body: str = "",
+    *, output_kind: str | None = None,
+    explicit: str = "",
+) -> str:
+    """Map a producer kind/title to a notification class for routing.
+
+    Explicit class wins; then the kind itself when it already names a
+    class; then audited fan-out families (sparks/mining/pulse/failure
+    banners) by keyword.  Unknown kinds are ``general`` — still
+    exactly-once, just default-ranked."""
+    if explicit and str(explicit).strip():
+        return str(explicit).strip().lower()
+    kind_l = str(kind or "").strip().lower()
+    if kind_l in NOTIFICATION_CLASSES and kind_l not in (
+            "system", "general"):
+        return kind_l
+    haystack = " ".join(
+        str(x or "").lower()
+        for x in (kind, output_kind or "", title, body[:200]))
+    for cls, hints in _CLASS_HINTS:
+        if any(h in haystack for h in hints):
+            return cls
+    if kind_l in ("system", "immune", "watchtower", "backup", "ops",
+                  "monitor", "update", "trial", "offline-sync"):
+        return "system"
+    return "general"
+
+
+# ── surface preference ───────────────────────────────────────────────────
+
+def _parse_surface_list(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(s).strip().lower() for s in raw if str(s).strip()]
+    return [s.strip().lower() for s in str(raw).split(",") if s.strip()]
+
+
+def surface_preference(
+    notification_class: str = "general",
+    preferences: Any = None,
+) -> list[str]:
+    """Owner's ranked surfaces for a class.
+
+    Resolution order: explicit ``preferences`` (dict class->list/"a,b",
+    with ``"*"``/``"default"`` fallback, or a bare list), then
+    ``NM_NOTIFY_SURFACES_<CLASS>``, then ``NM_NOTIFY_SURFACES``, then
+    :data:`DEFAULT_SURFACE_PREFERENCE`.  Unlisted surfaces rank after
+    listed ones (stable), never before."""
+    cls = str(notification_class or "general").strip().lower()
+    if isinstance(preferences, dict):
+        for key in (cls, "*", "default"):
+            ranked = _parse_surface_list(preferences.get(key))
+            if ranked:
+                return ranked
+    elif preferences is not None:
+        ranked = _parse_surface_list(preferences)
+        if ranked:
+            return ranked
+    for env_key in (f"NM_NOTIFY_SURFACES_{cls.upper().replace('-', '_')}",
+                    "NM_NOTIFY_SURFACES"):
+        ranked = _parse_surface_list(os.environ.get(env_key, ""))
+        if ranked:
+            return ranked
+    return list(DEFAULT_SURFACE_PREFERENCE)
+
+
+def rank_surfaces(
+    surfaces: Iterable[str],
+    notification_class: str = "general",
+    preferences: Any = None,
+) -> list[str]:
+    """``surfaces`` sorted by the owner's preference for the class."""
+    ranked = surface_preference(notification_class, preferences)
+    order = {name: i for i, name in enumerate(ranked)}
+    return sorted(
+        (str(s or "").strip().lower() for s in surfaces),
+        key=lambda s: (order.get(s, len(order)), s))
+
+
+def is_group_chat_id(chat_id: Any, kind: str = "") -> bool:
+    """True when a destination is a group/channel, not a person DM.
+    Telegram group ids are negative (``-100...`` supergroups); an
+    explicit chat kind wins when the caller knows it."""
+    k = str(kind or "").strip().lower()
+    if k in ("group", "supergroup", "channel", "community"):
+        return True
+    if k in ("dm", "private", "direct"):
+        return False
+    cid = str(chat_id or "").strip()
+    return cid.startswith("-") and cid[1:].isdigit()
+
+
+# ── claim / delivery results ─────────────────────────────────────────────
+
+@dataclass
+class ClaimResult:
+    """Verdict of one atomic claim attempt.
+
+    ``claimed`` True means the caller is the ONE sender and must call
+    :meth:`NotificationLedger.mark_delivered` or ``mark_failed`` with
+    ``token``.  False means do not send: ``reason`` is
+    ``already_delivered`` (terminal — the person has it),
+    ``in_flight`` (another surface/process is sending it now),
+    ``exhausted`` (preferred+failover already failed this pass) or
+    ``ledger_unavailable`` (fail-open: caller may send, dedupe could
+    not be proven — recorded, never silent)."""
+    claimed: bool
+    reason: str
+    token: str = ""
+    state: str = ""
+    surface: str = ""            # winning/delivering surface, when known
+    message_id: str = ""
+    attempts: int = 0
+    failover: bool = False       # this claim is the one allowed failover
+    event_key: str = ""
+    person_key: str = ""
+
+    @property
+    def already_delivered(self) -> bool:
+        return self.reason == "already_delivered"
+
+
+@dataclass
+class DeliveryResult:
+    """Outcome of :meth:`NotificationLedger.deliver_once`."""
+    delivered: bool = False
+    suppressed: bool = False     # already delivered / in flight elsewhere
+    surface: str = ""
+    message_id: str = ""
+    error: str = ""
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+
+
+# ── the ledger ───────────────────────────────────────────────────────────
+
+class NotificationLedger:
+    """Durable exactly-once claims, shared across surfaces/processes.
+
+    ``db`` may be a nomorals ``Database`` (``execute``/``query_one``),
+    a ``sqlite3.Connection``, or a filesystem path (its own WAL
+    connection — the cross-process shape).  ``None`` gives a private
+    in-memory ledger; use :func:`shared_memory_ledger` /
+    :func:`notification_ledger_for` for the process-shared fallback."""
+
+    def __init__(self, db: Any = None, *, clock: Callable[[], float] = time.time):
+        self._clock = clock
+        # RLock: _ensure() holds it while _execute() re-acquires.
+        self._lock = threading.RLock()
+        self._ready = False
+        self._conn: sqlite3.Connection | None = None
+        self._db = None
+        if isinstance(db, (str, os.PathLike)):
+            path = str(db)
+            if path != ":memory:":
+                parent = os.path.dirname(os.path.abspath(path))
+                os.makedirs(parent, exist_ok=True)
+            self._conn = sqlite3.connect(
+                path, check_same_thread=False, timeout=30.0)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=10000")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        elif isinstance(db, sqlite3.Connection):
+            self._conn = db
+        elif db is not None and hasattr(db, "execute") and hasattr(db, "query_one"):
+            self._db = db
+        elif db is None:
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+        else:
+            raise TypeError(f"unsupported ledger db: {type(db).__name__}")
+
+    # -- storage primitives (one atomic statement each) --
+    def _ensure(self) -> None:
+        if self._ready:
+            return
+        with self._lock:
+            if self._ready:
+                return
+            self._execute(_DDL)
+            self._execute(_INDEX_DDL)
+            self._ready = True
+
+    def _execute(self, sql: str, params: tuple = ()) -> int:
+        """Run one statement; return affected rowcount."""
+        if self._conn is not None:
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                self._conn.commit()
+                return int(cur.rowcount or 0)
+        cur = self._db.execute(sql, params)
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    def _row(self, person_key: str, event_key: str) -> dict[str, Any] | None:
+        sql = f"SELECT * FROM {_TABLE} WHERE person_key = ? AND event_key = ?"
+        if self._conn is not None:
+            with self._lock:
+                cur = self._conn.execute(sql, (person_key, event_key))
+                row = cur.fetchone()
+            if row is None:
+                return None
+            return dict(row) if not isinstance(row, dict) else row
+        row = self._db.query_one(sql, (person_key, event_key))
+        return dict(row) if row else None
+
+    # -- claim --
+    def claim(
+        self,
+        *,
+        person: str,
+        event_key: str,
+        notification_class: str = "general",
+        fingerprint: str = "",
+        surface: str = "",
+        chat_key: str = "",
+        window_seconds: float | None = None,
+        lease_seconds: float = DEFAULT_CLAIM_LEASE_SECONDS,
+        now: float | None = None,
+    ) -> ClaimResult:
+        """Atomically claim the right to deliver one event to one person.
+
+        Fingerprint events (``fp:...``) expire after ``window_seconds``
+        (default :data:`DEFAULT_FINGERPRINT_WINDOW_SECONDS`): the same
+        content after the window is a new event.  Event-id events do
+        not expire inside retention.  Never raises: a ledger failure is
+        ``ledger_unavailable`` (fail-open, logged) — an alert must not
+        be lost because dedupe storage broke, but the bound is named."""
+        person_key = str(person or "owner").strip() or "owner"
+        moment = self._clock() if now is None else float(now)
+        is_fp = event_key.startswith("fp:")
+        window = (DEFAULT_FINGERPRINT_WINDOW_SECONDS
+                  if window_seconds is None else float(window_seconds))
+        expires = moment + window if is_fp and window > 0 else 0.0
+        token = uuid.uuid4().hex
+        try:
+            self._ensure()
+            inserted = self._execute(
+                f"INSERT INTO {_TABLE} (person_key, event_key, "
+                "notification_class, fingerprint, state, surface, "
+                "chat_key, claim_token, attempts, claimed_at, expires_at, "
+                "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?) "
+                "ON CONFLICT(person_key, event_key) DO NOTHING",
+                (person_key, event_key, notification_class,
+                 fingerprint or (event_key[3:] if is_fp else ""),
+                 STATE_CLAIMED, surface, chat_key, token,
+                 moment, expires, moment, moment))
+            if inserted:
+                return ClaimResult(
+                    claimed=True, reason="claimed", token=token,
+                    state=STATE_CLAIMED, surface=surface, attempts=1,
+                    event_key=event_key, person_key=person_key)
+            row = self._row(person_key, event_key)
+            if row is None:  # raced with a prune; one retry as fresh
+                return self.claim(
+                    person=person, event_key=event_key,
+                    notification_class=notification_class,
+                    fingerprint=fingerprint, surface=surface,
+                    chat_key=chat_key, window_seconds=window_seconds,
+                    lease_seconds=lease_seconds, now=moment)
+            state = str(row.get("state") or "")
+            row_expires = float(row.get("expires_at") or 0)
+            if row_expires and moment >= row_expires:
+                # Fingerprint window passed: same content is a NEW
+                # event.  CAS on the exact row we read so two racing
+                # re-claims still elect one sender.
+                won = self._execute(
+                    f"UPDATE {_TABLE} SET state=?, surface=?, chat_key=?, "
+                    "claim_token=?, attempts=1, claimed_at=?, "
+                    "delivered_at=0, retry_after=0, expires_at=?, "
+                    "message_id='', error='', notification_class=?, "
+                    "fingerprint=?, updated_at=? "
+                    "WHERE person_key=? AND event_key=? AND expires_at=? "
+                    "AND expires_at > 0",
+                    (STATE_CLAIMED, surface, chat_key, token, moment,
+                     expires, notification_class,
+                     fingerprint or (event_key[3:] if is_fp else ""),
+                     moment, person_key, event_key, row_expires))
+                if won:
+                    return ClaimResult(
+                        claimed=True, reason="claimed", token=token,
+                        state=STATE_CLAIMED, surface=surface, attempts=1,
+                        event_key=event_key, person_key=person_key)
+                row = self._row(person_key, event_key) or row
+                state = str(row.get("state") or "")
+            if state == STATE_DELIVERED:
+                return ClaimResult(
+                    claimed=False, reason="already_delivered", state=state,
+                    surface=str(row.get("surface") or ""),
+                    message_id=str(row.get("message_id") or ""),
+                    attempts=int(row.get("attempts") or 0),
+                    event_key=event_key, person_key=person_key)
+            if state == STATE_CLAIMED:
+                claimed_at = float(row.get("claimed_at") or 0)
+                if moment - claimed_at < float(lease_seconds):
+                    return ClaimResult(
+                        claimed=False, reason="in_flight", state=state,
+                        surface=str(row.get("surface") or ""),
+                        attempts=int(row.get("attempts") or 0),
+                        event_key=event_key, person_key=person_key)
+                # Sender died mid-send (lease expired): takeover, CAS
+                # on the dead claim's token+timestamp.
+                won = self._execute(
+                    f"UPDATE {_TABLE} SET surface=?, chat_key=?, "
+                    "claim_token=?, attempts=attempts+1, claimed_at=?, "
+                    "updated_at=? WHERE person_key=? AND event_key=? "
+                    "AND state=? AND claimed_at=?",
+                    (surface, chat_key, token, moment, moment,
+                     person_key, event_key, STATE_CLAIMED, claimed_at))
+                if won:
+                    return ClaimResult(
+                        claimed=True, reason="claimed", token=token,
+                        state=STATE_CLAIMED, surface=surface,
+                        attempts=int(row.get("attempts") or 0) + 1,
+                        failover=True,
+                        event_key=event_key, person_key=person_key)
+                return ClaimResult(
+                    claimed=False, reason="in_flight", state=state,
+                    surface=str(row.get("surface") or ""),
+                    event_key=event_key, person_key=person_key)
+            if state == STATE_FAILED:
+                # The ONE failover: CAS failed -> claimed.  Whoever
+                # wins is the failover sender; everyone else stands down.
+                won = self._execute(
+                    f"UPDATE {_TABLE} SET state=?, surface=?, chat_key=?, "
+                    "claim_token=?, attempts=attempts+1, claimed_at=?, "
+                    "updated_at=? WHERE person_key=? AND event_key=? "
+                    "AND state=?",
+                    (STATE_CLAIMED, surface, chat_key, token, moment,
+                     moment, person_key, event_key, STATE_FAILED))
+                if won:
+                    return ClaimResult(
+                        claimed=True, reason="claimed", token=token,
+                        state=STATE_CLAIMED, surface=surface,
+                        attempts=int(row.get("attempts") or 0) + 1,
+                        failover=True,
+                        event_key=event_key, person_key=person_key)
+                fresh = self._row(person_key, event_key) or row
+                return ClaimResult(
+                    claimed=False,
+                    reason=("already_delivered"
+                            if fresh.get("state") == STATE_DELIVERED
+                            else "in_flight"),
+                    state=str(fresh.get("state") or ""),
+                    surface=str(fresh.get("surface") or ""),
+                    message_id=str(fresh.get("message_id") or ""),
+                    event_key=event_key, person_key=person_key)
+            if state == STATE_EXHAUSTED:
+                retry_after = float(row.get("retry_after") or 0)
+                if moment < retry_after:
+                    return ClaimResult(
+                        claimed=False, reason="exhausted", state=state,
+                        surface=str(row.get("surface") or ""),
+                        attempts=int(row.get("attempts") or 0),
+                        event_key=event_key, person_key=person_key)
+                # Backoff passed: a fresh delivery pass (redelivery).
+                won = self._execute(
+                    f"UPDATE {_TABLE} SET state=?, surface=?, chat_key=?, "
+                    "claim_token=?, attempts=1, claimed_at=?, "
+                    "retry_after=0, error='', updated_at=? "
+                    "WHERE person_key=? AND event_key=? AND state=? "
+                    "AND retry_after=?",
+                    (STATE_CLAIMED, surface, chat_key, token, moment,
+                     moment, person_key, event_key, STATE_EXHAUSTED,
+                     retry_after))
+                if won:
+                    return ClaimResult(
+                        claimed=True, reason="claimed", token=token,
+                        state=STATE_CLAIMED, surface=surface, attempts=1,
+                        event_key=event_key, person_key=person_key)
+                return ClaimResult(
+                    claimed=False, reason="in_flight", state=state,
+                    event_key=event_key, person_key=person_key)
+            return ClaimResult(
+                claimed=False, reason="in_flight", state=state,
+                surface=str(row.get("surface") or ""),
+                event_key=event_key, person_key=person_key)
+        except Exception as exc:  # noqa: BLE001 - fail-open, never lose alert
+            _log.warning("notification ledger claim failed (%s/%s): %s",
+                         person_key, event_key, exc)
+            return ClaimResult(
+                claimed=True, reason="ledger_unavailable", token="",
+                state="", surface=surface,
+                event_key=event_key, person_key=person_key)
+
+    def mark_delivered(
+        self, claim: ClaimResult, *, message_id: str = "",
+        surface: str = "", now: float | None = None,
+    ) -> bool:
+        """Record successful delivery for a claim.  Token-checked: a
+        stale claimant (lease taken over) cannot overwrite the winner."""
+        if not claim.token:
+            return False
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            return bool(self._execute(
+                f"UPDATE {_TABLE} SET state=?, delivered_at=?, "
+                "message_id=?, surface=CASE WHEN ? != '' THEN ? "
+                "ELSE surface END, error='', updated_at=? "
+                "WHERE person_key=? AND event_key=? AND claim_token=?",
+                (STATE_DELIVERED, moment, str(message_id or ""),
+                 surface, surface, moment,
+                 claim.person_key, claim.event_key, claim.token)))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger mark_delivered failed: %s", exc)
+            return False
+
+    def mark_failed(
+        self, claim: ClaimResult, *, error: str = "",
+        retry_after_seconds: float = DEFAULT_EXHAUSTED_RETRY_SECONDS,
+        now: float | None = None,
+    ) -> str:
+        """Record a real send failure.  First failure opens the ONE
+        failover (``failed``); a failover's failure exhausts the pass
+        (``exhausted`` until the retry backoff).  Returns the new state."""
+        if not claim.token:
+            return ""
+        moment = self._clock() if now is None else float(now)
+        new_state = STATE_EXHAUSTED if claim.failover else STATE_FAILED
+        retry_after = (moment + float(retry_after_seconds)
+                       if new_state == STATE_EXHAUSTED else 0.0)
+        try:
+            self._ensure()
+            won = self._execute(
+                f"UPDATE {_TABLE} SET state=?, error=?, retry_after=?, "
+                "updated_at=? WHERE person_key=? AND event_key=? "
+                "AND claim_token=? AND state=?",
+                (new_state, str(error or "")[:300], retry_after, moment,
+                 claim.person_key, claim.event_key, claim.token,
+                 STATE_CLAIMED))
+            return new_state if won else ""
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger mark_failed failed: %s", exc)
+            return ""
+
+    # -- group aggregate scope --
+    def claim_group_summary(
+        self, *, group_key: str, event_key: str,
+        notification_class: str = "general", surface: str = "",
+        window_seconds: float | None = None,
+        now: float | None = None,
+    ) -> ClaimResult:
+        """Claim the ONE aggregate summary a group may get for an event.
+        Separate scope from personal delivery: the group summary never
+        blocks (or duplicates) the person's own copy, and the personal
+        copy never lands in the group.  The scope is the group chat
+        id with the surface stripped — bot and userbot views of one
+        group are one summary, not two."""
+        group_id = str(group_key or "").rpartition(":")[2] \
+            or str(group_key or "")
+        return self.claim(
+            person=f"group:{group_id}", event_key=f"summary:{event_key}",
+            notification_class=notification_class, surface=surface,
+            chat_key=str(group_key), window_seconds=window_seconds,
+            now=now)
+
+    # -- outbound fingerprint scope (gateway double-send guard) --
+    def claim_outbound(
+        self, *, scope: str, text: str, surface: str = "",
+        chat_key: str = "",
+        window_seconds: float = DEFAULT_OUTBOUND_WINDOW_SECONDS,
+        now: float | None = None,
+    ) -> ClaimResult:
+        """Claim one outbound system send by content fingerprint.
+        Same normalized text to the same scope (person/chat id, surface
+        stripped by the caller) inside the window = a retry/quoted
+        re-send, suppressed on every surface."""
+        fp = content_fingerprint("outbound", text)
+        return self.claim(
+            person=f"outbound:{scope}", event_key=f"fp:{fp}",
+            notification_class="system", fingerprint=fp, surface=surface,
+            chat_key=chat_key, window_seconds=window_seconds, now=now)
+
+    def lookup_fingerprint(
+        self, fingerprint: str, *, within_seconds: float = 3600.0,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Most recent ledger row carrying this content fingerprint —
+        how an inbound copy is recognised as our own notification even
+        when it arrives on a surface that stamps no meta."""
+        if not fingerprint:
+            return None
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            sql = (f"SELECT * FROM {_TABLE} WHERE fingerprint = ? "
+                   "AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1")
+            params = (fingerprint, moment - float(within_seconds))
+            if self._conn is not None:
+                with self._lock:
+                    row = self._conn.execute(sql, params).fetchone()
+                return dict(row) if row is not None else None
+            row = self._db.query_one(sql, params)
+            return dict(row) if row else None
+        except Exception as exc:  # noqa: BLE001 - recognition is best-effort
+            _log.debug("notification ledger fingerprint lookup failed: %s", exc)
+            return None
+
+    def prune(self, *, now: float | None = None) -> int:
+        """Drop rows past retention (fingerprint rows past expiry,
+        event-id rows past :data:`RETENTION_SECONDS`)."""
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            return self._execute(
+                f"DELETE FROM {_TABLE} WHERE "
+                "(expires_at > 0 AND expires_at < ?) OR updated_at < ?",
+                (moment - 86400.0, moment - RETENTION_SECONDS))
+        except Exception as exc:  # noqa: BLE001 - hygiene only
+            _log.debug("notification ledger prune failed: %s", exc)
+            return 0
+
+    # -- orchestrated exactly-once delivery --
+    def deliver_once(
+        self,
+        *,
+        person: str,
+        event_key: str,
+        notification_class: str = "general",
+        fingerprint: str = "",
+        surfaces: Iterable[tuple[str, str, Callable[[], Any]]],
+        preferences: Any = None,
+        window_seconds: float | None = None,
+        now: float | None = None,
+    ) -> DeliveryResult:
+        """Deliver one event to one person on ONE surface.
+
+        ``surfaces`` is ``(surface, chat_key, send_fn)`` candidates;
+        ``send_fn()`` returns a result with ``ok``/``message_id``/
+        ``error`` (or a bool).  Candidates are tried in owner
+        preference order; group chat keys are refused as personal
+        copies; the first success ends it (remaining surfaces are
+        recorded ``already_delivered``, never attempted); one real
+        failure earns exactly one failover.  This is the API fan-out
+        paths outside the notifier (economy jobs, group surface) call
+        instead of sending per-surface themselves."""
+        candidates = list(surfaces)
+        ranked_names = rank_surfaces(
+            [c[0] for c in candidates], notification_class, preferences)
+        order = {name: i for i, name in enumerate(ranked_names)}
+        candidates.sort(key=lambda c: order.get(
+            str(c[0]).strip().lower(), len(order)))
+        result = DeliveryResult()
+        failures = 0
+        for surface, chat_key, send_fn in candidates:
+            surface_l = str(surface or "").strip().lower()
+            chat_id = str(chat_key or "").rpartition(":")[2]
+            if is_group_chat_id(chat_id):
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "skipped",
+                    "error": "group surface never receives the personal "
+                             "copy (aggregate summary only)"})
+                continue
+            if result.delivered or result.suppressed:
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "skipped",
+                    "error": "already-delivered — exactly-once ledger"})
+                continue
+            if failures >= 2:
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "skipped",
+                    "error": "failover exhausted — preferred and one "
+                             "failover already failed"})
+                continue
+            claim = self.claim(
+                person=person, event_key=event_key,
+                notification_class=notification_class,
+                fingerprint=fingerprint, surface=surface_l,
+                chat_key=chat_key, window_seconds=window_seconds, now=now)
+            if not claim.claimed:
+                result.suppressed = claim.reason in (
+                    "already_delivered", "in_flight")
+                result.surface = claim.surface
+                result.message_id = claim.message_id
+                result.error = claim.reason
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "skipped",
+                    "error": f"{claim.reason} — exactly-once ledger "
+                             f"(winner: {claim.surface or '?'})"})
+                continue
+            try:
+                sent = send_fn()
+            except Exception as exc:  # noqa: BLE001 - a raise is a failure
+                sent = None
+                error = f"{type(exc).__name__}: {exc}"
+            else:
+                error = str(getattr(sent, "error", "") or "")
+            ok = bool(sent) if isinstance(sent, bool) else bool(
+                getattr(sent, "ok", False))
+            if ok:
+                message_id = str(getattr(sent, "message_id", "") or "")
+                self.mark_delivered(claim, message_id=message_id,
+                                    surface=surface_l, now=now)
+                result.delivered = True
+                result.surface = surface_l
+                result.message_id = message_id
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "sent", "message_id": message_id,
+                    "error": ""})
+            else:
+                failures += 1
+                self.mark_failed(claim, error=error or "send failed",
+                                 now=now)
+                result.error = error or "send failed"
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "failed", "error": result.error})
+        return result
+
+
+# ── shared instances ─────────────────────────────────────────────────────
+
+_shared_memory: NotificationLedger | None = None
+_shared_lock = threading.Lock()
+_by_db_id: dict[int, NotificationLedger] = {}
+_by_scope: dict[str, NotificationLedger] = {}
+
+
+def shared_memory_ledger(scope: str = "") -> NotificationLedger:
+    """Process-shared in-memory ledger (no-database contexts).
+
+    ``scope`` isolates tenants/contexts sharing one process: claims
+    for one home/context must never suppress another's notifications
+    (multi-tenant public side), while ephemeral instances of the
+    SAME context still dedupe against each other."""
+    global _shared_memory
+    with _shared_lock:
+        if not scope:
+            if _shared_memory is None:
+                _shared_memory = NotificationLedger(None)
+            return _shared_memory
+        ledger = _by_scope.get(scope)
+        if ledger is None:
+            ledger = NotificationLedger(None)
+            _by_scope[scope] = ledger
+        return ledger
+
+
+def notification_ledger_for(db: Any = None,
+                            *, scope: str = "") -> NotificationLedger:
+    """The ledger for a database — one instance per DB object per
+    process, so notifier, gateway and outbox share claims; the table
+    itself is the cross-process truth.  ``None`` → scoped shared
+    memory (see :func:`shared_memory_ledger`)."""
+    if db is None:
+        return shared_memory_ledger(scope)
+    if isinstance(db, NotificationLedger):
+        return db
+    key = id(db)
+    with _shared_lock:
+        ledger = _by_db_id.get(key)
+        if ledger is None:
+            ledger = NotificationLedger(db)
+            _by_db_id[key] = ledger
+        return ledger
+
+
+# ── own-notification recognition ─────────────────────────────────────────
+
+#: Meta stamps that mark a message as our own system notification.
+_SYSTEM_META_KEYS = (
+    "system_notification", "notification_event_id", "notification_class",
+    "own_system_notification",
+)
+_SYSTEM_ORIGINS = {
+    "notifier", "notification", "system", "economy", "economy_jobs",
+    "group_surface", "pulse", "mining", "sparks", "failure_banner",
+}
+
+# Strong system formats: banner-headed pushes (🔔 **Title**), failure
+# banners, pulse headers.  Anchored at the start — a human quoting one
+# mid-sentence with their own words around it is conversation.
+_SYSTEM_FORMAT = re.compile(
+    r"^\s*(?:🔔|🚨|⚠️|❌|✅|⛏️?|✨|🪙|🌅|📊)\s*(?:\*\*|<b>)?[^\n]{0,120}"
+    r"(?:\*\*|</b>)?\s*(?:\n|$)")
+# Economy/system templates (claim/mining/pulse receipts).  These need a
+# bot/own sender (or ledger match) — a human typing about sparks is
+# conversation, the template arriving from our own account is not.
+_ECONOMY_TEMPLATE = re.compile(
+    r"(?:\+\s?\d[\d,]*\s*sparks?\b"
+    r"|\bmined\b[^\n]{0,60}\bsparks?\b"
+    r"|\bclaimed\b[^\n]{0,60}\bsparks?\b"
+    r"|\bbalance[:\s]+[\d,]+\s*sparks?\b"
+    r"|\bdaily claim\b[^\n]{0,80}\bstreak\b"
+    r"|\bmorning pulse\b|\bdaily pulse\b"
+    r"|\bhashrate\b[^\n]{0,40}\bclaim\b)",
+    re.I)
+
+
+def mark_system_notification(
+    message: Any, *, event_key: str = "",
+    notification_class: str = "",
+) -> Any:
+    """Stamp a message (inbound copy or outbound record) as our own
+    system notification, so every downstream consumer can tell it from
+    conversation via :func:`is_own_system_notification`."""
+    try:
+        meta = getattr(message, "meta", None)
+        if isinstance(meta, dict):
+            meta["system_notification"] = True
+            meta["own_system_notification"] = True
+            if event_key:
+                meta["notification_event_id"] = event_key
+            if notification_class:
+                meta["notification_class"] = notification_class
+    except Exception:  # noqa: BLE001 - marking never breaks a send
+        pass
+    return message
+
+
+def is_own_system_notification(
+    message: Any,
+    *,
+    own_sender_ids: Iterable[str] = (),
+    own_usernames: Iterable[str] = (),
+    ledger: NotificationLedger | None = None,
+) -> bool:
+    """True when ``message`` is Devon's/our own system notification —
+    never a conversational turn, never something to answer with
+    "say that again? i spaced".
+
+    Accepts a ``ChatMessage``-shaped object or a plain dict.  Signals,
+    strongest first: meta stamps (``system_notification`` /
+    ``notification_event_id`` / system ``origin``); a ledger
+    fingerprint match (we provably sent this exact content recently);
+    banner/stamp system formatting; economy claim/mining/pulse
+    templates from a bot or own-account sender.  A human's own words
+    about sparks, with none of those signals, stay conversation.
+    Never raises."""
+    try:
+        if isinstance(message, dict):
+            text = str(message.get("text") or "")
+            meta = message.get("meta") or {}
+            sender_id = str(message.get("sender_id") or "")
+            sender_username = str(message.get("sender_username") or "")
+        else:
+            text = str(getattr(message, "text", "") or "")
+            meta = getattr(message, "meta", None) or {}
+            sender_id = str(getattr(message, "sender_id", "") or "")
+            sender_username = str(
+                getattr(message, "sender_username", "") or "")
+        if not isinstance(meta, dict):
+            meta = {}
+        if any(meta.get(k) for k in _SYSTEM_META_KEYS):
+            return True
+        origin = str(meta.get("origin") or meta.get("source") or "").lower()
+        if origin in _SYSTEM_ORIGINS:
+            return True
+        if meta.get("system") is True and meta.get("notification"):
+            return True
+        if not text.strip():
+            return False
+        sender_is_bot = bool(meta.get("sender_is_bot"))
+        # own_sender_ids / own_usernames name OUR accounts (the bots),
+        # never the owner's personal id: the userbot speaks as the
+        # owner account, so owner-id alone cannot tell Stephanie
+        # typing "claimed 50 sparks, why?" (conversation) from our
+        # notification echoing back.  The ledger fingerprint and
+        # system formatting carry that case instead.
+        own_ids = {str(s).strip() for s in own_sender_ids if str(s).strip()}
+        own_names = {str(s).strip().lstrip("@").lower()
+                     for s in own_usernames if str(s).strip()}
+        from_own = (
+            sender_is_bot
+            or (sender_id and sender_id in own_ids)
+            or (sender_username
+                and sender_username.lstrip("@").lower() in own_names)
+            or bool(meta.get("self_chat"))
+            or bool(meta.get("own_message")))
+        if ledger is not None:
+            # We sent this exact normalized content recently (any
+            # surface): the inbound copy is our own notification
+            # echoing back, whatever account it appears from.
+            for fp in (content_fingerprint("outbound", text),
+                       content_fingerprint(text)):
+                if ledger.lookup_fingerprint(fp) is not None:
+                    return True
+        if _SYSTEM_FORMAT.search(text):
+            # Banner-headed system push.  From a human with no other
+            # signal this could be a paste — but pasting our banner
+            # back at Devon is still not a question to answer as
+            # conversation; the stamp seals it either way.
+            if from_own or _STAMP_LINE.search(text.strip()):
+                return True
+            # Bare banner format with economy/failure content is a
+            # system template even when the sender is unlabelled
+            # (userbot copies arrive as the owner account).
+            if _ECONOMY_TEMPLATE.search(text):
+                return True
+        if from_own and _ECONOMY_TEMPLATE.search(text):
+            return True
+        if from_own and _STAMP_LINE.search(text.strip()):
+            return True
+        return False
+    except Exception:  # noqa: BLE001 - predicate never eats intake on error
+        return False

@@ -131,6 +131,11 @@ LAYERS: dict[str, int] = {
     # downward/sideways.
     "triggers": 5,
     "agents": 5,
+    # capability_ladder/ is the held-out capability proof organ beside
+    # agents: imports only core (farm executor), consumed above.
+    "capability_ladder": 5,
+    "anticipation": 5,
+    "tech_radar": 5,
     # craft/ is the cooperative foundation (docs 22+23 Stage A): the
     # CraftGraph projection, the universal receipt schema and the
     # capability-level mapping.  An L5 organ beside agents — it
@@ -4010,9 +4015,12 @@ class TestLayering(unittest.TestCase):
         summary = run_economy_claim_tick_once(
             context=ctx, surface=surface, now=now)
         self.assertEqual(summary["auto_claimed"], 1)
-        self.assertEqual(len(gateway.sent), 1)
-        self.assertIn("Helpful Hands", gateway.sent[0]["text"])
-        self.assertIn("/daily", gateway.sent[0]["text"])
+        # Wave17 privacy: personal claim detail DM + at most one
+        # concise group summary (never a member list in group).
+        self.assertEqual(len(gateway.sent), 2)
+        joined = "\n".join(m["text"] for m in gateway.sent)
+        self.assertIn("Helpful Hands", joined)
+        self.assertIn("/daily", joined)
 
     def test_tools_devon_os_composition_pin(self) -> None:
         """The Devon-OS tool is an L5 composition surface

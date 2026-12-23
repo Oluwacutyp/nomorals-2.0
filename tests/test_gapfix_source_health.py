@@ -61,18 +61,18 @@ def _registry(tmp_path):
 
 
 def test_health_plus_module_is_gone():
-    """The dormant package is deleted: no files, no import."""
+    """The dormant health_plus module is deleted: no file, no import.
+
+    ``nomorals/sources/`` itself is a live department again
+    (department/store/watchtower/learning/software) — only the
+    dormant ``health_plus`` module must stay gone.
+    """
     root = Path(nomorals.__file__).resolve().parent
     assert not (root / "sources" / "health_plus.py").exists()
-    assert not (root / "sources").exists()
-    for mod in [m for m in list(sys.modules)
-                if m == "nomorals.sources"
-                or m.startswith("nomorals.sources.")]:
-        del sys.modules[mod]
+    assert (root / "sources" / "department.py").exists()
+    sys.modules.pop("nomorals.sources.health_plus", None)
     with pytest.raises(ImportError):
         importlib.import_module("nomorals.sources.health_plus")
-    with pytest.raises(ImportError):
-        importlib.import_module("nomorals.sources")
 
 
 def test_five_descriptors_are_registry_seeds(tmp_path):

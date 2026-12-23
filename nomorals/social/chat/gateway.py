@@ -57,12 +57,18 @@ from .chunking import (
     utf16_len,
 )
 from .failures import record_failure
+from .notification_ledger import (
+    is_own_system_notification,
+    mark_system_notification,
+    notification_ledger_for,
+)
 from .outbox import OUTBOX_TOPIC_PREFIX, Outbox
 from .platform_limits import for_platform
 from .send_retry import send_with_retry
 
 __all__ = ["ChatGateway", "OwnerTarget", "PLATFORM_CATALOGUE",
-           "is_machine_chatter", "parse_chat_keys", "resolve_owner_targets"]
+           "is_machine_chatter", "is_own_system_notification",
+           "parse_chat_keys", "resolve_owner_targets"]
 
 #: Every platform the builder can construct, in boot order. The
 #: single catalogue behind ``build_adapters`` and the /platforms
@@ -530,7 +536,17 @@ class ChatGateway:
         self._limited_reply_at: dict[str, float] = {}
         self._max_per_hour = int(max_per_hour)
         self.stats = {"dropped_rate_limited": 0, "dry_run_sends": 0,
-                      "inbound": 0, "machine_chatter_ignored": 0}
+                      "inbound": 0, "machine_chatter_ignored": 0,
+                      "own_system_notifications_ignored": 0,
+                      "outbound_duplicates_suppressed": 0}
+        #: Exactly-once notification ledger (wave 17), shared with the
+        #: Notifier through the same database: outbound system sends
+        #: claim their fingerprint here (double-send/quoted re-send
+        #: guard across surfaces), and inbound copies of our own
+        #: notifications are recognised against it so Devon never
+        #: answers them as conversation.
+        self.notification_ledger = notification_ledger_for(
+            db, scope=f"gateway:{id(self)}")
         #: Bot-first sender arbitration (duplicate-sends fix,
         #: bot_down.py): the sustained down-detector for the
         #: Telegram BotFather bots, plus the two policy knobs.
@@ -749,6 +765,10 @@ class ChatGateway:
                 "dropped_rate_limited", 0),
             "machine_chatter_ignored": self.stats.get(
                 "machine_chatter_ignored", 0),
+            "own_system_notifications_ignored": self.stats.get(
+                "own_system_notifications_ignored", 0),
+            "outbound_duplicates_suppressed": self.stats.get(
+                "outbound_duplicates_suppressed", 0),
             "recent_drops": self.drops(limit=10),
             "windows": self._window_snapshot(limit=50),
         }
@@ -1120,6 +1140,31 @@ class ChatGateway:
         is_service = bool((message.meta or {}).get("service"))
         if is_service:
             self._bump("inbound_service")
+        # Own system notifications (wave 17): our claim/mining/pulse/
+        # failure notifications echo back inbound on sibling surfaces
+        # (the personal bot's copy seen by the userbot, the userbot's
+        # own send seen as the owner account).  They are NOT
+        # conversation — Devon answered one with "say that again? i
+        # spaced".  Unlike machine chatter this applies even when the
+        # sender reads as the owner (that is exactly the userbot
+        # shape), because the predicate requires system signals
+        # (meta stamp / ledger fingerprint / banner+template), never
+        # owner identity alone: Stephanie typing about sparks stays a
+        # turn.  Marked on meta first so any downstream consumer
+        # (runtime intake included) sees the same verdict.
+        _own_bot_ids = {
+            str(getattr(a, "_me_id", "") or "").strip()
+            for name, a in self._snapshot_adapters().items()
+            if "bot" in name or "personal" in name
+        } - {""}
+        if is_own_system_notification(
+                message, own_sender_ids=_own_bot_ids,
+                ledger=getattr(self, "notification_ledger", None)):
+            mark_system_notification(message)
+            self._bump("own_system_notifications_ignored")
+            _log.info("gateway: ignoring own system notification in %s: "
+                      "%.80s", message.chat.key, message.text)
+            return
         # Machine chatter (2026-12-13): engine warmup / progress
         # lines are log-only — they never reach the brain and never
         # consume a rate window. The owner is never filtered (an
@@ -1801,6 +1846,9 @@ class ChatGateway:
         output_meta: dict[str, Any] | None = None,
         origin_command: str | None = None,
         mentions: list[str] | None = None,
+        system_notification: bool = False,
+        notification_event_id: str = "",
+        notification_class: str = "",
     ) -> SendResult:
         """Durable path: every chunk becomes a row, then the chat's queue
         drains in order. Returns the delivery verdict when
@@ -1845,6 +1893,12 @@ class ChatGateway:
                     output_meta=output_meta if is_last else None,
                     origin_command=origin_command if is_last else None,
                     mentions=mentions if i == 0 else None,
+                    # Wave 17 marking rides every chunk row: the
+                    # whole logical message is one system
+                    # notification, claimed once at submit.
+                    system_notification=system_notification,
+                    notification_event_id=notification_event_id,
+                    notification_class=notification_class,
                 ))
             return job_ids
 
@@ -2146,6 +2200,75 @@ class ChatGateway:
         stats["lanes"] = executor.stats() if executor else None
         return stats
 
+    # -- handler side-send containment (wave-17) -------------------
+    # A handler running under an audience frame (handler_containment)
+    # may side-send extra messages mid-command.  Personal output
+    # addressed to the group is rerouted private; output addressed
+    # to a different group is contained to the actor.  Public /
+    # group output passes untouched, no frame passes untouched,
+    # and containment reroutes — it never refuses the command.
+
+    def _contained_route(self, chat: ChatRef) -> tuple[Any, str]:
+        from .handler_containment import current_audience, \
+            route_side_send
+
+        frame = current_audience()
+        if frame is None:
+            return None, "pass"
+        return frame, route_side_send(
+            frame, target_chat_key=chat.key,
+            target_kind=str(chat.kind or "dm"))
+
+    def _deliver_private(self, frame: Any, chat: ChatRef,
+                         text: str, *, route: str,
+                         buttons: Any = None,
+                         reply_to: str = "") -> SendResult:
+        """Ephemeral (same room, no buttons) -> DM -> pointer.
+
+        Content is NEVER posted publicly as a fallback.
+        """
+        from .handler_containment import (ROUTE_PRIVATE,
+                                          containment_bypass,
+                                          record_containment)
+
+        record_containment(route, kind=frame.kind)
+        actor = str(frame.actor_id or "")
+        if route == ROUTE_PRIVATE and actor and not buttons:
+            adapter = self._adapter_for(chat.platform)
+            verb = getattr(adapter, "send_ephemeral", None)
+            if callable(verb):
+                try:
+                    out = verb(chat, actor, text)
+                except Exception:  # noqa: BLE001 - fall to DM
+                    out = None
+                if isinstance(out, dict) and out.get("ok"):
+                    return SendResult(
+                        ok=True, platform=chat.platform,
+                        message_id=str(out.get("message_id") or ""))
+        if actor:
+            dm = ChatRef(platform=chat.platform, chat_id=actor,
+                         kind=ChatKind.DM)
+            with containment_bypass():
+                sent = self.send(chat.platform, dm, text,
+                                 buttons=buttons,
+                                 reply_to=reply_to, fresh=True)
+            if sent is not None and sent.ok:
+                return sent
+        # Last rung: a bare pointer where the command was asked
+        # (never the content, never into a foreign room).
+        origin = frame.origin_chat_key or ""
+        if frame.in_group and origin:
+            room = ChatRef.parse(origin, kind=ChatKind.GROUP)
+            with containment_bypass():
+                return self.send(
+                    room.platform, room,
+                    "that's yours alone — check your DMs with me.",
+                    fresh=True)
+        return SendResult(
+            ok=False, platform=chat.platform,
+            error="personal output contained: no private route "
+                  "to the actor (content not posted publicly)")
+
     def send_async(self, platform: str, chat: ChatRef | str,
                    text: str, **kw: Any) -> Any:
         """Queue one send on its chat lane; returns a Future of
@@ -2158,10 +2281,21 @@ class ChatGateway:
             else ChatRef.parse(str(chat))
         send_id = str(kw.pop("send_id", "") or "")
         priority = kw.pop("priority", None)
+        from .handler_containment import current_audience, \
+            handler_audience
+
+        _frame = current_audience()
+
+        def _lane_send():
+            if _frame is None:
+                return self.send(platform, ref, text,
+                                 _lane_bypass=True, **kw)
+            with handler_audience(_frame):
+                return self.send(platform, ref, text,
+                                 _lane_bypass=True, **kw)
+
         future = self._submit_outbox_lane(
-            ref,
-            lambda: self.send(platform, ref, text,
-                              _lane_bypass=True, **kw),
+            ref, _lane_send,
             send_id=send_id, priority=priority)
         if future is not None:
             return future
@@ -2231,6 +2365,9 @@ class ChatGateway:
         system: bool = False,
         send_id: str = "",
         priority: Any = None,
+        system_notification: bool = False,
+        notification_event_id: str = "",
+        notification_class: str = "",
         _lane_bypass: bool = False,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
@@ -2285,9 +2422,27 @@ class ChatGateway:
         their own tracked origin, so a reply whose turn the adapter
         never recorded (or whose origin a later inbound overwrote)
         still earns its keyboard instead of going out bare.
+
+        ``system_notification`` (wave 17) marks a system/economy
+        notification (sparks/mining/pulse/failure/...): its outbound
+        fingerprint is claimed in the shared notification ledger
+        scoped to the destination chat id (surface-stripped, so the
+        personal bot, public bot and userbot copies of one send
+        collapse to one), and the send is recorded so the inbound
+        echo is recognised as our own — never conversation.  A
+        suppressed duplicate returns ``ok=True`` with a
+        ``deduped:`` message id: the person already has it.
+        Unsolicited ``output_kind`` pushes (no ``origin_command``,
+        not ``fresh``) get the same guard; conversational replies
+        and command answers never do.
         """
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         text = text if text is not None else ""
+        _frame, _route = self._contained_route(chat)
+        if _route in ("private", "contained") and text.strip():
+            return self._deliver_private(
+                _frame, chat, scrub_secrets(text), route=_route,
+                buttons=buttons, reply_to=reply_to)
         # The lookup below uses ``chat.platform``, NOT the
         # ``platform`` argument — the census found the argument
         # dead and misleading. Say so loudly when they disagree,
@@ -2344,20 +2499,79 @@ class ChatGateway:
         buttons = _normalize_buttons(buttons)
 
         if not _lane_bypass and ordered:
+            from .handler_containment import current_audience, \
+                handler_audience
+
+            _lane_frame = current_audience()
+
+            def _ordered_send():
+                if _lane_frame is None:
+                    return self.send(
+                        platform, chat, text, reply_to=reply_to,
+                        ordered=ordered, buttons=buttons,
+                        reply_keyboard=reply_keyboard,
+                        parse_mode=parse_mode, durable=durable,
+                        durable_kind=durable_kind, fresh=fresh,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        origin_command=origin_command,
+                        mentions=mentions, system=system,
+                        system_notification=system_notification,
+                        notification_event_id=notification_event_id,
+                        notification_class=notification_class,
+                        _lane_bypass=True)
+                with handler_audience(_lane_frame):
+                    return self.send(
+                        platform, chat, text, reply_to=reply_to,
+                        ordered=ordered, buttons=buttons,
+                        reply_keyboard=reply_keyboard,
+                        parse_mode=parse_mode, durable=durable,
+                        durable_kind=durable_kind, fresh=fresh,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        origin_command=origin_command,
+                        mentions=mentions, system=system,
+                        system_notification=system_notification,
+                        notification_event_id=notification_event_id,
+                        notification_class=notification_class,
+                        _lane_bypass=True)
+
             _future = self._submit_outbox_lane(
-                chat,
-                lambda: self.send(
-                    platform, chat, text, reply_to=reply_to,
-                    ordered=ordered, buttons=buttons,
-                    reply_keyboard=reply_keyboard,
-                    parse_mode=parse_mode, durable=durable,
-                    durable_kind=durable_kind, fresh=fresh,
-                    output_kind=output_kind, output_meta=output_meta,
-                    origin_command=origin_command, mentions=mentions,
-                    system=system, _lane_bypass=True),
+                chat, _ordered_send,
                 send_id=send_id, priority=priority)
             if _future is not None:
                 return _future.result()
+        # Outbound exactly-once guard (wave 17): a system notification
+        # claims its content fingerprint scoped to the destination
+        # chat id — surface-stripped, so personal-bot + public-bot +
+        # userbot copies (and quoted re-sends) of one send collapse
+        # to one delivery.  Claimed here, after the lane branch, so
+        # lane re-entry never claims against itself; concurrent
+        # surfaces race on the ledger and exactly one wins.  A real
+        # failure opens the one failover for another surface.
+        _notif_claim = None
+        _is_notification_send = bool(
+            system_notification or notification_event_id
+            or (output_kind is not None and not origin_command
+                and not fresh))
+        if _is_notification_send and text.strip():
+            _ledger = getattr(self, "notification_ledger", None)
+            if _ledger is not None:
+                _notif_claim = _ledger.claim_outbound(
+                    scope=str(chat.chat_id or chat.key),
+                    text=text, surface=str(chat.platform or ""),
+                    chat_key=chat.key)
+                if not _notif_claim.claimed:
+                    self._bump("outbound_duplicates_suppressed")
+                    _log.info(
+                        "gateway.send: suppressed duplicate system "
+                        "notification to %s (%s, winner: %s)",
+                        chat.key, _notif_claim.reason,
+                        _notif_claim.surface or "?")
+                    return SendResult(
+                        ok=True, platform=platform,
+                        message_id=(_notif_claim.message_id
+                                    or f"deduped:{_notif_claim.reason}"))
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             result = self._send_durable(
@@ -2366,31 +2580,39 @@ class ChatGateway:
                 parse_mode=parse_mode, durable_kind=durable_kind,
                 fresh=fresh, output_kind=output_kind,
                 output_meta=output_meta, origin_command=origin_command,
-                mentions=mentions)
-            self._log_non_brain_send(chat, text, result, reply_to=reply_to,
-                                     fresh=fresh, system=_system_send)
-            return result
-        if use_durable and self.outbox is None:
+                mentions=mentions,
+                system_notification=_is_notification_send,
+                notification_event_id=notification_event_id,
+                notification_class=notification_class)
+        elif use_durable and self.outbox is None:
             _log.warning(
                 "gateway.send: durable requested for %s but no outbox "
                 "(no db) — sending direct", chat.key)
-            degraded = self._send_direct(
+            result = self._send_direct(
                 platform, chat, text, ordered=ordered, reply_to=reply_to,
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
                 origin_command=origin_command, mentions=mentions)
-            degraded.delivery_degraded = True
-            self._log_non_brain_send(chat, text, degraded,
-                                     reply_to=reply_to, fresh=fresh,
-                                     system=_system_send)
-            return degraded
-        result = self._send_direct(
-            platform, chat, text, ordered=ordered, reply_to=reply_to,
-            buttons=buttons, reply_keyboard=reply_keyboard,
-            parse_mode=parse_mode, fresh=fresh,
-            output_kind=output_kind, output_meta=output_meta,
-            origin_command=origin_command, mentions=mentions)
+            result.delivery_degraded = True
+        else:
+            result = self._send_direct(
+                platform, chat, text, ordered=ordered, reply_to=reply_to,
+                buttons=buttons, reply_keyboard=reply_keyboard,
+                parse_mode=parse_mode, fresh=fresh,
+                output_kind=output_kind, output_meta=output_meta,
+                origin_command=origin_command, mentions=mentions)
+        if _notif_claim is not None:
+            _ledger = self.notification_ledger
+            if result.ok:
+                _ledger.mark_delivered(
+                    _notif_claim,
+                    message_id=str(result.message_id or ""),
+                    surface=str(chat.platform or ""))
+            else:
+                _ledger.mark_failed(
+                    _notif_claim,
+                    error=str(result.error or "send failed"))
         self._log_non_brain_send(chat, text, result, reply_to=reply_to,
                                  fresh=fresh, system=_system_send)
         return result
@@ -2491,20 +2713,68 @@ class ChatGateway:
         if not _lane_bypass:
             _ref = chat if isinstance(chat, ChatRef) \
                 else ChatRef.parse(str(chat))
+            from .handler_containment import current_audience, \
+                handler_audience
+
+            _lane_frame = current_audience()
+
+            def _lane_file():
+                # The lane runs on another thread: carry the
+                # audience frame across or containment is lost.
+                if _lane_frame is None:
+                    return self.send_file(
+                        platform, _ref, path, caption=caption,
+                        max_send_mb=max_send_mb, durable=durable,
+                        durable_kind=durable_kind, kind=kind,
+                        name=name, buttons=buttons,
+                        origin_command=origin_command,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        view_once=view_once, audience=audience,
+                        _lane_bypass=True)
+                with handler_audience(_lane_frame):
+                    return self.send_file(
+                        platform, _ref, path, caption=caption,
+                        max_send_mb=max_send_mb, durable=durable,
+                        durable_kind=durable_kind, kind=kind,
+                        name=name, buttons=buttons,
+                        origin_command=origin_command,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        view_once=view_once, audience=audience,
+                        _lane_bypass=True)
+
             _future = self._submit_outbox_lane(
-                _ref,
-                lambda: self.send_file(
-                    platform, _ref, path, caption=caption,
-                    max_send_mb=max_send_mb, durable=durable,
-                    durable_kind=durable_kind, kind=kind, name=name,
-                    buttons=buttons, origin_command=origin_command,
-                    output_kind=output_kind, output_meta=output_meta,
-                    view_once=view_once, audience=audience,
-                    _lane_bypass=True),
+                _ref, _lane_file,
                 send_id=send_id, priority=priority)
             if _future is not None:
                 return _future.result()
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
+        _frame, _route = self._contained_route(chat)
+        if _route in ("private", "contained"):
+            from .handler_containment import (containment_bypass,
+                                              record_containment)
+
+            record_containment(_route, kind=_frame.kind)
+            actor = str(_frame.actor_id or "")
+            if actor:
+                dm = ChatRef(platform=chat.platform,
+                             chat_id=actor, kind=ChatKind.DM)
+                with containment_bypass():
+                    return self.send_file(
+                        chat.platform, dm, path, caption=caption,
+                        max_send_mb=max_send_mb, durable=durable,
+                        durable_kind=durable_kind, kind=kind,
+                        name=name, buttons=buttons,
+                        origin_command=origin_command,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        view_once=view_once, audience=audience,
+                        _lane_bypass=True)
+            return SendResult(
+                ok=False, platform=platform,
+                error="personal file contained: no private route "
+                      "to the actor (file not posted publicly)")
         adapter = self._adapter_for(chat.platform)
         if adapter is None:
             return SendResult(ok=False, platform=platform, error=f"no adapter for {platform!r}")
@@ -2638,6 +2908,9 @@ class ChatGateway:
         parse_mode: str = "",
         pace_seconds: float = 1.0,
         stop_on: int = 3,
+        system_notification: bool = False,
+        notification_event_id: str = "",
+        notification_class: str = "",
     ) -> dict[str, object]:
         """One message to many chats, with per-chat failure isolation.
 
@@ -2647,8 +2920,28 @@ class ChatGateway:
         broadcast aborts rather than hammering a dead adapter. Each chat
         is its own result — one dead chat never kills the rest.
 
+        Exactly-once (wave 17): the same Telegram-family chat listed
+        on two surfaces (bot + userbot views of one group) is ONE
+        destination — later surface copies are dropped before any
+        send, and ``system_notification`` broadcasts additionally
+        claim their outbound fingerprint per chat in the ledger.
+
         Returns ``{"sent", "failed", "aborted", "results"}``.
         """
+        _seen_destinations: set[tuple[str, str]] = set()
+        _unique_chats: list[ChatRef | str] = []
+        for _chat in chats or []:
+            _ref = _chat if isinstance(_chat, ChatRef) \
+                else ChatRef.parse(str(_chat))
+            _family = str(_ref.platform or "").split("-")[0]
+            _dest = (_family, str(_ref.chat_id or ""))
+            if _dest in _seen_destinations:
+                _log.info("gateway.broadcast: dropping duplicate "
+                          "surface copy for %s", _ref.key)
+                continue
+            _seen_destinations.add(_dest)
+            _unique_chats.append(_chat)
+        chats = _unique_chats
         results: list[dict[str, object]] = []
         sent = failed = 0
         aborted = False
@@ -2664,7 +2957,10 @@ class ChatGateway:
                     else ChatRef.parse(str(chat))
                 pending.append((ref, self.send_async(
                     platform, ref, text, buttons=buttons,
-                    parse_mode=parse_mode, system=True)))
+                    parse_mode=parse_mode, system=True,
+                    system_notification=system_notification,
+                    notification_event_id=notification_event_id,
+                    notification_class=notification_class)))
             for ref, future in pending:
                 try:
                     result = future.result()
@@ -2688,8 +2984,12 @@ class ChatGateway:
                              consecutive_failures)
                 break
             try:
-                result = self.send(platform, chat, text, buttons=buttons,
-                                   parse_mode=parse_mode, system=True)
+                result = self.send(
+                    platform, chat, text, buttons=buttons,
+                    parse_mode=parse_mode, system=True,
+                    system_notification=system_notification,
+                    notification_event_id=notification_event_id,
+                    notification_class=notification_class)
             except Exception as exc:  # noqa: BLE001 - one chat, not all
                 result = SendResult(ok=False, platform=platform,
                                     error=f"{type(exc).__name__}: {exc}")

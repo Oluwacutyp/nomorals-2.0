@@ -29,19 +29,23 @@ The discipline, in code:
   naming the concrete missing engine (Frida, GDB, or the
   sandbox), never a gate — and the mission still works every
   static rung.
-* **Journaled end-to-end.** Mission and step state live in
-  organ-local tables (the EvidenceStore pattern) on the shared
-  database: planned → per-step results → closed, inspectable and
-  resumable. A step interrupted mid-run is re-walked on resume —
-  steps are idempotent because evidence is content-addressed.
-  Closed missions journal into the decision journal and memory
-  through the engine's Pass 1 seams.
+* **Journaled end-to-end, canonical truth (wave 17).** Mission
+  and step state live in the canonical missions store (the ONE
+  plan verdict + TaskGraph in mission state); the old organ-local
+  shadow tables are a migration source and compat mirror only,
+  never truth. Planned → per-step results → closed, inspectable
+  and resumable; independent targets run in parallel on the
+  TaskGraph, rung dependencies gate per target. A step interrupted
+  mid-run is re-walked on resume — steps are idempotent because
+  evidence is content-addressed. Closed missions journal into the
+  decision journal and memory through the engine's Pass 1 seams.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -154,18 +158,25 @@ def _mission_id(question: str, targets: list[str],
 
 
 class MissionStore:
-    """Mission + step journal on the shared house database.
+    """Reverse missions on the CANONICAL mission store (wave 17).
 
-    Organ-local tables (``re_missions``, ``re_mission_steps``),
-    created idempotently — the EvidenceStore discipline. This
-    journal is the mission's memory: status reads and resumes run
-    off it, never off process state.
+    The shadow tables (``re_missions`` / ``re_mission_steps``) are
+    merged into canonical mission truth: every reverse mission is a
+    row in ``missions`` (id ``ms:...`` preserved) whose state carries
+    the reverse record (question/targets/plan/report/steps) plus the
+    ONE plan verdict and TaskGraph levels. Reads and writes go to
+    the canonical row. The legacy tables remain only as (a) a
+    migration source — rows written by older code are imported on
+    open, data preserved — and (b) a compat mirror updated on every
+    write so a downgraded reader still sees the mission. They are
+    never the truth again.
     """
 
     def __init__(self, db: Any) -> None:
         if db is None:
             raise ValueError("MissionStore needs a database handle")
         self.db = db
+        self._lock = threading.RLock()
         try:
             with self.db.transaction():
                 self.db.execute(
@@ -198,30 +209,203 @@ class MissionStore:
         except Exception as exc:  # noqa: BLE001 - recorded, surfaced
             record_failure("reverse.missions.ensure_tables", exc)
             raise
+        from ...missions.mission import MissionStore as CanonicalStore
+        self._canonical = CanonicalStore(db)
+        self._migrate_legacy()
+
+    # ── canonical mapping ────────────────────────────────────────
+    @staticmethod
+    def _canonical_status(reverse_status: str) -> str:
+        return {"planned": "pending", "running": "running",
+                "closed": "done", "failed": "failed"}.get(
+                    reverse_status, "pending")
+
+    def _verdict_for(self, data: dict[str, Any],
+                     steps: list[dict[str, Any]]):
+        from ...planning.verdict import verdict_from_steps
+        deps = _step_dependencies(steps)
+        verdict = verdict_from_steps(
+            "reverse-missions", data.get("question") or "", [{
+                "id": f"seq:{s['seq']}",
+                "name": f"{s['rung']}:{s['target'] or '-'}",
+                "goal": f"{s['rung']} {s['action']} {s['target']}".strip(),
+                "role": s["rung"], "action": s["action"],
+                "depends_on": deps.get(s["seq"], []),
+                "criteria": "evidence chain recorded for this rung",
+                "payload": {"seq": s["seq"], "target": s["target"],
+                            **(s.get("detail") or {})},
+            } for s in steps],
+            mission_id=data["mission_id"],
+            evidence={"targets": data.get("targets") or [],
+                      "intents": (data.get("plan") or {}).get("intents")})
+        for vstep, step in zip(verdict.steps, steps):
+            vstep.status = {"done": "done", "failed": "failed",
+                            "running": "running",
+                            "skipped": "skipped"}.get(
+                                step.get("status") or "pending",
+                                "pending")
+            if step.get("status") == "failed":
+                vstep.failure_label = "step_failed"
+                vstep.evidence["note"] = step.get("note") or ""
+            vstep.evidence["evidence_ids"] = step.get("evidence_ids") or []
+            vstep.evidence["unknown_ids"] = step.get("unknown_ids") or []
+        if data.get("status") in ("closed", "failed"):
+            verdict.status = "done" if data["status"] == "closed" \
+                else "failed"
+        return verdict
+
+    def _save(self, data: dict[str, Any],
+              steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Persist reverse record to canonical truth + compat mirror."""
+        from ...missions.mission import Mission
+        with self._lock:
+            data = dict(data)
+            data["updated_at"] = time.time()
+            verdict = self._verdict_for(data, steps)
+            state = {
+                "reverse": {**data, "steps": steps},
+                "plan": verdict.mission_plan_entries(),
+                "plan_verdict": verdict.to_dict(),
+                "task_graph": {"schema": verdict.schema,
+                               "status": verdict.status,
+                               "levels": verdict.levels(),
+                               "deps": verdict.deps},
+                "completed_steps": [
+                    f"seq:{s['seq']}" for s in steps
+                    if s.get("status") == "done"],
+            }
+            try:
+                mission = self._canonical.get(data["mission_id"])
+                mission.goal = data.get("question") or mission.goal
+                mission.name = (data.get("question") or "")[:60]
+                mission.status = self._canonical_status(
+                    data.get("status") or "planned")
+                mission.state = state
+                mission.metadata = {**(mission.metadata or {}),
+                                    "source": "reverse-missions",
+                                    "targets": data.get("targets") or []}
+                mission.tags = ["reverse"]
+                if data.get("closed_at"):
+                    mission.finished_at = float(data["closed_at"])
+                self._canonical.save(mission)
+            except Exception:  # noqa: BLE001 - not found -> create
+                mission = Mission(
+                    id=data["mission_id"],
+                    goal=data.get("question") or "reverse mission",
+                    name=(data.get("question") or "")[:60],
+                    status=self._canonical_status(
+                        data.get("status") or "planned"),
+                    state=state,
+                    created_at=float(data.get("created_at") or time.time()),
+                    metadata={"source": "reverse-missions",
+                              "targets": data.get("targets") or []},
+                    tags=["reverse"])
+                self._canonical.create(mission)
+            self._mirror(data, steps)
+            return data
+
+    def _mirror(self, data: dict[str, Any],
+                steps: list[dict[str, Any]]) -> None:
+        """Compat mirror into the legacy shadow tables (best-effort)."""
+        try:
+            with self.db.transaction():
+                self.db.execute(
+                    "INSERT OR REPLACE INTO re_missions (mission_id, "
+                    "question, targets, status, plan, report, "
+                    "created_at, updated_at, closed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (data["mission_id"], data.get("question") or "",
+                     _canonical(data.get("targets") or []),
+                     data.get("status") or "planned",
+                     _canonical(data.get("plan") or {}),
+                     _canonical(data.get("report") or {}),
+                     float(data.get("created_at") or 0),
+                     float(data.get("updated_at") or 0),
+                     float(data.get("closed_at") or 0)))
+                self.db.execute(
+                    "DELETE FROM re_mission_steps WHERE mission_id = ?",
+                    (data["mission_id"],))
+                for step in steps:
+                    self.db.execute(
+                        "INSERT INTO re_mission_steps (mission_id, seq, "
+                        "rung, action, target, detail, status, "
+                        "evidence_ids, unknown_ids, note, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (data["mission_id"], step["seq"],
+                         step.get("rung") or "",
+                         step.get("action") or "",
+                         step.get("target") or "",
+                         _canonical(step.get("detail") or {}),
+                         step.get("status") or "pending",
+                         _canonical(step.get("evidence_ids") or []),
+                         _canonical(step.get("unknown_ids") or []),
+                         step.get("note") or "",
+                         float(step.get("updated_at") or time.time())))
+        except Exception as exc:  # noqa: BLE001 - mirror never breaks truth
+            record_failure("reverse.missions.mirror", exc)
+
+    def _load(self, mission_id: str) -> tuple[dict[str, Any],
+                                              list[dict[str, Any]]] | None:
+        with self._lock:
+            try:
+                mission = self._canonical.get(mission_id)
+            except Exception:  # noqa: BLE001 - not canonical (yet)
+                return None
+            reverse = (mission.state or {}).get("reverse")
+            if not isinstance(reverse, dict):
+                return None
+            steps = list(reverse.get("steps") or [])
+            data = {k: v for k, v in reverse.items() if k != "steps"}
+            return data, steps
+
+    def _migrate_legacy(self) -> int:
+        """Import shadow-table missions into canonical truth once."""
+        migrated = 0
+        try:
+            rows = self.db.query("SELECT * FROM re_missions")
+        except Exception:  # noqa: BLE001 - no legacy table, no migration
+            return 0
+        for row in rows:
+            data = self._row_mission(dict(row))
+            if self._load(data["mission_id"]) is not None:
+                continue
+            step_rows = self.db.query(
+                "SELECT * FROM re_mission_steps WHERE mission_id = ? "
+                "ORDER BY seq", (data["mission_id"],))
+            steps = []
+            for raw in step_rows:
+                step = dict(raw)
+                for key in ("detail", "evidence_ids", "unknown_ids"):
+                    value = step.get(key)
+                    if isinstance(value, str):
+                        try:
+                            step[key] = json.loads(value) if value else (
+                                {} if key == "detail" else [])
+                        except ValueError:
+                            step[key] = {} if key == "detail" else []
+                steps.append(step)
+            self._save(data, steps)
+            migrated += 1
+        return migrated
 
     # ── missions ─────────────────────────────────────────────────
     def create(self, *, question: str, targets: list[str],
                plan: dict[str, Any]) -> dict[str, Any]:
         ts = time.time()
         mission_id = _mission_id(question, targets, ts)
-        with self.db.transaction():
-            self.db.execute(
-                "INSERT INTO re_missions (mission_id, question, "
-                "targets, status, plan, report, created_at, "
-                "updated_at, closed_at) VALUES (?, ?, ?, "
-                "'planned', ?, '{}', ?, ?, 0)",
-                (mission_id, question, _canonical(targets),
-                 _canonical(plan), ts, ts))
-            for seq, step in enumerate(plan.get("steps") or []):
-                self.db.execute(
-                    "INSERT INTO re_mission_steps (mission_id, seq, "
-                    "rung, action, target, detail, status, "
-                    "evidence_ids, unknown_ids, note, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'pending', '[]', "
-                    "'[]', '', ?)",
-                    (mission_id, seq, step.get("rung", ""),
-                     step.get("action", ""), step.get("target", ""),
-                     _canonical(step.get("detail") or {}), ts))
+        steps = [{
+            "mission_id": mission_id, "seq": seq,
+            "rung": step.get("rung", ""), "action": step.get("action", ""),
+            "target": step.get("target", ""),
+            "detail": step.get("detail") or {}, "status": "pending",
+            "evidence_ids": [], "unknown_ids": [], "note": "",
+            "updated_at": ts,
+        } for seq, step in enumerate(plan.get("steps") or [])]
+        data = {"mission_id": mission_id, "question": question,
+                "targets": list(targets), "status": "planned",
+                "plan": plan, "report": {}, "created_at": ts,
+                "updated_at": ts, "closed_at": 0}
+        self._save(data, steps)
         got = self.get(mission_id)
         assert got is not None  # the row was just written
         return got
@@ -231,63 +415,79 @@ class MissionStore:
         ref = (mission_id or "").strip()
         if not ref:
             return None
+        loaded = self._load(ref)
+        if loaded is not None:
+            return loaded[0]
+        # Unique prefix over canonical reverse missions.
+        hits = [m for m in self.list(limit=1000)
+                if m["mission_id"].startswith(
+                    f"ms:{ref.removeprefix('ms:')}")]
+        if len(hits) == 1:
+            loaded = self._load(hits[0]["mission_id"])
+            return loaded[0] if loaded else None
+        # Legacy-only row (written after open by old code): migrate.
         row = self.db.query_one(
-            "SELECT * FROM re_missions WHERE mission_id = ?",
-            (ref,))
-        if row is None:
-            rows = self.db.query(
-                "SELECT * FROM re_missions WHERE mission_id LIKE ? "
-                "ORDER BY created_at LIMIT 2",
-                (f"ms:{ref.removeprefix('ms:')}%",))
-            if len(rows) != 1:
-                return None
-            row = rows[0]
-        return self._row_mission(row)
+            "SELECT * FROM re_missions WHERE mission_id = ?", (ref,))
+        if row is not None:
+            self._migrate_legacy()
+            loaded = self._load(ref)
+            return loaded[0] if loaded else None
+        return None
 
     def list(self, limit: int = 20) -> list[dict[str, Any]]:
-        rows = self.db.query(
-            "SELECT * FROM re_missions ORDER BY created_at DESC "
-            "LIMIT ?", (max(0, int(limit)),))
-        return [self._row_mission(r) for r in rows]
+        out: list[dict[str, Any]] = []
+        try:
+            missions = self._canonical.list(limit=max(limit * 4, limit), tag="reverse")
+        except Exception:  # noqa: BLE001 - canonical list is best-effort
+            missions = []
+        for mission in missions:
+            reverse = (mission.state or {}).get("reverse")
+            if isinstance(reverse, dict):
+                out.append({k: v for k, v in reverse.items()
+                            if k != "steps"})
+            if len(out) >= limit:
+                break
+        out.sort(key=lambda m: m.get("created_at") or 0, reverse=True)
+        return out[:limit]
 
     def counts(self) -> dict[str, int]:
-        rows = self.db.query(
-            "SELECT status, COUNT(*) AS n FROM re_missions "
-            "GROUP BY status")
-        return {str(r["status"]): int(r["n"]) for r in rows}
+        counts: dict[str, int] = {}
+        for mission in self.list(limit=100000):
+            status = str(mission.get("status") or "planned")
+            counts[status] = counts.get(status, 0) + 1
+        return counts
 
     def set_status(self, mission_id: str, status: str, *,
                    report: dict[str, Any] | None = None) -> None:
-        ts = time.time()
-        with self.db.transaction():
+        with self._lock:
+            loaded = self._load(mission_id)
+            if loaded is None:
+                return
+            data, steps = loaded
+            data["status"] = status
             if report is not None:
-                self.db.execute(
-                    "UPDATE re_missions SET status = ?, report = ?, "
-                    "updated_at = ?, closed_at = ? WHERE "
-                    "mission_id = ?",
-                    (status, _canonical(report), ts,
-                     ts if status in ("closed", "failed") else 0,
-                     mission_id))
-            else:
-                self.db.execute(
-                    "UPDATE re_missions SET status = ?, "
-                    "updated_at = ? WHERE mission_id = ?",
-                    (status, ts, mission_id))
+                data["report"] = report
+            data["closed_at"] = (time.time()
+                                 if status in ("closed", "failed") else 0)
+            self._save(data, steps)
 
     def merge_report(self, mission_id: str,
                      patch: dict[str, Any]) -> dict[str, Any]:
-        mission = self.get(mission_id)
-        report = dict((mission or {}).get("report") or {})
-        for key, value in patch.items():
-            if isinstance(value, dict) and isinstance(
-                    report.get(key), dict):
-                report[key] = {**report[key], **value}
-            else:
-                report[key] = value
-        self.set_status(mission_id,
-                        (mission or {}).get("status", "running"),
-                        report=report)
-        return report
+        with self._lock:
+            loaded = self._load(mission_id)
+            if loaded is None:
+                return {}
+            data, steps = loaded
+            report = dict(data.get("report") or {})
+            for key, value in patch.items():
+                if isinstance(value, dict) and isinstance(
+                        report.get(key), dict):
+                    report[key] = {**report[key], **value}
+                else:
+                    report[key] = value
+            data["report"] = report
+            self._save(data, steps)
+            return report
 
     @staticmethod
     def _row_mission(row: dict[str, Any]) -> dict[str, Any]:
@@ -304,68 +504,81 @@ class MissionStore:
 
     # ── steps ────────────────────────────────────────────────────
     def steps(self, mission_id: str) -> list[dict[str, Any]]:
-        rows = self.db.query(
-            "SELECT * FROM re_mission_steps WHERE mission_id = ? "
-            "ORDER BY seq", (mission_id,))
-        out = []
-        for row in rows:
-            step = dict(row)
-            for key in ("detail", "evidence_ids", "unknown_ids"):
-                raw = step.get(key)
-                if isinstance(raw, str):
-                    try:
-                        step[key] = json.loads(raw) if raw else (
-                            {} if key == "detail" else [])
-                    except ValueError:
-                        step[key] = {} if key == "detail" else []
-            out.append(step)
-        return out
+        loaded = self._load(mission_id)
+        if loaded is None:
+            return []
+        return sorted(loaded[1], key=lambda s: s["seq"])
 
     def add_step(self, mission_id: str, *, rung: str, action: str,
                  target: str = "",
                  detail: dict[str, Any] | None = None) -> int:
-        row = self.db.query_one(
-            "SELECT COALESCE(MAX(seq), -1) AS m FROM "
-            "re_mission_steps WHERE mission_id = ?", (mission_id,))
-        seq = int(row["m"]) + 1
-        with self.db.transaction():
-            self.db.execute(
-                "INSERT INTO re_mission_steps (mission_id, seq, "
-                "rung, action, target, detail, status, "
-                "evidence_ids, unknown_ids, note, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'pending', '[]', '[]', "
-                "'', ?)",
-                (mission_id, seq, rung, action, target,
-                 _canonical(detail or {}), time.time()))
-        return seq
+        with self._lock:
+            loaded = self._load(mission_id)
+            if loaded is None:
+                return -1
+            data, steps = loaded
+            seq = max((s["seq"] for s in steps), default=-1) + 1
+            steps.append({
+                "mission_id": mission_id, "seq": seq, "rung": rung,
+                "action": action, "target": target,
+                "detail": detail or {}, "status": "pending",
+                "evidence_ids": [], "unknown_ids": [], "note": "",
+                "updated_at": time.time()})
+            self._save(data, steps)
+            return seq
 
     def set_step(self, mission_id: str, seq: int, status: str, *,
                  evidence_ids: list[str] | None = None,
                  unknown_ids: list[str] | None = None,
                  note: str | None = None,
                  detail_patch: dict[str, Any] | None = None) -> None:
-        current = self.db.query_one(
-            "SELECT detail FROM re_mission_steps WHERE mission_id "
-            "= ? AND seq = ?", (mission_id, seq))
-        detail: dict[str, Any] = {}
-        if current is not None:
-            try:
-                detail = json.loads(current["detail"] or "{}")
-            except ValueError:
-                detail = {}
-        if detail_patch:
-            detail = {**detail, **detail_patch}
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE re_mission_steps SET status = ?, "
-                "evidence_ids = ?, unknown_ids = ?, note = ?, "
-                "detail = ?, updated_at = ? WHERE mission_id = ? "
-                "AND seq = ?",
-                (status,
-                 _canonical(evidence_ids or []),
-                 _canonical(unknown_ids or []),
-                 note if note is not None else "",
-                 _canonical(detail), time.time(), mission_id, seq))
+        with self._lock:
+            loaded = self._load(mission_id)
+            if loaded is None:
+                return
+            data, steps = loaded
+            for step in steps:
+                if step["seq"] == seq:
+                    step["status"] = status
+                    step["evidence_ids"] = list(evidence_ids or [])
+                    step["unknown_ids"] = list(unknown_ids or [])
+                    step["note"] = note if note is not None else ""
+                    if detail_patch:
+                        step["detail"] = {**(step.get("detail") or {}),
+                                          **detail_patch}
+                    step["updated_at"] = time.time()
+                    break
+            self._save(data, steps)
+
+
+def _step_dependencies(
+        steps: list[dict[str, Any]]) -> dict[int, list[str]]:
+    """Rung dependencies as verdict deps (seq -> [seq:<dep>, ...]).
+
+    Provision before every rung it enables; inspect before dynamic
+    and reconstruct for the same target; graph/dynamic before
+    reconstruct for the same target. Independent targets have no
+    deps between them — they run in parallel on the TaskGraph.
+    """
+    deps: dict[int, list[str]] = {s["seq"]: [] for s in steps}
+    provisions = [s["seq"] for s in steps if s["rung"] == "provision"]
+    for step in steps:
+        seq, rung, target = step["seq"], step["rung"], step["target"]
+        if rung != "provision":
+            deps[seq].extend(f"seq:{p}" for p in provisions if p < seq)
+        if rung in ("dynamic", "reconstruct"):
+            deps[seq].extend(
+                f"seq:{s['seq']}" for s in steps
+                if s["rung"] == "inspect" and s["target"] == target
+                and s["seq"] < seq)
+        if rung == "reconstruct":
+            deps[seq].extend(
+                f"seq:{s['seq']}" for s in steps
+                if s["rung"] in ("graph", "dynamic")
+                and s["target"] == target and s["seq"] < seq)
+        deps[seq] = sorted(set(deps[seq]),
+                           key=lambda d: int(d.split(":")[1]))
+    return deps
 
 
 # ── planning ─────────────────────────────────────────────────────────
@@ -488,7 +701,23 @@ def plan_steps(question: str, targets: list[str], *,
                      "intents over the signal table — census rungs "
                      "only (inspect + reconstruct); the brain may "
                      "add sub-questions to focus a later mission")
-    return {"intents": intents, "dynamic": wants_dynamic,
+    from ...planning.verdict import verdict_from_steps
+    _deps = _step_dependencies([
+        {"seq": i, "rung": s["rung"], "target": s["target"]}
+        for i, s in enumerate(steps)])
+    verdict = verdict_from_steps(
+        "reverse-missions", question, [{
+            "id": f"seq:{i}",
+            "name": f"{s['rung']}:{s['target'] or '-'}",
+            "goal": f"{s['rung']} {s['action']} {s['target']}".strip(),
+            "role": s["rung"], "action": s["action"],
+            "depends_on": _deps.get(i, []),
+            "payload": {"seq": i, "target": s["target"],
+                        **(s.get("detail") or {})},
+        } for i, s in enumerate(steps)],
+        evidence={"intents": intents, "notes": notes})
+    return {"verdict": verdict.to_dict(),
+            "intents": intents, "dynamic": wants_dynamic,
             "dynamic_available": bool(
                 dyn_state and dyn_state["available"]),
             "notes": notes, "steps": steps}
@@ -588,17 +817,59 @@ class MissionRunner:
     # ── step work ────────────────────────────────────────────────
     def _work_pending(self, mission_id: str,
                       budget: int | None) -> int:
-        worked = 0
-        for step in self.missions.steps(mission_id):
-            if step["status"] not in ("pending", "running"):
-                continue
-            if budget is not None and worked >= budget:
-                break
-            self._execute(mission_id, step)
-            worked += 1
-        return worked
+        """Work pending rungs on the canonical TaskGraph (wave 17).
 
-    def _execute(self, mission_id: str, step: dict[str, Any]) -> None:
+        The mission's verdict executes via ``execute_verdict``:
+        independent targets in parallel, rung dependencies gated
+        per target, settlement ordered, failures true-labelled.
+        ``budget`` bounds steps executed this call; the rest stay
+        pending in the canonical record for resume.
+        """
+        from ...planning.verdict import execute_verdict, verdict_from_steps
+        steps = self.missions.steps(mission_id)
+        pending = [s for s in steps
+                   if s["status"] in ("pending", "running")]
+        if not pending:
+            return 0
+        deps = _step_dependencies(steps)
+        pending_ids = {f"seq:{s['seq']}" for s in pending}
+        mission = self.missions.get(mission_id) or {}
+        verdict = verdict_from_steps(
+            "reverse-missions", mission.get("question") or "", [{
+                "id": f"seq:{s['seq']}",
+                "name": f"{s['rung']}:{s['target'] or '-'}",
+                "goal": f"{s['rung']} {s['action']} {s['target']}".strip(),
+                "role": s["rung"], "action": s["action"],
+                "depends_on": [d for d in deps.get(s["seq"], [])
+                               if d in pending_ids],
+                "criteria": "evidence chain recorded for this rung",
+                "payload": {"seq": s["seq"], "target": s["target"]},
+            } for s in pending], mission_id=mission_id)
+        by_seq = {s["seq"]: s for s in pending}
+
+        def handler(vstep):
+            step = by_seq[vstep.payload["seq"]]
+            ok, note = self._execute(mission_id, step)
+            if not ok:
+                return {"ok": False, "error": note,
+                        "failure_label": "step_failed"}
+            return note
+
+        def on_settle(vstep, _value):
+            if vstep.status == "skipped":
+                self.missions.set_step(
+                    mission_id, vstep.payload["seq"], "skipped",
+                    note="dependency_failed: an earlier rung for "
+                         "this target failed")
+
+        out = execute_verdict(
+            verdict, handler, department="missions",
+            on_settle=on_settle,
+            limit=budget if budget is not None else None)
+        return int(out.get("executed") or 0)
+
+    def _execute(self, mission_id: str,
+                 step: dict[str, Any]) -> tuple[bool, str]:
         seq = step["seq"]
         self.missions.set_step(mission_id, seq, "running")
         try:
@@ -608,14 +879,14 @@ class MissionRunner:
             # a mission fact, journaled — never a silent swallow
             record_failure(
                 f"reverse.missions.step_{step['rung']}", exc)
-            self.missions.set_step(
-                mission_id, seq, "failed",
-                note=f"{type(exc).__name__}: {exc}")
-            return
+            note = f"{type(exc).__name__}: {exc}"
+            self.missions.set_step(mission_id, seq, "failed", note=note)
+            return False, note
         self.missions.set_step(
             mission_id, seq, "done", evidence_ids=evidence_ids,
             unknown_ids=unknown_ids, note=note,
             detail_patch=patch or None)
+        return True, note
 
     def _dispatch(self, mission_id: str, step: dict[str, Any]
                   ) -> tuple[list[str], list[str], str,
@@ -893,7 +1164,10 @@ class MissionRunner:
             record_failure("reverse.missions.journal_close", exc)
 
     def _result(self, mission: dict[str, Any]) -> dict[str, Any]:
+        steps = self.missions.steps(mission["mission_id"])
+        verdict = self.missions._verdict_for(mission, steps)
         return {
+            "verdict": verdict.to_dict(),
             "mission_id": mission["mission_id"],
             "question": mission["question"],
             "targets": mission["targets"],
@@ -913,13 +1187,15 @@ def mission_status(engine: Any, mission_id: str) -> dict[str, Any]:
     mission = store.get(mission_id)
     if mission is None:
         return {"error": f"no mission matches {mission_id!r}"}
+    steps = store.steps(mission["mission_id"])
     return {
+        "verdict": store._verdict_for(mission, steps).to_dict(),
         "mission_id": mission["mission_id"],
         "question": mission["question"],
         "targets": mission["targets"],
         "status": mission["status"],
         "plan": mission.get("plan") or {},
-        "steps": store.steps(mission["mission_id"]),
+        "steps": steps,
         "report": mission.get("report") or {},
         "created_at": mission.get("created_at"),
         "closed_at": mission.get("closed_at"),

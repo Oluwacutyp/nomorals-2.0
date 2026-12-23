@@ -1146,7 +1146,7 @@ class BackupManager:
         backups = self.list()
         if not backups:
             return {}
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         def check(backup: Any) -> tuple[str, list[str]]:
             try:

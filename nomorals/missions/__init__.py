@@ -209,6 +209,10 @@ __all__ = [
     "set_acceptance",
     "step_idempotency_key",
     "wired_runner",
+    "PlanVerdict",
+    "VerdictStep",
+    "execute_verdict",
+    "verdict_from_steps",
 ]
 
 
@@ -225,7 +229,16 @@ _DEPARTMENT_EXPORTS = {
 }
 
 
+_VERDICT_EXPORTS = {"PlanVerdict", "VerdictStep", "execute_verdict",
+                    "verdict_from_steps"}
+
+
 def __getattr__(name: str):
+    if name in _VERDICT_EXPORTS:
+        # Wave 17: the ONE plan verdict, lazily re-exported so
+        # missions consumers read the same shape producers emit.
+        from ..planning import verdict as _verdict
+        return getattr(_verdict, name)
     target = _DEPARTMENT_EXPORTS.get(name)
     if target is None:
         raise AttributeError(f"module {__name__!r} has no "

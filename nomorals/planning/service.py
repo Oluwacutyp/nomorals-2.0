@@ -55,7 +55,7 @@ __all__ = [
 
 PLANNING_VERBS = ("status", "graph", "route", "eta", "congestion",
                   "whatif", "logistics", "alerts", "montecarlo",
-                  "pert", "calibration", "failures", "help")
+                  "pert", "calibration", "failures", "verdict", "help")
 
 
 def copyable(command: str) -> str:
@@ -316,6 +316,26 @@ class PlanningService:
                     "criticality": dict(result.criticality),
                 } if ok else {}}
 
+    def verdict(self, goal: str, steps: list[Any], *,
+                producer: str = "planning-service",
+                owner_override: dict[str, Any] | None = None
+                ) -> dict[str, Any]:
+        """The ONE plan verdict for a goal + step specs (wave 17).
+
+        Every producer surface (chat/CLI/brain) reads the same
+        shape: status/steps/deps/criteria/evidence/failure labels/
+        owner override, compiled over the canonical TaskGraph.
+        """
+        from .department import record_planning_outcome
+        from .verdict import verdict_from_steps
+        verdict = verdict_from_steps(
+            producer, goal, steps, owner_override=owner_override)
+        record_planning_outcome(
+            "verdict", verdict.ok,
+            detail=f"{verdict.status} steps={len(verdict.steps)}",
+            status=None if verdict.ok else "denied")
+        return verdict.to_dict()
+
     def calibration(self) -> list[dict[str, Any]]:
         return self.estimate_store().calibration_rows()
 
@@ -333,6 +353,7 @@ def _usage_lines() -> list[str]:
         "/planning whatif <decision> | <opt1; opt2; ...>",
         "/planning logistics <name> | <origin> | <destination> | <weight_kg> [| distance_km | carrier]",
         "/planning montecarlo <task> | <opt; likely; pessimistic> ... · pert <task> <o> <m> <p> · calibration · failures",
+        "/planning verdict <goal> | <step>; <step>:<dep>,<dep> — the one plan verdict shape",
         "graph/route/eta/congestion take the same verbs as /graph, /route, /eta, /congestion.",
     ]
 
@@ -485,6 +506,35 @@ def handle_planning_command(tail: str, svc: PlanningService) -> str:
         for f in data["recent"]:
             lines.append(f"  {f.get('site')}: {f.get('message', '')[:100]}")
         return render_frame("Failures", lines,
+                            commands=["/planning status"])
+    if verb == "verdict":
+        fields = [f.strip() for f in rest.split("|")]
+        goal = fields[0] if fields else ""
+        steps: list[dict[str, Any]] = []
+        if len(fields) > 1:
+            for raw in fields[1].split(";"):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                name, _, deps = raw.partition(":")
+                steps.append({
+                    "id": name.strip(), "name": name.strip(),
+                    "depends_on": [d.strip() for d in deps.split(",")
+                                   if d.strip()]})
+        if not goal or not steps:
+            return render_frame(
+                "Usage",
+                ["one verdict shape for every planner: status, steps, "
+                 "deps, criteria, evidence, failure labels, owner "
+                 "override."],
+                commands=["/planning verdict Ship report | collect; draft:collect"])
+        data = svc.verdict(goal, steps)
+        lines = [f"status: {data['status']} · producer: {data['producer']}"]
+        for level in data["levels"]:
+            lines.append("  level: " + ", ".join(level))
+        for label in data["failure_labels"]:
+            lines.append(f"  ⚠️ {label['label']}: {label['detail']}")
+        return render_frame("Plan verdict", lines,
                             commands=["/planning status"])
     if verb == "help":
         return render_frame("Help", _usage_lines(), commands=_usage_lines())

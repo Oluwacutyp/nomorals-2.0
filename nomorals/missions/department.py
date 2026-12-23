@@ -103,6 +103,7 @@ CAPABILITIES = (
     "self_heal", "idempotency", "golden_missions", "render_queue",
     "render_driver", "progress_surfaces", "stall_detection",
     "os_wiring", "preview", "parallel_pipeline", "learning",
+    "plan_verdict", "taskgraph_canonical",
     "metrics", "doctor",
 )
 
@@ -138,13 +139,14 @@ def _spec(name, units, caps, entry, desc):
 SPECIALISTS: tuple[Specialist, ...] = (
     _spec("store", ("mission",),
           ("durable_store", "checkpoints", "budgets", "templates",
-           "child_missions", "liveness", "acceptance"),
+           "child_missions", "liveness", "acceptance", "plan_verdict"),
           "nomorals.missions.mission.MissionStore",
           "SQLite mission store: rows, checkpoints, budgets that "
           "cannot be laundered by crashing, templates, children, "
           "heartbeat liveness, acceptance criteria, reconcile."),
     _spec("runner", ("runner",),
           ("runner", "dependency_levels", "parallel_steps",
+           "taskgraph_canonical",
            "retry_backoff", "approval_gates", "compensation",
            "reflection", "replanning", "crash_resume",
            "run_claims", "watchdog", "self_heal"),
@@ -316,7 +318,8 @@ class MissionPipeline:
         reserve = (owner_reserve if owner_reserve is not None
                    else sizing["owner_reserve"])
         self._lanes = PriorityLaneExecutor(
-            width, interactive_reserve=min(reserve, max(0, width - 1)))
+            width, interactive_reserve=min(reserve, max(0, width - 1)),
+            thread_name_prefix="nm-missions", department="missions")
         self._lock = threading.Lock()
         self._submitted = 0
         self._completed = 0

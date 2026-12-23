@@ -115,7 +115,7 @@ def parallel_reads(urls: list[str], *,
     if pool_size == 1:
         rows = {unique[0]: _one(unique[0])}
     else:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=pool_size,
                                 thread_name_prefix="browser-read") as pool:
             rows = dict(zip(unique, pool.map(_one, unique)))

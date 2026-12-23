@@ -4,6 +4,17 @@ Stephanie's directives: *use vCPU and farms to assist systems with even
 smaller threads, more space and lanes* — and then, correctly:
 *vCPU always idle, what's the use.*
 
+> **Wave-17 correction (read first):** Stephanie meant *actual host
+> vCPU use*. Software vcores/lanes are concurrency and fairness, not
+> compute. Every "busy %" in the wave-15/16 sections below is farm
+> **lane occupancy** (worker-thread wall-clock, including IO waits) —
+> synthetic as a CPU number. The wave-16 "busy 99.3%" was lane
+> occupancy in a synthetic window, **not** 99.3% host vCPU
+> utilization, and must not be presented as real. Wave 17 (bottom of
+> this doc) measures and names the three numbers separately:
+> `lane_busy_fraction` vs `host_cpu_utilization` (/proc/stat delta)
+> vs `process_cpu_cores`.
+
 ## Audit: why the vCPUs were idle (grep evidence, 2026-12-22)
 
 - **Only one production consumer submitted to the Workspace farm:**
@@ -131,7 +142,7 @@ Measured (this VM, simulated tiny hosts):
 | Aging | background job aged past standard band runs before later standard jobs; no starvation |
 | Cooperative slicing, 1 thread | standard job completes mid-long-job; slices > 1 |
 | **Utilization before idle work** | **busy 0.0% / idle 100.0%** |
-| **Utilization after labelled idle indexing** (30 files) | **busy 81.3% / idle 18.7%**, idle-work 0.0021 s = 99% of busy, by-kind `idle:indexing` |
+| **Lane occupancy after labelled idle indexing** (30 files) | **lane busy 81.3% / lane idle 18.7%** (thread occupancy, not host CPU), idle-work 0.0021 s = 99% of lane-busy, by-kind `idle:indexing` |
 | Standard latency vs running speculative idle job, 1 thread | **1.13 ms**, preemptions counted, idle job still completes all 200 items |
 | Borrow, 2 fake peers | 20/20 borrowed, each executed once |
 | Peer death before start | local-fallback, executed exactly once |
@@ -213,7 +224,7 @@ plus `test_core_lanes`, `test_wave15_vcpu_farm`,
 | 20 departments × 5 jobs, 2 physical threads | 0.28 s, every department completed 5/5 |
 | Elastic nested cross-department submit, 2 threads | no deadlock, grew 2 → 4; deep queue 4 → 8; shrank 8 → 2 after idle |
 | Utilization before dept pools + idle work | busy 0.0% / idle 100.0% |
-| Utilization after (8 dept pools + labelled indexing) | **busy 99.3% / idle 0.7%**, by-kind `dept:*` + `idle:indexing` |
+| Utilization after (8 dept pools + labelled indexing) | **lane occupancy 99.3% / lane idle 0.7%** (synthetic thread occupancy incl. IO waits — *not* host vCPU utilization; see wave-17 correction), by-kind `dept:*` + `idle:indexing` |
 | Dashboard, 21 pools active | 21/21 on farm, 164 private threads avoided, **net 155 threads saved** |
 
 ## Remaining, honestly
@@ -233,3 +244,152 @@ plus `test_core_lanes`, `test_wave15_vcpu_farm`,
   restarts belongs with the scheduler convergence (worker A).
 - CPU-bound local work still shares the GIL; process-pool borrowing
   is the escape hatch, mesh peers the bigger one.
+
+## Wave 17 F: actual host vCPU truth
+
+### Audit verdict
+
+Stephanie was right and the metric was wrong. `VirtualCPUFarm.
+utilization()` computed `busy_pct` as worker-thread wall-clock
+occupancy over capacity thread-seconds. A thread asleep on IO, a
+socket, or `time.sleep` counted fully "busy" while burning no CPU.
+Proof, measured this wave: two lane threads sleeping 0.4 s report
+**lane occupancy 99.5%** while the process burns **0.007 cores**.
+The wave-15 "81.3%" and wave-16 "99.3%" are that synthetic number.
+Nothing measured actual host CPU, steal, cgroup quota, or affinity;
+CPU-bound work submitted to lanes serialised on the GIL with no
+routing; idle work filled slices with no host-pressure ceiling, so
+"fill the vCPUs" could have meant competing with the owner.
+
+### The three numbers, never conflated (`core/lanes.py`)
+
+`utilization()` now reports, over the window since start/last mark:
+
+- `lane_busy_fraction` / `lane_busy_pct` — thread occupancy,
+  `lane_busy_is_synthetic: true`, with `lane_busy_meaning` spelling
+  out "NOT host CPU utilization". `busy_pct`/`idle_pct` remain as
+  deprecated aliases, labelled in `deprecated_aliases`.
+- `host_cpu_utilization` — measured `/proc/stat` aggregate delta
+  (busy = total − idle − iowait), plus `host_steal_fraction`,
+  `host_iowait_fraction`, per-CPU utilization, loadavg, PSI
+  `cpu.pressure`. `None` + reason when unmeasurable or the window
+  is too short — never fabricated, never copied from lane numbers.
+- `process_cpu_cores` — this process's real burn
+  (`process_time` delta / wall), `children_cpu_cores` (reaped
+  children only on Linux; a live process pool's burn shows in host
+  utilization first), `process_cpu_fraction_of_effective`.
+- `status_text`: one truthful line, e.g. `host CPU 13.8% of 4
+  effective vCPU(s) | process 0.007 core(s) | lane occupancy 99.5%
+  (synthetic thread occupancy incl. IO waits, not CPU) | …`.
+- `observed_work`: per work-kind wall vs thread-CPU ratio
+  (io-like ≤0.2, cpu-like ≥0.8) — unknown/misrouted work teaches
+  the stats from measured physics instead of name guesses.
+
+### Real capacity (`host_cpu_capacity()`)
+
+`effective_cpus` = binding constraint among sched affinity, cgroup
+v2 `cpu.max` quota, cgroup v1 CFS quota, cpuset width, logical
+count — each input reported with provenance. This host: 4 logical,
+affinity 4 `[0,1,2,3]`, `/proc/stat` 4 CPUs, cgroup root unlimited
+(no `cpu.max`), effective **4.0**, binding = sched affinity.
+`owner_reserve_cpus` = quarter of effective, clamped [0.25, 1.0]
+(1.0 here) — real capacity held back from idle admission and
+CPU-pool sizing; owner work itself is never capped.
+`cpu_pool_workers` = floor(effective − reserve) = 3 here. Shared
+farm lane width and `RemoteFarm` local width now size from
+effective CPUs, not raw `cpu_count`.
+
+### Work classification + routing by physics
+
+`classify_work(fn, explicit=, label=)`: explicit `work_kind` >
+fn's `__nm_work_kind__` > conservative name-token heuristics
+(label/recommend only) > honest `unknown`. Only declared kinds
+route — a name guess never moves a callable across a process
+boundary. Routes, wired through `VirtualCPUFarm`,
+`PriorityLaneExecutor`, `FarmThreadPoolExecutor` (pool-level
+`work_kind=` + `submit_kind()`), `BorrowFarm`, `RemoteFarm`, and
+`RuntimeVCPUAdapter` (`submit`/`submit_virtual`):
+
+- **io** → farm lanes (threads release the GIL; lanes scale).
+- **cpu** → process pool (real cores) / mesh borrowing
+  (`BorrowFarm` borrows by physics, not queue depth; no peer →
+  local process pool). Subinterpreter availability is probed and
+  reported in the capability manifest (absent on Python 3.12 —
+  not claimed). Unpicklable closures run local, route labelled
+  `local-unpicklable`; keyed work keeps per-key FIFO, route
+  `local-key-ordered` (adapter `_execute` still delegates it).
+  Farm-level routing holds no lane thread waiting.
+- **blocking_native** → sacrificial process with `timeout_s`
+  kill (MT5/ctypes/GPU-sync wedges become TimeoutError, lane and
+  owner unaffected). Unpicklable blocking work is refused rather
+  than run where a wedge is unkillable.
+- **unknown** → lanes, observed; declare `work_kind` to route.
+
+### Idle work: useful, preemptible, headroom-capped
+
+Idle admission (`idle_headroom`) requires measured host
+utilization under the ceiling (default **70%**, `NM_IDLE_HOST_
+CEILING`, hard-capped 95% — never target 100%), steal <5%,
+load/effective-CPU <1, PSI some-avg10 <20%, and idle concurrency
+within `ceiling×effective − owner_reserve` cores. Unmeasured host
+admits width 1, labelled unmeasured. Pressure stops *starting*
+idle work and collapses idle concurrency to trickle width 1;
+started cooperative jobs keep slicing (preemptible, quantum
+bounded — many idle slices are IO waits burning no CPU), and a
+never-started job deferred past `idle_max_defer_s` (default 2 s)
+starts anyway, counted (`idle_deferred_jobs`,
+`idle_defer_expired`) — delayed by pressure, never starved.
+`IdleWorkRegistry` ticker checks headroom before starting due
+jobs (`pressure_skips`, bounded 5 s, farm gate is authority).
+
+### Benchmark (measured 2026-12-23, this VM)
+
+Host: AMD EPYC 9D25, 4 vCPU (affinity 0–3), 8 GB RAM, Python
+3.12.3, Linux 7.0. Shared host under parallel-builder load
+(loadavg ≈1.8–3.4 during runs; process scaling is therefore a
+floor, not a clean-room number). Widths via `taskset` affinity
+(1/2/4 real; 8 = pool width 8 oversubscribed on 4 CPUs, labelled
+simulated width). CPU job: pure-Python burn, 8 jobs; IO job:
+`time.sleep(0.2)`, 16 jobs.
+
+| Width (affinity) | Thread CPU (GIL) | Process-pool CPU | Thread IO |
+|---|---|---|---|
+| 1 (cpu0) | 1.158 s | 1.174 s | 3.208 s |
+| 2 (cpu0–1) | 1.184 s | 0.850 s | 1.602 s |
+| 4 (cpu0–3) | 1.168 s (rerun 1.179 s) | 0.779 s (rerun 1.016 s under load) | 0.801 s |
+| 8 (oversubscribed, simulated) | 1.159 s | 0.940 s | 0.402 s |
+
+- **GIL proof:** thread CPU time is flat (~1.16–1.18 s) at every
+  width — lanes add concurrency, zero compute. Process pool
+  scales (1.17 → 0.85 → 0.78 s best sample) until the real
+  4-vCPU ceiling; width 8 oversubscription regresses, as physics
+  requires. IO scales linearly on threads (3.21 → 0.40 s).
+- **Lane ≠ host:** 2 sleeping lane jobs: lane occupancy 99.5%,
+  process 0.007 cores, host CPU 13.8% (mostly neighbours).
+- **Owner latency under CPU saturation** (4 burn jobs, 2-thread
+  farm): routed to process pool **0.16–4.81 ms**; same burn as
+  unknown work on lanes (GIL) **15.5–89.7 ms**. Routing is the
+  owner reserve made real.
+
+Proof: `tests/test_wave17_vcpu_truth.py` (13 tests: classification,
+capacity/cgroup parsing, /proc/stat delta math + honest None,
+lane≠host, cpu/blocking routing + timeout kill, adapter/borrow
+routes, owner latency, idle headroom policy + pressure deferral/
+trickle, manifest) plus wave-15/16/17 farm suites green in
+isolated env.
+
+### Remaining gates, honestly
+
+- Dashboard text outside this builder's files still prints the
+  deprecated aliases as "busy %": `nomorals/cmdline/commands/
+  workspace.py` (`_utilization_line`) and the Workspace fleet
+  metric (`nomorals/workspace/vcpu.py` `busy_fraction`,
+  `workspace.py` `fleet_busy`) need the same rename to lane
+  occupancy + host CPU line (`utilization()["status_text"]` is
+  ready to consume). Not touched here — other builders' files.
+- Heuristic classification labels only; departments declaring
+  `work_kind` at submit sites is the adoption path for real CPU
+  routing of existing burn-heavy jobs.
+- `children_cpu_cores` undercounts live process-pool burn until
+  workers are reaped (Linux accounting); host utilization is the
+  truthful aggregate meanwhile.

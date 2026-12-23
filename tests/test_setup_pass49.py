@@ -173,8 +173,11 @@ class TestPromoteLocal(unittest.TestCase):
             gguf = os.path.join(cwd, "model.gguf")
             with open(gguf, "wb") as fh:
                 fh.write(b"GGUF")
-            # A cwd .env exists, so the boot file is the cwd one —
-            # the message must name THAT file, not "the home .env".
+            # A cwd .env exists, but the boot contract (wave 16) is
+            # home .env first; cwd .env loads only under the
+            # NM_LOAD_CWD_ENV opt-in. The write — and the message —
+            # must land in the home file the next boot actually
+            # reads, never silently shadowed in the cwd file.
             with open(os.path.join(cwd, ".env"), "w",
                       encoding="utf-8") as fh:
                 fh.write("NM_EXISTING=1\n")
@@ -190,9 +193,13 @@ class TestPromoteLocal(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
             self.assertEqual(rc, 0)
-            self.assertIn(os.path.join(cwd, ".env"), buf.getvalue())
-            with open(os.path.join(cwd, ".env"), encoding="utf-8") as fh:
+            self.assertIn(os.path.join(home, ".env"), buf.getvalue())
+            with open(os.path.join(home, ".env"), encoding="utf-8") as fh:
                 self.assertIn(f"NM_LLM_LOCAL_MODEL={gguf}", fh.read())
+            with open(os.path.join(cwd, ".env"), encoding="utf-8") as fh:
+                cwd_env = fh.read()
+            self.assertIn("NM_EXISTING=1", cwd_env)
+            self.assertNotIn("NM_LLM_LOCAL_MODEL", cwd_env)
 
 
 class TestShippedExample(unittest.TestCase):

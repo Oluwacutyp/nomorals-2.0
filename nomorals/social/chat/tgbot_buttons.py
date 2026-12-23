@@ -585,13 +585,45 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
     return None
 
 
+def _usage_error_keyboard(text: str, *, public_only: bool
+                          ) -> Keyboard | None:
+    """Declared actions for a rendered usage error, or None when
+    *text* is not one (wave 17). Checked before every text-pattern
+    derivation: error prose must never become buttons, and a retry
+    of the exact invocation that just failed arity (bare /search
+    earning "Search again" → bare /search) is a dead loop, not an
+    action. Actions come from the registry via
+    ``control.usage_error_from_text`` — declared verbs/choices and
+    /help only, scope-filtered for the audience."""
+    try:
+        from .control import usage_error_from_text
+
+        error = usage_error_from_text(text)
+    except Exception:  # noqa: BLE001 - derivation never breaks a send
+        return None
+    if error is None:
+        return None
+    rows = error.buttons(public_only=public_only)
+    if not public_only and rows and not any(
+            data == HOME_BUTTON[1]
+            for _label, data in (btn for row in rows for btn in row)):
+        rows = rows + [[HOME_BUTTON]]
+    return rows or None
+
+
 def buttons_for_text(text: str) -> Keyboard | None:
     """The public face of :func:`_buttons_for_text_inner`: the same
     contextual keyboard, labels exactly as authored. Color rides
     the real platform style (Telegram Bot API 9.4 ``style``,
     derived from each callback's action verb in the adapter),
     never an emoji marker in the label (owner correction,
-    2026-12-06)."""
+    2026-12-06).
+
+    A usage error short-circuits to its declared actions
+    (public-scope form) before any pattern runs."""
+    usage_rows = _usage_error_keyboard(text, public_only=True)
+    if usage_rows is not None:
+        return usage_rows
     return _buttons_for_text_inner(text)
 
 
@@ -744,6 +776,13 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
     the adapter then falls through to the shared ``buttons_for_text`` /
     footer patterns (game results, confirm prompts, …).
     """
+    # Wave 17: a usage error gets its declared actions, never the
+    # origin strip — bare /search must not earn "Search again"
+    # (re-running the invocation that just failed) or "Save query"
+    # for a query that was never given.
+    usage_rows = _usage_error_keyboard(text, public_only=False)
+    if usage_rows is not None:
+        return usage_rows
     origin = (last_command or "").strip()
     kind = origin.lstrip("/").split(None, 1)[0].lower() if origin else ""
     # Callbacks are stored WITHOUT the leading slash (the adapter re-adds

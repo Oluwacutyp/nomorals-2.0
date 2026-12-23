@@ -738,12 +738,17 @@ ADMIN_RIGHTS_PRESETS: dict[str, tuple[str, ...]] = {
         "change_info", "delete_messages", "restrict_members",
         "invite_users", "pin_messages", "manage_chat",
         "manage_topics",
+        # /tag (setChatMemberTag) is gated on this right; no
+        # preset requested it, so a group that onboarded via
+        # /addbot could never use tags (wave17 rights audit).
+        "manage_tags",
     ),
     "full": (
         "change_info", "post_messages", "edit_messages",
         "delete_messages", "restrict_members", "invite_users",
         "pin_messages", "promote_members", "manage_video_chats",
         "anonymous", "manage_chat", "manage_topics",
+        "manage_tags",
     ),
 }
 

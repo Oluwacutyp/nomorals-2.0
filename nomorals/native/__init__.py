@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "available",
@@ -487,7 +488,7 @@ def _build_locked(*, force: bool,
     all_ok = True
     built_stems: set[str] = set()
     width = resolve_workers(workers, items=len(BUILD_TARGETS))
-    with concurrent.futures.ThreadPoolExecutor(
+    with ThreadPoolExecutor(
             max_workers=width) as pool:
         future_of = {pool.submit(_compile_one, src, stem): (src, stem)
                      for src, stem in BUILD_TARGETS}
@@ -1470,7 +1471,7 @@ def info() -> dict[str, Any]:
     if width == 1:
         loaded = {name: fn() for name, fn in loaders.items()}
     else:
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=width,
                 thread_name_prefix="native-info") as pool:
             futures = {name: pool.submit(fn)

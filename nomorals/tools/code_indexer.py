@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 # Deferred: LLMProvider is only a type annotation here (the file uses
 # `from __future__ import annotations`). Importing it at module top pulled
@@ -645,7 +646,7 @@ def _run_async(coro: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
 
 

@@ -952,7 +952,7 @@ def _prefetch_metrics(rules, metrics_fn, workers=None):
         except BaseException as exc:  # noqa: BLE001
             errors[adset_id] = exc
 
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     with ThreadPoolExecutor(
             max_workers=width,

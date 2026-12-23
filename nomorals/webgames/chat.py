@@ -79,9 +79,9 @@ def handle_game(args: str, context: Any) -> str:
             runner.configure(daily_cap=int(rest[0].replace(",", "")))
         except (IndexError, ValueError):
             return "cap needs a number, 0 = unlimited"
-        return ("daily cap set to "
-                f"{'unlimited' if not runner.config.daily_cap
-                   else f'{runner.config.daily_cap:,}'}")
+        cap = ("unlimited" if not runner.config.daily_cap
+               else f"{runner.config.daily_cap:,}")
+        return f"daily cap set to {cap}"
     if verb == "provision":
         from .driver import ensure_browser
         try:

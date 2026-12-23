@@ -40,6 +40,7 @@ from ..core.http import http_urlopen
 from ..core.policy import Capability
 from .network import dns_query
 from .osint import osint_domain, osint_ip
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 
@@ -154,7 +155,7 @@ def username_check(context: Any, handle: str, *, sites: str = "auto",
                 + ", ".join(sorted(by_name)))
     timeout = timeout or 6.0
     results: list[dict[str, Any]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8,
+    with ThreadPoolExecutor(max_workers=8,
                                                thread_name_prefix="usercheck") as pool:
         futures = {pool.submit(_probe_site, site, handle, timeout): site
                    for site in chosen}

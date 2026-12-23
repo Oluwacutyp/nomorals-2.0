@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Optional
 from ..core.http import HttpClient
 from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 __all__ = ["SOURCES", "KEYED", "harvest", "wordlist", "bin_check", "register"]
@@ -246,7 +247,7 @@ def harvest(domain: str = "", *, email: str = "", ips: Iterable[str] = (),
 
     items: list[Item] = []
     failed: list[str] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fn): name for name, fn in jobs}
         for fut in concurrent.futures.as_completed(futures):
             name = futures[fut]

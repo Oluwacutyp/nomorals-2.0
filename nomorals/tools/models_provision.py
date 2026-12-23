@@ -2585,7 +2585,8 @@ def provision_models(backends: Any = None, *,
                     progress(_n, rep)
         else:
             # Independent extra items in parallel; 0 = unlimited.
-            from concurrent.futures import ThreadPoolExecutor, as_completed
+            from concurrent.futures import as_completed
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             workers = len(extra) if concurrency == 0 else concurrency
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [pool.submit(_one_extra, n) for n in extra]

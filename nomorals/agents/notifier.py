@@ -1,4 +1,4 @@
-"""Notifier: durable alerts, delivered to the owner on every live channel.
+"""Notifier: durable alerts, delivered to the owner exactly once.
 
 Every subsystem that produces something the owner should see (arena build
 reviews, research suggestions, news digests, finished directives, backup
@@ -6,8 +6,16 @@ results) funnels through here instead of each wiring its own send loop.
 
 * **Durable first** — the row lands in ``notifications`` before any send, so
   a dead platform never loses an alert; undelivered rows can be re-sent.
-* **Multi-channel** — WhatsApp and/or Telegram (or Discord/local) whichever
-  are running in the session; the owner is on at least one.
+* **Exactly-once per person+event** (wave 17) — delivery claims the
+  event in the shared :mod:`..social.chat.notification_ledger` before
+  sending.  ONE preferred surface (owner preference per notification
+  class; personal bot > public bot > userbot by default) delivers;
+  every other surface — and every other process/path that fires the
+  same event — is suppressed as already-delivered, never retried.
+  Failover happens once, only when the preferred send actually fails.
+  A group never receives the personal copy.  (The old behaviour —
+  send to every resolved owner channel — is how one sparks claim
+  arrived on all three Telegram surfaces plus the group.)
 * **Feature-gated** — the ``notifier`` flag (``/features notifier on|off``).
 """
 
@@ -29,7 +37,7 @@ from .failures import record_failure
 _log = get_logger(__name__)
 
 __all__ = ["Notifier", "notify", "notify_doc", "resolve_gateway",
-           "resolve_brain_gate",
+           "resolve_brain_gate", "is_own_system_notification",
            "DeliveryOutcome",
            "ATTEMPT_SENT", "ATTEMPT_FAILED", "ATTEMPT_SKIPPED",
            "STATE_DIGEST", "STATE_LOGGED", "STATE_HELD_BRAIN",
@@ -78,6 +86,21 @@ def resolve_brain_gate(context: Any) -> Any | None:
         record_failure("notifier.resolve_brain_gate", exc)
         pass
     return None
+
+
+def is_own_system_notification(message: Any, **kw: Any) -> bool:
+    """True when ``message`` is our own system/economy notification —
+    never conversation Devon should answer (wave 17: she replied
+    "say that again? i spaced" to her own notification).  The one
+    predicate, shared with the gateway; the runtime wires it into
+    turn intake.  See
+    :func:`nomorals.social.chat.notification_ledger.is_own_system_notification`.
+    """
+    from ..social.chat.notification_ledger import (
+        is_own_system_notification as _predicate,
+    )
+
+    return _predicate(message, **kw)
 
 
 def _focus_priority(decision: Any, alert_hints: Any,
@@ -196,6 +219,17 @@ class DeliveryOutcome:
 
     def __init__(self, attempts: list[dict[str, Any]] | None = None) -> None:
         self.attempts: list[dict[str, Any]] = list(attempts or [])
+        #: Exactly-once ledger verdict (wave 17): the event was already
+        #: delivered (or is in flight) on another surface/path — this
+        #: pass correctly sent nothing.  ``delivered_surface`` names
+        #: the winner when known.  ``actual_failures`` counts real
+        #: send failures (preferred + the one failover), so fallbacks
+        #: never become a third copy.
+        self.suppressed_already_delivered = False
+        self.delivered_surface = ""
+        self.actual_failures = 0
+        self.event_key = ""
+        self.notification_class = ""
 
     @property
     def delivered(self) -> int:
@@ -552,6 +586,75 @@ class Notifier:
     #: identical (kind, title) within this window collapses to one alert
     DEDUPE_WINDOW_SECONDS = 600.0
 
+    def _ledger(self) -> Any:
+        """The shared exactly-once ledger for this context's database
+        (scoped process-shared memory ledger when there is no
+        database, so ephemeral Notifier instances of the same
+        context/home still dedupe against each other — and never
+        against another tenant's).
+        """
+        from ..social.chat.notification_ledger import (
+            notification_ledger_for,
+        )
+
+        if self.db is not None:
+            return notification_ledger_for(self.db)
+        home = getattr(self.settings, "home_path", None) \
+            if self.settings else None
+        scope = (f"home:{home}" if home
+                 else f"context:{id(self.context)}")
+        return notification_ledger_for(None, scope=scope)
+
+    def _notification_person(self, person_id: str = "") -> str:
+        """The person an event is delivered to exactly once.  Explicit
+        ``person_id`` wins; otherwise the owner (first configured
+        owner sender id, else the literal ``owner`` scope — one owner,
+        one copy, whatever surface wins)."""
+        if str(person_id or "").strip():
+            return str(person_id).strip()
+        partner = getattr(self.settings, "partner", None) \
+            if self.settings else None
+        raw = str(getattr(partner, "owner_sender_ids", "") or "")
+        for part in raw.split(","):
+            if part.strip():
+                return part.strip()
+        gw_ids = getattr(self.gateway, "owner_sender_ids", None) or ()
+        for value in gw_ids:
+            if str(value).strip():
+                return str(value).strip()
+        return "owner"
+
+    def _termux_once(self, title: str, body: str, *, person: str,
+                     event_key: str,
+                     notification_class: str) -> tuple[bool, Any]:
+        """Termux fallback under the same exactly-once claim: it is a
+        surface like any other, never a bonus copy after another
+        surface already delivered (or already exhausted its failover).
+        Returns ``(delivered, claim)`` so callers can tell suppression
+        (person already has it) from failure."""
+        if not self.termux_fallback_available():
+            # Not a real surface here — never consume the claim (or
+            # the one failover) on a fallback that cannot fire.
+            from ..social.chat.notification_ledger import ClaimResult
+
+            return False, ClaimResult(
+                claimed=False, reason="termux_unavailable",
+                event_key=event_key, person_key=person)
+        ledger = self._ledger()
+        claim = ledger.claim(
+            person=person, event_key=event_key,
+            notification_class=notification_class, surface="termux",
+            chat_key="termux:system")
+        if not claim.claimed:
+            _log.info("notifier: termux fallback suppressed — %s "
+                      "(winner: %s)", claim.reason, claim.surface or "?")
+            return False, claim
+        if self._termux_fallback(title, body):
+            ledger.mark_delivered(claim, surface="termux")
+            return True, claim
+        ledger.mark_failed(claim, error="termux fallback failed")
+        return False, claim
+
     # ── core ─────────────────────────────────────────────────────────────────
     def publish(
         self,
@@ -569,6 +672,10 @@ class Notifier:
         alert_subject: str = "",
         alert_hints: Any = None,
         doc: Any = None,
+        event_id: str = "",
+        person_id: str = "",
+        notification_class: str = "",
+        surface_preferences: Any = None,
     ) -> dict[str, Any]:
         """Persist an alert and best-effort deliver it. Never raises.
 
@@ -676,6 +783,17 @@ class Notifier:
         whose decision machinery failed (or is disabled) stores its
         row exactly as before and simply has no ack — the bound is
         named, never papered over.
+
+        Exactly-once (wave 17): ``event_id`` is the producer's
+        canonical event identity — the same claim/mining/pulse event
+        fired from any path or process delivers ONCE to ``person_id``
+        (default: the owner) on the owner's preferred surface for
+        ``notification_class`` (derived from kind/title when omitted;
+        ``surface_preferences`` overrides the per-class ranking).
+        Without ``event_id``, identity is a content fingerprint
+        inside the dedupe window.  A suppressed duplicate returns
+        ``deduped=True`` with ``delivery_state="deduped"`` — the
+        person already has it; that is success, not failure.
         """
         # Retention first: the table grows forever without this (every
         # publish stores a row), and the dedupe scan below walks the
@@ -699,6 +817,37 @@ class Notifier:
                 doc = None
             if doc is not None:
                 doc_json = self._serialize_doc(doc)
+        # Exactly-once identity (wave 17), computed from the
+        # producer's original content — before any decision line is
+        # appended — so the same event fired by another path/process
+        # (which never sees the annotation) resolves to the same
+        # ledger row.  ``force`` without a canonical event id keeps
+        # its historical meaning (explicit resend bypasses dedupe);
+        # a canonical event id is exactly-once even when forced.
+        from ..social.chat.notification_ledger import (
+            canonical_event_key as _canonical_event_key,
+        )
+        from ..social.chat.notification_ledger import (
+            classify_notification as _classify_notification,
+        )
+
+        _notif_class = _classify_notification(
+            kind, title, body, output_kind=output_kind,
+            explicit=notification_class)
+        _person = self._notification_person(person_id)
+        _event_key = _canonical_event_key(
+            event_id=event_id, notification_class=_notif_class,
+            title=title, body=body)
+        if force and not str(event_id or "").strip():
+            _event_key = f"{_event_key}:force:{new_id()}"
+        _surface_prefs = surface_preferences
+        if _surface_prefs is None:
+            _partner_cfg = getattr(self.settings, "partner", None) \
+                if self.settings else None
+            _surface_prefs = (
+                getattr(_partner_cfg, "notification_surface_preferences",
+                        None)
+                or getattr(_partner_cfg, "notification_surfaces", None))
         decision = None
         if self.db is not None and self.observe_candidates:
             # The mandatory decision (Doc 15 P2): the candidate is
@@ -904,16 +1053,37 @@ class Notifier:
         nid = new_id()
         if self.gateway is None:
             # no chat gateway at all — still try the Termux system
-            # notification before parking the alert as pending.
-            if self._termux_fallback(title, body):
+            # notification before parking the alert as pending.  Under
+            # the exactly-once claim: another process/path may already
+            # have delivered this event on a chat surface.
+            _termux_sent, _termux_claim = self._termux_once(
+                title, body, person=_person, event_key=_event_key,
+                notification_class=_notif_class)
+            if _termux_sent:
                 result = self._store(kind, title, body, delivered=1,
                                      delivery_state=STATE_SENT, channel="termux",
                                      nid=nid, doc_json=doc_json)
                 attempts = [self._termux_attempt(title)]
                 self._record_attempts(nid, attempts)
                 result["attempts"] = attempts
+                result["event_key"] = _event_key
+                result["notification_class"] = _notif_class
                 self._ack_decision(decision, STATE_SENT, nid=nid,
                                    channel="termux")
+                return result
+            if _termux_claim.reason in ("already_delivered", "in_flight"):
+                result = self._store(kind, title, body, delivered=1,
+                                     delivery_state=STATE_DEDUPED,
+                                     channel=_termux_claim.surface,
+                                     nid=nid, doc_json=doc_json)
+                result["attempts"] = []
+                result["deduped"] = True
+                result["event_key"] = _event_key
+                result["notification_class"] = _notif_class
+                self._ack_decision(decision, STATE_DEDUPED, nid=nid,
+                                   channel=_termux_claim.surface,
+                                   detail="already delivered exactly once "
+                                          "on another surface")
                 return result
             # next_retry_at = 0: the first redelivery attempt is due
             # immediately (a hot-starting platform should drain the queue
@@ -926,10 +1096,34 @@ class Notifier:
                                detail="no live gateway — parked for "
                                       "redelivery")
             return result
-        outcome = self._deliver(kind, title, body, channels=channels,
-                                output_kind=output_kind,
-                                output_meta=output_meta, doc=doc)
+        outcome = self._deliver(
+            kind, title, body, channels=channels,
+            output_kind=output_kind, output_meta=output_meta, doc=doc,
+            person=_person, event_key=_event_key,
+            notification_class=_notif_class,
+            surface_preferences=_surface_prefs)
         reached = outcome.delivered
+        if outcome.suppressed_already_delivered:
+            # Exactly-once: another surface/path/process already
+            # delivered this event to this person (or is sending it
+            # now).  Suppressed is success — never a retry, never a
+            # Termux bonus copy, never a second row in the chat.
+            result = self._store(
+                kind, title, body, delivered=1,
+                delivery_state=STATE_DEDUPED,
+                channel=outcome.delivered_surface, nid=nid,
+                doc_json=doc_json)
+            self._record_attempts(nid, outcome.attempts)
+            result["attempts"] = outcome.attempts
+            result["deduped"] = True
+            result["event_key"] = _event_key
+            result["notification_class"] = _notif_class
+            self._ack_decision(
+                decision, STATE_DEDUPED, nid=nid,
+                channel=outcome.delivered_surface,
+                detail="already delivered exactly once on another "
+                       "surface")
+            return result
         if reached:
             result = self._store(kind, title, body, delivered=1,
                                  delivery_state=STATE_SENT,
@@ -937,21 +1131,31 @@ class Notifier:
                                  doc_json=doc_json)
             self._record_attempts(nid, outcome.attempts)
             result["attempts"] = outcome.attempts
+            result["event_key"] = _event_key
+            result["notification_class"] = _notif_class
             self._ack_decision(decision, STATE_SENT, nid=nid,
                                channel=outcome.first_channel)
             return result
-        # No owner chat channel is live in this session (the Termux
+        # No owner chat channel reached in this pass (the Termux
         # reality: Discord banned the token, the Telegram user session
         # isn't connected here, …).  Last resort before parking the
         # alert: an Android system notification via termux-notification —
-        # it lands in the shade of the phone running the bot.
-        if self._termux_fallback(title, body):
+        # it lands in the shade of the phone running the bot.  It
+        # claims through the ledger like any surface: after one real
+        # chat failure it is the one failover; after preferred +
+        # failover both failed it is suppressed, not a third copy.
+        _termux_sent, _termux_claim = self._termux_once(
+            title, body, person=_person, event_key=_event_key,
+            notification_class=_notif_class)
+        if _termux_sent:
             result = self._store(kind, title, body, delivered=1,
                                  delivery_state=STATE_SENT, channel="termux",
                                  nid=nid, doc_json=doc_json)
             attempts = outcome.attempts + [self._termux_attempt(title)]
             self._record_attempts(nid, attempts)
             result["attempts"] = attempts
+            result["event_key"] = _event_key
+            result["notification_class"] = _notif_class
             self._ack_decision(decision, STATE_SENT, nid=nid,
                                channel="termux")
             return result
@@ -1297,8 +1501,21 @@ class Notifier:
                  channels: list[str] | None = None,
                  output_kind: str | None = None,
                  output_meta: dict[str, Any] | None = None,
-                 doc: Any = None) -> DeliveryOutcome:
-        """Send to the owner's resolved channels.  Never raises.
+                 doc: Any = None,
+                 person: str = "",
+                 event_key: str = "",
+                 notification_class: str = "",
+                 surface_preferences: Any = None) -> DeliveryOutcome:
+        """Deliver to the person exactly once.  Never raises.
+
+        Wave 17: targets are ranked by the owner's per-class surface
+        preference, the event is atomically claimed in the shared
+        notification ledger before the first real send, ONE surface
+        delivers, the rest are recorded already-delivered (never
+        attempted), a group target never receives the personal copy,
+        and exactly one failover is allowed — only after a real send
+        failure.  Unavailable/skipped targets consume neither the
+        claim nor the failover.
 
         Returns a :class:`DeliveryOutcome` — one attempt record per
         resolved owner target (sent / failed / skipped, with the
@@ -1428,6 +1645,45 @@ class Notifier:
                 _overflow = None
 
         outcome = DeliveryOutcome()
+        # Exactly-once identity: publish passes it; direct/redelivery
+        # callers derive the same fingerprint identity here so every
+        # path into _deliver is ledger-guarded.
+        from ..social.chat.notification_ledger import (
+            canonical_event_key as _canonical_event_key,
+        )
+        from ..social.chat.notification_ledger import (
+            classify_notification as _classify_notification,
+        )
+        from ..social.chat.notification_ledger import (
+            content_fingerprint as _content_fingerprint,
+        )
+        from ..social.chat.notification_ledger import (
+            is_group_chat_id as _is_group_chat_id,
+        )
+        from ..social.chat.notification_ledger import (
+            surface_preference as _surface_preference,
+        )
+
+        if not notification_class:
+            notification_class = _classify_notification(
+                kind, title, body, output_kind=output_kind)
+        if not event_key:
+            event_key = _canonical_event_key(
+                notification_class=notification_class,
+                title=title, body=body)
+        if not person:
+            person = self._notification_person()
+        if surface_preferences is None:
+            _partner_cfg = getattr(self.settings, "partner", None) \
+                if self.settings else None
+            surface_preferences = (
+                getattr(_partner_cfg, "notification_surface_preferences",
+                        None)
+                or getattr(_partner_cfg, "notification_surfaces", None))
+        outcome.event_key = event_key
+        outcome.notification_class = notification_class
+        _ledger = self._ledger()
+        _ledger_exhausted = False
         if self.gateway is None:
             return outcome
         from .render import banner
@@ -1563,6 +1819,21 @@ class Notifier:
         except Exception as exc:  # noqa: BLE001 - collapse never breaks delivery
             record_failure("notifier._deliver.collapse", exc)
 
+        # EXACTLY-ONCE ORDER (wave 17): explicit "platform:id" targets
+        # used to pass the collapse untouched and EVERY one received
+        # the push — personal + public + userbot + group = four copies
+        # of one claim.  Now targets are ranked by the owner's
+        # per-class surface preference and the ledger elects one
+        # sender; the rest stand down as already-delivered.
+        _ranked = _surface_preference(notification_class,
+                                      surface_preferences)
+        _rank = {name: i for i, name in enumerate(_ranked)}
+        targets = sorted(
+            targets,
+            key=lambda t: (_rank.get(
+                str(t.platform or "").strip().lower(), len(_rank)),
+                str(t.platform or "")))
+
         for target in targets:
             if not _wanted(target):
                 continue
@@ -1573,6 +1844,30 @@ class Notifier:
                 "error": "", "attempted_at": time.time(),
             }
             outcome.attempts.append(attempt)
+            # A group never receives the personal copy (wave 17): at
+            # most an aggregate summary, claimed under the group scope
+            # by the group path — never this person's notification.
+            if _is_group_chat_id(target.chat_id):
+                attempt["error"] = (
+                    "group surface never receives the personal copy "
+                    "(aggregate summary only)")
+                _log.info("notifier: %s:%s stood down — group target "
+                          "for a personal notification",
+                          target.platform, target.chat_id)
+                continue
+            # Exactly-once stand-downs (wave 17): once one surface has
+            # delivered — or another path/process already did — every
+            # remaining surface is already-delivered, NOT a retry.
+            if outcome.delivered or outcome.suppressed_already_delivered:
+                attempt["error"] = (
+                    "already-delivered — exactly-once ledger "
+                    f"(winner: {outcome.delivered_surface or '?'})")
+                continue
+            if _ledger_exhausted or outcome.actual_failures >= 2:
+                attempt["error"] = (
+                    "failover exhausted — preferred surface and the "
+                    "one failover already failed this pass")
+                continue
             # Destination validation (2026-12-06): a target that is
             # not the owner's own destination — a third person's DM
             # id that got into owner_chats — is REFUSED here, before
@@ -1624,6 +1919,30 @@ class Notifier:
                     f"platform {target.platform!r} not running in this "
                     f"session")
                 continue
+            # ATOMIC CLAIM (wave 17): only now — this target is a real,
+            # sendable surface — claim the event.  Skipped/unavailable
+            # surfaces above consumed neither the claim nor the
+            # failover.  Losing the claim means another surface, path
+            # or process owns/delivered this event: stand down as
+            # already-delivered, never retry here.
+            _claim = _ledger.claim(
+                person=person, event_key=event_key,
+                notification_class=notification_class,
+                fingerprint=_content_fingerprint(text),
+                surface=str(target.platform or "").lower(),
+                chat_key=_chat_key)
+            if not _claim.claimed:
+                attempt["error"] = (
+                    f"{_claim.reason} — exactly-once ledger "
+                    f"(winner: {_claim.surface or '?'})")
+                if _claim.reason in ("already_delivered", "in_flight"):
+                    outcome.suppressed_already_delivered = True
+                    outcome.delivered_surface = _claim.surface
+                elif _claim.reason == "exhausted":
+                    _ledger_exhausted = True
+                _log.info("notifier: %s:%s stood down — %s",
+                          target.platform, target.chat_id, _claim.reason)
+                continue
             try:
                 if doc is not None:
                     # Presentation-layer delivery (F2): the Doc rendered
@@ -1632,7 +1951,9 @@ class Notifier:
                     result = self._deliver_doc_send(
                         target, doc, buttons, _doc_renders,
                         overflow=_overflow,
-                        output_kind=_okind, output_meta=_ometa)
+                        output_kind=_okind, output_meta=_ometa,
+                        notification_event_id=event_key,
+                        notification_class=notification_class)
                 else:
                     # Explicit buttons (adaptive, or [] for none) — the
                     # adapter must NOT derive buttons from the last inbound
@@ -1669,6 +1990,15 @@ class Notifier:
                         if _okind is not None:
                             _send_kw["output_kind"] = _okind
                             _send_kw["output_meta"] = _ometa
+                        # Marking (wave 17): the gateway stamps this
+                        # as our own system notification and dedupes
+                        # its outbound fingerprint, so Devon never
+                        # answers it as conversation.
+                        _send_kw["system"] = True
+                        _send_kw["system_notification"] = True
+                        _send_kw["notification_event_id"] = event_key
+                        _send_kw["notification_class"] = \
+                            notification_class
                         result = self.gateway.send(
                             target.platform,
                             ChatRef(platform=target.platform,
@@ -1683,41 +2013,43 @@ class Notifier:
                         # TypeError re-raises into the failure path
                         # below.
                         _msg = str(exc)
-                        if "output_kind" in _msg or "output_meta" in _msg:
-                            _log.debug("notifier: gateway.send rejects "
-                                       "output_kind/output_meta — "
-                                       "retrying with buttons only")
-                            _send_kw.pop("output_kind", None)
-                            _send_kw.pop("output_meta", None)
-                            try:
-                                result = self.gateway.send(
-                                    target.platform,
-                                    ChatRef(platform=target.platform,
-                                            chat_id=target.chat_id),
-                                    send_text, **_send_kw)
-                            except TypeError as exc2:
-                                if "buttons" not in str(exc2):
-                                    raise
-                                _log.debug("notifier: gateway.send rejects "
-                                           "buttons — retrying plain")
-                                result = self.gateway.send(
-                                    target.platform,
-                                    ChatRef(platform=target.platform,
-                                            chat_id=target.chat_id),
-                                    send_text)
-                        elif "buttons" in _msg:
-                            _log.debug("notifier: gateway.send rejects buttons — "
-                                       "retrying plain")
+                        _strippable = (
+                            "output_kind", "output_meta", "buttons",
+                            "system_notification",
+                            "notification_event_id",
+                            "notification_class", "system")
+                        _rejected = [k for k in _strippable
+                                     if k in _msg and k in _send_kw]
+                        if not _rejected:
+                            raise
+                        for _key in _rejected:
+                            _send_kw.pop(_key, None)
+                        _log.debug("notifier: gateway.send rejects %s — "
+                                   "retrying without", _rejected)
+                        try:
                             result = self.gateway.send(
                                 target.platform,
                                 ChatRef(platform=target.platform,
                                         chat_id=target.chat_id),
-                                send_text)
-                        else:
-                            raise
+                                send_text, **_send_kw)
+                        except TypeError as exc2:
+                            _msg2 = str(exc2)
+                            _rejected2 = [k for k in _strippable
+                                          if k in _msg2 and k in _send_kw]
+                            if not _rejected2:
+                                raise
+                            for _key in _rejected2:
+                                _send_kw.pop(_key, None)
+                            result = self.gateway.send(
+                                target.platform,
+                                ChatRef(platform=target.platform,
+                                        chat_id=target.chat_id),
+                                send_text, **_send_kw)
             except Exception as exc:  # noqa: BLE001 - one dead channel skips
                 attempt["state"] = ATTEMPT_FAILED
                 attempt["error"] = f"send raised: {exc}"[:300]
+                outcome.actual_failures += 1
+                _ledger.mark_failed(_claim, error=attempt["error"])
                 _log.warning("notifier: send to %s:%s raised: %s",
                              target.platform, target.chat_id, exc)
                 continue
@@ -1728,10 +2060,19 @@ class Notifier:
                 attempt["state"] = ATTEMPT_SENT
                 attempt["message_id"] = str(
                     getattr(result, "message_id", "") or "")
+                outcome.delivered_surface = str(
+                    target.platform or "").lower()
+                _ledger.mark_delivered(
+                    _claim, message_id=attempt["message_id"],
+                    surface=outcome.delivered_surface)
             else:
                 attempt["state"] = ATTEMPT_FAILED
                 attempt["error"] = str(
                     getattr(result, "error", "") or "send failed")[:300]
+                outcome.actual_failures += 1
+                # Real failure: opens the ONE failover claim for the
+                # next surface (or exhausts the pass if this was it).
+                _ledger.mark_failed(_claim, error=attempt["error"])
                 _log.warning("notifier: send to %s:%s failed: %s",
                              target.platform, target.chat_id,
                              attempt["error"])
@@ -1749,6 +2090,8 @@ class Notifier:
                           overflow: dict[str, Any] | None = None,
                           output_kind: str | None = None,
                           output_meta: dict[str, Any] | None = None,
+                          notification_event_id: str = "",
+                          notification_class: str = "",
                           ) -> Any:
         """One Doc → one gateway send for one target (Formatting F2).
 
@@ -1824,7 +2167,8 @@ class Notifier:
             record_failure("notifier._deliver_doc_send.stamp", exc)
         use_buttons = True
         use_kind = True
-        for _attempt in range(3):
+        use_marking = True
+        for _attempt in range(4):
             kw: dict[str, Any] = {}
             if use_buttons:
                 kw["buttons"] = buttons
@@ -1834,12 +2178,27 @@ class Notifier:
                 # derives a fallback keyboard / action lines.
                 kw["output_kind"] = output_kind
                 kw["output_meta"] = output_meta
+            if use_marking:
+                kw["system"] = True
+                kw["system_notification"] = True
+                kw["notification_event_id"] = notification_event_id
+                kw["notification_class"] = notification_class
             if parse_mode:
                 kw["parse_mode"] = parse_mode
             try:
                 return self.gateway.send(platform, chat, text, **kw)
             except TypeError as exc:
                 msg = str(exc)
+                if use_marking and any(
+                        k in msg for k in (
+                            "system_notification",
+                            "notification_event_id",
+                            "notification_class", "system")):
+                    use_marking = False
+                    _log.debug("notifier: gateway.send rejects "
+                               "notification marking — retrying "
+                               "without (doc path)")
+                    continue
                 if use_buttons and "buttons" in msg:
                     use_buttons = False
                     _log.debug("notifier: gateway.send rejects buttons "
@@ -2617,12 +2976,40 @@ class Notifier:
         self._record_attempts(str(row.get("id") or ""), outcome.attempts)
         reached = outcome.delivered
         channel = outcome.first_channel
-        if reached == 0 and self._termux_fallback(
-                str(row.get("title", "")), str(row.get("body", ""))):
-            reached, channel = 1, "termux"
-            self._record_attempts(str(row.get("id") or ""),
-                                  [self._termux_attempt(
-                                      str(row.get("title", "")))])
+        if outcome.suppressed_already_delivered:
+            # Exactly-once: the person already has this event from
+            # another surface/path.  The row is done — retire it as
+            # sent on the winning surface, never re-send.
+            reached = 1
+            channel = outcome.delivered_surface or channel
+        elif reached == 0:
+            # Termux under the same claim (one failover at most).
+            from ..social.chat.notification_ledger import (
+                canonical_event_key as _canonical_event_key,
+            )
+            from ..social.chat.notification_ledger import (
+                classify_notification as _classify_notification,
+            )
+
+            _cls = _classify_notification(
+                str(row.get("kind") or ""), str(row.get("title", "")),
+                str(row.get("body", "")))
+            _termux_sent, _claim = self._termux_once(
+                str(row.get("title", "")), str(row.get("body", "")),
+                person=self._notification_person(),
+                event_key=outcome.event_key or _canonical_event_key(
+                    notification_class=_cls,
+                    title=str(row.get("title", "")),
+                    body=str(row.get("body", ""))),
+                notification_class=_cls)
+            if _termux_sent:
+                reached, channel = 1, "termux"
+                self._record_attempts(str(row.get("id") or ""),
+                                      [self._termux_attempt(
+                                          str(row.get("title", "")))])
+            elif _claim.reason in ("already_delivered", "in_flight"):
+                reached = 1
+                channel = _claim.surface or channel
         try:
             with self.db.transaction():
                 if reached:

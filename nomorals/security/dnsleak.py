@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 
@@ -377,7 +378,7 @@ def _bash_ws_probe(leak_id: str, *, probes: int,
     hosts = [f"{i}.{leak_id}.bash.ws" for i in range(1, probes + 1)]
     deadline = time.monotonic() + timeout
     try:
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=min(probes, 30)) as ex:
             list(ex.map(_resolve_one, hosts))
     except Exception as exc:  # noqa: BLE001

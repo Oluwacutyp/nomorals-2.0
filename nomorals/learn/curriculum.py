@@ -710,7 +710,7 @@ def build_course(scope: CourseScope,
             width = 8
     width = max(1, min(len(boards), width))
     if width > 1 and len(boards) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="nm-learn-course") as pool:
             filled_all = list(pool.map(_fill, boards))

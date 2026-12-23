@@ -24,6 +24,7 @@ from ...media_edit.videos import (
     video_probe,
 )
 from ...core.logging_setup import get_logger
+from .failures import record_failure
 
 _log = get_logger(__name__)
 
@@ -205,7 +206,8 @@ def detect_onsets(path: str | Path, *, sr: int = 22050,
     try:
         from ..motion_studio._core import decode_audio_mono
         samples = decode_audio_mono(str(p), sr=sr)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - onset detection is best-effort
+        record_failure("audio.detect_onsets:decode", exc)
         return []
     if len(samples) == 0:
         return []

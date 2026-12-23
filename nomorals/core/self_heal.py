@@ -76,6 +76,7 @@ __all__ = [
     "FIX_STRATEGIES",
     "diff_preview",
     "source_repair_enabled",
+    "investigate_command_failure",
 ]
 
 
@@ -118,6 +119,11 @@ class HealResult:
         self.skip_reason: str = ""      # why not auto-fixed
         self.suggestion: str = ""       # error-doctor suggestion for unfixable
         self.committed: bool = False
+        # Wave-17: causal investigation when no safe auto-fix matches
+        # (hypotheses + discriminating probes, never a shrug), and
+        # rollback honesty when a fix fails verification.
+        self.investigation: dict[str, Any] = {}
+        self.rolled_back: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -129,6 +135,8 @@ class HealResult:
             "fixed": self.fixed, "dry_run": self.dry_run,
             "skip_reason": self.skip_reason, "suggestion": self.suggestion,
             "committed": self.committed,
+            "investigation": self.investigation,
+            "rolled_back": self.rolled_back,
         }
 
 
@@ -987,8 +995,10 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
                                "no safe auto-fix for hangs, investigate "
                                "the blocking call")
         res.suggestion = ("The command did not return within "
-                          f"{_PROBE_TIMEOUT:.0f}s. Look for a blocking call "
-                          "without a timeout (network I/O, locks, joins).")
+                          f"{_PROBE_TIMEOUT:.0f}s. Discriminate wedged vs "
+                          "slow with a progress probe (work counter under "
+                          "deadline); fix the blocking call at its root — "
+                          "restart-looping a wedged command is not a heal.")
         return res
 
     broken, exc, err, loc = report.broken, report.exc, report.err, report.loc
@@ -1040,6 +1050,23 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
     if strategy is None:
         res.fixable = False
         res.skip_reason = "no safe auto-fix pattern matches"
+        # Wave-17: unknown gets a causal investigation (ranked
+        # hypotheses + discriminating safe probes + remedy stated in
+        # the message), never a generic dead end.
+        try:
+            from .error_intelligence import build_investigation
+            plan = build_investigation(
+                exc, context={"command": f"/{kind}"})
+            res.investigation = plan.to_dict()
+            if plan.remedy:
+                res.suggestion = (f"The error states its remedy: "
+                                  f"{plan.remedy} — {res.suggestion}")
+            elif plan.probes:
+                res.suggestion = (
+                    f"Investigate: probe '{plan.probes[0].name}' "
+                    f"({plan.probes[0].question}) — {res.suggestion}")
+        except Exception:  # noqa: BLE001 - investigation never breaks heal
+            pass
         return res
     if strategy.fix is None:
         res.fixable = False
@@ -1048,6 +1075,16 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
 
     res.fix_kind = strategy.kind
     res.fixable = True
+    # Snapshot the target file before surgery so a fix that fails
+    # verification is rolled back, not left half-applied (wave 17:
+    # verify → rollback if worse → learn).
+    _snap_file = ""
+    _snapshot: list[str] | None = None
+    if not dry_run:
+        _frame = _deepest_user_frame(exc)
+        if _frame is not None:
+            _snap_file = _frame.tb_frame.f_code.co_filename
+            _snapshot = _read_source(_snap_file)
     fix_out = strategy.fix(exc, dry_run=dry_run)
     res.fix_detail = fix_out.get("detail", "")
     res.diff_preview = fix_out.get("diff_preview", "")
@@ -1073,11 +1110,17 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
                    if res.fix_detail else f"fix(heal): /{kind} auto-fix")
             res.committed = _git_commit(repo, [filename], msg)
 
-    # verify: re-probe the command
+    # verify: re-probe the command (capability probe, not existence)
     verify = _probe_inner(handle_control, kind, chat_key)
     res.fixed = not verify.broken
     if not res.fixed:
         res.skip_reason = "fix applied but command still broken"
+        # Roll back the source surgery: worse-or-equal is not a heal.
+        _target = filename or _snap_file
+        if _snapshot is not None and _target == _snap_file:
+            if _write_source(_snap_file, _snapshot):
+                res.rolled_back = True
+                res.skip_reason += "; source rolled back"
     # learning loop: teach the error catcher what happened
     _report_outcome(intelligence, res.fingerprint, res.fixed, res.fix_detail)
     return res
@@ -1149,3 +1192,13 @@ def heal_all(handle_control, kinds: list[str], chat_key: str = "",
         summary["cancelled_at"] = cancelled_at
         summary["truncated"] = True
     return summary
+
+
+def investigate_command_failure(exc: BaseException,
+                                kind: str = "") -> dict[str, Any]:
+    """Causal investigation for a command failure with no safe
+    auto-fix: ranked hypotheses, discriminating probes, remedy
+    extracted from the message.  The honest alternative to a shrug."""
+    from .error_intelligence import build_investigation
+    return build_investigation(
+        exc, context={"command": f"/{kind}"} if kind else {}).to_dict()

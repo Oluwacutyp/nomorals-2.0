@@ -30,6 +30,7 @@ from ..core.errors import NoMoralsError
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..core.policy import Capability
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "init_smarthome", "smarthome", "smarthome_sync"]
 
@@ -257,7 +258,7 @@ def smarthome_sync(action: str, **kwargs: Any) -> dict[str, Any]:
         loop = None
     if loop is not None:
         import concurrent.futures
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(
                 asyncio.run, smarthome(action, **kwargs)).result()
     return asyncio.run(smarthome(action, **kwargs))

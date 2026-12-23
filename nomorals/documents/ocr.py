@@ -24,7 +24,7 @@ Install hints (Debian/Ubuntu; other platforms need the same two binaries):
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger

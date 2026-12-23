@@ -76,6 +76,7 @@ from ..core.paths import nm_path
 from ..core.policy import Capability
 from ..storage.conversations import ConversationLog
 from ..storage.rowstore import attached_rows
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "READ_ONLY_CAPABILITIES",
@@ -605,7 +606,7 @@ class ReplayResult:
 def _run_with_timeout(fn: Callable[[], Any],
                       timeout_s: float) -> tuple[Any, str | None]:
     """Run ``fn`` with a per-span timeout. Returns (value, error-or-None)."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(fn)
         try:
             return future.result(timeout=max(0.1, timeout_s)), None

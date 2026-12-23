@@ -67,7 +67,7 @@ def verify_attribution(path: str | Path | None = None,
 
     assets = list(data.get("assets", []))
     if workers and int(workers) > 1 and len(assets) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(
                 max_workers=int(workers),

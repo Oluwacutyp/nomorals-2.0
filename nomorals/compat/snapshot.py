@@ -29,7 +29,7 @@ import json
 import os
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional, Sequence
 

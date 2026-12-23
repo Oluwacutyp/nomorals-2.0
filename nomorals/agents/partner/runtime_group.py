@@ -18220,27 +18220,94 @@ class RuntimeGroupMixin:
         return self._cleanup_remove(message, which="deleted")
 
     def _control_rminactive(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """Truthful /rminactive: registry coverage, dry-run default.
+
+        Authority is the requesting group admin + Devon's bot admin
+        rights in THIS group (multi-tenant: Stephanie need not be
+        present).  Bare /rminactive [days] only scans and renders
+        coverage/candidates/unknowns with declared confirm/cancel
+        buttons; removal happens only on confirm <token>."""
+        key, err = self._cleanup_gate(message)
+        if err:
+            return err
+        adapter = self._group_adapter(message.chat.platform)
+        if not self._cleanup_admin_power(adapter, message):
+            return ("I need admin rights with restrict-members in "
+                    "this group to remove inactive members — grant "
+                    "Devon admin (restrict members) here, then run "
+                    + cmd("/rminactive") + " again. Nothing removed.")
+        parts = str(tail or "").strip().split()
+        confirm = cancel = ""
         days = None
-        tail_txt = str(tail or "").strip().lower()
-        if tail_txt:
-            digits = tail_txt.rstrip("d").strip()
+        if parts and parts[0].lower() in ("confirm", "cancel"):
+            if len(parts) < 2:
+                return "usage: " + cmd("/rminactive confirm <token>")
+            if parts[0].lower() == "confirm":
+                confirm = parts[1]
+            else:
+                cancel = parts[1]
+            parts = parts[2:]
+        if parts:
+            digits = parts[0].lower().rstrip("d")
             if digits.isdigit():
                 days = max(1, min(3650, int(digits)))
             else:
-                from ...social.chat.group_cleanup import (
-                    DEFAULT_INACTIVE_DAYS)
-
-                surface = self._group_surface()
-                key = self._group_key_or_none(message)
-                current = DEFAULT_INACTIVE_DAYS
-                if key is not None:
-                    current = int(surface.cleanup_cfg(key).get(
-                        "inactive_days") or DEFAULT_INACTIVE_DAYS)
-                return ("usage: " + cmd("/rminactive [days]") + " — bare "
-                        "uses this group's window "
-                        f"({current} days).")
-        return self._cleanup_remove(message, which="inactive",
-                                    days_override=days)
+                return ("usage: " + cmd("/rminactive [days]") +
+                        " — dry-run scan; removal only via the "
+                        "confirm button it shows.")
+        from ...community.member_registry import (
+            MemberRegistry, PlatformRosterAdapter, declared_actions,
+            render_rminactive)
+        surface = self._group_surface()
+        if days is None:
+            from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
+            days = int(surface.cleanup_cfg(key).get("inactive_days")
+                       or DEFAULT_INACTIVE_DAYS)
+        registry = getattr(self, "_member_registry", None)
+        if registry is None:
+            registry = self._member_registry = MemberRegistry()
+        platform = str(message.chat.platform or "")
+        try:
+            registry.import_ledger(key, surface.members(key),
+                                   platform=platform)
+        except Exception:  # noqa: BLE001 - scan still honest
+            pass
+        if adapter is not None:
+            try:
+                registry.reconcile_with_adapter(
+                    key, PlatformRosterAdapter(adapter, message.chat,
+                                               platform=platform),
+                    platform=platform)
+            except Exception:  # noqa: BLE001 - coverage labelled
+                pass
+        actor = str(getattr(message, "sender_id", "") or "")
+        if cancel:
+            return "inactive-removal plan cancelled — nobody removed."
+        if confirm:
+            def _remover(group_key, member):  # type: ignore[no-untyped-def]
+                surfaces = member.get("surfaces") or []
+                uid = str(surfaces[0].get("surface_user_id") or "") \
+                    if surfaces else ""
+                if not uid:
+                    return {"ok": False, "error": "no surface id"}
+                outcome, why = self._cleanup_act_on(
+                    surface, key, message, adapter,
+                    {"user_id": uid, "label": member.get("label", uid)},
+                    "inactive")
+                return {"ok": outcome == "removed",
+                        "outcome": outcome, "error": why}
+            result = registry.rminactive(
+                key, days, confirm_token=confirm, remover=_remover,
+                actor=actor)
+            return render_rminactive(result)
+        result = registry.rminactive(key, days, actor=actor)
+        text = render_rminactive(result)
+        buttons = declared_actions(result)
+        if buttons:
+            from ...social.chat.tgbot_buttons import actionable
+            return actionable(text, buttons, session="rminactive",
+                              session_edit=True)
+        return text
 
     # ---- pending choice questions --------------------------------
     # The class the owner named on 2026-11-07 (the mute-length

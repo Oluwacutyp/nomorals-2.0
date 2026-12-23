@@ -347,7 +347,7 @@ class TriggerEngine:
         """
         if len(items) <= 1:
             return [fn(item) for item in items]
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         collector: dict[str, Any] = {
             "batch_key": uuid.uuid4().hex, "items": [],
@@ -911,7 +911,7 @@ class TriggerEngine:
         if len(rows) <= 1:
             results = [_one(r) for r in rows]
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=self.resolve_workers(len(rows)),
                     thread_name_prefix="nm-trigger-batch") as pool:

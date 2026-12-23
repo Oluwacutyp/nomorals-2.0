@@ -547,7 +547,7 @@ def run_housekeeping(db: Any, settings: Any = None, *,
         if len(pending) == 1:
             _run_leg(*pending[0])
             return
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(
                 max_workers=min(8, len(pending)),
                 thread_name_prefix="nm-housekeeping") as pool:

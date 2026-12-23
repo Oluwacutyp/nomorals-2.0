@@ -20,6 +20,7 @@ from .lyrics import LyricsDept
 from .quality import QaDept, QAReport
 from .rendering import RenderingDept
 from .timing import TimingDept
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 #: Fallback renderers the rework loop cycles through, in order.
 #: ``shader`` is not a separate renderer — it is the python pipe
@@ -104,7 +105,7 @@ class LyricVideoPipeline:
                          "not gated")
         # ── parallel: lyrics + timing envelope (independent) ──
         t0 = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             fut_script = pool.submit(self._resolve_script)
             fut_env = pool.submit(TimingDept.amplitude_envelope, audio)
             script = fut_script.result()

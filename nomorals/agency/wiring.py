@@ -261,7 +261,10 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
 
     def _graph_fns():
         from ..planning.graph_missions import PlanGraph, execute_graph, plan_authoring
-        return PlanGraph.from_dict, execute_graph, plan_authoring
+        # Wave 17: compile = authoring spec -> ONE plan verdict;
+        # execute = verdict on the canonical TaskGraph.
+        return (PlanGraph.from_dict, execute_graph,
+                lambda spec: plan_authoring(spec).to_verdict())
 
     graph_factory, graph_execute, graph_compile = _try(_graph_fns) or (
         None, None, None)
@@ -412,10 +415,10 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
                   "hunter is async; the deals adapter is synchronous) "
                   "— the adapter observes nothing, and purchases stay "
                   "blocked at its gates, never faked"),
-        "planner": ("delegated: deliberation is the planner's "
-                    "executor on this path; no durable plan-graph "
-                    "queue exists — injected graphs execute when "
-                    "supplied"),
+        "planner": ("ready: plan specs compile to the ONE plan "
+                    "verdict and execute on the canonical TaskGraph; "
+                    "deliberation chooser launches canonical "
+                    "missions via launch_chosen_missions"),
         "expansion": ("ready: sourcehealth re-verification runs "
                       "real in every shift (its own separate, "
                       "unlimited-by-default turn allowance — no "
@@ -448,7 +451,13 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
                  if map_agent is not None else
                  "unavailable: MapAgent construction failed"),
     }
+    def _mission_launcher(store: Any, **kwargs: Any) -> dict[str, Any]:
+        """Agency chooser above canonical missions (wave 17)."""
+        from .department import launch_chosen_missions
+        return launch_chosen_missions(store, db=db, **kwargs)
+
     return {"db": db, "adapters": adapters, "authority": authority,
+            "launch_chosen_missions": _mission_launcher,
             "gateway": gateway, "search_fn": search_fn,
             "research_organ": research_organ,
             "wisdom_organ": wisdom_organ, "impossible": impossible,

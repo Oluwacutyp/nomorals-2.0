@@ -41,12 +41,13 @@ SCHEMA = "planning-department/1"
 MODULES = ("__init__", "caps", "commerce_logistics",
            "commitment_sync", "config", "congestion",
            "counterfactual", "estimates", "failures", "graph",
-           "graph_missions", "route", "service", "department")
+           "graph_missions", "route", "service", "verdict", "department")
 CAPABILITIES = (
     "world_graph", "disruption_alerts", "routing", "eta_estimates",
     "pert", "monte_carlo", "calibration", "congestion",
     "counterfactual", "logistics", "commitment_sync",
-    "graph_missions", "caps", "failures", "service_surface",
+    "graph_missions", "plan_verdict", "taskgraph_execution",
+    "caps", "failures", "service_surface",
     "learning", "health_qa", "speed_proof",
 )
 
@@ -87,6 +88,13 @@ SPECIALISTS = (
      "capabilities": ("graph_missions",),
      "entrypoint": "nomorals.planning.graph_missions",
      "description": "Missions planned over the world graph."},
+    {"name": "plan-verdict", "unit": "verdict",
+     "capabilities": ("plan_verdict", "taskgraph_execution"),
+     "entrypoint": "nomorals.planning.verdict.PlanVerdict",
+     "description": "ONE producer verdict shape (status/steps/deps/"
+                    "criteria/evidence/failure labels/owner override) "
+                    "compiled to the canonical TaskGraph; ready-set "
+                    "parallel execution, owner lane, alternatives."},
     {"name": "caps-config-failures", "unit": "caps",
      "capabilities": ("caps", "failures"),
      "entrypoint": "nomorals.planning.caps",
@@ -209,6 +217,24 @@ def qa_self_check() -> dict[str, Any]:
     check("logistics labels quote vs fallback",
           "estimated" in logistics and "quote_source" in logistics,
           str(logistics.get("quote_source")))
+    from .verdict import execute_verdict, verdict_from_steps
+    verdict = verdict_from_steps("qa", "qa goal", [
+        {"id": "a", "name": "a"}, {"id": "b", "name": "b"},
+        {"id": "c", "name": "c", "depends_on": ["a", "b"]}])
+    out = execute_verdict(verdict, lambda s: s.id, max_parallel=4,
+                          learn=False)
+    check("plan verdict executes on canonical TaskGraph",
+          bool(out["ok"]) and verdict.status == "done"
+          and verdict.levels() == [["a", "b"], ["c"]],
+          f"status={verdict.status} levels={verdict.levels()}")
+    bad_verdict = verdict_from_steps("qa", "qa", [
+        {"id": "x", "name": "x", "depends_on": ["y"]},
+        {"id": "y", "name": "y", "depends_on": ["x"]}])
+    check("cyclic verdict is invalid with true label",
+          bad_verdict.status == "invalid" and any(
+              f.label == "dependency_cycle"
+              for f in bad_verdict.failure_labels),
+          str([f.label for f in bad_verdict.failure_labels]))
     matrix = capability_matrix()
     check("every capability owned", not matrix["uncovered"],
           str(matrix["uncovered"]))

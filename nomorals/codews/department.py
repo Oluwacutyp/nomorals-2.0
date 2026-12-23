@@ -1044,7 +1044,7 @@ def run_job(job: dict[str, Any], *, home: Any = None,
 
 def workspace_snapshot(root: str) -> dict[str, Any]:
     """Status + branches + log as parallel independent git reads."""
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     from .workspace import CodeWorkspace
 

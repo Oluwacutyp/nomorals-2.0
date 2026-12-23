@@ -547,7 +547,7 @@ class SqliteReplicator:
         snapshots = self.list_snapshots()
         if not snapshots:
             return {}
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         def check(info: Any) -> tuple[str, list[str]]:
             try:

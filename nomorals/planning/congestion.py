@@ -1171,7 +1171,7 @@ def guarded_fanout(monitor: ContentionMonitor | None,
     outcome is reported, never raised through.
     """
     import time as _time
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.lanes import PriorityLaneExecutor
 
     sleep = sleep_fn or _time.sleep
     plan = fanout_plan(monitor, [resource],
@@ -1204,8 +1204,14 @@ def guarded_fanout(monitor: ContentionMonitor | None,
                     return {"index": index, "ok": False,
                             "error": str(exc)[:200], "target": target}
 
-        with ThreadPoolExecutor(max_workers=max(1, len(wave))) as pool:
+        pool = PriorityLaneExecutor(
+            workers=max(1, len(wave)), interactive_reserve=0,
+            thread_name_prefix="nm-planning-fanout",
+            department="planning")
+        try:
             results.extend(pool.map(
                 _run, list(enumerate(wave, start=start))))
+        finally:
+            pool.shutdown(wait=True)
     results.sort(key=lambda r: r["index"])
     return results

@@ -370,7 +370,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
         finally:
             lanes.shutdown(wait=True)
     except Exception:  # noqa: BLE001 - lanes unavailable: still parallel
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="cognition-batch") as pool:

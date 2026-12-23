@@ -130,6 +130,20 @@ class Plan:
     #: WHY the plan degraded ("" when the model planned it) — the template
     #: fallback is a degradation and must never look like a clean success.
     plan_error: str = ""
+    #: Wave 17: the ONE plan verdict for this decomposition.
+    verdict: Any = field(default=None, compare=False, repr=False)
+
+    def produce_verdict(self, *, mission_id: str = "",
+                        owner_override: dict[str, Any] | None = None):
+        """Compile this decomposition to the ONE verdict shape."""
+        if self.verdict is not None and not owner_override:
+            return self.verdict
+        from ..planning.verdict import verdict_from_steps
+        self.verdict = verdict_from_steps(
+            "agent-planner", self.goal, self.steps,
+            plan_error=self.plan_error, mission_id=mission_id,
+            owner_override=owner_override, plan_id=self.plan_id)
+        return self.verdict
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -145,6 +159,8 @@ class Plan:
             "current_step": self.current_step,
             "error": self.error,
             "plan_error": self.plan_error,
+            "verdict": (self.verdict.to_dict()
+                        if self.verdict is not None else None),
         }
 
 
@@ -167,6 +183,8 @@ class PlanResult:
     #: signal.  A cancelled run is never ``success``, and a timed-out /
     #: cancelled step is never in ``results``.
     cancelled: bool = False
+    #: Wave 17: terminal ONE-verdict dict for this run.
+    verdict: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -181,6 +199,7 @@ class PlanResult:
             "summary": self.summary,
             "plan_error": self.plan_error,
             "cancelled": self.cancelled,
+            "verdict": self.verdict,
         }
 
 
@@ -193,6 +212,44 @@ class TaskExecution:
     on_progress: Optional[Callable[[str, float], None]] = None
     on_step_complete: Optional[Callable[[str, Any], None]] = None
     cancelled: bool = False
+
+
+def _terminal_verdict(plan: Plan, *, success: bool,
+                      errors: list[str],
+                      cancelled: bool = False) -> dict[str, Any]:
+    """Terminal verdict dict + true-label learning for a plan run."""
+    try:
+        from ..planning.verdict import FailureLabel, classify_failure
+        verdict = plan.produce_verdict()
+        for step in plan.steps:
+            vstep = verdict.step(step.step_id)
+            if vstep is None:
+                continue
+            vstep.status = {"completed": "done", "failed": "failed",
+                            "skipped": "skipped"}.get(
+                                step.status, step.status)
+            if step.error:
+                vstep.failure_label = classify_failure(step.error)
+                vstep.evidence["error"] = str(step.error)[:500]
+        verdict.status = ("cancelled" if cancelled else
+                          "done" if success else "failed")
+        for error in errors:
+            verdict.failure_labels.append(FailureLabel(
+                classify_failure(error), str(error)[:500],
+                source="agent-planner"))
+        try:
+            from ..planning.department import record_planning_outcome
+            record_planning_outcome(
+                "plan_verdict:agent-planner", success,
+                detail=f"{verdict.status} steps={len(plan.steps)}",
+                status=None if success else (
+                    "denied" if cancelled else "errored"))
+        except Exception:  # noqa: BLE001 - learning never breaks plans
+            pass
+        return verdict.to_dict()
+    except Exception:  # noqa: BLE001 - verdict never breaks execution
+        _log.debug("terminal verdict failed", exc_info=True)
+        return {}
 
 
 class AgentPlanner:
@@ -233,6 +290,21 @@ class AgentPlanner:
         
         _log.info("Agent Planner initialized with integrations")
     
+    async def decompose(self, goal: str, *, account: str = "",
+                        mission_id: str = "",
+                        owner_override: dict[str, Any] | None = None):
+        """Decomposition specialist: goal -> ONE plan verdict.
+
+        AgentPlanner's wave-17 role in the one system: it decomposes
+        (model or labelled template) and emits the same verdict
+        shape as every other producer; missions execute that verdict
+        on the canonical TaskGraph. ``execute()`` below remains for
+        direct integration-action runs and carries the verdict too.
+        """
+        plan = await self._generate_plan(goal, account)
+        return plan.produce_verdict(mission_id=mission_id,
+                                    owner_override=owner_override)
+
     async def execute(
         self,
         goal: str,
@@ -292,6 +364,8 @@ class AgentPlanner:
                     summary="plan failed validation and was not executed: "
                             + "; ".join(problems[:3]),
                     plan_error=plan.plan_error,
+                    verdict=_terminal_verdict(plan, success=False,
+                                              errors=problems),
                 )
 
             results = {}
@@ -416,6 +490,9 @@ class AgentPlanner:
                 duration_seconds=duration,
                 summary=self._generate_summary(plan, results, errors),
                 plan_error=plan.plan_error,
+                verdict=_terminal_verdict(
+                    plan, success=not errors, errors=errors,
+                    cancelled=bool(execution.cancelled)),
             )
             
             _log.info(f"Plan completed: {completed}/{len(plan.steps)} steps in {duration:.1f}s")
@@ -653,34 +730,30 @@ Generate the plan:"""
         return problems
 
     def execution_batches(self, plan: Plan) -> list[list[PlanStep]]:
-        """Topological batches: steps in one batch are independent and
-        run in parallel; batches run in order.  Never raises (a cycle
-        degrades to one step per batch in original order).
+        """Topological batches from the canonical TaskGraph verdict.
+
+        Steps in one batch are independent and run in parallel;
+        batches run in order. Never raises (a cycle degrades to one
+        step per batch in original order — validation reports the
+        cycle separately, execution never silently reorders it).
         """
         try:
-            idset = {s.step_id for s in plan.steps}
-            indeg = {s.step_id: 0 for s in plan.steps}
-            followers: dict[str, list[str]] = {s.step_id: [] for s in plan.steps}
-            for s in plan.steps:
-                for dep in s.depends_on:
-                    if dep in idset and dep != s.step_id:
-                        indeg[s.step_id] += 1
-                        followers[dep].append(s.step_id)
+            verdict = plan.produce_verdict()
+            if verdict.status == "invalid":
+                return [[s] for s in plan.steps]
+            graph = verdict.to_task_graph(name=f"agent-plan:{plan.plan_id}")
+            depth: dict[str, int] = {}
+            for task in graph.topological_order():
+                depth[task.name] = 1 + max(
+                    (depth[graph.tasks[d].name] for d in task.deps
+                     if d in graph.tasks), default=-1)
             by_id = {s.step_id: s for s in plan.steps}
-            order_index = {s.step_id: i for i, s in enumerate(plan.steps)}
-            remaining = set(idset)
-            batches: list[list[PlanStep]] = []
-            while remaining:
-                ready = sorted((nid for nid in remaining if indeg[nid] == 0),
-                               key=lambda nid: order_index[nid])
-                if not ready:  # cycle: break it by original order
-                    nid = min(remaining, key=lambda x: order_index[x])
-                    ready = [nid]
-                batches.append([by_id[nid] for nid in ready])
-                for nid in ready:
-                    remaining.discard(nid)
-                    for f in followers[nid]:
-                        indeg[f] -= 1
+            if not depth:
+                return []
+            batches: list[list[PlanStep]] = [
+                [] for _ in range(max(depth.values()) + 1)]
+            for step in plan.steps:
+                batches[depth[step.step_id]].append(by_id[step.step_id])
             return batches
         except Exception:  # noqa: BLE001 - never raises
             _log.debug("execution_batches failed", exc_info=True)

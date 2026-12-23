@@ -185,6 +185,11 @@ class ThemedGroup:
     language: str = ""  # i18n locale for membership messages; "" = default
     join_question: str = ""  # optional gate question; answer recorded
     join_answers: dict[str, str] = field(default_factory=dict)
+    # Members who joined while a gate question stood and have
+    # not answered yet: they are on the roster but cannot post
+    # until they answer (the gate gates, it does not decorate).
+    # Members who predated the question are never listed here.
+    pending_gate: list[str] = field(default_factory=list)
     pinned: list[str] = field(default_factory=list)  # post ids
     joined_at: dict[str, float] = field(default_factory=dict)  # member → join ts
     # Directory visibility: public (listed) / unlisted (reachable
@@ -213,6 +218,7 @@ class ThemedGroup:
             language=str(data.get("language", "")),
             join_question=str(data.get("join_question", "")),
             join_answers={str(k): str(v) for k, v in (data.get("join_answers") or {}).items()},
+            pending_gate=[str(m) for m in (data.get("pending_gate") or [])],
             pinned=[str(p) for p in (data.get("pinned") or [])],
             joined_at={str(k): float(v) for k, v in (data.get("joined_at") or {}).items()
                        if isinstance(v, (int, float))},
@@ -497,18 +503,30 @@ class GroupStore:
     def join_group(self, group_id: str, member: str, answer: str = "") -> str | None:
         """Add a member. Returns the welcome text (or gate question), or None.
 
-        Returning None means the group doesn't exist / member empty.
-        When the group has a join question, the member is added and the
-        question is returned so the chat layer can ask it; the answer is
-        recorded via :meth:`answer_join_question`.
+        Returning None means the group doesn't exist / member empty /
+        the group is private and the member is not already in it
+        (private means invite-only: an owner/admin adds people with
+        :meth:`add_member`; knowing the id is not an invitation).
+        When the group has a join question, the member is added and
+        the question is returned so the chat layer can ask it; until
+        they answer via :meth:`answer_join_question` they sit in
+        ``pending_gate`` and :meth:`post` refuses them.
         """
         if not member:
             return None
         result: dict[str, Any] = {}
 
         def _add(g: ThemedGroup) -> None:
-            if member not in g.members:
+            if (normalize_visibility(g.visibility)
+                    == VISIBILITY_PRIVATE
+                    and member not in g.members):
+                result["refused_private"] = True
+                return
+            is_new = member not in g.members
+            if is_new:
                 g.members.append(member)
+                if g.join_question and member not in g.pending_gate:
+                    g.pending_gate.append(member)
             if member not in g.roles:
                 g.roles[member] = ROLE_MEMBER
             # Onboarding drip anchor: the day-1 message rides the
@@ -518,28 +536,63 @@ class GroupStore:
                 g.joined_at[member] = _now()
             if answer and g.join_question:
                 g.join_answers[member] = answer[:500]
+                if member in g.pending_gate:
+                    g.pending_gate.remove(member)
             result["welcome"] = g.welcome
             result["question"] = g.join_question
+            result["pending"] = member in g.pending_gate
             result["joined_at"] = g.joined_at.get(member, 0.0)
 
         g = self._mutate(group_id, _add)
-        if g is None:
+        if g is None or result.get("refused_private"):
             return None
         welcome = result.get("welcome") or ""
         question = result.get("question") or ""
-        if question and not answer:
+        if question and result.get("pending"):
             return f"Welcome! 🎉\n{question}\n(answer with: /cgroup answer {group_id} <your answer>)"
         return f"Welcome! 🎉\n{welcome}" if welcome else "Welcome! 🎉"
 
     def answer_join_question(self, group_id: str, member: str, answer: str) -> bool:
+        """Record a gate answer and lift the posting hold.
+
+        Honest False when nothing was recorded (not a member, no
+        gate question, no such group) — this used to return True
+        for any existing group, so the chat layer told strangers
+        "Answer recorded" for answers it had thrown away."""
         if not member or not (answer or "").strip():
             return False
+        outcome = {"ok": False}
 
         def _ans(g: ThemedGroup) -> None:
             if member in g.members and g.join_question:
                 g.join_answers[member] = answer.strip()[:500]
+                if member in g.pending_gate:
+                    g.pending_gate.remove(member)
+                outcome["ok"] = True
 
-        return self._mutate(group_id, _ans) is not None
+        return self._mutate(group_id, _ans) is not None and outcome["ok"]
+
+    def add_member(self, group_id: str, actor: str,
+                   member: str) -> bool:
+        """Owner/admin adds a member directly — the way into a
+        private group.  The added member still faces the join
+        gate question before posting, like any joiner."""
+        if not member:
+            return False
+        outcome = {"ok": False}
+
+        def _add(g: ThemedGroup) -> None:
+            if g.role_of(actor) not in (ROLE_OWNER, ROLE_ADMIN):
+                return
+            if member not in g.members:
+                g.members.append(member)
+                if g.join_question and member not in g.pending_gate:
+                    g.pending_gate.append(member)
+            g.roles.setdefault(member, ROLE_MEMBER)
+            g.joined_at.setdefault(member, _now())
+            outcome["ok"] = True
+
+        return self._mutate(group_id, _add) is not None and outcome["ok"]
 
     def leave_group(self, group_id: str, member: str) -> bool:
         outcome = {"left": False}
@@ -550,24 +603,37 @@ class GroupStore:
                 g.roles.pop(member, None)
                 g.join_answers.pop(member, None)
                 g.joined_at.pop(member, None)
+                if member in g.pending_gate:
+                    g.pending_gate.remove(member)
                 outcome["left"] = True
 
         g = self._mutate(group_id, _leave)
         return g is not None and outcome["left"]
 
-    def set_language(self, group_id: str, language: str) -> bool:
+    def set_language(self, group_id: str, language: str,
+                     actor: str = "") -> bool:
         """Set the group's i18n locale for membership messages.
 
         The tag is stored normalized (``pt_br`` → ``pt-BR``); an
         unusable tag clears the setting back to the default.
-        Returns False when the group does not exist.
+        Returns False when the group does not exist.  When an
+        ``actor`` is named (the chat layer always names one) only
+        the group's owner/admins may change it — this used to be
+        open to anyone who knew the group id, member or not.
         """
         from ..i18n.locale import normalize_locale
 
-        def _lang(g: ThemedGroup) -> None:
-            g.language = normalize_locale(language)
+        outcome = {"ok": False}
 
-        return self._mutate(group_id, _lang) is not None
+        def _lang(g: ThemedGroup) -> None:
+            if actor and g.role_of(actor) not in (
+                    ROLE_OWNER, ROLE_ADMIN):
+                return
+            g.language = normalize_locale(language)
+            outcome["ok"] = True
+
+        return self._mutate(group_id, _lang) is not None \
+            and outcome["ok"]
 
     def member_groups(self, member: str) -> list[ThemedGroup]:
         """All groups a member belongs to — the warm pool for discovery."""
@@ -614,6 +680,10 @@ class GroupStore:
         def _q(g: ThemedGroup) -> None:
             if g.role_of(actor) in (ROLE_OWNER, ROLE_ADMIN):
                 g.join_question = (text or "").strip()[:300]
+                if not g.join_question:
+                    # Gate lifted: nobody stays held by a
+                    # question that no longer exists.
+                    g.pending_gate = []
 
         g = self._mutate(group_id, _q)
         return g is not None and g.role_of(actor) in (ROLE_OWNER, ROLE_ADMIN)
@@ -630,6 +700,8 @@ class GroupStore:
             group = self.get(group_id)
             if group is None or author not in group.members:
                 return None
+            if author in group.pending_gate:
+                return None  # join gate unanswered — read, don't post
             if announcement and group.role_of(author) not in (ROLE_OWNER, ROLE_ADMIN):
                 return None  # announcements are role-gated
             if announcement:
@@ -827,7 +899,7 @@ def format_group_card(store: GroupStore, group: ThemedGroup,
 
 def _usage() -> str:
     return (
-        "/cgroup new <name> | <topic> · join <group_id> · list · search <q>\n"
+        "/cgroup new <name> | <topic> · join <group_id> · add <group_id> <member> · list · search <q>\n"
         "/cgroup post <group_id> <text> · announce <group_id> <text>\n"
         "/cgroup show <group_id> · pin <group_id> <post_id> · unpin …\n"
         "/cgroup role <group_id> <member> <owner|admin|member>\n"
@@ -1981,6 +2053,9 @@ def _control_cgroup(tail: str, context, chat,
         if g is None:
             return f"No group `{gid}`. /cgroup list to see them."
         msg = store.join_group(gid, who)
+        if msg is None:
+            return (f"`{gid}` is private — an owner/admin has to "
+                    f"add you (/cgroup add {gid} <member>).")
         g = store.get(gid) or g
         n = len(g.members)
         note = f"\n{msg}" if msg else ""
@@ -2003,10 +2078,10 @@ def _control_cgroup(tail: str, context, chat,
             current = g.language or "en (default)"
             return (f"Group language: {current}. "
                     f"Set it: /cgroup lang {gid} <locale, e.g. es, pt-BR, yo>")
-        if store.set_language(gid, segs[1]):
+        if store.set_language(gid, segs[1], actor=who):
             g = store.get(gid) or g
             return f"Group language set to {g.language or 'en (default)'}."
-        return f"No group `{gid}`. /cgroup list to see them."
+        return "Only owners/admins can set the group language."
 
     if cmd == "answer":
         segs = rest.split(None, 2)
@@ -2025,8 +2100,22 @@ def _control_cgroup(tail: str, context, chat,
             return _group_message("Left the group.", g)
         return _group_message("Couldn't leave that group.", g)
 
+    if cmd == "add":
+        segs = rest.split(None, 1)
+        if len(segs) < 2:
+            return "Usage: /cgroup add <group_id> <member> (owners/admins)"
+        if store.add_member(segs[0], who, segs[1].strip()):
+            return f"✅ {segs[1].strip()} added to `{segs[0]}`."
+        return "Couldn't add — owners/admins only, check the group id."
+
     if cmd == "list":
-        groups = store.list_groups()
+        # Private groups are invisible to non-members here too —
+        # visibility used to bind only the directory, so /cgroup
+        # list handed every private room's name/topic/id to
+        # anyone (and the id was a working join key).
+        groups = [g for g in store.list_groups()
+                  if normalize_visibility(g.visibility)
+                  != VISIBILITY_PRIVATE or who in g.members]
         if not groups:
             return "No groups yet. Create one: /cgroup new Lagos Devs | build things together"
         lines = ["🏠 **Community groups:**"]
@@ -2039,7 +2128,9 @@ def _control_cgroup(tail: str, context, chat,
         return "\n".join(lines)
 
     if cmd == "search":
-        groups = store.search(rest)
+        groups = [g for g in store.search(rest)
+                  if normalize_visibility(g.visibility)
+                  != VISIBILITY_PRIVATE or who in g.members]
         if not groups:
             return f"No groups matching {rest!r}."
         lines = [f"🔍 **Groups matching {rest!r}:**"]
@@ -2124,7 +2215,9 @@ def _control_cgroup(tail: str, context, chat,
 
     if cmd == "show":
         g = store.get(rest.strip())
-        if g is None:
+        if g is None or (normalize_visibility(g.visibility)
+                         == VISIBILITY_PRIVATE
+                         and who not in g.members):
             return "No such group."
         return format_group_card(store, g)
 

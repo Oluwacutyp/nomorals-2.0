@@ -1349,7 +1349,10 @@ class GroupEconomy:
                             op_id: str = "") -> bool:
         now = now if now is not None else time.time()
         amount = int(amount)
-        if amount <= 0:
+        # Pseudo-members are ledger machinery, not contributors:
+        # "" is the treasury itself (a self-contribution journaled
+        # as real), bank:/jackpot: are vaults/pots.
+        if amount <= 0 or not member or self.is_pseudo_member(member):
             return False
         with self._locked(group_id):
             if op_id and self._receipt(group_id, op_id, 2):
@@ -1374,7 +1377,8 @@ class GroupEconomy:
         """Pay out of the treasury (party prize, shout-out pool, …)."""
         now = now if now is not None else time.time()
         amount = int(amount)
-        if amount <= 0:
+        if amount <= 0 or not recipient \
+                or self.is_pseudo_member(recipient):
             return False
         with self._locked(group_id):
             if op_id and self._receipt(group_id, op_id, 2):

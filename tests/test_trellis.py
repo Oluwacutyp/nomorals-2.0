@@ -377,7 +377,12 @@ def test_models_command_dispatches_trellis(monkeypatch):
     mp = _modelsprov()
     calls: list[list[str]] = []
 
-    def _fake_provision(wanted):
+    def _fake_provision(wanted, **kwargs):
+        # The chat path wires force/repair/context/progress/cancel
+        # through (slice 36 job reporting); a fake that refuses them
+        # makes control_models swallow a TypeError as "/models failed".
+        assert kwargs.get("force") is False
+        assert kwargs.get("repair") is False
         calls.append(list(wanted))
         return {"ok": True, "box": dict(BIG_LINUX_BOX),
                 "backends": {"trellis": {"ok": True, "status": "installed",

@@ -251,7 +251,7 @@ def validate_sources(project_dir: str | Path,
         return None
 
     if workers > 1 and len(py_files) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(
                 max_workers=min(workers, len(py_files)),
                 thread_name_prefix="nm-builders-validate") as pool:

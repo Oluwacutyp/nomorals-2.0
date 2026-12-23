@@ -625,7 +625,7 @@ def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
         return [registry.call(name, actor=actor, capabilities=grant,
                               **kwargs)
                 for name, kwargs in calls]
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     def _one(call: tuple[str, dict[str, Any]]) -> Any:
         name, kwargs = call

@@ -60,6 +60,12 @@ __all__ = [
     "SubsystemSupervisor",
     "RestartStrategy",
     "healing_scope",
+    "BANNED_AS_HEAL",
+    "DriftForecast",
+    "Intervention",
+    "HealDecision",
+    "PredictiveHealer",
+    "predict_drift",
 ]
 
 #: The two self-healing implementations and what each owns (M-8).
@@ -804,3 +810,288 @@ class SubsystemSupervisor:
                 }
                 for name, w in self._workers.items()
             }
+
+
+# ── Wave 17: predictive self-heal ────────────────────────────────────────
+#
+# Stephanie: self-heal that is not intelligent is the worst.  Restart
+# loops and quarantine are not healing; they are hiding.  Intelligent
+# self-heal: predict drift before failure → simulate interventions →
+# choose by expected capability → act within the autonomy seam →
+# verify with a capability probe → roll back if worse → learn.
+
+#: Intervention kinds that are never a heal on their own.  They may be
+#: emergency containment while a root fix lands, but presenting them
+#: as healing is banned: the root cause is the fix.
+BANNED_AS_HEAL = frozenset({"restart_loop", "quarantine", "suppress",
+                            "silence", "ignore"})
+
+
+@dataclass
+class DriftForecast:
+    """Where a signal is heading, and when it crosses the line."""
+    signal: str
+    current: float
+    slope_per_s: float
+    threshold: float
+    eta_s: float | None          # seconds to threshold; None = never
+    confidence: float
+    verdict: str                 # stable | drifting | critical
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"signal": self.signal, "current": round(self.current, 4),
+                "slope_per_s": round(self.slope_per_s, 6),
+                "threshold": self.threshold,
+                "eta_s": None if self.eta_s is None
+                else round(self.eta_s, 1),
+                "confidence": round(self.confidence, 3),
+                "verdict": self.verdict}
+
+
+def predict_drift(signal: str, samples: list[tuple[float, float]],
+                  threshold: float, *,
+                  horizon_s: float = 3600.0) -> DriftForecast:
+    """Forecast threshold crossing from (timestamp, value) samples.
+
+    Least-squares slope + fit quality; honest confidence (few/noisy
+    samples → low confidence, never a fabricated ETA)."""
+    if len(samples) < 2:
+        cur = samples[-1][1] if samples else 0.0
+        return DriftForecast(signal, cur, 0.0, threshold, None, 0.1,
+                             "stable")
+    xs = [s[0] - samples[0][0] for s in samples]
+    ys = [s[1] for s in samples]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    denom = sum((x - mx) ** 2 for x in xs)
+    slope = (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
+             if denom else 0.0)
+    # Fit quality → confidence.
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    ss_res = sum((y - (my + slope * (x - mx))) ** 2
+                 for x, y in zip(xs, ys))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+    confidence = max(0.05, min(0.95, 0.3 + 0.6 * max(0.0, r2)
+                               + min(0.1, n / 100)))
+    current = ys[-1]
+    eta: float | None = None
+    if slope > 0 and current < threshold:
+        eta = (threshold - current) / slope
+    elif current >= threshold:
+        eta = 0.0
+    if eta is not None and eta <= horizon_s * 0.25:
+        verdict = "critical"
+    elif eta is not None and eta <= horizon_s:
+        verdict = "drifting"
+    else:
+        verdict = "stable"
+    return DriftForecast(signal, current, slope, threshold, eta,
+                         confidence, verdict)
+
+
+@dataclass
+class Intervention:
+    """One candidate heal: what it does, what it should restore, how
+    to undo it, and how much autonomy it needs."""
+    name: str
+    kind: str                    # root_fix | reconfigure | drain | ...
+    apply: Callable[[], Any] | None = None
+    rollback: Callable[[], Any] | None = None
+    predicted_delta: float = 0.5     # expected capability gain 0..1
+    risk: float = 0.2                # 0..1
+    autonomy: int = 0                # 0 auto, 1 notify, 2 approval
+    root_cause: str = ""             # the cause this addresses
+
+
+@dataclass
+class HealDecision:
+    forecast: DriftForecast | None
+    chosen: str = ""
+    simulated: list[dict[str, Any]] = field(default_factory=list)
+    refused: list[dict[str, str]] = field(default_factory=list)
+    acted: bool = False
+    capability_before: float | None = None
+    capability_after: float | None = None
+    verified: bool | None = None
+    rolled_back: bool = False
+    learned: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"forecast": self.forecast.to_dict()
+                if self.forecast else None,
+                "chosen": self.chosen, "simulated": self.simulated,
+                "refused": self.refused, "acted": self.acted,
+                "capability_before": self.capability_before,
+                "capability_after": self.capability_after,
+                "verified": self.verified,
+                "rolled_back": self.rolled_back,
+                "learned": self.learned, "reason": self.reason}
+
+
+class PredictiveHealer:
+    """Drift → simulate → choose → act (autonomy seam) → verify →
+    rollback-if-worse → learn.  Capability is measured by a probe the
+    caller supplies (0..1: can the thing actually do its job?), never
+    by process existence."""
+
+    def __init__(self, *, max_autonomy: int = 1,
+                 approver: Callable[[Intervention], bool] | None = None,
+                 intelligence: Any = None) -> None:
+        self.max_autonomy = max_autonomy
+        self.approver = approver
+        self.intelligence = intelligence
+        self._stats: dict[str, dict[str, int]] = {}
+        self._lock = threading.RLock()
+        self.history: list[HealDecision] = []
+
+    def _success_rate(self, name: str) -> float:
+        st = self._stats.get(name, {"attempts": 0, "verified": 0})
+        # Laplace-smoothed: unknown interventions start neutral.
+        return (st["verified"] + 1) / (st["attempts"] + 2)
+
+    def simulate(self, interventions: list[Intervention],
+                 forecast: DriftForecast | None = None,
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """Score every candidate without touching the world.  Banned
+        kinds are refused here, with the reason named."""
+        simulated, refused = [], []
+        urgency = 1.0
+        if forecast is not None and forecast.verdict == "critical":
+            urgency = 1.5
+        for iv in interventions:
+            if iv.kind in BANNED_AS_HEAL:
+                refused.append({
+                    "name": iv.name, "kind": iv.kind,
+                    "reason": (f"{iv.kind} is containment, not healing; "
+                               "fix the root cause instead"
+                               + (f" ({iv.root_cause})"
+                                  if iv.root_cause else ""))})
+                continue
+            expected = (iv.predicted_delta * self._success_rate(iv.name)
+                        * urgency - 0.5 * iv.risk
+                        - 0.05 * iv.autonomy)
+            simulated.append({"name": iv.name, "kind": iv.kind,
+                              "expected_gain": round(expected, 4),
+                              "predicted_delta": iv.predicted_delta,
+                              "risk": iv.risk, "autonomy": iv.autonomy,
+                              "learned_success_rate": round(
+                                  self._success_rate(iv.name), 3),
+                              "root_cause": iv.root_cause})
+        simulated.sort(key=lambda d: -d["expected_gain"])
+        return simulated, refused
+
+    def heal(self, *, signal: str = "",
+             samples: list[tuple[float, float]] | None = None,
+             threshold: float = 1.0,
+             interventions: list[Intervention],
+             capability_probe: Callable[[], float],
+             force: bool = False) -> HealDecision:
+        """One full predictive-heal cycle.  Acts only when drift is
+        forecast (or ``force``), the chosen intervention is within
+        the autonomy seam, and a capability probe can verify it."""
+        forecast = (predict_drift(signal, samples or [], threshold)
+                    if samples else None)
+        decision = HealDecision(forecast=forecast)
+        simulated, refused = self.simulate(interventions, forecast)
+        decision.simulated, decision.refused = simulated, refused
+        if forecast is not None and forecast.verdict == "stable" \
+                and not force:
+            decision.reason = ("no drift forecast within horizon; "
+                               "watching, not acting")
+            self.history.append(decision)
+            return decision
+        if not simulated:
+            decision.reason = ("no legitimate intervention available"
+                               + ("; refused: " + ", ".join(
+                                   r["name"] for r in refused)
+                                  if refused else ""))
+            self.history.append(decision)
+            return decision
+        chosen = next(iv for iv in interventions
+                      if iv.name == simulated[0]["name"])
+        decision.chosen = chosen.name
+        if chosen.autonomy > self.max_autonomy:
+            approved = bool(self.approver and self.approver(chosen))
+            if not approved:
+                decision.reason = (
+                    f"chosen {chosen.name!r} needs autonomy "
+                    f"{chosen.autonomy} > seam {self.max_autonomy} "
+                    "and no approval — prepared, not applied")
+                self.history.append(decision)
+                return decision
+        try:
+            before = float(capability_probe())
+        except Exception as exc:  # noqa: BLE001
+            decision.reason = f"capability probe failed before: {exc}"
+            self.history.append(decision)
+            return decision
+        decision.capability_before = before
+        if chosen.apply is None:
+            decision.reason = f"{chosen.name!r} has no apply callable"
+            self.history.append(decision)
+            return decision
+        try:
+            chosen.apply()
+            decision.acted = True
+        except Exception as exc:  # noqa: BLE001
+            decision.reason = (f"apply raised {type(exc).__name__}: "
+                               f"{exc}")
+            self._learn(chosen.name, False)
+            decision.learned = f"{chosen.name} apply-failure recorded"
+            self.history.append(decision)
+            return decision
+        try:
+            after = float(capability_probe())
+        except Exception as exc:  # noqa: BLE001
+            after = before - 1.0
+            decision.reason = f"capability probe failed after: {exc}"
+        decision.capability_after = after
+        decision.verified = after > before
+        if not decision.verified and chosen.rollback is not None:
+            try:
+                chosen.rollback()
+                decision.rolled_back = True
+                decision.reason = (
+                    f"capability {before:.2f}→{after:.2f} did not "
+                    "improve; rolled back")
+            except Exception as exc:  # noqa: BLE001
+                decision.reason = (f"capability did not improve and "
+                                   f"rollback raised: {exc}")
+        elif decision.verified:
+            decision.reason = (f"capability {before:.2f}→{after:.2f} "
+                               "verified by probe")
+        else:
+            decision.reason = ("capability did not improve and no "
+                               "rollback supplied — recorded as failed")
+        self._learn(chosen.name, bool(decision.verified))
+        decision.learned = (
+            f"{chosen.name} success rate now "
+            f"{self._success_rate(chosen.name):.2f}")
+        if self.intelligence is not None:
+            try:
+                self.intelligence.learn_fix(
+                    f"heal:{chosen.name}",
+                    chosen.root_cause or chosen.name) \
+                    if decision.verified else None
+            except Exception:  # noqa: BLE001 - learning never breaks heal
+                pass
+        self.history.append(decision)
+        return decision
+
+    def _learn(self, name: str, verified: bool) -> None:
+        with self._lock:
+            st = self._stats.setdefault(name, {"attempts": 0,
+                                               "verified": 0})
+            st["attempts"] += 1
+            if verified:
+                st["verified"] += 1
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {"interventions": {
+                        k: {**v, "success_rate": round(
+                            self._success_rate(k), 3)}
+                        for k, v in self._stats.items()},
+                    "cycles": len(self.history),
+                    "max_autonomy": self.max_autonomy}

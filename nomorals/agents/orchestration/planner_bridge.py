@@ -99,6 +99,8 @@ class PlannerBridge:
         self.tools = tools
         self.max_plan_steps = max(1, int(max_plan_steps))
         self._orchestrator: MasterOrchestrator | None = None
+        #: Wave 17: last ONE-verdict produced by this bridge.
+        self.last_verdict: Any = None
 
     # ── public entry ─────────────────────────────────────────────────
 
@@ -141,6 +143,7 @@ class PlannerBridge:
                         [],
                     )
 
+            self.last_verdict = plan.produce_verdict()
             orchestrator = self._get_orchestrator()
             result = orchestrator.run(
                 goal,
@@ -160,6 +163,26 @@ class PlannerBridge:
         except Exception as exc:  # noqa: BLE001 — planned execution must not sink the loop
             _log.warning("planner bridge failed for goal %r: %s", goal[:80], exc)
             return False, f"planned execution failed: {exc}", []
+
+    def produce_verdict(self, goal: str, *,
+                        model_steps: list[dict[str, Any]] | None = None,
+                        context_hint: str = ""):
+        """Producer contract: goal -> ONE plan verdict (or None).
+
+        Model-provided steps and orchestrator decomposition both
+        land in the same verdict shape missions execute.
+        """
+        goal = (goal or "").strip()
+        if not goal:
+            return None
+        if model_steps:
+            plan = model_steps_to_plan(goal, model_steps, self.tools)
+        else:
+            plan = self._decompose_and_map(goal, context_hint)
+        if plan is None:
+            return None
+        self.last_verdict = plan.produce_verdict()
+        return self.last_verdict
 
     # ── plan construction ────────────────────────────────────────────
 
@@ -404,7 +427,10 @@ def model_steps_to_plan(
                 _log.debug("plan step %r depends on itself", step.name)
                 return None
 
-    return OrchestratorPlan(goal=goal, steps=steps, rationale="model-provided plan")
+    plan = OrchestratorPlan(goal=goal, steps=steps,
+                            rationale="model-provided plan")
+    plan.produce_verdict()
+    return plan
 
 
 def observation_from_result(result: OrchestrationResult) -> str:

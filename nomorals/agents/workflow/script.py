@@ -40,6 +40,7 @@ from .errors import WorkflowError
 from .failures import record_failure
 from .schema import validate_result
 from .store import WorkflowStore
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["ScriptRuntime", "WorkflowHandle", "validate_script"]
 
@@ -362,7 +363,7 @@ class ScriptRuntime:
                        "workflow_parallel_max_workers", 0)
         _cap = max(0, int(_cap or 0))
         workers = min(len(items), _cap) if _cap > 0 else len(items)
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=workers) as pool:
             futures = {pool.submit(_one, i, item): i
                        for i, item in enumerate(items)}

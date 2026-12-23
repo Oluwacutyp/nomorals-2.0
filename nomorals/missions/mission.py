@@ -355,6 +355,44 @@ class Mission:
 
         return render_mission_card(self)
 
+    def plan_verdict(self):
+        """The mission's ONE plan verdict (wave 17 canonical truth).
+
+        Stored at ``state["plan_verdict"]`` by the runner/producers;
+        for a legacy mission that only carries ``state["plan"]``
+        entries, the verdict is derived from them (migration by
+        reading — the next save persists the verdict beside the
+        legacy projection). Never raises: an unplannable mission
+        yields an ``invalid``/``empty_plan`` verdict, labelled.
+        """
+        from ..planning.verdict import PlanVerdict, verdict_from_steps
+        raw = (self.state or {}).get("plan_verdict")
+        if isinstance(raw, dict) and raw.get("steps") is not None:
+            verdict = PlanVerdict.from_dict(raw)
+            verdict.mission_id = verdict.mission_id or self.id
+            return verdict
+        entries = [e for e in (self.state or {}).get("plan") or []
+                   if isinstance(e, dict) and "__plan_error__" not in e]
+        steps = [{
+            "id": e.get("name"), "name": e.get("name"),
+            "goal": e.get("goal"), "role": e.get("role"),
+            "kind": e.get("kind") or "io",
+            "depends_on": e.get("depends_on") or [],
+            "payload": dict(e.get("policy") or {}),
+        } for e in entries]
+        plan_error = str((self.state or {}).get("plan_error") or "")
+        return verdict_from_steps(
+            "missions-legacy-plan", self.goal, steps,
+            plan_error=plan_error, mission_id=self.id,
+            owner_override=(self.metadata or {}).get("owner_override")
+            if isinstance((self.metadata or {}).get("owner_override"),
+                          dict) else None)
+
+    def task_graph(self):
+        """The canonical core TaskGraph for this mission's plan."""
+        return self.plan_verdict().to_task_graph(
+            name=f"mission:{self.id[:8]}")
+
 
 @dataclass
 class MissionCheckpoint:
@@ -848,10 +886,48 @@ def mission_effect_outcome(mission: "Mission", *, db: Any = None
 
 
 class MissionStore:
-    """Persistence for missions and their checkpoints."""
+    """Persistence for missions and their checkpoints.
+
+    Wave 17: this is THE canonical mission store. Every mission —
+    orchestrator, agency-chosen, reverse-RE, planning-runner
+    promoted — is a row here with its plan verdict in state and its
+    execution on the canonical TaskGraph. Shadow mission tables
+    elsewhere are migration sources / compat mirrors, never truth.
+    """
+
+    @staticmethod
+    def ensure_tables(db: Any) -> None:
+        """Create the canonical tables if absent (standalone use).
+
+        Same schema as storage migrations; idempotent. Lets a
+        department stand alone on a fresh DB without the full
+        migration stack, and lets shadow stores merge into the
+        canonical truth on any house DB.
+        """
+        db.execute("""CREATE TABLE IF NOT EXISTS missions (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            state TEXT NOT NULL DEFAULT '{}',
+            budget_wall REAL NOT NULL DEFAULT 0,
+            budget_tokens INTEGER NOT NULL DEFAULT 0,
+            spent_wall REAL NOT NULL DEFAULT 0,
+            spent_tokens INTEGER NOT NULL DEFAULT 0,
+            iterations INTEGER NOT NULL DEFAULT 0,
+            success REAL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, finished_at REAL,
+            metadata TEXT NOT NULL DEFAULT '{}')""")
+        db.execute("""CREATE TABLE IF NOT EXISTS mission_checkpoints (
+            id TEXT PRIMARY KEY, mission_id TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL, created_at REAL NOT NULL)""")
 
     def __init__(self, db: Any, *, checkpoint_limit: int = 50) -> None:
         self.db = db
+        try:
+            self.ensure_tables(db)
+        except Exception:  # noqa: BLE001 - migrations own prod schema
+            _log.debug("mission ensure_tables skipped", exc_info=True)
         self.missions = Repository(db, "missions", json_columns=("state", "metadata"))
         # Checkpoints are append-only and immutable, so the table has no
         # updated_at column. The Repository default would inject one and fail.

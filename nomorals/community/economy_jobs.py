@@ -10,25 +10,42 @@ registrar + tick, shaped like the group-rhythm clock:
 
 - one durable routine job (``__economy_claim_tick__``, default
   every 15m, cadence configurable, ``0``/``off`` retires it);
-- per claimed, economy-on group, per-member faucet modes from
-  the group's ``economy_claims`` settings (``off`` | ``nudge``
-  | ``auto``; quest defaults auto, daily/mining nudge — all
+- per claimed, economy-on group, per-faucet modes from the
+  group's ``economy_claims`` settings (``off`` | ``nudge`` |
+  ``auto``; quest defaults auto, daily/mining nudge — all
   configurable per group, read fresh every pass);
 - auto-claims ride the organs themselves, so the ledger stays
   the idempotency authority (a second tick pays nobody twice);
-- nudges batch into ONE designed card per group per pass with
-  claim buttons that match what the card displays, plus
-  individually copyable commands;
-- dedupe stamps in the group's extras: a daily nudge fires
-  once per member per day, a quest nudge once per quest
-  period, a mining nudge at most every
-  ``nudge_cooldown_s`` (configurable, 0 = every pass), a
-  cap-blocked notice once per member/faucet/day;
+- the audience is canonical people, never raw ledger
+  identities (``GroupSurface.economy_claimants``): one person
+  under two ids is one claimant, bots/Devon herself/system
+  accounts/people who left are not claimants at all, and a
+  faucet counts only when it is actually claimable for that
+  person across all their identities (a daily claimed under
+  one id is claimed; a quest completed under one id and
+  claimed under another is done);
+- personal details — who, which quest, how much, cap blocks
+  — go to the person by DM, one aggregated card per person
+  per pass with claim buttons matching what it displays.
+  The group sees at most ONE concise summary: how many
+  members have sparks ready plus the claim commands.  No
+  roster, no names, no phone numbers or raw ids in the
+  group, ever (the 2026-12-23 screenshot defect);
+- dedupe stamps in the group's extras, keyed by a hashed
+  canonical person key: a daily nudge fires once per person
+  per day, a quest nudge once per quest period, a mining
+  nudge at most every ``nudge_cooldown_s`` (configurable,
+  0 = every pass), a cap-blocked notice once per
+  person/faucet/day, the group summary at most every
+  ``summary_cooldown_s``.  A stamp is written only when its
+  message actually went out, so an undelivered DM is
+  retried next pass, never consumed silently;
 - silent hours hold the whole pass for that group (nothing is
   claimed or nudged into the quiet; the next pass after the
   window does the work — held, never dropped);
 - unclaimed groups and economy-off groups are skipped whole;
-  every auto-claim and nudge card journals to the group audit.
+  every auto-claim and delivered card journals to the group
+  audit (counts only on the card line).
 """
 from __future__ import annotations
 
@@ -67,17 +84,28 @@ def ensure_economy_claim_jobs(scheduler: Any, *,
                               ECONOMY_TOOL, routine=True)
 
 
-def _member_label(surface: Any, key: str, user_id: str) -> str:
-    member = surface.member(key, user_id) or {}
-    name = str(member.get("name") or member.get("username")
-               or user_id)
-    return name
+def _dedupe_buttons(
+        buttons: list[tuple[str, str]]
+) -> list[list[tuple[str, str]]]:
+    """Identical buttons collapse (many faucets, one daily
+    button); Home rides every card; two per row."""
+    seen: set[str] = set()
+    flat: list[tuple[str, str]] = []
+    for label, action in buttons:
+        if action not in seen:
+            seen.add(action)
+            flat.append((label, action))
+    if "quests" not in seen:
+        flat.append(("🏠 Home", "quests"))
+    return [flat[i:i + 2] for i in range(0, len(flat), 2)]
 
 
-def _render_card(surface: Any, key: str,
-                 auto_lines: list[str],
-                 nudge_lines: list[str],
-                 buttons: list[list[tuple[str, str]]]) -> str:
+def _render_person_card(surface: Any, key: str,
+                        auto_lines: list[str],
+                        nudge_lines: list[str]) -> str:
+    """One person's DM card: their faucets, their amounts,
+    their claim commands.  This text is personal and is only
+    ever sent to that person."""
     from ..social.chat.typography import Card, cmd
 
     card = Card("economy", title="Sparks waiting", icon="✨")
@@ -87,9 +115,43 @@ def _render_card(surface: Any, key: str,
         card.block_lines(nudge_lines, title="Ready to claim")
     card.note(
         "tap a button, or copy a command: " + cmd("/daily")
-        + " · " + cmd("/mine") + " · " + cmd("/quests")
-        + " — modes are per-group (economy_claims: "
-        "off|nudge|auto per faucet)")
+        + " · " + cmd("/mine") + " · " + cmd("/quests"))
+    return surface._card_render(key, card)
+
+
+def _render_summary_card(surface: Any, key: str, *,
+                         ready_members: int,
+                         auto_count: int, auto_sparks: int,
+                         cap_blocked: int,
+                         faucets: list[str]) -> str:
+    """The whole group-facing surface of a pass: counts and
+    claim commands.  No names, no ids, no per-person lines —
+    whoever taps a button claims their own sparks."""
+    from ..social.chat.typography import Card, cmd
+
+    card = Card("economy", title="Sparks waiting", icon="✨")
+    lines: list[str] = []
+    if ready_members:
+        noun = "member has" if ready_members == 1 \
+            else "members have"
+        lines.append(
+            f"✨ {ready_members} {noun} sparks ready to claim.")
+    if auto_count:
+        lines.append(
+            f"🏅 {auto_count} claim(s) auto-claimed "
+            f"(+{auto_sparks} sparks) — receipts by DM.")
+    if cap_blocked:
+        lines.append(
+            f"🧢 {cap_blocked} claim(s) are waiting on the "
+            f"earn cap; they stay claimable.")
+    commands = {"daily": "/daily", "mining": "/mine",
+                "quest": "/quests"}
+    shown = [cmd(commands[f]) for f in
+             ("daily", "mining", "quest") if f in faucets]
+    if shown:
+        lines.append("Claim yours: " + " · ".join(shown)
+                     + " — your details are in your DMs.")
+    card.block_lines(lines)
     return surface._card_render(key, card)
 
 
@@ -104,7 +166,7 @@ def run_economy_claim_tick_once(
     absent it is built from the context gateway.  With no
     sender the pass still auto-claims (the ledger work needs
     no transport) but nudges hold — a nudge stamp is only
-    written when its card actually went out, so an undelivered
+    written when its DM actually went out, so an undelivered
     reminder is retried next pass, never consumed silently.
 
     NOTE on parallelism: this pass stays serial per group BY
@@ -135,7 +197,9 @@ def run_economy_claim_tick_once(
     adapters_by_platform = dict(adapters or [])
     summary: dict[str, Any] = {
         "ok": True, "groups": 0, "auto_claimed": 0,
-        "nudged_groups": 0, "cap_blocked": 0, "held": 0,
+        "auto_sparks": 0, "nudged_groups": 0,
+        "dm_nudged": 0, "dm_failed": 0, "ready_members": 0,
+        "cap_blocked": 0, "held": 0,
         "skipped": 0, "failed": []}
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
 
@@ -178,6 +242,8 @@ def run_economy_claim_tick_once(
             detail=f"groups={summary['groups']} "
                    f"auto_claimed={summary['auto_claimed']} "
                    f"nudged={summary['nudged_groups']} "
+                   f"dm={summary['dm_nudged']} "
+                   f"ready={summary['ready_members']} "
                    f"held={summary['held']} "
                    f"failed={len(summary['failed'])}",
             status=None if not summary["failed"] else "errored")
@@ -198,68 +264,106 @@ def _tick_group(surface: Any, key: str, platform: str,
     stamps: dict[str, Any] = dict(
         extras.get("economy_claim_stamps") or {})
     summary["groups"] += 1
-    auto_lines: list[str] = []
-    nudge_lines: list[str] = []
-    buttons: list[list[tuple[str, str]]] = []
-    pending_stamps: dict[str, Any] = {}
+    audience = cfg.get("audience") or "dm+summary"
+    want_dm = "dm" in audience
+    want_summary = "summary" in audience
+    announce_auto = bool(cfg.get("announce_auto", True))
 
-    def _stamped(stamp_key: str) -> bool:
-        return stamp_key in stamps or stamp_key in pending_stamps
+    # Per-person outcomes for this pass.
+    people_out: list[dict[str, Any]] = []
+    ready_members = 0
+    ready_faucets: set[str] = set()
+    auto_count = 0
+    auto_sparks = 0
+    cap_count = 0
+    new_activity = False
 
-    def _stamp(stamp_key: str) -> None:
-        pending_stamps[stamp_key] = now
+    for person in surface.economy_claimants(key):
+        pkey = person["person_key"]
+        label = person["label"]
+        rep = person["user_id"]
+        ids = list(person["ids"])
+        auto_lines: list[str] = []
+        nudge_lines: list[str] = []
+        buttons: list[tuple[str, str]] = []
+        pending: dict[str, Any] = {}
+        person_ready = False
 
-    members = [uid for uid, rec in
-               sorted(surface.members(key).items())
-               if uid and not (rec or {}).get("is_bot")
-               and not str(uid).startswith(("bank:", "jackpot:"))]
-    for user_id in members:
-        label = _member_label(surface, key, user_id)
-        # ── quests ──────────────────────────────────────────
+        def _stamped(stamp_key: str) -> bool:
+            return stamp_key in stamps or stamp_key in pending
+
+        def _stamp(stamp_key: str) -> None:
+            pending[stamp_key] = now
+
+        # ── quests ──────────────────────────────────────
         if cfg["quest"] != "off":
-            progress = econ.quest_progress(key, user_id, now)
-            for quest_id, quest in progress.items():
-                if not quest.get("complete") \
-                        or quest.get("claimed") \
-                        or quest.get("locked"):
-                    # A locked welcome-chain step is neither
-                    # claimable nor cap-blocked: the earlier steps
-                    # must complete first.  Counting it as
-                    # cap-blocked mislabels it and nudges a claim
-                    # button that cannot pay.
+            # Judge each quest across every identity: complete
+            # anywhere counts, claimed anywhere is done, and
+            # the claim executes under the identity holding
+            # the progress.
+            quests: dict[str, dict[str, Any]] = {}
+            for uid in ids:
+                for quest_id, quest in econ.quest_progress(
+                        key, uid, now).items():
+                    row = quests.setdefault(quest_id, {
+                        "quest": quest, "holder": uid,
+                        "complete": False, "claimed": False,
+                        "locked": True})
+                    if quest.get("claimed"):
+                        row["claimed"] = True
+                    if quest.get("complete") \
+                            and not quest.get("locked"):
+                        row["complete"] = True
+                        row["locked"] = False
+                        row["holder"] = uid
+                        row["quest"] = quest
+            for quest_id in sorted(quests):
+                row = quests[quest_id]
+                quest = row["quest"]
+                if not row["complete"] or row["claimed"]:
+                    # Incomplete, already claimed, or a locked
+                    # welcome-chain step (earlier steps first):
+                    # not claimable, not cap-blocked, not
+                    # counted.
                     continue
+                person_ready = True
+                ready_faucets.add("quest")
+                holder = row["holder"]
                 # The member-aware bucket: calendar for
                 # daily/weekly, the member's join epoch for
                 # welcome — the same bucket claim_quest records
-                # the claim under.  _period_key("welcome", now)
-                # embeds the raw timestamp, so a cap stamp written
-                # on one pass never matched the next pass's key
-                # and the quest re-nudged every pass.
+                # the claim under.
                 period = econ._quest_period_key(
-                    key, user_id, QUESTS[quest_id]["period"], now)
+                    key, holder, QUESTS[quest_id]["period"], now)
                 if cfg["quest"] == "auto":
-                    if not econ.is_verified(key, user_id):
-                        econ.verify_member(key, user_id)
-                    entry = econ.claim_quest(key, user_id,
-                                             quest_id, now=now)
+                    if not econ.is_verified(key, holder):
+                        econ.verify_member(key, holder)
+                    entry = econ.claim_quest(
+                        key, holder, quest_id, now=now)
                     if entry is not None:
                         summary["auto_claimed"] += 1
+                        summary["auto_sparks"] += int(entry.amount)
+                        auto_count += 1
+                        auto_sparks += int(entry.amount)
                         surface._audit(
                             key, "economy_auto_claim",
-                            user_id=user_id, faucet="quest",
+                            user_id=holder, faucet="quest",
                             quest=quest_id,
                             amount=int(entry.amount))
-                        if cfg.get("announce_auto", True):
+                        if announce_auto:
                             auto_lines.append(
                                 f"🏅 {label} — quest "
                                 f"**{quest['name']}** "
                                 f"+{int(entry.amount)} sparks")
+                            new_activity = True
                         continue
                     # Complete but unpayable: the group's earn
                     # cap is the blocker (verified above, not
-                    # yet claimed).  Surface it, deduped.
+                    # yet claimed).  Surface it to the person,
+                    # deduped.
                     summary["cap_blocked"] += 1
-                    stamp_key = (f"cap:quest:{user_id}:"
+                    cap_count += 1
+                    stamp_key = (f"cap:quest:{pkey}:"
                                  f"{quest_id}:{period}")
                     if not _stamped(stamp_key):
                         _stamp(stamp_key)
@@ -269,11 +373,12 @@ def _tick_group(surface: Any, key: str, platform: str,
                             f"but the earn cap blocks the "
                             f"payout; it stays claimable: "
                             + cmd(f"/quests claim {quest_id}"))
-                        buttons.append([(
+                        buttons.append((
                             f"🏅 Claim {quest['name']}",
-                            f"quests claim {quest_id}")])
+                            f"quests claim {quest_id}"))
+                        new_activity = True
                 else:  # nudge
-                    stamp_key = (f"nudge:quest:{user_id}:"
+                    stamp_key = (f"nudge:quest:{pkey}:"
                                  f"{quest_id}:{period}")
                     if _stamped(stamp_key):
                         continue
@@ -283,31 +388,41 @@ def _tick_group(surface: Any, key: str, platform: str,
                         f"**{quest['name']}** complete "
                         f"(+{int(quest['reward'])}): "
                         + cmd(f"/quests claim {quest_id}"))
-                    buttons.append([(
+                    buttons.append((
                         f"🏅 Claim {quest['name']}",
-                        f"quests claim {quest_id}")])
-        # ── daily ───────────────────────────────────────────
+                        f"quests claim {quest_id}"))
+                    new_activity = True
+        # ── daily ───────────────────────────────────────
         if cfg["daily"] != "off":
-            status = surface.daily_status(key, user_id, now=now)
-            if not status["claimed_today"]:
+            statuses = [surface.daily_status(key, uid, now=now)
+                        for uid in ids]
+            if not any(s["claimed_today"] for s in statuses):
+                person_ready = True
+                ready_faucets.add("daily")
                 if cfg["daily"] == "auto":
-                    result = surface.daily_claim(key, user_id,
+                    result = surface.daily_claim(key, rep,
                                                  now=now)
                     if result.get("ok"):
                         summary["auto_claimed"] += 1
+                        summary["auto_sparks"] += int(
+                            result["amount"])
+                        auto_count += 1
+                        auto_sparks += int(result["amount"])
                         surface._audit(
                             key, "economy_auto_claim",
-                            user_id=user_id, faucet="daily",
+                            user_id=rep, faucet="daily",
                             amount=int(result["amount"]))
-                        if cfg.get("announce_auto", True):
+                        if announce_auto:
                             auto_lines.append(
                                 f"🌅 {label} — daily "
                                 f"+{int(result['amount'])} "
                                 f"sparks (streak "
                                 f"{int(result['streak'])})")
+                            new_activity = True
                     elif result.get("reason") == "cap":
                         summary["cap_blocked"] += 1
-                        stamp_key = f"cap:daily:{user_id}:{today}"
+                        cap_count += 1
+                        stamp_key = f"cap:daily:{pkey}:{today}"
                         if not _stamped(stamp_key):
                             _stamp(stamp_key)
                             nudge_lines.append(
@@ -316,111 +431,190 @@ def _tick_group(surface: Any, key: str, platform: str,
                                 f"claim when it lifts: "
                                 + cmd("/daily"))
                             buttons.append(
-                                [("🌅 Claim daily", "daily")])
+                                ("🌅 Claim daily", "daily"))
+                            new_activity = True
                 else:
-                    stamp_key = f"nudge:daily:{user_id}:{today}"
+                    stamp_key = f"nudge:daily:{pkey}:{today}"
                     if not _stamped(stamp_key):
                         _stamp(stamp_key)
-                        streak = int(status["streak"] or 0)
+                        streak = max(
+                            int(s["streak"] or 0)
+                            for s in statuses)
                         nudge_lines.append(
                             f"🌅 {label} — daily unclaimed"
                             + (f" (streak {streak} at risk)"
                                if streak else "")
                             + ": " + cmd("/daily"))
                         buttons.append(
-                            [("🌅 Claim daily", "daily")])
-        # ── mining ──────────────────────────────────────────
+                            ("🌅 Claim daily", "daily"))
+                        new_activity = True
+        # ── mining ──────────────────────────────────────
         if cfg["mining"] != "off":
-            mstatus = econ.mining_status(key, user_id, now=now)
-            if mstatus["ready"]:
+            mstatuses = [econ.mining_status(key, uid, now=now)
+                         for uid in ids]
+            # Ready for the person only when every identity is
+            # off cooldown: a claim under one id starts the
+            # person's cooldown, it does not leave a second
+            # claim waiting under the other.
+            if all(m["ready"] for m in mstatuses):
+                person_ready = True
+                ready_faucets.add("mining")
+                rate = max(int(m["rate"]) for m in mstatuses)
                 if cfg["mining"] == "auto":
-                    if not econ.is_verified(key, user_id):
-                        econ.verify_member(key, user_id)
-                    entry = econ.mining_claim(key, user_id,
-                                              now=now)
+                    if not econ.is_verified(key, rep):
+                        econ.verify_member(key, rep)
+                    entry = econ.mining_claim(key, rep, now=now)
                     if entry is not None:
                         summary["auto_claimed"] += 1
+                        summary["auto_sparks"] += int(entry.amount)
+                        auto_count += 1
+                        auto_sparks += int(entry.amount)
                         surface._audit(
                             key, "economy_auto_claim",
-                            user_id=user_id, faucet="mining",
+                            user_id=rep, faucet="mining",
                             amount=int(entry.amount))
-                        if cfg.get("announce_auto", True):
+                        if announce_auto:
                             auto_lines.append(
                                 f"⛏️ {label} — mining "
                                 f"+{int(entry.amount)} sparks")
+                            new_activity = True
                     else:
                         summary["cap_blocked"] += 1
-                        stamp_key = f"cap:mining:{user_id}:{today}"
+                        cap_count += 1
+                        stamp_key = f"cap:mining:{pkey}:{today}"
                         if not _stamped(stamp_key):
                             _stamp(stamp_key)
                             nudge_lines.append(
                                 f"🧢 {label} — mining is ready "
                                 f"but the earn cap blocks it: "
                                 + cmd("/mine"))
-                            buttons.append(
-                                [("⛏️ Mine", "mine")])
+                            buttons.append(("⛏️ Mine", "mine"))
+                            new_activity = True
                 else:
                     cooldown = float(
                         cfg.get("nudge_cooldown_s") or 0)
-                    stamp_key = f"nudge:mining:{user_id}"
+                    stamp_key = f"nudge:mining:{pkey}"
                     last = float(stamps.get(stamp_key) or 0)
                     if cooldown and now - last < cooldown:
                         pass
-                    elif stamp_key in pending_stamps:
+                    elif stamp_key in pending:
                         pass
                     else:
                         _stamp(stamp_key)
                         nudge_lines.append(
                             f"⛏️ {label} — mining ready "
-                            f"(+{int(mstatus['rate'])}): "
-                            + cmd("/mine"))
-                        buttons.append([("⛏️ Mine", "mine")])
+                            f"(+{rate}): " + cmd("/mine"))
+                        buttons.append(("⛏️ Mine", "mine"))
+                        new_activity = True
 
-    if not auto_lines and not nudge_lines:
+        if person_ready:
+            ready_members += 1
+        if auto_lines or nudge_lines:
+            people_out.append({
+                "person": person, "auto_lines": auto_lines,
+                "nudge_lines": nudge_lines, "buttons": buttons,
+                "pending": pending})
+
+    summary["ready_members"] += ready_members
+    if not people_out:
         # Nothing to say.  Stamps only ever ride a delivered
-        # card, so a quiet pass writes nothing.
+        # message, so a quiet pass writes nothing.
         surface.store.save()
         return
     if send is None:
         # Auto-claims already landed in the ledger (audited);
-        # the card — and its nudge stamps — hold for a pass
-        # with a live sender.
+        # the DMs, the summary — and their stamps — hold for a
+        # pass with a live sender.
         summary["sender_error"] = (
             "economy claim tick has no live sender; nudges "
             "hold for the next pass")
         surface.store.save()
         return
-    # Dedupe identical buttons (many members, one daily button)
-    # while keeping every displayed faucet tappable; Home rides
-    # every card.
-    seen: set[str] = set()
-    flat: list[tuple[str, str]] = []
-    for row in buttons:
-        for label_btn, action in row:
-            if action not in seen:
-                seen.add(action)
-                flat.append((label_btn, action))
-    flat.append(("🏠 Home", "quests"))
-    button_rows = [flat[i:i + 2]
-                   for i in range(0, len(flat), 2)]
-    text = _render_card(surface, key, auto_lines, nudge_lines,
-                        button_rows)
-    mode = ("HTML" if platform.startswith("telegram")
-            and "<" in text else "")
-    result = send(platform, chat_ref.parse(key, kind="group"),
-                  text, buttons=button_rows, parse_mode=mode)
-    sent_ok = result if isinstance(result, bool) else bool(
-        getattr(result, "ok", False))
-    if sent_ok:
-        stamps.update(pending_stamps)
+
+    def _deliver(chat: Any, text: str,
+                 button_rows: list) -> bool:
+        mode = ("HTML" if platform.startswith("telegram")
+                and "<" in text else "")
+        try:
+            result = send(platform, chat, text,
+                          buttons=button_rows, parse_mode=mode)
+        except Exception:  # noqa: BLE001 - one bad DM
+            return False
+        return result if isinstance(result, bool) else bool(
+            getattr(result, "ok", False))
+
+    delivered_stamps: dict[str, Any] = {}
+    dm_delivered = 0
+    if want_dm:
+        for out in people_out:
+            person = out["person"]
+            text = _render_person_card(
+                surface, key, out["auto_lines"],
+                out["nudge_lines"])
+            chat = chat_ref(
+                platform=platform, chat_id=person["dm_id"],
+                kind="dm", peer=person["dm_id"])
+            if _deliver(chat, text,
+                        _dedupe_buttons(out["buttons"])):
+                dm_delivered += 1
+                summary["dm_nudged"] += 1
+                delivered_stamps.update(out["pending"])
+            else:
+                summary["dm_failed"] += 1
+
+    summary_sent = False
+    if want_summary and new_activity:
+        cooldown = float(cfg.get("summary_cooldown_s") or 0)
+        last_summary = float(
+            extras.get("economy_claim_summary_at") or 0)
+        # One summary per cooldown window per group (a stuck
+        # DM retrying every pass must not re-post the summary
+        # every pass); auto-claim receipts always announce.
+        # Summary-only audience is exempt: the summary is its
+        # only delivery, and its stamps already stop repeats
+        # until something new is ready.
+        if not want_dm \
+                or auto_count and announce_auto \
+                or not cooldown \
+                or now - last_summary >= cooldown:
+            group_buttons: list[tuple[str, str]] = []
+            if "daily" in ready_faucets:
+                group_buttons.append(("🌅 Claim daily", "daily"))
+            if "mining" in ready_faucets:
+                group_buttons.append(("⛏️ Mine", "mine"))
+            if "quest" in ready_faucets:
+                group_buttons.append(("🏅 Quests", "quests"))
+            text = _render_summary_card(
+                surface, key, ready_members=ready_members,
+                auto_count=auto_count if announce_auto else 0,
+                auto_sparks=auto_sparks if announce_auto else 0,
+                cap_blocked=cap_count,
+                faucets=sorted(ready_faucets))
+            summary_sent = _deliver(
+                chat_ref.parse(key, kind="group"), text,
+                _dedupe_buttons(group_buttons))
+            if summary_sent:
+                extras["economy_claim_summary_at"] = now
+                if not want_dm:
+                    # Summary-only audience: the summary IS the
+                    # nudge delivery, so its stamps commit.
+                    for out in people_out:
+                        delivered_stamps.update(out["pending"])
+
+    if delivered_stamps:
+        stamps.update(delivered_stamps)
         # Prune stamps older than 40 days so the extras block
         # stays bounded by activity, not by history.
         cutoff = now - 40 * 86400
         stamps = {k: v for k, v in stamps.items()
                   if float(v or 0) >= cutoff}
         extras["economy_claim_stamps"] = stamps
+    if dm_delivered or summary_sent:
         summary["nudged_groups"] += 1
-        surface._audit(key, "economy_claim_card",
-                       auto=len(auto_lines),
-                       nudges=len(nudge_lines))
+        surface._audit(
+            key, "economy_claim_card", auto=auto_count,
+            nudges=sum(len(o["nudge_lines"])
+                       for o in people_out),
+            ready=ready_members, dm=dm_delivered,
+            summary=summary_sent)
     surface.store.save()

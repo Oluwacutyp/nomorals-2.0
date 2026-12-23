@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-16 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,742 (`tests/test_*.py`)
-- **Test functions:** 56,350 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-17 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,756 (`tests/test_*.py`)
+- **Test functions:** 56,581 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,529,793 non-blank, non-comment lines across 6,570 files (1,682,635 lines in `nomorals/` across 3,789 files)
+- **Python in repo:** 2,553,179 non-blank, non-comment lines across 6,612 files (1,701,251 lines in `nomorals/` across 3,817 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 253 `nm` CLI
@@ -297,3 +297,116 @@ Failure queue by root-cause category (59 failures, 23 files):
 4. Run both shards in CI (or a clean, unthrottled box) and
    record executed/collected/passed/failed/skipped + wall
    time here. Until then: **not green, not claimed green.**
+
+## Wave-17C — wave-15 queue verification + new slice (2026-12-23, worker C)
+
+Status: **NOT GREEN — full sharded run still owed (CR-14 above).**
+Base `92cd2dcd`. Runner: `env -i HOME=/tmp/w17c NM_HOME=/tmp/w17c/nm
+TMPDIR=~/workspace/suite-runs-w17c/tmpdir PATH=/usr/bin:/bin
+~/workspace/nomorals-sandbox/venv/bin/python -m pytest … -q
+-p no:cacheprovider --junitxml=…` (Python 3.12.3, pytest 9.2.0).
+Logs/junit/file-lists: `~/workspace/suite-runs-w17c/`.
+
+### Wave-15 failing categories re-verified (clean start, shared finish)
+
+27 previously-failing files (both collection errors; capability,
+census, scheduler/pulse, browser, mesh/gateway, models_broker,
+gridcraft/codews/d16p4/error-scan/train/attribution misc):
+**862 collected = 862 executed, 859 passed, 2 failed, 0 errors,
+1 skipped, wall 612 s**, exit 1. Wave 16 fixed the collection
+errors and categories 1–3, 5–7 as sampled here. The 2 remaining
+failures are both partner/runtime surface (worker B):
+`test_browser_user_sessions::test_browser_proxy_switch_relaunches_and_relinks`
+(stale watcher parks relaunched session: control `idle` != `owner`)
+and `test_d16p4_send_long_routing::TestSeam::test_long_output_arrives_as_intro_and_recovers`
+(intro lost the "nothing is cut" reassurance). Caveat: the tree was
+clean at launch; other wave-17 builders' edits landed during the run.
+
+### New representative slice (different files)
+
+Definition: sorted `tests/test_*.py` (2,756 files), every file with
+1-based index `NR % 24 == 7` → **114 files**, all odd-indexed
+(shard-1 side), zero overlap with the wave-15 every-8th-shard-0
+slice and with the verification list above. Bounded at 1,500 s;
+finished inside the bound: **2,122 collected = 2,122 executed,
+2,037 passed, 57 failed, 0 errors, 28 skipped, wall 1,087 s**,
+exit 1. Shared-tree caveat: 189 dirty paths (workers A/B/D in
+flight) at slice start, so the 57 failing nodes were re-run on a
+clean `git archive HEAD` export: **57 executed, 45 failed,
+12 passed, wall 162 s**. The 12 that passed there
+(`test_gapfix_analytics_export` CLI class) are order-dependent:
+their `setUp` assumed `~/workspace/analyticsexport-verify` already
+existed (a sibling class creates it); under an isolated HOME they
+fail whenever they run first. All 57 are therefore base failures,
+not in-flight breakage.
+
+### Root-cause fixes landed by worker C (22 of the 57)
+
+- **Isolated-HOME scratch (12)** — analytics-export tests now create
+  their scratch root via one `_scratch_dir()` helper. Same
+  `Path.home() / "workspace"` assumption exists in ~19 other test
+  files (queue below).
+- **Optional browser stack (2)** — htmlcapture real-browser tests
+  gate on `provision.playwright_usable()` (the
+  `test_videogen_html_commands` precedent): skip where
+  playwright/chromium is absent, run where present.
+- **Silent excepts (2)** — `os/resources_failures` learning hand-off
+  logs instead of `pass`; edit_engine's 8 untagged silent sites
+  (audio/beat_cut/qa_measure) now `record_failure(...)` to the
+  department ledger, the OCR optional-engine probe is noqa-tagged
+  deliberate, and the remainder test scans this checkout (it pinned
+  a hardcoded `/home/hatch/workspace/nm113-tree` path and silently
+  scanned nothing in CI) asserting the exact 8 deliberate probes.
+- **Python floor (1)** — 4 PEP 701 multiline f-strings
+  (`cmdline/commands/webgame.py` ×2, `music/download.py`,
+  `webgames/chat.py`) rewritten 3.11-compatible.
+- **Stale-contract tests (5)** — commerce tool test sets `NM_HOME`
+  (slice-194 home seam) instead of patching `expanduser` (it was
+  writing to the ambient home); setup promote-local pins the
+  wave-16 home-`.env`-first boot contract (cwd `.env` untouched
+  without `NM_LOAD_CWD_ENV`); trellis provision fake accepts the
+  wired `force/repair/context/progress/cancel` kwargs; hash_crack
+  test pins deny-closed (`exec.code`) then calls with the minimal
+  grant; source-health asserts `health_plus` gone while
+  `nomorals/sources/` is a live department again.
+
+Fixed-set rerun (fresh `HOME=/tmp/w17c2`): 50 executed,
+46 passed, 3 skipped, 1 failed (a `str()` assertion bug in the new
+hash_crack pin, corrected; node re-run green), wall 105 s.
+Adjacent full files (`test_edit_engine_failures`,
+`test_resources_analysis_failures`, `test_gapfix_commerce`,
+`test_setup_pass49`): **60 executed, 60 passed, wall 12 s**.
+
+### Remaining queue from this slice (35) + verification (2)
+
+- **Worker B, partner/runtime + browser (24 + 2):**
+  viewbrowser takeover (7, `_user_session_store` seam +
+  `NM_TAKEOVER_BASE_URL`), browser_engines builtin (1),
+  novel_reading pager (2, `_ref_from_key`), partner_style hard
+  cap (1), truthbuild vv per-chat (4), musicsweep fallthrough (4,
+  `verify(expected_title=…)` drift), books list/status
+  ActionableMessage (1), games gifting copy (1), wp_economy
+  `_control_top/_control_treasury` ActionableMessage-vs-str (3);
+  plus the 2 verification failures above.
+- **Worker D, social/chat + site (4):** delivery_fallback
+  Telegram 429/403 (3, `_api_conn_lock` absent on the adapter
+  double), wp_economy bundle page count 11 vs 10
+  (`groups/index.html` materialised).
+- **Worker A, context/missions (2):** skillbook ContextSeam —
+  engine builds no `skills` section, long skills not loaded whole.
+- **Census/registry — report only, no edits by C (5):**
+  duplicate class names (2; allowlist drift incl. new
+  `Backend`/`DepartmentStateStore`/`LaneFull` homes), skillbook
+  layer groups vs layering-test map (1), CLI command index census
+  pin 244 vs live 253 (1; index itself in sync, 253 matches the
+  census above), `nomorals.__main__.__all__` entry-shim surface (1).
+- **Pattern queue:** ~19 test files assume
+  `Path.home() / "workspace" / …` scratch exists, and several pin
+  hardcoded `/home/hatch/workspace/…` dev paths
+  (beat_producer, gapfix_speedtest, gapfix_watchtower,
+  osint_telegramdb, security_breach, …) — each is a latent
+  isolated-HOME/CI failure of the analytics kind.
+
+Next: B/D/A queues above, census re-derivation by the integrator,
+then the owed full sharded run. Until it lands here executed ==
+collected with zero failures/errors: **not green, not claimed green.**

@@ -68,6 +68,7 @@ from .base import (
     ConnectResult,
 )
 from .registry import register_connector
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["ProxyPoolConnector", "ProxyPoolError", "import_lab_proxies"]
 
@@ -455,7 +456,7 @@ class ProxyPoolConnector(Connector):
             targets.append((cred.username, self._proxy_url(full, with_auth=True)))
         results: dict[str, dict[str, Any]] = {}
         workers = max(1, min(8, len(targets)))
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="proxypool-check"
         ) as pool:
             future_to_id = {

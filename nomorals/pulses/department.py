@@ -77,6 +77,19 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": "Owner-editable slots: validation, "
                                 "durable store, next-run/stale math, "
                                 "catch-up policy, status!=config renders"},
+    "edit_flow": {"module": "nomorals.pulses.edit_flow",
+                      "responsibility": "Free-text button edit flow: "
+                                        "button -> prompt -> typed "
+                                        "answer parsed/validated in "
+                                        "the reference timezone, "
+                                        "cancel/timeout/retry, "
+                                        "per-scope/chat/actor "
+                                        "isolation"},
+    "scoped_slots": {"module": "nomorals.pulses.slots",
+                      "responsibility": "Per-group pulse slots: "
+                                        "group subtree isolation, "
+                                        "owner slots/timezone/policy "
+                                        "unreachable from a group"},
     "command_truth": {"module": "nomorals.pulses.command_truth",
                       "responsibility": "QA audit: distinct commands/"
                                         "buttons must not answer "
@@ -335,6 +348,32 @@ def _domain_checks(check):
         args=["morning", "time", "07:00", "Africa/Lagos"])
     check("slot-edit", changed == ["morning"]
           and doc["slots"]["morning"]["time"] == "07:00")
+    # Wave-17: group scope isolation + free-text edit flow.
+    from .edit_flow import PulseEditFlow
+    from .slots import apply_scoped_edit
+
+    gdoc: dict = {"slots": {"morning": {"time": "06:00"}}}
+    _msg, _changed = apply_scoped_edit(
+        gdoc, scope="group:telegram-bot:-1",
+        builtin_ids={"morning"},
+        current={"morning": rows[0]}, verb="set",
+        args=["morning", "time", "08:00"])
+    check("group-scope-isolated",
+          gdoc["slots"]["morning"]["time"] == "06:00"
+          and gdoc["groups"]["telegram-bot:-1"]["slots"][
+              "morning"]["time"] == "08:00")
+    flow = PulseEditFlow()
+    flow.begin(scope="owner", chat_key="c1", actor_id="u1",
+               slot="morning", field_name="time",
+               current=rows[0], reference_tz="Africa/Lagos")
+    answered = flow.consume("7:30pm", scope="owner",
+                            chat_key="c1", actor_id="u1")
+    check("edit-flow-free-text",
+          answered["status"] == "ready"
+          and answered["args"] == ["morning", "time", "19:30"])
+    other = flow.consume("08:00", scope="owner", chat_key="c1",
+                         actor_id="someone-else")
+    check("edit-flow-actor-isolation", other["status"] == "none")
 
 def _domain_demo():
     """Compute a week of fire times on parallel lanes."""

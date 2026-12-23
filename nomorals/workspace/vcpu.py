@@ -456,9 +456,14 @@ class VirtualCPU:
 
     # ── resource awareness ───────────────────────────────────────────────────
     @property
-    def busy_fraction(self) -> float:
-        """Smoothed fraction of time the core has been executing."""
+    def lane_occupancy_fraction(self) -> float:
+        """Smoothed lane-thread occupancy (synthetic; NOT host CPU)."""
         return round(min(1.0, self._busy_ema), 3)
+
+    @property
+    def busy_fraction(self) -> float:
+        """Deprecated alias of lane_occupancy_fraction, not host CPU."""
+        return self.lane_occupancy_fraction
 
     @property
     def queue_pressure(self) -> float:
@@ -688,7 +693,8 @@ class VirtualCPU:
             "kind": self.kind,
             "status": self.status,
             "load": self.load,
-            "busy_fraction": self.busy_fraction,
+            "lane_occupancy_fraction": self.lane_occupancy_fraction,
+            "busy_fraction": self.busy_fraction,  # deprecated alias
             "queue": self.queue_depth(),
             "max_queue": self.max_queue,
             "current_task": self._current_task,

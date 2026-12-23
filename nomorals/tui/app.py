@@ -24,7 +24,7 @@ def _require_curses() -> None:
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger

@@ -100,6 +100,49 @@ def owner_timezone(context: Any) -> str:
     return name
 
 
+def _scope(scope: str | None) -> str:
+    from ..pulses.slots import normalize_scope
+
+    return normalize_scope(scope)
+
+
+def _is_group_scope(scope: str | None) -> bool:
+    return _scope(scope).startswith("group:")
+
+
+def _group_key(scope: str | None) -> str:
+    canonical = _scope(scope)
+    return canonical[len("group:"):] if canonical.startswith(
+        "group:") else ""
+
+
+def _scope_digest(scope: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(scope.encode()).hexdigest()[:10]
+
+
+def scope_timezone(context: Any, scope: str | None = "owner") -> str:
+    """Reference timezone for a scope (owner's, or the group's own).
+
+    A group that never set one seeds from the owner's zone — a
+    default, not a leak: group edits write only the group subtree.
+    """
+    if not _is_group_scope(scope):
+        return owner_timezone(context)
+    from ..pulses.slots import scoped_store
+
+    sub = scoped_store(_store(context), _scope(scope))
+    return str(sub.get("timezone") or sub.get("owner_timezone")
+               or owner_timezone(context))
+
+
+def _scoped(context: Any, scope: str | None) -> dict[str, Any]:
+    from ..pulses.slots import scoped_store
+
+    return scoped_store(_store(context), _scope(scope))
+
+
 def _prefs(context: Any) -> dict[str, Any]:
     """Morning prefs — a view over :func:`_slot_prefs` (one truth)."""
     prefs = _slot_prefs(context, "morning")
@@ -306,15 +349,18 @@ def _ledger(context: Any, kind: str, summary: str, *,
         _log.debug("morning-pulse ledger write failed", exc_info=True)
 
 
-def _slot_policy(context: Any, slot: str) -> str:
-    """Effective catch-up policy: per-slot edit > global > skip."""
-    prefs = _slot_prefs(context, slot)
+def _slot_policy(context: Any, slot: str,
+                 scope: str | None = "owner") -> str:
+    """Effective catch-up policy: per-slot edit > scope global > skip."""
+    prefs = _slot_prefs(context, slot, scope=scope)
     if prefs.get("catchup"):
         return str(prefs["catchup"])
-    return str(_store(context).get("catchup_policy") or "skip")
+    return str(_scoped(context, scope).get("catchup_policy")
+               or "skip")
 
 
-def _slot_policies(context: Any, slot: str) -> dict[str, Any]:
+def _slot_policies(context: Any, slot: str,
+                   scope: str | None = "owner") -> dict[str, Any]:
     """Scheduler policies for a slot, honouring the owner's policy.
 
     ``skip`` keeps the historical never-fire-late behaviour;
@@ -323,22 +369,24 @@ def _slot_policies(context: Any, slot: str) -> dict[str, Any]:
     (:func:`_catchup_gate`) enforces the window either way.
     """
     policies = dict(PULSE_POLICIES)
-    if _slot_policy(context, slot) != "skip":
+    if _slot_policy(context, slot, scope=scope) != "skip":
         policies["missed_fire_policy"] = "fire_now"
     return policies
 
 
 def _catchup_gate(context: Any, slot: str, due: float, now: float,
-                  *, explicit: bool) -> tuple[bool, str]:
+                  *, explicit: bool,
+                  scope: str | None = "owner") -> tuple[bool, str]:
     from ..pulses.slots import catchup_decision
 
-    return catchup_decision(_slot_policy(context, slot),
+    return catchup_decision(_slot_policy(context, slot, scope=scope),
                             due_ts=due, now_ts=now, explicit=explicit)
 
 
 def _journal_missed_skip(context: Any, slot: str, job_name: str,
                          due: float, now: float,
-                         reason: str = "") -> str:
+                         reason: str = "",
+                         scope: str | None = "owner") -> str:
     """Journal a missed slot as skipped, never fired late.
 
     Returns the reason string.  The miss is visible in the autonomy
@@ -353,7 +401,9 @@ def _journal_missed_skip(context: Any, slot: str, job_name: str,
     _log.info("pulse/%s: %s", slot, reason)
     _ledger(context, "skipped", reason, ok=False, metadata={
         "slot": slot, "job": job_name, "lateness_s": lateness,
-        "missed_fire_policy": _slot_policy(context, slot),
+        "missed_fire_policy": _slot_policy(context, slot,
+                                           scope=scope),
+        "scope": _scope(scope),
         "stale": True})
     return reason
 
@@ -1003,7 +1053,9 @@ def register(registry: Any) -> None:
             "args carries the rest, e.g. args='morning time 07:00 "
             "Africa/Lagos') | catchup (run undelivered slots) | "
             "ensure (re-register scheduler jobs). "
-            "slot=<slot id>|all (default morning)."
+            "slot=<slot id>|all (default morning). "
+            "scope=owner (default) | group:<chat key> — a group's "
+            "own slots, fully isolated from the owner's."
         ),
         capability=Capability.DB_READ,
         parameters={
@@ -1012,45 +1064,52 @@ def register(registry: Any) -> None:
             "slot": "str — slot id or all (default morning)",
             "args": "str — edit arguments for set/add/remove/rename/"
                     "voice/policy",
+            "scope": "str — owner | group:<chat key>",
         },
     )
     def pulse(*, action: str = "", slot: str = "morning",
-              args: str = "") -> dict[str, Any]:
+              args: str = "", scope: str = "owner",
+              ) -> dict[str, Any]:
         slot = (slot or "morning").strip().lower()
         act = (action or "").strip().lower()
         if act in ("set", "add", "remove", "rename", "voice", "on",
                    "off", "policy"):
             edit_args = args.split() if args else (
                 [slot] if slot not in ("morning", "all") else [])
-            return edit_pulse(context, act, edit_args)
-        if slot not in all_slots(context) and slot != "all":
+            return edit_pulse(context, act, edit_args, scope=scope)
+        if slot not in all_slots(context, scope=scope) \
+                and slot != "all":
             return {"error": f"unknown slot {slot!r} — slots: "
-                             f"{', '.join(all_slots(context))}"}
+                             f"{', '.join(all_slots(context, scope=scope))}"}
         if act == "run":
             if slot == "all":
-                return {s: run_slot(context, s)
-                        for s in all_slots(context)}
-            return run_slot(context, slot)
+                return {s: run_slot(context, s, scope=scope)
+                        for s in all_slots(context, scope=scope)}
+            return run_slot(context, slot, scope=scope)
         if act == "status":
-            rows = slot_rows(context)
+            rows = slot_rows(context, scope=scope)
             # job rides along (None when the scheduler list failed
             # or no job is registered): status is the health view,
             # and "job": None is the honest missing-job signal.
             out = {r["id"]: dict(r) for r in rows}
             return {"health": out, "model": model_state(context),
                     "owner_timezone": owner_timezone(context),
-                    "text": pulse_status_text(context, slot)} \
+                    "text": pulse_status_text(context, slot,
+                                              scope=scope)} \
                 if slot == "all" else {
                     **out.get(slot, {}), "model": model_state(context),
-                    "text": pulse_status_text(context, slot)}
+                    "text": pulse_status_text(context, slot,
+                                              scope=scope)}
         if act == "catchup":
             if slot == "all":
-                return check_all_catchup(context, explicit=True)
-            return check_slot_catchup(context, slot, explicit=True)
+                return check_all_catchup(context, explicit=True,
+                                         scope=scope)
+            return check_slot_catchup(context, slot, explicit=True,
+                                      scope=scope)
         if act == "ensure":
-            return ensure_pulse_jobs(context)
+            return ensure_pulse_jobs(context, scope=scope)
         if act == "config":
-            rows = slot_rows(context, with_jobs=False)
+            rows = slot_rows(context, with_jobs=False, scope=scope)
             settings = {r["id"]: {
                 "time": r["time"], "timezone": r["timezone"],
                 "enabled": r["enabled"], "voice": r["voice"],
@@ -1060,14 +1119,17 @@ def register(registry: Any) -> None:
                 return {"settings": settings,
                         "owner_timezone": owner_timezone(context),
                         "catchup_policy": str(
-                            _store(context).get("catchup_policy")
-                            or "skip"),
+                            _scoped(context, scope).get(
+                                "catchup_policy") or "skip"),
                         "hosts": [HOST_1_NAME, HOST_2_NAME],
-                        "text": pulse_config_text(context, slot)}
+                        "scope": _scope(scope),
+                        "text": pulse_config_text(context, slot,
+                                                  scope=scope)}
             # flat single-slot format (backward compat + settings)
             one = settings.get(slot, {})
             return {**one, "hosts": [HOST_1_NAME, HOST_2_NAME],
-                    "text": pulse_config_text(context, slot)}
+                    "text": pulse_config_text(context, slot,
+                                              scope=scope)}
         return {"error": f"unsupported pulse action {act!r}"}
 
 
@@ -1116,37 +1178,55 @@ BRIEFING_SLOTS: dict[str, dict[str, Any]] = {
 AFTERNOON_SYMBOLS = ["XAUUSD", "BTC", "ETH", "EURUSD"]
 
 
-def all_slots(context: Any) -> dict[str, dict[str, Any]]:
-    """Effective slot registry: builtins + owner-added − owner-removed.
+def all_slots(context: Any, scope: str | None = "owner",
+              ) -> dict[str, dict[str, Any]]:
+    """Effective slot registry for ONE scope: builtins + added − removed.
 
     Each spec carries job_name/title/voice/marker/default_time.
     Custom slots get a generic briefing (fresh headlines + still
-    open) — adding a slot is a real schedule, not a label.
+    open) — adding a slot is a real schedule, not a label.  Group
+    scope (wave-17) reads only the group's subtree: its job names
+    and markers are digest-namespaced per group, so two groups'
+    "morning" slots — and the owner's — can never collide or leak
+    into each other.
     """
-    store = _store(context)
+    canonical = _scope(scope)
+    store = _scoped(context, canonical)
     removed = {str(x) for x in (store.get("removed_slots") or [])}
     out: dict[str, dict[str, Any]] = {}
+    digest = _scope_digest(canonical) \
+        if canonical.startswith("group:") else ""
     for slot_id, spec in BRIEFING_SLOTS.items():
         if slot_id not in removed:
-            out[slot_id] = dict(spec)
+            entry_spec = dict(spec)
+            if digest:
+                entry_spec["job_name"] = \
+                    f"pulse-g{digest}-{slot_id}"
+                entry_spec["marker"] = \
+                    f"pulse_last_run_g{digest}_{slot_id}.json"
+            out[slot_id] = entry_spec
     for slot_id, entry in (store.get("slots") or {}).items():
         if slot_id in out or slot_id in removed:
             continue
         if not isinstance(entry, dict) or not entry.get("custom"):
             continue
         out[str(slot_id)] = {
-            "job_name": f"pulse-{slot_id}",
+            "job_name": (f"pulse-g{digest}-{slot_id}" if digest
+                         else f"pulse-{slot_id}"),
             "default_time": str(entry.get("time") or "07:00"),
             "title": str(entry.get("title")
                          or str(slot_id).replace("-", " ").title()),
             "voice": bool(entry.get("voice", False)),
-            "marker": f"pulse_last_run_{slot_id}.json",
+            "marker": (f"pulse_last_run_g{digest}_{slot_id}.json"
+                       if digest
+                       else f"pulse_last_run_{slot_id}.json"),
             "custom": True,
         }
     return out
 
 
-def _slot_prefs(context: Any, slot: str) -> dict[str, Any]:
+def _slot_prefs(context: Any, slot: str,
+                scope: str | None = "owner") -> dict[str, Any]:
     """Per-slot prefs.  Precedence (highest first):
 
     1. owner command/button edits (``pulse_prefs.json`` ``slots``) —
@@ -1160,8 +1240,29 @@ def _slot_prefs(context: Any, slot: str) -> dict[str, Any]:
     "can't tune time/timezones".
     """
     slot = (slot or "morning").strip().lower()
-    spec = all_slots(context).get(slot) or BRIEFING_SLOTS.get(
-        slot, BRIEFING_SLOTS["morning"])
+    canonical = _scope(scope)
+    spec = all_slots(context, scope=canonical).get(slot) \
+        or BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"])
+    if canonical.startswith("group:"):
+        # Group prefs: builtin defaults + the group's own edits.
+        # Owner settings seeds, legacy flat keys and owner slot
+        # edits are unreachable here — that is the isolation.
+        out_g: dict[str, Any] = {
+            "time": spec["default_time"],
+            "timezone": scope_timezone(context, canonical),
+            "enabled": True, "voice": spec["voice"],
+            "title": spec.get("title", slot), "catchup": "",
+        }
+        entry_g = (_scoped(context, canonical).get("slots")
+                   or {}).get(slot)
+        if isinstance(entry_g, dict):
+            for key in ("time", "timezone", "title", "catchup"):
+                if entry_g.get(key):
+                    out_g[key] = str(entry_g[key])
+            for key in ("enabled", "voice"):
+                if entry_g.get(key) is not None:
+                    out_g[key] = bool(entry_g[key])
+        return out_g
     store = _store(context)
     out: dict[str, Any] = {
         "time": spec["default_time"],
@@ -1216,20 +1317,26 @@ def _slot_prefs(context: Any, slot: str) -> dict[str, Any]:
     return out
 
 
-def slot_time(context: Any, slot: str = "morning") -> str:
-    return str(_slot_prefs(context, slot).get("time")
+def slot_time(context: Any, slot: str = "morning",
+              scope: str | None = "owner") -> str:
+    return str(_slot_prefs(context, slot, scope=scope).get("time")
                or DEFAULT_PULSE_TIME)
 
 
-def slot_enabled(context: Any, slot: str = "morning") -> bool:
-    return bool(_slot_prefs(context, slot).get("enabled", True))
+def slot_enabled(context: Any, slot: str = "morning",
+                 scope: str | None = "owner") -> bool:
+    return bool(_slot_prefs(context, slot, scope=scope).get(
+        "enabled", True))
 
 
-def slot_voice(context: Any, slot: str = "morning") -> bool:
-    return bool(_slot_prefs(context, slot).get("voice", False))
+def slot_voice(context: Any, slot: str = "morning",
+               scope: str | None = "owner") -> bool:
+    return bool(_slot_prefs(context, slot, scope=scope).get(
+        "voice", False))
 
 
-def slot_rows(context: Any, *, with_jobs: bool = True) -> list[dict[str, Any]]:
+def slot_rows(context: Any, *, with_jobs: bool = True,
+              scope: str | None = "owner") -> list[dict[str, Any]]:
     """One row per effective slot: prefs + last run + job + health."""
     from ..pulses.slots import staleness
 
@@ -1243,10 +1350,13 @@ def slot_rows(context: Any, *, with_jobs: bool = True) -> list[dict[str, Any]]:
         except Exception as exc:  # noqa: BLE001 — status never crashes
             record_failure("morning_pulse.slot_rows.jobs", exc)
     rows: list[dict[str, Any]] = []
-    for slot_id, spec in all_slots(context).items():
-        prefs = _slot_prefs(context, slot_id)
-        marker = (last_pulse_run(context) if slot_id == "morning"
-                  else _read_slot_marker(context, slot_id))
+    for slot_id, spec in all_slots(context, scope=scope).items():
+        prefs = _slot_prefs(context, slot_id, scope=scope)
+        marker = (last_pulse_run(context)
+                  if slot_id == "morning"
+                  and not _is_group_scope(scope)
+                  else _read_slot_marker(context, slot_id,
+                                         scope=scope))
         job = jobs.get(spec["job_name"])
         if not with_jobs:
             job_state = ""
@@ -1276,43 +1386,58 @@ def slot_rows(context: Any, *, with_jobs: bool = True) -> list[dict[str, Any]]:
             "stale": health["stale"], "missed": health["missed"],
             "next_run_utc": health["next_run_utc"],
             "last_due_utc": health["last_due_utc"],
+            "scope": _scope(scope),
         })
     return rows
 
 
-def pulse_status_text(context: Any, slot: str = "all") -> str:
+def pulse_status_text(context: Any, slot: str = "all",
+                      scope: str | None = "owner") -> str:
     """HEALTH render (status): last/next/stale/job/model. ≠ config."""
     from ..pulses.slots import render_status
 
-    rows = slot_rows(context)
+    rows = slot_rows(context, scope=scope)
     if slot not in ("all", ""):
         rows = [r for r in rows if r["id"] == slot]
-    return render_status(rows, owner_tz=owner_timezone(context),
-                         model_state=model_state(context))
+    return render_status(
+        rows, owner_tz=scope_timezone(context, scope),
+        model_state=model_state(context),
+        scope_label=_group_key(scope) if _is_group_scope(scope)
+        else "")
 
 
-def pulse_config_text(context: Any, slot: str = "all") -> str:
+def pulse_config_text(context: Any, slot: str = "all",
+                      scope: str | None = "owner") -> str:
     """CONFIG render: editable settings + how to change them. ≠ status."""
     from ..pulses.slots import render_config
 
-    rows = slot_rows(context, with_jobs=False)
+    rows = slot_rows(context, with_jobs=False, scope=scope)
     if slot not in ("all", ""):
         rows = [r for r in rows if r["id"] == slot]
+    group = _is_group_scope(scope)
     return render_config(
-        rows, owner_tz=owner_timezone(context),
-        global_policy=str(_store(context).get("catchup_policy")
-                          or "skip"))
+        rows, owner_tz=scope_timezone(context, scope),
+        global_policy=str(_scoped(context, scope).get(
+            "catchup_policy") or "skip"),
+        scope_label=_group_key(scope) if group else "",
+        command_prefix="/pulse group" if group else "/pulse")
 
 
 def edit_pulse(context: Any, verb: str,
-               args: list[str]) -> dict[str, Any]:
-    """Apply one owner edit durably + re-register affected jobs.
+               args: list[str],
+               scope: str | None = "owner") -> dict[str, Any]:
+    """Apply one edit durably + re-register affected jobs.
+
+    ``scope`` isolates the edit: a group-scope edit writes only
+    that group's subtree and re-registers only its jobs; owner
+    slots/timezone/policy are unreachable from it (wave-17).
 
     Returns {ok, message, changed}.  Validation errors come back as
     plain ``ok=False`` messages — never a traceback, never a
     half-applied edit.
     """
-    from ..pulses.slots import PulseConfigError, apply_edit, save_store
+    from ..pulses.slots import (PulseConfigError, apply_scoped_edit,
+                                save_store)
 
     ws = _workspace_dir(context)
     if not ws:
@@ -1320,12 +1445,15 @@ def edit_pulse(context: Any, verb: str,
                 "message": "no workspace dir on this context — "
                            "pulse settings have nowhere durable to "
                            "live; nothing was changed"}
+    canonical = _scope(scope)
     store = _store(context)
-    current = {slot_id: _slot_prefs(context, slot_id)
-               for slot_id in all_slots(context)}
+    current = {slot_id: _slot_prefs(context, slot_id,
+                                    scope=canonical)
+               for slot_id in all_slots(context, scope=canonical)}
     try:
-        message, changed = apply_edit(
-            store, builtin_ids=set(BRIEFING_SLOTS), current=current,
+        message, changed = apply_scoped_edit(
+            store, scope=canonical,
+            builtin_ids=set(BRIEFING_SLOTS), current=current,
             verb=verb, args=args)
     except PulseConfigError as exc:
         try:
@@ -1343,14 +1471,19 @@ def edit_pulse(context: Any, verb: str,
     notes: list[str] = []
     for slot_id in changed:
         try:
-            if slot_id in all_slots(context):
-                ensure_slot_job(context, slot_id)
+            if slot_id in all_slots(context, scope=canonical):
+                ensure_slot_job(context, slot_id, scope=canonical)
             else:
                 from .scheduler import Scheduler
 
-                spec = BRIEFING_SLOTS.get(slot_id) or {
-                    "job_name": f"pulse-{slot_id}"}
-                remove_job_by_name(Scheduler(context), spec["job_name"])
+                if canonical.startswith("group:"):
+                    job_name = (f"pulse-g{_scope_digest(canonical)}"
+                                f"-{slot_id}")
+                else:
+                    spec = BRIEFING_SLOTS.get(slot_id) or {
+                        "job_name": f"pulse-{slot_id}"}
+                    job_name = spec["job_name"]
+                remove_job_by_name(Scheduler(context), job_name)
         except Exception as exc:  # noqa: BLE001 — edit saved; say so
             record_failure("morning_pulse.edit_pulse.ensure", exc)
             notes.append(f"(saved, but re-registering the {slot_id} "
@@ -1358,24 +1491,27 @@ def edit_pulse(context: Any, verb: str,
     if notes:
         message += " " + " ".join(notes)
     _ledger(context, "config", f"pulse edit {verb} {args}: {message}",
-            ok=True, metadata={"verb": verb, "changed": changed})
+            ok=True, metadata={"verb": verb, "changed": changed,
+                               "scope": canonical})
     try:
         from ..pulses.department import record_outcome
 
         record_outcome(f"edit:{verb}", True, detail=message[:160])
     except Exception:  # noqa: BLE001 — learning never breaks edits
         pass
-    return {"ok": True, "changed": changed, "message": message}
+    return {"ok": True, "changed": changed, "message": message,
+            "scope": canonical}
 
 
 # ── per-slot markers ─────────────────────────────────────────────────
 
-def _slot_marker_path(context: Any, slot: str) -> Path | None:
+def _slot_marker_path(context: Any, slot: str,
+                      scope: str | None = "owner") -> Path | None:
     try:
         ws = getattr(getattr(context, "settings", None), "workspace_dir", "")
         if not ws:
             return None
-        spec = (all_slots(context).get(slot)
+        spec = (all_slots(context, scope=scope).get(slot)
                 or BRIEFING_SLOTS.get(slot, BRIEFING_SLOTS["morning"]))
         return Path(ws) / spec["marker"]
     except Exception as exc:  # noqa: BLE001
@@ -1383,9 +1519,10 @@ def _slot_marker_path(context: Any, slot: str) -> Path | None:
         return None
 
 
-def _read_slot_marker(context: Any, slot: str) -> dict[str, Any]:
+def _read_slot_marker(context: Any, slot: str,
+                      scope: str | None = "owner") -> dict[str, Any]:
     try:
-        p = _slot_marker_path(context, slot)
+        p = _slot_marker_path(context, slot, scope=scope)
         if p is not None and p.is_file():
             data = json.loads(p.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
@@ -1396,9 +1533,10 @@ def _read_slot_marker(context: Any, slot: str) -> dict[str, Any]:
 
 
 def _write_slot_marker(context: Any, slot: str,
-                       result: dict[str, Any]) -> None:
+                       result: dict[str, Any],
+                       scope: str | None = "owner") -> None:
     try:
-        p = _slot_marker_path(context, slot)
+        p = _slot_marker_path(context, slot, scope=scope)
         if p is None:
             return
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -2236,7 +2374,80 @@ def _compose_generic(context: Any, slot: str) -> tuple[
     return "\n".join(parts).strip(), items, pick
 
 
-def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
+def _run_group_slot(context: Any, slot: str, scope: str,
+                    ) -> dict[str, Any]:
+    """Run a GROUP's slot into that group — and nowhere else.
+
+    Content is the room-safe generic briefing (fresh headlines);
+    owner-only material (pending proposals, alert digest, story
+    catch-up marking, owner voice delivery) never rides a group
+    pulse.  Delivery goes through the gateway in
+    ``context.extras`` addressed to the group chat itself; with
+    no gateway the run reports not-delivered honestly instead of
+    falling back to the owner's channels (that fallback would be
+    the leak).  Never raises.
+    """
+    started = time.time()
+    prefs = _slot_prefs(context, slot, scope=scope)
+    title = str(prefs.get("title") or slot)
+    try:
+        items, _pick = _fresh_news_items(context)
+        headlines = _fresh_headlines(items)
+    except Exception as exc:  # noqa: BLE001
+        record_failure("morning_pulse._run_group_slot.news", exc)
+        headlines = ""
+    text = f"💓 *{title}*\n"
+    text += ("\n*Fresh headlines*\n" + headlines if headlines
+             else "\nQuiet right now — nothing new to report.")
+    group_key = _group_key(scope)
+    delivered = False
+    audio_delivered = False
+    gateway = (getattr(context, "extras", None) or {}).get("gateway")
+    if gateway is not None and group_key:
+        try:
+            from ..social.chat.base import ChatKind, ChatRef
+
+            platform, _, chat_id = group_key.partition(":")
+            chat = ChatRef(platform=platform, chat_id=chat_id,
+                           kind=ChatKind.GROUP)
+            sent = gateway.send(platform, chat, text,
+                                output_kind="pulse")
+            delivered = bool(getattr(sent, "ok", False))
+            if delivered and prefs.get("voice"):
+                ok, audio_path, _secs, _att = _run_stage(
+                    f"{slot}-group-voice",
+                    lambda: _synthesize(
+                        context, f"{title}: "
+                        + " ".join(text.split())[:800]))
+                if ok and audio_path:
+                    sent_file = gateway.send_file(
+                        platform, chat, audio_path, kind="voice")
+                    audio_delivered = bool(
+                        getattr(sent_file, "ok", False))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("morning_pulse._run_group_slot.deliver",
+                           exc)
+    result = {"ok": True, "slot": slot, "scope": scope,
+              "text": text, "delivered_text": delivered,
+              "delivered_audio": audio_delivered,
+              "elapsed_s": round(time.time() - started, 1),
+              "stages": ["compose", "deliver"]}
+    if not delivered:
+        result["delivery_note"] = (
+            "group pulse composed but not delivered — no gateway "
+            "route to the group on this context (never rerouted "
+            "to the owner)")
+    _write_slot_marker(context, slot, result, scope=scope)
+    _ledger(context, "run",
+            f"group pulse {slot} [{group_key}]: "
+            f"text={'delivered' if delivered else 'NOT delivered'}",
+            cost_seconds=result["elapsed_s"], ok=delivered,
+            metadata={"slot": slot, "scope": scope})
+    return result
+
+
+def run_slot(context: Any, slot: str = "morning",
+             scope: str | None = "owner") -> dict[str, Any]:
     """Run one briefing slot end-to-end.  Never raises.
 
     Morning keeps the full pipeline (news → briefing → voice →
@@ -2246,10 +2457,13 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
     in.
     """
     slot = (slot or "morning").strip().lower()
-    if slot not in all_slots(context):
+    canonical = _scope(scope)
+    if slot not in all_slots(context, scope=canonical):
         return {"ok": False,
                 "error": f"unknown slot {slot!r} — slots: "
-                         f"{', '.join(all_slots(context))}"}
+                         f"{', '.join(all_slots(context, scope=canonical))}"}
+    if canonical.startswith("group:"):
+        return _run_group_slot(context, slot, canonical)
     if slot == "morning":
         # The existing full pipeline; marker written by run_pulse.
         result = run_pulse(context)
@@ -2346,7 +2560,8 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
 
 # ── per-slot scheduling + catch-up ───────────────────────────────────
 
-def _slot_due_today(context: Any, slot: str) -> float:
+def _slot_due_today(context: Any, slot: str,
+                    scope: str | None = "owner") -> float:
     """Epoch of today's slot time in its timezone, DST-safe.
 
     ``datetime.replace(tzinfo=ZoneInfo)`` silently invents an offset
@@ -2357,7 +2572,7 @@ def _slot_due_today(context: Any, slot: str) -> float:
         from ..pulses.slots import last_due_utc, next_run_utc
         from datetime import datetime, timezone
 
-        prefs = _slot_prefs(context, slot)
+        prefs = _slot_prefs(context, slot, scope=scope)
         now = datetime.now(timezone.utc)
         due = last_due_utc(str(prefs["time"]), str(prefs["timezone"]),
                            now)
@@ -2378,15 +2593,17 @@ def _slot_due_today(context: Any, slot: str) -> float:
         return 0.0
 
 
-def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
+def ensure_slot_job(context: Any, slot: str = "morning",
+                    scope: str | None = "owner") -> dict[str, Any]:
     """Register one durable briefing job for ``slot`` (idempotent)."""
     from .scheduler import Scheduler
 
     slot = (slot or "morning").strip().lower()
-    spec = all_slots(context).get(slot)
+    canonical = _scope(scope)
+    spec = all_slots(context, scope=canonical).get(slot)
     if spec is None:
         return {"error": f"unknown slot {slot!r}"}
-    if not slot_enabled(context, slot):
+    if not slot_enabled(context, slot, scope=canonical):
         # enabled=False → make sure no stale job lingers
         try:
             sched = Scheduler(context)
@@ -2395,16 +2612,19 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
             record_failure("morning_pulse.ensure_slot_job.disable_remove", exc)
             pass
         return {"name": spec["job_name"], "disabled": True}
-    if slot == "morning":
+    if slot == "morning" and canonical == "owner":
         return ensure_pulse_job(context)  # existing path, unchanged
 
     sched = Scheduler(context)
-    want = slot_time(context, slot)
-    tz = str(_slot_prefs(context, slot).get("timezone") or PULSE_TIMEZONE)
+    want = slot_time(context, slot, scope=canonical)
+    tz = str(_slot_prefs(context, slot, scope=canonical).get(
+        "timezone") or PULSE_TIMEZONE)
     job = ensure_job(
         sched, spec["job_name"], f"daily {want}", "tool",
-        {"tool": "pulse", "args": {"action": "run", "slot": slot}},
-        timezone=tz, **_slot_policies(context, slot),
+        {"tool": "pulse", "args": {"action": "run", "slot": slot,
+                                   "scope": canonical}},
+        timezone=tz, **_slot_policies(context, slot,
+                                      scope=canonical),
         on_error=lambda site, exc: record_failure(
             f"morning_pulse.ensure_slot_job.{site}", exc))
     _log.info("scheduled %s job: %s (daily %s %s)",
@@ -2413,19 +2633,21 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
             "job_id": job.get("id")}
 
 
-def ensure_pulse_jobs(context: Any) -> dict[str, Any]:
-    """Register all enabled briefing slots.  Idempotent, boot-safe."""
+def ensure_pulse_jobs(context: Any,
+                      scope: str | None = "owner") -> dict[str, Any]:
+    """Register all enabled slots in one scope.  Boot-safe."""
     out: dict[str, Any] = {}
-    for slot in all_slots(context):
+    for slot in all_slots(context, scope=scope):
         try:
-            out[slot] = ensure_slot_job(context, slot)
+            out[slot] = ensure_slot_job(context, slot, scope=scope)
         except Exception as exc:  # noqa: BLE001
             out[slot] = {"error": f"{type(exc).__name__}: {exc}"}
     return out
 
 
 def check_slot_catchup(context: Any, slot: str = "morning", *,
-                       explicit: bool = False) -> dict[str, Any]:
+                       explicit: bool = False,
+                       scope: str | None = "owner") -> dict[str, Any]:
     """Catch-up for one slot.  Never raises.
 
     Automatic (boot) catch-up never fires a missed slot late — the
@@ -2434,32 +2656,35 @@ def check_slot_catchup(context: Any, slot: str = "morning", *,
     tool's ``catchup`` action) runs the missed slot on demand.
     """
     slot = (slot or "morning").strip().lower()
-    if slot not in all_slots(context):
+    canonical = _scope(scope)
+    if slot not in all_slots(context, scope=canonical):
         return {"catchup": False, "reason": f"unknown slot {slot!r}"}
-    if slot == "morning":
+    if slot == "morning" and canonical == "owner":
         return check_pulse_catchup(context, explicit=explicit)
     try:
-        if not slot_enabled(context, slot):
+        if not slot_enabled(context, slot, scope=canonical):
             return {"catchup": False, "reason": f"{slot} disabled"}
-        due = _slot_due_today(context, slot)
+        due = _slot_due_today(context, slot, scope=canonical)
         now = time.time()
         if not due or now < due:
             return {"catchup": False, "reason": f"{slot} time not reached"}
-        marker = _read_slot_marker(context, slot)
+        marker = _read_slot_marker(context, slot, scope=canonical)
         last_ts = float(marker.get("ts") or 0)
         if last_ts >= due and (marker.get("delivered_text")
                                or marker.get("delivered_audio")):
             return {"catchup": False, "reason": "already delivered"}
-        run_late, reason = _catchup_gate(context, slot, due, now,
-                                         explicit=explicit)
+        run_late, reason = _catchup_gate(
+            context, slot, due, now, explicit=explicit,
+            scope=canonical)
         if not run_late:
             _journal_missed_skip(
                 context, slot,
-                all_slots(context)[slot]["job_name"], due, now,
-                reason=reason)
+                all_slots(context, scope=canonical)[slot][
+                    "job_name"], due, now,
+                reason=reason, scope=canonical)
             return {"catchup": False, "reason": reason}
         _log.info("pulse/%s: explicit catch-up firing", slot)
-        result = run_slot(context, slot)
+        result = run_slot(context, slot, scope=canonical)
         result["catchup"] = True
         return result
     except Exception as exc:  # noqa: BLE001
@@ -2468,16 +2693,18 @@ def check_slot_catchup(context: Any, slot: str = "morning", *,
                 "reason": f"{type(exc).__name__}: {exc}"}
 
 
-def check_all_catchup(context: Any, *, explicit: bool = False) -> dict[str, Any]:
+def check_all_catchup(context: Any, *, explicit: bool = False,
+                      scope: str | None = "owner") -> dict[str, Any]:
     """Catch-up for every enabled slot.  Never raises.
 
     Automatic (boot) catch-up never fires a missed slot late; see
     :func:`check_slot_catchup`.
     """
     out: dict[str, Any] = {}
-    for slot in all_slots(context):
+    for slot in all_slots(context, scope=scope):
         try:
-            out[slot] = check_slot_catchup(context, slot, explicit=explicit)
+            out[slot] = check_slot_catchup(
+                context, slot, explicit=explicit, scope=scope)
         except Exception as exc:  # noqa: BLE001
             out[slot] = {"catchup": False,
                          "reason": f"{type(exc).__name__}: {exc}"}
@@ -2493,111 +2720,274 @@ PULSE_USAGE = (
     "/pulse set <slot> time 07:00 [timezone] · "
     "/pulse set <slot> timezone Africa/Lagos · "
     "/pulse set owner timezone Africa/Lagos · "
+    "/pulse edit <slot> time|timezone|voice|enabled|policy|title "
+    "(button asks, you type the answer; cancel/timeout safe) · "
     "/pulse voice <slot> on|off · /pulse on|off <slot> · "
     "/pulse add <name> <time> [timezone] [voice] · "
     "/pulse remove <slot> · /pulse rename <slot> <name> · "
     "/pulse policy skip|catchup|window:6 · "
+    "/pulse group status|config|set|edit|add|remove|rename|voice|"
+    "on|off|policy|run|catchup|ensure … (this group's own slots, "
+    "group admins; never touches owner slots) · "
     "/pulse run [slot|all] · /pulse catchup [slot|all] · "
     "/pulse ensure · /pulse stories [batch] [page] · "
     "/pulse anchor|confirm|drift|adopt")
 
+#: Verbs that mutate or fire — group scope requires admin/owner.
+_GROUP_ADMIN_VERBS = frozenset({
+    "set", "add", "remove", "rename", "voice", "on", "off",
+    "policy", "edit", "run", "catchup", "ensure"})
 
-def handle_pulse_command(context: Any, tail: str) -> dict[str, Any]:
-    """One /pulse command -> {text, buttons, session}.
+_edit_flow_singleton: Any = None
+
+
+def pulse_edit_flow() -> Any:
+    """The process-wide armed-edit registry (per scope/chat/actor)."""
+    global _edit_flow_singleton
+    if _edit_flow_singleton is None:
+        from ..pulses.edit_flow import PulseEditFlow
+
+        def _record(action: str, ok: bool, detail: str = "",
+                    status: str | None = None) -> None:
+            from ..pulses.department import record_outcome
+
+            record_outcome(action, ok, detail=detail, status=status)
+
+        _edit_flow_singleton = PulseEditFlow(record=_record)
+    return _edit_flow_singleton
+
+
+def _flow_chat_key(context: Any, chat_key: str) -> str:
+    # Workspace-namespaced so two contexts (tests, surfaces) never
+    # share an armed edit for the same chat key by accident.
+    return f"{_workspace_dir(context)}|{chat_key or ''}"
+
+
+def consume_pulse_edit_answer(context: Any, text: str, *,
+                              scope: str | None = "owner",
+                              chat_key: str = "",
+                              actor_id: str = "",
+                              ) -> dict[str, Any]:
+    """Offer a plain message as an armed edit's free-text answer.
+
+    The dispatcher calls this for non-command messages; ``status``
+    ``none`` means nothing was armed for this actor/chat/scope and
+    the message belongs to normal conversation.  A ready answer is
+    applied durably in its scope and answered with fresh config.
+    """
+    from ..pulses.slots import config_buttons
+
+    canonical = _scope(scope)
+    result = pulse_edit_flow().consume(
+        text, scope=canonical,
+        chat_key=_flow_chat_key(context, chat_key),
+        actor_id=str(actor_id or ""))
+    if result["status"] == "none":
+        return {"status": "none", "ok": False, "text": "",
+                "buttons": [], "session": ""}
+    group = canonical.startswith("group:")
+    prefix = "pulse group" if group else "pulse"
+    session = "pulse-group-config" if group else "pulse-config"
+    if result["status"] != "ready":
+        return {**result, "buttons": config_buttons(
+            slot_rows(context, with_jobs=False, scope=canonical),
+            command_prefix=prefix), "session": session}
+    applied = edit_pulse(context, result["verb"], result["args"],
+                         scope=canonical)
+    text_out = applied["message"]
+    if applied["ok"]:
+        text_out += "\n\n" + pulse_config_text(context,
+                                                scope=canonical)
+    return {"status": "applied" if applied["ok"] else "invalid",
+            "ok": applied["ok"], "text": text_out,
+            "changed": applied.get("changed", []),
+            "summary": result.get("summary", ""),
+            "buttons": config_buttons(
+                slot_rows(context, with_jobs=False, scope=canonical),
+                command_prefix=prefix),
+            "session": session}
+
+
+def handle_pulse_command(context: Any, tail: str, *,
+                         scope: str | None = "owner",
+                         chat_key: str = "",
+                         actor_id: str = "",
+                         is_owner: bool = False,
+                         is_group_admin: bool = False,
+                         ) -> dict[str, Any]:
+    """One /pulse command -> {text, buttons, session, ok, scope}.
 
     Status and config are different renders with different buttons;
     edit verbs (typed or button-tapped — buttons ARE these commands)
     mutate the durable store, re-register jobs, and answer with the
     fresh config so the change is visible in the same message.
+    ``edit <slot> <field>`` arms the free-text flow (button ->
+    prompt -> typed answer, cancel/timeout safe; the dispatcher
+    feeds plain messages to :func:`consume_pulse_edit_answer`).
+    ``group …`` addresses THIS group's own slots (scope derived
+    from ``chat_key``): reads are the room's, mutations/fire need
+    group admin or owner standing — the caller passes the real
+    standing, fail-closed.  Plain ``/pulse`` is always the owner's
+    personal slots; the grant layer upstream decides who may run
+    it (identity authorizes, audience routes the reply).
     Anchor verbs are handled by the caller (pulses tool).
     """
-    from ..pulses.slots import config_buttons, status_buttons
+    from ..pulses.slots import (PulseConfigError, config_buttons,
+                                status_buttons)
 
     parts = (tail or "").split()
+    canonical = _scope(scope)
+    if parts and parts[0].lower() == "group":
+        if canonical == "owner":
+            if not chat_key:
+                return {"text": "group pulse needs a group chat — "
+                                "/pulse group … works inside the "
+                                "group whose slots it edits",
+                        "buttons": [], "session": "", "ok": False,
+                        "scope": canonical}
+            canonical = _scope(f"group:{chat_key}")
+        parts = parts[1:]
+    group = canonical.startswith("group:")
+    prefix = "pulse group" if group else "pulse"
+    session_cfg = "pulse-group-config" if group else "pulse-config"
+    session_status = ("pulse-group-status" if group
+                      else "pulse-status")
     verb = parts[0].lower() if parts else "status"
-    slots = all_slots(context)
+    slots = all_slots(context, scope=canonical)
+
+    def _out(text: str, buttons: Any, session: str,
+             ok: bool = True) -> dict[str, Any]:
+        return {"text": text, "buttons": buttons,
+                "session": session, "ok": ok, "scope": canonical}
+
+    if group and verb in _GROUP_ADMIN_VERBS \
+            and not (is_owner or is_group_admin):
+        return _out(
+            "this group's pulse slots are edited by group admins "
+            "(or the owner) — status/config stay readable: "
+            "/pulse group status", [], "", ok=False)
 
     def _slot_arg(index: int = 1) -> str:
         return parts[index].lower() if len(parts) > index else "all"
 
+    if verb == "edit":
+        if len(parts) >= 2 and parts[1].lower() == "cancel":
+            cancelled = pulse_edit_flow().cancel(
+                scope=canonical,
+                chat_key=_flow_chat_key(context, chat_key),
+                actor_id=str(actor_id or ""))
+            return _out(cancelled["text"], config_buttons(
+                slot_rows(context, with_jobs=False, scope=canonical),
+                command_prefix=prefix), session_cfg,
+                ok=bool(cancelled["ok"]))
+        if len(parts) < 3:
+            return _out(
+                "usage: /pulse edit <slot> "
+                "time|timezone|voice|enabled|policy|title — then "
+                "type the answer (or cancel)", [], "", ok=False)
+        slot = parts[1].lower()
+        if slot not in slots:
+            return _out(f"unknown slot {slot!r} — slots: "
+                        f"{', '.join(slots)}", [], "", ok=False)
+        try:
+            begun = pulse_edit_flow().begin(
+                scope=canonical,
+                chat_key=_flow_chat_key(context, chat_key),
+                actor_id=str(actor_id or ""), slot=slot,
+                field_name=parts[2],
+                current=_slot_prefs(context, slot, scope=canonical),
+                reference_tz=scope_timezone(context, canonical),
+                scope_label=_group_key(canonical) if group else "")
+        except PulseConfigError as exc:
+            return _out(str(exc), [], "", ok=False)
+        return _out(begun["text"],
+                    [[("✖ Cancel edit", f"{prefix} edit cancel")]],
+                    session_cfg)
+
     if verb in ("set", "add", "remove", "rename", "voice", "on",
                 "off", "policy"):
-        result = edit_pulse(context, verb, parts[1:])
-        rows = slot_rows(context, with_jobs=False)
+        result = edit_pulse(context, verb, parts[1:],
+                            scope=canonical)
+        rows = slot_rows(context, with_jobs=False, scope=canonical)
         text = result["message"]
         if result["ok"]:
-            text += "\n\n" + pulse_config_text(context)
-        return {"text": text, "buttons": config_buttons(rows),
-                "session": "pulse-config", "ok": result["ok"]}
+            text += "\n\n" + pulse_config_text(context,
+                                                scope=canonical)
+        return _out(text, config_buttons(rows,
+                                         command_prefix=prefix),
+                    session_cfg, ok=result["ok"])
     if verb == "status":
         slot = _slot_arg()
         if slot not in slots and slot != "all":
-            return {"text": f"unknown slot {slot!r} — slots: "
-                            f"{', '.join(slots)}", "buttons": [],
-                    "session": "", "ok": False}
-        rows = slot_rows(context)
-        return {"text": pulse_status_text(context, slot),
-                "buttons": status_buttons(rows),
-                "session": "pulse-status", "ok": True}
+            return _out(f"unknown slot {slot!r} — slots: "
+                        f"{', '.join(slots)}", [], "", ok=False)
+        rows = slot_rows(context, scope=canonical)
+        return _out(pulse_status_text(context, slot,
+                                      scope=canonical),
+                    status_buttons(rows, command_prefix=prefix),
+                    session_status)
     if verb == "config":
         slot = _slot_arg()
         if slot not in slots and slot != "all":
-            return {"text": f"unknown slot {slot!r} — slots: "
-                            f"{', '.join(slots)}", "buttons": [],
-                    "session": "", "ok": False}
-        rows = slot_rows(context, with_jobs=False)
-        return {"text": pulse_config_text(context, slot),
-                "buttons": config_buttons(rows),
-                "session": "pulse-config", "ok": True}
+            return _out(f"unknown slot {slot!r} — slots: "
+                        f"{', '.join(slots)}", [], "", ok=False)
+        rows = slot_rows(context, with_jobs=False, scope=canonical)
+        return _out(pulse_config_text(context, slot,
+                                      scope=canonical),
+                    config_buttons(rows, command_prefix=prefix),
+                    session_cfg)
     if verb == "run":
         slot = _slot_arg()
         if slot == "all":
             lines = []
             for s in slots:
-                r = run_slot(context, s)
+                r = run_slot(context, s, scope=canonical)
                 lines.append(
                     f"• {s}: {'delivered' if r.get('delivered_text') else 'not delivered'}"
                     + (" (text+audio)" if r.get("delivered_audio") else ""))
-            return {"text": "briefings run:\n" + "\n".join(lines),
-                    "buttons": status_buttons(slot_rows(context)),
-                    "session": "pulse-status", "ok": True}
+            return _out("briefings run:\n" + "\n".join(lines),
+                        status_buttons(
+                            slot_rows(context, scope=canonical),
+                            command_prefix=prefix), session_status)
         if slot not in slots:
-            return {"text": f"unknown slot {slot!r} — slots: "
-                            f"{', '.join(slots)}", "buttons": [],
-                    "session": "", "ok": False}
-        r = run_slot(context, slot)
+            return _out(f"unknown slot {slot!r} — slots: "
+                        f"{', '.join(slots)}", [], "", ok=False)
+        r = run_slot(context, slot, scope=canonical)
         if r.get("ok"):
-            note = _model_down_note(context, slot)
+            note = _model_down_note(context, slot) if not group else ""
             text = (f"{slot} briefing: "
                     f"{'delivered' if r.get('delivered_text') else 'not delivered'}"
                     + (" (text+audio)" if r.get("delivered_audio") else "")
                     + f" — {r.get('elapsed_s', 0)}s")
+            if r.get("delivery_note"):
+                text += "\n" + str(r["delivery_note"])
             if note and not r.get("delivered_text"):
                 text += "\n" + note
-            return {"text": text,
-                    "buttons": status_buttons(slot_rows(context)),
-                    "session": "pulse-status", "ok": True}
-        return {"text": f"{slot} briefing failed: {r.get('error', '?')}",
-                "buttons": [], "session": "", "ok": False}
+            return _out(text, status_buttons(
+                slot_rows(context, scope=canonical),
+                command_prefix=prefix), session_status)
+        return _out(f"{slot} briefing failed: {r.get('error', '?')}",
+                    [], "", ok=False)
     if verb == "catchup":
         slot = _slot_arg()
         if slot in slots:
-            r = check_slot_catchup(context, slot, explicit=True)
+            r = check_slot_catchup(context, slot, explicit=True,
+                                   scope=canonical)
             text = f"{slot} catch-up: {r}"
         elif slot == "all":
-            text = f"catch-up: {check_all_catchup(context, explicit=True)}"
+            text = (f"catch-up: "
+                    f"{check_all_catchup(context, explicit=True, scope=canonical)}")
         else:
-            return {"text": f"unknown slot {slot!r} — slots: "
-                            f"{', '.join(slots)}", "buttons": [],
-                    "session": "", "ok": False}
-        return {"text": text,
-                "buttons": status_buttons(slot_rows(context)),
-                "session": "pulse-status", "ok": True}
+            return _out(f"unknown slot {slot!r} — slots: "
+                        f"{', '.join(slots)}", [], "", ok=False)
+        return _out(text, status_buttons(
+            slot_rows(context, scope=canonical),
+            command_prefix=prefix), session_status)
     if verb == "ensure":
-        result = ensure_pulse_jobs(context)
-        return {"text": f"scheduler jobs re-registered: {result}\n\n"
-                        + pulse_status_text(context),
-                "buttons": status_buttons(slot_rows(context)),
-                "session": "pulse-status", "ok": True}
-    return {"text": PULSE_USAGE, "buttons": [], "session": "",
-            "ok": False}
+        result = ensure_pulse_jobs(context, scope=canonical)
+        return _out(f"scheduler jobs re-registered: {result}\n\n"
+                    + pulse_status_text(context, scope=canonical),
+                    status_buttons(
+                        slot_rows(context, scope=canonical),
+                        command_prefix=prefix), session_status)
+    return _out(PULSE_USAGE, [], "", ok=False)

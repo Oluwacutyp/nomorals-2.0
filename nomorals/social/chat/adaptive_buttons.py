@@ -801,6 +801,19 @@ def adaptive_buttons_for(
     through to them, so a game reply that declares no actions
     still earns the settle rematch when its text IS a settle.
     """
+    # Wave 17: a usage error carries declared actions only —
+    # checked before every kind handler and text pattern, so no
+    # strip is ever derived from error prose (and a search-kind
+    # output with no query cannot fall through to prose mining).
+    try:
+        from .control import usage_error_from_text
+
+        usage_error = usage_error_from_text(text)
+    except Exception:  # noqa: BLE001 - derivation never breaks a send
+        usage_error = None
+    if usage_error is not None:
+        rows = usage_error.buttons()
+        return _with_home(rows) if rows else None
     kind = (output_kind or "").strip().lower()
     if kind == "pulse":
         return _pulse_buttons(payload)

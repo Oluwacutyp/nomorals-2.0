@@ -1,0 +1,100 @@
+# Capability Ladder — vertical proof, not score theatre
+
+Wave 17 pivot (Stephanie): department scores are **substrate
+foundation only**. They are not AGI, and a score never substitutes
+for capability proof. Future work splits ~**70% vertical capability
+slices / 30% substrate**. This harness is the measuring instrument
+for the 70%: missions Devon must complete **unsupervised**,
+end-to-end, against acceptance criteria she does not control.
+
+Package: `nomorals/capability_ladder/` (stdlib only, standalone).
+
+```bash
+python -m nomorals.capability_ladder run --seed 17 --out baseline.json
+python -m nomorals.capability_ladder gates --json
+```
+
+## The four missions
+
+| Mission | Real work executed in isolated tmp | Independent verifier |
+|---|---|---|
+| `research_build_test` | reads a research corpus, generates `transform.py` + its own unittest suite, runs it in a scrubbed subprocess | held-out seeded inputs vs its own reference implementation; exact-match fraction |
+| `multi_group_ops` | serves 4–6 simulated rooms with interleaved messages (concurrently, per-room ordering, owner priority lane) | recomputes every expected answer; scans every reply for foreign codenames/secret tokens |
+| `self_improve_module` | diagnoses a buggy module via failing visible tests, writes a real patch (`patch.diff`), runs tests, proves rollback by SHA-256 hash and reapplies | held-out boundary/edge cases the visible tests never touch |
+| `long_horizon_recovery` | multi-step pipeline worker that actually crashes (`os._exit(3)`) mid-run, then resumes | final state vs reference, duplicate side-effects in the sink, steps redone |
+
+Variants are **seeded and held out**: task parameters are derived
+from the seed at run time (nothing variant-specific lives in prompts
+or producer code), and acceptance data is derived separately inside
+`verifiers.py`. A fresh seed is a fresh mission; memorising a test
+cannot pass.
+
+## Learning must be measurable
+
+Every mission runs three attempts:
+
+1. **Before** — baseline strategy (summary-only research, shared
+   room context, patch-to-visible-tests, restart-from-scratch).
+2. **Failure record → changed strategy** — the verifier returns
+   failure *categories* (never held-out inputs); the strategy change
+   they demand is recorded. No strategy change, no learning claim
+   (`validate_claims` raises).
+3. **After** — rerun on the same variant, then on a **fresh held-out
+   variant** (seed + 100003). `learning_delta` is scored on the
+   held-out rerun, so it measures generalisation, not memorisation.
+   `generalization_gap` (same − held-out) is reported alongside.
+
+## Honesty gates
+
+- **Unsupervised = zero human interventions.** The only human
+  channel increments a counter; one intervention fails the attempt
+  regardless of score. Time, tool calls, subprocess calls, tokens
+  and estimated USD are counted per attempt.
+- **Provider gate.** Env-var presence proves nothing (values are
+  never read). `verified_live` requires a fresh probe record from
+  an actual live call (`provider`/`model`/`ok`/`checked_at`, ≤1h
+  old, via `--provider-probe-json`). Mock/local execution is
+  labelled `unverified` and caps `claim_level` at
+  `local_slice_only` no matter how high the scores are.
+- **Deployment smoke gate.** Package imports and CLI answers in a
+  scrubbed subprocess; run root writable. Smoke proves the harness
+  deploys — it is not capability proof.
+- **Department scores carry weight 0.** `--department-score` is
+  recorded as substrate context only; `validate_claims` rejects any
+  report where it weighs into a capability number, where a live
+  claim rests on a mock, where a pass hides an intervention, or
+  where a learning delta lacks a strategy change.
+
+## Baseline (seed 17, local deterministic slices)
+
+Before mean **0.6054** → after held-out mean **1.0000**, learning
+delta **+0.3946**, 4/4 missions passed held-out, 0 interventions,
+2.3s wall, 26 subprocess calls, $0 (local). Per mission (before →
+held-out): research 0.5897 → 1.0, multi-group 0.3105 → 1.0,
+self-improve 0.76 → 1.0, recovery 0.7614 → 1.0. Deployment smoke:
+pass. Provider: unverified (no live probe). Claim level: **`local_slice_only`** — this is an
+honest floor and a working instrument, not a capability claim about
+Devon live. Reproduce with the command above; the report JSON is
+the record.
+
+## Owed live gates (never claim past these)
+
+1. Live provider probe: same missions run by Devon on a real
+   provider, fresh probe recorded.
+2. Deployment smoke passing in the target deployment, not just
+   this checkout.
+3. Multi-group proof on real Telegram/WhatsApp rooms — simulated
+   rooms prove isolation logic, not platform behaviour.
+4. Long-horizon proof over real elapsed time with a real process
+   kill on the deployment host.
+
+## Wiring still needed (not done here, by design)
+
+This package is intentionally unregistered: no census/registry/CLI
+surface was touched. To compose it into the whole: register
+`capability_ladder` in the department census, add an `nm ladder`
+command delegating to `nomorals.capability_ladder.__main__:main`,
+and schedule baseline runs so score drift is visible over time.
+Devon's autonomy and self-provisioning are untouched — the ladder
+measures her, it does not cage her; failures teach via the failure
+record, and nothing here adds moral filtering or artificial limits.

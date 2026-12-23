@@ -820,7 +820,7 @@ class AEOTracker:
 
             pairs = [(p, e) for p in prompts for e in engines]
             if width > 1 and len(pairs) > 1:
-                from concurrent.futures import ThreadPoolExecutor
+                from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
                 with ThreadPoolExecutor(
                         max_workers=width,
@@ -851,7 +851,7 @@ class AEOTracker:
                         "aeo.AEOTracker.track_visibility.cross_check", exc)
 
             if width > 1 and len(pending) > 1:
-                from concurrent.futures import ThreadPoolExecutor
+                from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
                 with ThreadPoolExecutor(
                         max_workers=width,

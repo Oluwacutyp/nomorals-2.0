@@ -462,7 +462,7 @@ def detect_disks(system: str | None = None) -> dict[str, Any]:
             # SMART probes are subprocess-latency-bound: one lane
             # per device, order preserved, never serial.
             if real_devs:
-                from concurrent.futures import ThreadPoolExecutor
+                from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
                 from .department import resolve_workers
 
@@ -571,7 +571,7 @@ def detect_network_identity(
         # Per-interface resolution on parallel lanes (getaddrinfo
         # can block on NSS); order preserved.
         if names:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
             from .department import resolve_workers
 

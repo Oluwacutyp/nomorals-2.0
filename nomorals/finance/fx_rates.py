@@ -499,8 +499,8 @@ class FxRates:
                 os.environ.get("NM_FINANCE_FX_HEDGE_MS") or 350)) / 1000.0
         except ValueError:
             hedge_s = 0.35
-        from concurrent.futures import (ThreadPoolExecutor, wait,
-                                        FIRST_COMPLETED)
+        from concurrent.futures import wait, FIRST_COMPLETED
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         candidate: RatesTable | None = None
         candidate_idx = len(_ENDPOINTS)

@@ -47,7 +47,7 @@ def run_cases(cases, run_case=None, *, workers: int = 1
         return None
 
     if workers and int(workers) > 1 and len(cases) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(
                 max_workers=int(workers),

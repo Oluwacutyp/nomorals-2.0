@@ -1124,7 +1124,7 @@ def point_cloud_parallel(calibration: Any,
     width = workers or (pipeline.workers if pipeline else 1)
     if width <= 1 or len(rows) < 8:
         return point_cloud(calibration, rows)
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     bands = [rows[i::width] for i in range(width)]
 

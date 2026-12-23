@@ -451,7 +451,7 @@ def verify_all(workers: int | None = None
     seen_names: set[str] = set()
     # AST symbol extraction on parallel lanes (deterministic verdicts:
     # results assemble in catalogue order at any width).
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
     from .dormant_inventory import resolve_workers
 

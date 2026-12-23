@@ -64,6 +64,7 @@ from typing import Any
 
 from ...media_edit.videos import MediaEditError
 from .audio import detect_onsets
+from .failures import record_failure
 from .render import assemble_segments, plan_from_cut_points
 from .timeline import Clip, Transition
 from .transitions import is_overlap, validate_transition
@@ -353,7 +354,8 @@ def cut_to_beats(clips: list[Clip], audio_path: str | os.PathLike[str],
 
         env, _dur = TimingDept.amplitude_envelope(str(audio_path))
         envelope_grid = TimingDept.beat_times(env)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - beat grid falls back to even cuts
+        record_failure("beat_cut.plan:envelope", exc)
         envelope_grid = []
     points = plan_beat_cuts(grid, duration_s=duration,
                             min_segment_s=min_segment_s,

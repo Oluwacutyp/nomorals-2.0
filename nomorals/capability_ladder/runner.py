@@ -1,0 +1,172 @@
+"""Ladder runner: baseline -> failure record -> changed strategy ->
+rerun (same variant) -> rerun (fresh held-out variant), per mission,
+in isolated tmp workdirs, with a JSON-able baseline report.
+
+The report's capability numbers come only from independently verified
+mission outcomes.  A department score may ride along as substrate
+context with weight 0; the provider/deployment gates cap what may be
+claimed.  Local deterministic slices prove the harness and give an
+honest floor -- they are labelled ``local_slice_only`` until a live
+provider probe and a deployment smoke pass say otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from .core import (SCHEMA, SUBSTRATE_SHARE, VERTICAL_SHARE, Attempt,
+                   FailureRecord, Ledger, deployment_smoke_gate,
+                   provider_gate, validate_claims)
+from .missions import PRODUCERS, STRATEGIES, STRATEGY_CHANGES
+from .variants import HELDOUT_OFFSET, MISSIONS, VARIANT_BUILDERS
+from .verifiers import VERIFIERS
+
+
+def _attempt(mission: str, strategy: str, seed: int, root: Path,
+             tag: str) -> Attempt:
+    spec = VARIANT_BUILDERS[mission](seed)
+    work = root / mission / tag
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    ledger = Ledger()
+    artifacts = PRODUCERS[mission](spec, work, ledger, strategy)
+    criteria, categories, notes = VERIFIERS[mission](spec, work, ledger)
+    ledger.finish()
+    return Attempt(mission=mission, strategy=strategy, variant_seed=seed,
+                   criteria=criteria, ledger=ledger,
+                   failure_categories=categories, artifacts=artifacts,
+                   notes=notes)
+
+
+def run_mission(mission: str, seed: int, root: Path) -> dict[str, Any]:
+    v1, v2 = STRATEGIES[mission]
+    before = _attempt(mission, v1, seed, root, "before")
+    failure = FailureRecord(
+        mission=mission, score_before=before.score,
+        categories=before.failure_categories,
+        strategy_before=v1, strategy_after=v2,
+        change=STRATEGY_CHANGES[mission])
+    after_same = _attempt(mission, v2, seed, root, "after_same_variant")
+    after_held = _attempt(mission, v2, seed + HELDOUT_OFFSET, root,
+                          "after_heldout_variant")
+    return {
+        "mission": mission,
+        "acceptance": "independent verifier, held-out seeded cases; "
+                      "producer never sees acceptance data",
+        "before": before.to_dict(),
+        "failure_record": failure.to_dict(),
+        "after_same_variant": after_same.to_dict(),
+        "after_heldout_variant": after_held.to_dict(),
+        "learning_delta": round(after_held.score - before.score, 4),
+        "generalization_gap": round(after_same.score - after_held.score, 4),
+        "unsupervised": all(a.ledger.unsupervised
+                            for a in (before, after_same, after_held)),
+        "passed_heldout": after_held.passed,
+    }
+
+
+def run_ladder(seed: int = 17, root: Optional[Path] = None,
+               missions: Sequence[str] = MISSIONS,
+               department_score: Optional[float] = None,
+               provider_probe: Optional[Mapping[str, Any]] = None,
+               repo_root: Optional[Path] = None,
+               keep_root: bool = False) -> dict[str, Any]:
+    """Execute the ladder end-to-end and return the baseline report."""
+    own_root = root is None
+    root = Path(root) if root else Path(
+        tempfile.mkdtemp(prefix="capability-ladder-"))
+    root.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    try:
+        results = [run_mission(m, seed, root) for m in missions]
+        provider = provider_gate(provider_probe)
+        smoke = deployment_smoke_gate(root / "_smoke", repo_root=repo_root)
+        before_mean = round(
+            sum(r["before"]["score"] for r in results) / len(results), 4)
+        held_mean = round(
+            sum(r["after_heldout_variant"]["score"] for r in results)
+            / len(results), 4)
+        totals = {
+            "wall_s": round(time.perf_counter() - started, 4),
+            "tool_calls": sum(r[k]["ledger"]["tool_calls"] for r in results
+                              for k in ("before", "after_same_variant",
+                                        "after_heldout_variant")),
+            "subprocess_calls": sum(
+                r[k]["ledger"]["subprocess_calls"] for r in results
+                for k in ("before", "after_same_variant",
+                          "after_heldout_variant")),
+            "tokens": 0,
+            "est_usd": 0.0,
+            "human_interventions": sum(
+                r[k]["ledger"]["human_interventions"] for r in results
+                for k in ("before", "after_same_variant",
+                          "after_heldout_variant")),
+        }
+        owed = []
+        if provider["status"] != "verified_live":
+            owed.append("live provider probe: run the same missions with "
+                        "Devon on a real provider and record a fresh "
+                        "probe (provider/model/ok/checked_at)")
+        if smoke["status"] != "pass":
+            owed.append("deployment smoke gate must pass in the target "
+                        "deployment, not just this checkout")
+        owed.append("live multi-group proof on real Telegram/WhatsApp "
+                    "rooms (simulated rooms here prove isolation logic, "
+                    "not platform behaviour)")
+        owed.append("long-horizon proof over real elapsed time with a "
+                    "real process kill on the deployment host")
+        report: dict[str, Any] = {
+            "schema": SCHEMA,
+            "seed": seed,
+            "generated_at": time.time(),
+            "allocation_policy": {
+                "vertical_capability_slices": VERTICAL_SHARE,
+                "substrate": SUBSTRATE_SHARE,
+                "note": "department scores are substrate foundation only; "
+                        "they are not AGI and never substitute for "
+                        "capability proof",
+            },
+            "substrate_context": {
+                "department_score": department_score,
+                "weight_in_capability": 0,
+            },
+            "missions": results,
+            "baseline": {
+                "before_mean_score": before_mean,
+                "after_heldout_mean_score": held_mean,
+                "learning_delta_mean": round(held_mean - before_mean, 4),
+                "missions_passed_heldout": sum(
+                    1 for r in results if r["passed_heldout"]),
+                "missions_total": len(results),
+                "unsupervised_all": totals["human_interventions"] == 0,
+                "claim_level": ("live_capability"
+                                if provider["status"] == "verified_live"
+                                and smoke["status"] == "pass"
+                                else "local_slice_only"),
+                "claim_note": "scores are independently verified local "
+                              "vertical slices; capability beyond that "
+                              "requires the owed live gates",
+            },
+            "gates": {"provider": provider, "deployment_smoke": smoke},
+            "totals": totals,
+            "owed_live_gates": owed,
+            "work_root": str(root) if keep_root else None,
+        }
+        validate_claims(report)
+        return report
+    finally:
+        if own_root and not keep_root:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def write_report(report: Mapping[str, Any], out: Path) -> Path:
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return out

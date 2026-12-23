@@ -308,10 +308,15 @@ def _call_with_scheduler_grant(registry, tool, tmp_path, **kwargs):
 
 
 def _tool_call(monkeypatch, tmp_path, **kwargs):
-    """Call the registered `commerce` tool with home redirected to tmp."""
-    monkeypatch.setattr(
-        "os.path.expanduser",
-        lambda p: str(tmp_path) if p.startswith("~") else p)
+    """Call the registered `commerce` tool with home redirected to tmp.
+
+    The home seam is ``$NM_HOME`` (slice 194: ``core.paths.nm_home``),
+    not ``~`` expansion — patching ``expanduser`` left the store
+    writing to the ambient NM_HOME (the real home in CI, the shared
+    isolated home in sandboxed suite runs) while the test asserted
+    under ``tmp_path``.
+    """
+    monkeypatch.setenv("NM_HOME", str(tmp_path))
     from nomorals.tools.registry import ToolRegistry
 
     registry = ToolRegistry().register_builtins()

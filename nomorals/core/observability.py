@@ -38,6 +38,7 @@ from typing import Any, Callable, Deque, Iterator
 
 from .failures import record_failure
 from .limits import env_limit, tail
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "HealthCheck",
@@ -708,7 +709,7 @@ class HealthCheck:
         now = time.monotonic()
         if self.ttl > 0 and (now - self._last_run) < self.ttl and self._last_run:
             return self._report(cached=True)
-        with cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="nm-health") as pool:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nm-health") as pool:
             future = pool.submit(self._guarded)
             try:
                 ok, detail = future.result(timeout=self.timeout)

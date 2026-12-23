@@ -2605,7 +2605,7 @@ def serve(
             except Exception:  # noqa: BLE001 - protocol endpoints are additive
                 _log.warning("mcp route not mounted", exc_info=True)
     try:
-        from concurrent.futures import ThreadPoolExecutor as _TPE
+        from ..core.farm_executor import FarmThreadPoolExecutor as _TPE
         httpd = ThreadingHTTPServer((host, port), _make_handler(api))
         httpd.daemon_threads = True
         # H-22: bound handler pool (ThreadingHTTPServer spawns one

@@ -54,6 +54,7 @@ from ..core.paths import nm_home
 from ..core.policy import Capability
 from ..storage.kv import KVStore
 from .proxylab_failures import record_failure
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 
@@ -846,7 +847,7 @@ class ProxyScraper:
                 added += 1
             return added
 
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=self.max_workers) as pool_ex:
             results = list(pool_ex.map(_one, picked))
         pending: list[tuple[str, list[Proxy]]] = []
@@ -1250,7 +1251,7 @@ class ProxyTester:
         targets = list(proxies)[:max(1, int(limit))]
         total = len(targets)
         if on_done is None:
-            with concurrent.futures.ThreadPoolExecutor(
+            with ThreadPoolExecutor(
                     max_workers=self.max_workers) as pool:
                 list(pool.map(self.test_one, targets))
             return targets
@@ -1265,7 +1266,7 @@ class ProxyTester:
             on_done(done, total, out)
             return out
 
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=self.max_workers) as pool:
             list(pool.map(_one, targets))
         return targets

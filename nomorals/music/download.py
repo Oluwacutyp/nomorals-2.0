@@ -120,8 +120,7 @@ class DownloadOutcome:
                     f"(match {self.match_score:.2f}"
                     f"{', tagged' if self.tagged else ''}"
                     f"{', art' if self.art else ''}"
-                    f"{', title-only discovery pick'
-                       if self.discovery_pick else ''})")
+                    f"{', title-only discovery pick' if self.discovery_pick else ''})")
         if self.candidates:
             rows = "; ".join(
                 f"{c['score']:.2f} {c['title']} "

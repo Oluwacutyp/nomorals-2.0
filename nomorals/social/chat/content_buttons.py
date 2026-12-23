@@ -31,6 +31,18 @@ command) returns None and ships plain. A verb needing an argument
 never rides — a tap that lands on usage text is a dead end, not an
 action. Placeholders never ride. Over-budget payloads are omitted,
 never truncated. This module never raises.
+
+Wave-17 law (owner live report: bare /search earned truncated
+buttons mined from its own error sentence — "Search Needs 1
+Argument(s)", "Help Search Shows The Usa…"): buttons are NEVER
+derived from error prose, and never truncated. A rendered usage
+error short-circuits to its DECLARED actions
+(``control.usage_error_from_text`` → registry verbs/choices/help).
+A plain-prose command mention rides only when every argument word
+matches the command's declared shape (usage vocabulary, a command
+name, or an id-like token) and the invocation satisfies arity —
+"/status errors 2 please" is a sentence, not a button; an authored
+exact command belongs in a code span, which is a declaration.
 """
 
 from __future__ import annotations
@@ -71,6 +83,16 @@ _CMD_HEAD = re.compile(r"^/([a-z0-9][a-z0-9_-]*)(?:\s+(.*))?$", re.S)
 _PLACEHOLDER = re.compile(r"[<>{}\[\]…]|\.\.\.")
 
 
+#: Cached registry snapshot + its invalidation key. The declared-
+#: shape check consults the registry per mentioned token; rebuilding
+#: 786-name frozensets per token made surface-matrix derivations
+#: quadratic. The key tracks the registry's own mutation surface:
+#: dynamic registration grows CONTROL_COMMANDS/COMMAND_DETAILS in
+#: place and rebinds PUBLIC_COMMANDS, so (sizes, public identity)
+#: changes exactly when the snapshot would.
+_REGISTRY_CACHE: tuple | None = None
+
+
 def _registry() -> tuple[dict[str, Any], frozenset[str],
                          frozenset[str]]:
     """(COMMAND_DETAILS, known names, public names), lazy —
@@ -78,34 +100,46 @@ def _registry() -> tuple[dict[str, Any], frozenset[str],
     the command surface into every consumer. Empty on failure:
     derivation degrades to None, never a crash, never a guessed
     registry."""
+    global _REGISTRY_CACHE
     try:
-        from .control import (
-            CATALOG_COMMANDS,
-            COMMAND_DETAILS,
-            CONTROL_COMMANDS,
-            PUBLIC_COMMANDS,
-        )
+        from . import control as _control
 
+        key = (len(_control.CONTROL_COMMANDS),
+               len(_control.COMMAND_DETAILS),
+               id(_control.PUBLIC_COMMANDS))
+        if _REGISTRY_CACHE is not None and _REGISTRY_CACHE[0] == key:
+            return _REGISTRY_CACHE[1]
         # Catalog navigation is public scope (audience-filtered
         # render); document continuations are admitted by exact
         # payload scope in _mentioned_commands.
         public = frozenset(
-            {str(k).lower() for k in PUBLIC_COMMANDS}
-            | {str(k).lower() for k in CATALOG_COMMANDS})
+            {str(k).lower() for k in _control.PUBLIC_COMMANDS}
+            | {str(k).lower() for k in _control.CATALOG_COMMANDS})
         known = frozenset(
-            {str(k).lower() for k in CONTROL_COMMANDS} | public)
-        return COMMAND_DETAILS, known, public
+            {str(k).lower() for k in _control.CONTROL_COMMANDS}
+            | public)
+        snapshot = (_control.COMMAND_DETAILS, known, public)
+        _REGISTRY_CACHE = (key, snapshot)
+        return snapshot
     except Exception as exc:  # noqa: BLE001 - derivation never breaks a send
         record_failure("content_buttons._registry", exc)
         return {}, frozenset(), frozenset()
 
 
+#: Longest button label this layer ships. A longer label is
+#: OMITTED, never truncated — a cut-off label ("…Shows The Usa")
+#: is the wave-17 nonsense-button bug in miniature.
+_MAX_LABEL = 40
+
+
 def _btn(label: str, data: str) -> Button | None:
+    if len(label) > _MAX_LABEL:
+        return None
     try:
         check_callback_data(data)
     except ValueError:
         return None
-    return (label[:40], data)
+    return (label, data)
 
 
 def _label_for(data: str) -> str:
@@ -115,35 +149,88 @@ def _label_for(data: str) -> str:
     return " ".join(w[:1].upper() + w[1:] for w in words) or data
 
 
+def _declared_shape_ok(kind: str, tail: str,
+                       known: frozenset[str]) -> bool:
+    """Does a plain-prose mention match the command's declared
+    shape? Every argument word must be declared vocabulary (a
+    word of the usage string — verb, choice, or placeholder name),
+    a registered command name (``/help search``), or an id-like
+    token (digits / ``=`` / ``:`` / ``.`` / ``-`` …). A prose word
+    ("needs", "shows", "please") fails the WHOLE mention: trimming
+    the sentence to fit would still be a prose-derived button."""
+    details_by_cmd, _known, _public = _registry()
+    details = details_by_cmd.get(kind) or {}
+    vocab = set(re.findall(r"[a-z][a-z0-9_-]*",
+                           str(details.get("usage") or "").lower()))
+    vocab |= {t.lower() for t in re.findall(
+        r"/?([a-z0-9][a-z0-9_-]*)",
+        str(details.get("related") or ""))}
+    for token in str(tail or "").split():
+        word = token.strip(".,;:!?()[]{}\"'").lower()
+        if not word:
+            return False
+        if word in vocab or word in known:
+            continue
+        if any(ch.isdigit() for ch in word) or any(
+                ch in word for ch in "=:/.@#_+-"):
+            continue  # id-like: page, key=value, slug, path…
+        return False
+    return True
+
+
 def _mentioned_commands(text: str, known: frozenset[str],
                         origin_data: str) -> list[str]:
     """Exact commands the reply names as next actions, in order.
 
-    Code spans are authored exact commands; plain mentions ride
-    the copyable-command scanner's tuned contexts (line-start
-    usage shape, action-line heads, instruction words). Registry-
-    validated, placeholder-free, never the origin re-run."""
+    Code spans are authored exact commands — a declaration, taken
+    verbatim. Plain mentions ride the copyable-command scanner's
+    tuned contexts but must ALSO match the command's declared
+    shape (:func:`_declared_shape_ok`): the scanner cannot tell
+    "/search status" (a declared action) from "/search needs 1
+    argument(s)" (a sentence), so the registry decides. Both
+    forms must satisfy the command's arity — a tap never lands on
+    a usage error. Registry-validated, placeholder-free, never
+    the origin re-run."""
     found: list[str] = []
     seen: set[str] = set()
 
-    def _take(raw: str) -> None:
+    def _take(raw: str, *, authored: bool) -> None:
         cmd = " ".join(str(raw or "").strip().split())
         m = _CMD_HEAD.match(cmd)
         if not m:
             return
-        if m.group(1).lower() not in known:
+        kind = m.group(1).lower()
+        tail = m.group(2) or ""
+        if kind not in known:
             # Chat-bound continuation payloads (read go/get <token>
             # …) are public scope by verb form, though the /read
             # desk itself is personal.
             try:
                 from .control import command_scope
-                if command_scope(m.group(1).lower(),
-                                 m.group(2) or "") != "continuation":
+                if command_scope(kind, tail) != "continuation":
                     return
             except Exception:  # noqa: BLE001
                 return
         if _PLACEHOLDER.search(cmd):
             return
+        # Arity: a mentioned invocation that would itself earn a
+        # usage error is not an action. Kinds outside the real
+        # catalog (the caller's own known set) are trusted as
+        # declared by that caller.
+        try:
+            from .control import CONTROL_COMMANDS
+            spec = CONTROL_COMMANDS.get(kind)
+        except Exception:  # noqa: BLE001
+            spec = None
+        if spec is not None:
+            n = len(tail.split()) if tail else 0
+            min_args, max_args = spec
+            if n < min_args or (max_args is not None
+                                and n > max_args):
+                return
+            if not authored and not _declared_shape_ok(
+                    kind, tail, known):
+                return
         data = cmd[1:]
         if data == origin_data or data in seen:
             return
@@ -152,66 +239,27 @@ def _mentioned_commands(text: str, known: frozenset[str],
 
     body = str(text or "")
     for m in _CODE_SPAN.finditer(body):
-        _take(m.group(1) or m.group(2) or "")
+        _take(m.group(1) or m.group(2) or "", authored=True)
     try:
         from .output_style import find_copyable_commands
 
         for _start, _end, cmd in find_copyable_commands(body):
-            _take(cmd)
+            _take(cmd, authored=False)
     except Exception as exc:  # noqa: BLE001
         record_failure("content_buttons._mentioned_commands", exc)
     return take(found, _MAX_MENTIONED)
 
 
 def _usage_verbs(cmd: str, usage: str) -> list[str]:
-    """The command's bare-runnable verbs from its usage string.
+    """The command's bare-runnable verbs from its usage string —
+    delegated to the registry's one derivation
+    (:func:`control.declared_bare_verbs_from_usage`) so the
+    content strip and the usage-error strip agree on what is
+    declared; this layer only applies its strip bound."""
+    from .control import declared_bare_verbs_from_usage
 
-    ``/monitor add <target> | /monitor list | /monitor tick`` →
-    ``[list, tick]`` (``add`` needs its target — a tap would land
-    on usage text). ``/drafts [list] | show <n>`` → ``[list]``.
-    ``/registry [dashboard|audit|explain <tool>]`` →
-    ``[dashboard, audit]``. ``/proposals [show|approve|deny] <id>``
-    → ``[]`` (every verb needs the id)."""
-    verbs: list[str] = []
-    seen: set[str] = set()
-    text = str(usage or "")
-
-    def _take(verb: str) -> None:
-        verb = verb.strip().lower()
-        if verb and verb not in seen and verb != cmd:
-            seen.add(verb)
-            verbs.append(verb)
-
-    # Bracket alternations: [dashboard|audit|explain <tool>] — a
-    # verb inside is bare only when it carries no placeholder and
-    # no required argument follows the bracket.
-    for m in re.finditer(r"\[([^\]]+)\](\s*<)?", text):
-        inner, required_after = m.group(1), bool(m.group(2))
-        if "|" not in inner or required_after:
-            continue
-        for part in inner.split("|"):
-            part = part.strip()
-            vm = re.fullmatch(r"([a-z][a-z0-9-]*)", part)
-            if vm:
-                _take(vm.group(1))
-
-    # Segments between top-level | separators: a segment naming
-    # /cmd <verb> or a bare <verb>, with no <placeholder> anywhere
-    # in it, is bare-runnable. Optional [..] tails are fine.
-    for segment in text.split("|"):
-        seg = segment.strip()
-        if "<" in seg:
-            continue
-        m = re.match(
-            rf"^/{re.escape(cmd)}\s+(?:\[)?([a-z][a-z0-9-]*)(?:\])?"
-            r"(?:\s|$)", seg)
-        if m:
-            _take(m.group(1))
-            continue
-        m = re.fullmatch(r"(?:\[)?([a-z][a-z0-9-]*)(?:\])?", seg)
-        if m and f"/{cmd}" in text:
-            _take(m.group(1))
-    return take(verbs, _MAX_VERBS)
+    return take(declared_bare_verbs_from_usage(cmd, usage),
+                _MAX_VERBS)
 
 
 def _related_commands(details: dict[str, Any],
@@ -248,6 +296,21 @@ def content_buttons_for(text: str = "",
     closing button is Help. The owner's DM gets the full form on
     every surface."""
     try:
+        # Wave 17: a usage error carries its DECLARED actions —
+        # never mine its prose for buttons (the "/search needs 1
+        # argument(s)" nonsense-button bug). Scope rides along:
+        # public_only collapses a personal command's strip.
+        from .control import usage_error_from_text
+
+        usage_error = usage_error_from_text(text)
+        if usage_error is not None:
+            rows = usage_error.buttons(public_only=public_only)
+            if not public_only and rows and not any(
+                    data == HOME_BUTTON[1]
+                    for _label, data in
+                    (btn for row in rows for btn in row)):
+                rows = rows + [[HOME_BUTTON]]
+            return rows or None
         details_by_cmd, known, public = _registry()
         if not known:
             return None

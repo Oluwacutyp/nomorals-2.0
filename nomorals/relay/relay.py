@@ -41,7 +41,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any

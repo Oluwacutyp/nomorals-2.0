@@ -49,7 +49,7 @@ import os
 import threading
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
 from .errors import AuthError, MeshError, PayloadTooLarge

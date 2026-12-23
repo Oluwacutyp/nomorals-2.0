@@ -17,6 +17,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..integrations.naija_shopping import NaijaShoppingEngine
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "init_deals_tool", "init_deal_hunter"]
 
@@ -291,7 +292,7 @@ def register(registry: Any) -> None:
             # Already in a loop (shouldn't happen via registry, but be safe):
             # run in a fresh thread with its own loop.
             import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            with ThreadPoolExecutor(max_workers=1) as pool:
                 return pool.submit(
                     asyncio.run, deals(action, **kwargs)).result()
         return asyncio.run(deals(action, **kwargs))

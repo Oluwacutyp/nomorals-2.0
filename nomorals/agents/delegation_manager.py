@@ -103,6 +103,7 @@ from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .delegation import DelegationError, DelegationStore, WorkContract
 from .failures import record_failure
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 
@@ -408,7 +409,7 @@ class DelegationManager:
         self._executor = executor or (
             _UnboundedExecutor(thread_name_prefix="delegate")
             if self.max_workers <= 0 else
-            concurrent.futures.ThreadPoolExecutor(
+            ThreadPoolExecutor(
                 max_workers=self.max_workers,
                 thread_name_prefix="delegate"))
         self._owns_executor = executor is None

@@ -21,6 +21,7 @@ from typing import Any, Callable
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .blackboard import Blackboard
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "Debate", "DebateResult", "Issue", "Critique", "WorkArtifact",
@@ -664,7 +665,7 @@ class SymmetricDebate:
                     for label in labels}
         import concurrent.futures as _cf
         out: dict[str, str] = {}
-        with _cf.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=min(len(labels), 8),
                 thread_name_prefix="symmetric-debate") as pool:
             futs = {pool.submit(self._safe_call, label, brief, others): label

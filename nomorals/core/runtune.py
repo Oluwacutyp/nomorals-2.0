@@ -1264,7 +1264,7 @@ def speed_proof(reps: int = 200) -> dict[str, Any]:
     and parallel-safe (independent tunes, no shared queue)."""
     import statistics
     import time as _time
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
     tunes = _canonical_tunes()
     prof, live = tunes["pc"].profile, tunes["pc"].live
     times = []

@@ -81,6 +81,10 @@ __all__ = [
     "staleness",
     "catchup_decision",
     "apply_edit",
+    "normalize_scope",
+    "scope_kind",
+    "scoped_store",
+    "apply_scoped_edit",
     "render_status",
     "render_config",
     "config_buttons",
@@ -208,7 +212,8 @@ def slugify_slot(raw: str) -> str:
             f"can't use {raw!r} as a slot name — letters, numbers "
             "and dashes, starting with a letter (e.g. gym-brief)")
     if text in ("all", "status", "config", "run", "set", "add",
-                "remove", "rename", "catchup", "stories", "owner"):
+                "remove", "rename", "catchup", "stories", "owner",
+                "edit", "group", "cancel"):
         raise PulseConfigError(
             f"{text!r} is a /pulse command word — pick another "
             "slot name")
@@ -579,6 +584,106 @@ def apply_edit(store: dict[str, Any], *, builtin_ids: set[str],
         "voice, on, off, policy")
 
 
+# ── per-group scopes: group slots never touch owner slots ───────────
+#
+# Wave-17: a group gets its OWN pulse slots (its admins edit them in
+# the room) without any path into the owner's slots, timezone or
+# policy.  The store document gains one subtree per group:
+# ``groups: {<group_key>: {slots, removed_slots, timezone,
+# catchup_policy}}`` — the same shape apply_edit already speaks, so
+# validation/rendering are one truth for both scopes.  Scope strings
+# are "owner" or "group:<group_key>" where group_key is the chat key
+# ("telegram-bot:-100123"); anything else is a plain error, never a
+# silent fallthrough to owner (that fallthrough would BE the leak).
+
+def normalize_scope(scope: str | None) -> str:
+    """Canonical scope: ``owner`` or ``group:<group_key>``."""
+    text = str(scope or "owner").strip()
+    if text in ("", "owner", "private"):
+        return "owner"
+    if text.startswith("group:") and text[len("group:"):].strip():
+        return "group:" + text[len("group:"):].strip()
+    raise PulseConfigError(
+        f"unknown pulse scope {scope!r} — 'owner' or "
+        "'group:<chat key>'")
+
+
+def scope_kind(scope: str | None) -> str:
+    return "group" if normalize_scope(scope).startswith("group:") \
+        else "owner"
+
+
+def scoped_store(store: dict[str, Any], scope: str | None, *,
+                 create: bool = False) -> dict[str, Any]:
+    """The store subtree one scope may read/write — and only it.
+
+    Owner scope is the document root (legacy shape, byte-identical
+    behaviour).  Group scope is ``store["groups"][key]``; with
+    ``create=False`` a missing group reads as an empty subtree
+    WITHOUT materialising it (a status peek must not write state).
+    The group's reference timezone lives under ``timezone`` and is
+    aliased to ``owner_timezone`` in the returned view so
+    apply_edit's add/set-owner paths speak one vocabulary;
+    :func:`apply_scoped_edit` folds the alias back after an edit.
+    """
+    canonical = normalize_scope(scope)
+    if canonical == "owner":
+        return store
+    key = canonical[len("group:"):]
+    groups = store.get("groups")
+    if not isinstance(groups, dict):
+        if not create:
+            return {}
+        groups = {}
+        store["groups"] = groups
+    sub = groups.get(key)
+    if not isinstance(sub, dict):
+        if not create:
+            return {}
+        sub = {}
+        groups[key] = sub
+    if sub.get("timezone") and not sub.get("owner_timezone"):
+        sub["owner_timezone"] = sub["timezone"]
+    return sub
+
+
+def apply_scoped_edit(store: dict[str, Any], *, scope: str | None,
+                      builtin_ids: set[str],
+                      current: dict[str, dict[str, Any]],
+                      verb: str, args: list[str],
+                      ) -> tuple[str, list[str]]:
+    """apply_edit inside one scope; other scopes are unreachable.
+
+    A group edit that names the owner timezone edits the GROUP's
+    reference timezone (and says so) — it can never rewrite the
+    owner's.  Validation failure leaves every scope untouched:
+    apply_edit validates before mutating, and a failed first group
+    edit does not leave an empty group subtree behind.
+    """
+    canonical = normalize_scope(scope)
+    if canonical == "owner":
+        return apply_edit(store, builtin_ids=builtin_ids,
+                          current=current, verb=verb, args=args)
+    key = canonical[len("group:"):]
+    existed = isinstance((store.get("groups") or {}).get(key), dict)
+    sub = scoped_store(store, canonical, create=True)
+    try:
+        message, changed = apply_edit(
+            sub, builtin_ids=builtin_ids, current=current,
+            verb=verb, args=args)
+    except BaseException:
+        if not existed and not sub:
+            (store.get("groups") or {}).pop(key, None)
+            if not store.get("groups"):
+                store.pop("groups", None)
+        raise
+    if sub.get("owner_timezone"):
+        sub["timezone"] = sub.pop("owner_timezone")
+        message = message.replace(
+            "owner timezone set to", "group timezone set to")
+    return message, changed
+
+
 # ── renders: status (health) vs config (editable) — never one shape ──
 
 def _fmt_instant(iso_utc: str, owner_tz: str) -> str:
@@ -603,14 +708,18 @@ def _age_text(age_s: int | None) -> str:
 
 def render_status(rows: list[dict[str, Any]], *, owner_tz: str,
                   model_state: str = "",
-                  now: datetime | None = None) -> str:
+                  now: datetime | None = None,
+                  scope_label: str = "") -> str:
     """HEALTH render: last/next per slot, stale flags, job + model.
 
     Deliberately shares no line shape with :func:`render_config` —
     the command-truth audit fails if these ever converge.
     """
     now = now or datetime.now(timezone.utc)
-    lines = [f"💓 Pulse status — health (owner timezone {owner_tz})"]
+    _scope = f" [{scope_label}]" if scope_label else ""
+    lines = [f"💓 Pulse status{_scope} — health "
+             f"({'group' if scope_label else 'owner'} "
+             f"timezone {owner_tz})"]
     if model_state:
         lines.append(f"model: {model_state}")
     stale_names = []
@@ -654,18 +763,23 @@ def render_status(rows: list[dict[str, Any]], *, owner_tz: str,
 
 
 def render_config(rows: list[dict[str, Any]], *, owner_tz: str,
-                  global_policy: str = "skip") -> str:
+                  global_policy: str = "skip",
+                  scope_label: str = "",
+                  command_prefix: str = "/pulse") -> str:
     """CONFIG render: the editable settings + how to change each.
 
     Every line is a setting the owner can change, with the exact
     command that changes it.  No health/last-run data lives here —
     that is status's job, and the two must never read the same.
     """
-    lines = [f"⚙️ Pulse config — editable settings "
-             f"(owner timezone {owner_tz}; "
-             f"/pulse set owner timezone <zone> changes it)",
+    _scope = f" [{scope_label}]" if scope_label else ""
+    _who = "group" if scope_label else "owner"
+    lines = [f"⚙️ Pulse config{_scope} — editable settings "
+             f"({_who} timezone {owner_tz}; "
+             f"{command_prefix} set owner timezone <zone> "
+             "changes it)",
              f"catch-up policy (all slots): {global_policy} — "
-             "/pulse policy skip|catchup|window:6"]
+             f"{command_prefix} policy skip|catchup|window:6"]
     for row in rows:
         slot = row.get("id")
         title = row.get("title") or slot
@@ -676,18 +790,22 @@ def render_config(rows: list[dict[str, Any]], *, owner_tz: str,
             f"voice {'on' if row.get('voice') else 'off'}, "
             f"catch-up {row.get('catchup') or global_policy}")
         lines.append(
-            f"    edit: /pulse set {slot} time 07:00 [timezone] · "
-            f"/pulse set {slot} timezone Africa/Lagos · "
-            f"/pulse voice {slot} on|off · /pulse on|off {slot} · "
-            f"/pulse rename {slot} <name> · /pulse remove {slot}")
-    lines.append("add a slot: /pulse add <name> <time> [timezone] "
-                 "[voice] — e.g. /pulse add gym-brief 05:30 "
-                 "Africa/Lagos voice")
-    lines.append("health/last/next runs: /pulse status")
+            f"    edit: {command_prefix} set {slot} time 07:00 "
+            f"[timezone] · {command_prefix} edit {slot} time "
+            f"(type the answer) · {command_prefix} set {slot} "
+            f"timezone Africa/Lagos · {command_prefix} voice "
+            f"{slot} on|off · {command_prefix} on|off {slot} · "
+            f"{command_prefix} rename {slot} <name> · "
+            f"{command_prefix} remove {slot}")
+    lines.append(f"add a slot: {command_prefix} add <name> <time> "
+                 f"[timezone] [voice] — e.g. {command_prefix} add "
+                 "gym-brief 05:30 Africa/Lagos voice")
+    lines.append(f"health/last/next runs: {command_prefix} status")
     return "\n".join(lines)
 
 
-def config_buttons(rows: list[dict[str, Any]]) -> list[list[tuple[str, str]]]:
+def config_buttons(rows: list[dict[str, Any]], *,
+                   command_prefix: str = "pulse") -> list[list[tuple[str, str]]]:
     """Button rows that EDIT: time steppers + toggles per slot.
 
     Each tap runs a real ``/pulse set …`` command and the config
@@ -700,32 +818,38 @@ def config_buttons(rows: list[dict[str, Any]]) -> list[list[tuple[str, str]]]:
         slot = str(row.get("id"))
         voice_next = "off" if row.get("voice") else "on"
         enabled_next = "off" if row.get("enabled", True) else "on"
+        p = command_prefix
         out.append([
-            (f"⏰ {slot} −1h", f"pulse set {slot} time -1h"),
-            (f"{slot} −15m", f"pulse set {slot} time -15m"),
-            (f"{slot} +15m", f"pulse set {slot} time +15m"),
-            (f"{slot} +1h", f"pulse set {slot} time +1h"),
+            (f"⏰ {slot} −1h", f"{p} set {slot} time -1h"),
+            (f"{slot} −15m", f"{p} set {slot} time -15m"),
+            (f"{slot} +15m", f"{p} set {slot} time +15m"),
+            (f"{slot} +1h", f"{p} set {slot} time +1h"),
         ])
         out.append([
+            (f"✏️ {slot} time…", f"{p} edit {slot} time"),
+            (f"✏️ {slot} timezone…", f"{p} edit {slot} timezone"),
             (f"🎙 {slot} voice {voice_next}",
-             f"pulse voice {slot} {voice_next}"),
+             f"{p} voice {slot} {voice_next}"),
             (f"{'⏸' if enabled_next == 'off' else '▶️'} {slot} "
-             f"{enabled_next}", f"pulse {enabled_next} {slot}"),
-            (f"▶ run {slot}", f"pulse run {slot}"),
+             f"{enabled_next}", f"{p} {enabled_next} {slot}"),
+            (f"▶ run {slot}", f"{p} run {slot}"),
         ])
-    out.append([("💓 Pulse status", "pulse status"),
-                ("⚙️ Pulse config", "pulse config")])
+    out.append([("💓 Pulse status", f"{command_prefix} status"),
+                ("⚙️ Pulse config", f"{command_prefix} config")])
     return out
 
 
-def status_buttons(rows: list[dict[str, Any]]) -> list[list[tuple[str, str]]]:
+def status_buttons(rows: list[dict[str, Any]], *,
+                   command_prefix: str = "pulse") -> list[list[tuple[str, str]]]:
     """Status buttons: run/catch-up/config — distinct from config's."""
     out: list[list[tuple[str, str]]] = []
     stale = [r for r in rows if r.get("stale")]
     for row in stale[:4]:
         slot = str(row.get("id"))
-        out.append([(f"↩ catch up {slot}", f"pulse catchup {slot}"),
-                    (f"▶ run {slot} now", f"pulse run {slot}")])
-    out.append([("⚙️ Pulse config", "pulse config"),
-                ("↻ refresh status", "pulse status")])
+        out.append([(f"↩ catch up {slot}",
+                     f"{command_prefix} catchup {slot}"),
+                    (f"▶ run {slot} now",
+                     f"{command_prefix} run {slot}")])
+    out.append([("⚙️ Pulse config", f"{command_prefix} config"),
+                ("↻ refresh status", f"{command_prefix} status")])
     return out

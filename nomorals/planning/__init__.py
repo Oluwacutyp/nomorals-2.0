@@ -197,3 +197,22 @@ __all__ += [
     "planning_qa_self_check",
     "record_planning_outcome",
 ]
+
+# Wave 17: the ONE plan verdict every producer emits + canonical
+# TaskGraph execution (verdict.py imports core only at module level).
+from .verdict import (
+    FAILURE_LABELS,
+    FailureLabel,
+    PlanVerdict,
+    VerdictStep,
+    apply_owner_override,
+    execute_verdict,
+    verdict_from_plan,
+    verdict_from_steps,
+)
+
+__all__ += [
+    "FAILURE_LABELS", "FailureLabel", "PlanVerdict", "VerdictStep",
+    "apply_owner_override", "execute_verdict", "verdict_from_plan",
+    "verdict_from_steps",
+]

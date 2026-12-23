@@ -53,7 +53,8 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, TypeVar
 

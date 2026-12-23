@@ -174,7 +174,7 @@ def screen_papers(papers: list[Paper],
             width = 8
     width = max(1, min(len(items), width)) if items else 1
     if width > 1 and len(items) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="nm-research-screen") as pool:
             return list(pool.map(lambda p: _screen_one(p, criteria), items))

@@ -185,7 +185,7 @@ def scan_many(texts: Iterable[str], patterns: Iterable[Any], *,
         return [scan_content(t, pattern_list) for t in text_list]
     width = len(text_list) if not workers else max(1, int(workers))
     width = min(width, len(text_list))
-    from concurrent.futures import ThreadPoolExecutor
+    from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=width,
                             thread_name_prefix="nm-immune-scan") as pool:
         return list(pool.map(

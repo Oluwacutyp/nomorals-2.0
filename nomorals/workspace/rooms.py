@@ -1179,7 +1179,7 @@ class RoomManager:
         if width <= 1 or len(active) <= 1:
             outcomes = [_one(room) for room in active]
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(width, len(active)),
                     thread_name_prefix="nm-rooms-tick") as pool:

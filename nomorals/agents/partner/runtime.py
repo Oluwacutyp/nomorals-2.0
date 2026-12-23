@@ -5020,6 +5020,17 @@ class PartnerRuntime(
             except Exception as exc:  # noqa: BLE001 - boot never dies here
                 _log.warning("font self-provision not started: %s", exc)
         started = self.gateway.start(self.on_message)
+        # Wave 17 idle ticker: labelled useful idle work (file
+        # indexing + module cache-warming) fills otherwise-idle
+        # farm slices in production.  Cooperative + preemptible —
+        # owner/standard work preempts instantly, the ticker only
+        # starts a job when no real work is pending, and
+        # NM_IDLE_WORK=off is the owner opt-out.  Failure-isolated:
+        # idle work never breaks boot or chat.
+        try:
+            self._start_idle_ticker()
+        except Exception as exc:  # noqa: BLE001 - idle never breaks boot
+            record_failure("runtime.PartnerRuntime.idle_ticker", exc)
         # Shared bot registry (dupfix3): register this runtime's
         # bot ids and push the merged set into the userbot
         # adapter(s) before any inbound arrives, so the peer-bot
@@ -7806,8 +7817,118 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime.stop:metrics_exporter", exc)
 
+    def _start_idle_ticker(self) -> list[str]:
+        """Start labelled default idle jobs on the shared farm.
+
+        Indexing (``NM_IDLE_ROOT``, else the settings home) builds
+        the change-detection/search warm-up index; cache-warming
+        pre-imports department modules (``NM_IDLE_WARM_MODULES``
+        comma list overrides) so first commands don't pay import
+        latency.  Both are cooperative generators: they yield per
+        file/module and preempt instantly for owner/real work —
+        useful work filling idle slices, never busywork, never
+        competing with chat.  ``NM_IDLE_WORK=off`` opts out,
+        ``NM_IDLE_INTERVAL_S`` pins the period (default 300s),
+        dry-run never starts it.  Returns registered job names."""
+        if getattr(self, "_idle_registry", None) is not None:
+            return list(getattr(self, "_idle_jobs", []))
+        if getattr(self, "dry_run", False):
+            return []
+        if os.environ.get("NM_IDLE_WORK", "").strip().lower() in (
+                "0", "off", "no", "false", "none"):
+            _log.info("idle ticker off (NM_IDLE_WORK opt-out)")
+            return []
+        interval_s = 300.0
+        raw_interval = os.environ.get(
+            "NM_IDLE_INTERVAL_S", "").strip()
+        if raw_interval:
+            try:
+                interval_s = max(1.0, float(raw_interval))
+            except ValueError:
+                _log.warning("bad NM_IDLE_INTERVAL_S=%r — using %s",
+                             raw_interval, interval_s)
+        root = os.environ.get("NM_IDLE_ROOT", "").strip() or str(
+            getattr(self.settings, "home_path", "")
+            or getattr(self.settings, "home", "") or "")
+        raw_modules = os.environ.get(
+            "NM_IDLE_WARM_MODULES", "").strip()
+        modules = [m.strip() for m in raw_modules.split(",")
+                   if m.strip()] if raw_modules else [
+            "nomorals.core.lanes",
+            "nomorals.core.farm_executor",
+            "nomorals.agents.runtime_vcpu",
+            "nomorals.agents.partner.department",
+            "nomorals.search.federated",
+            "nomorals.media.download_swarm",
+        ]
+        from ...core.lanes import get_shared_farm
+        from ..runtime_vcpu import (IdleWorkRegistry, file_index_idle,
+                                    module_warm_idle)
+
+        farm = get_shared_farm()
+        registry = IdleWorkRegistry(farm)
+        names: list[str] = []
+        if root:
+            registry.register(
+                "file-index", category="indexing",
+                factory=lambda: file_index_idle(root),
+                interval_s=interval_s, label=f"index:{root}")
+            names.append("file-index")
+        if modules:
+            registry.register(
+                "module-warm", category="cache_warming",
+                factory=lambda: module_warm_idle(list(modules)),
+                interval_s=interval_s, label="warm:departments")
+            names.append("module-warm")
+        if not names:
+            from ...core.lanes import release_shared_farm
+
+            release_shared_farm()
+            return []
+        tick_s = 1.0
+        raw_tick = os.environ.get("NM_IDLE_TICK_S", "").strip()
+        if raw_tick:
+            try:
+                tick_s = max(0.05, float(raw_tick))
+            except ValueError:
+                pass
+        registry.start(tick_s=tick_s)
+        self._idle_registry = registry
+        self._idle_jobs = names
+        try:
+            self.context.extras["idle_registry"] = registry
+            self.context.extras.setdefault("virtual_farm", farm)
+        except Exception as exc:  # noqa: BLE001 - publish best-effort
+            record_failure(
+                "runtime.PartnerRuntime.idle_publish", exc)
+        _log.info("idle ticker started: %s (interval %ss, root %s)",
+                  names, interval_s, root or "-")
+        return names
+
+    def _stop_idle_ticker(self) -> None:
+        """Clean idle shutdown: stop starting new idle runs, join
+        the ticker, drop the shared-farm lease.  In-flight idle
+        slices are cooperative and finish/yield on the farm."""
+        registry = getattr(self, "_idle_registry", None)
+        if registry is None:
+            return
+        self._idle_registry = None
+        self._idle_jobs = []
+        try:
+            registry.stop()
+        except Exception as exc:  # noqa: BLE001 - teardown best-effort
+            record_failure("runtime.PartnerRuntime.idle_stop", exc)
+        try:
+            from ...core.lanes import release_shared_farm
+
+            release_shared_farm()
+        except Exception as exc:  # noqa: BLE001 - teardown best-effort
+            record_failure(
+                "runtime.PartnerRuntime.idle_release", exc)
+
     def stop(self) -> None:
         self._stopped.set()
+        self._stop_idle_ticker()
         try:
             self._stop_pump_watchdog()
         except Exception as e:
@@ -14198,9 +14319,46 @@ class PartnerRuntime(
                 and message is not None:
             _progress_armed = self._begin_command_progress(
                 message, chat_key, _command) is not None
+        # Wave17: plain (non-command) text may be an armed pulse
+        # free-text edit answer; consume before brain, only when armed.
+        if _command is None and message is not None and text.strip() \
+                and not text.strip().startswith("/"):
+            try:
+                from ..morning_pulse import consume_pulse_edit_answer
+                _grp = self._group_key_or_none(message)
+                _res = consume_pulse_edit_answer(
+                    self.context, text,
+                    scope=f"group:{chat_key}" if _grp else "owner",
+                    chat_key=chat_key,
+                    actor_id=str(getattr(message, "sender_id", "") or ""))
+                if _res.get("status") != "none":
+                    if _res.get("buttons"):
+                        from ...social.chat.tgbot_buttons import actionable
+                        return actionable(_res["text"], _res["buttons"],
+                                          session=_res.get("session", ""),
+                                          session_edit=bool(_res.get("session")))
+                    return _res.get("text", "")
+            except Exception:  # noqa: BLE001 - never eat plain chat
+                pass
         try:
-            reply = self._handle_control_inner(
-                text, chat_key, message=message, _no_stack=_no_stack)
+            if _command is not None and message is not None:
+                from ...social.chat.handler_containment import (
+                    frame_for_command, handler_audience)
+                _grp = self._group_key_or_none(message)
+                _frame = frame_for_command(
+                    _command.kind, _command.tail,
+                    actor_id=str(getattr(message, "sender_id", "") or ""),
+                    origin_chat_key=chat_key,
+                    origin_kind="group" if _grp else "dm",
+                    platform=(chat_key or "").partition(":")[0],
+                    is_owner=self._is_operator(message),
+                    is_group_admin=bool(_grp and self._group_admin_ok(message)))
+                with handler_audience(_frame):
+                    reply = self._handle_control_inner(
+                        text, chat_key, message=message, _no_stack=_no_stack)
+            else:
+                reply = self._handle_control_inner(
+                    text, chat_key, message=message, _no_stack=_no_stack)
         except Exception:
             if _progress_armed:
                 self._finish_command_progress(
@@ -17526,7 +17684,7 @@ class PartnerRuntime(
             return self._control_chatops(
                 kind, command.tail or "", message)
         if kind == "pulse":
-            return self._control_pulse(command.tail or arg)
+            return self._control_pulse(command.tail or arg, chat_key=chat_key, message=message)
         if kind == "code":
             return self._control_code(command.tail, chat_key=chat_key)
         if kind == "checkpoint":

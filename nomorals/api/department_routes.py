@@ -31,7 +31,7 @@ import importlib
 import json
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Optional, Sequence
 
 __all__ = [

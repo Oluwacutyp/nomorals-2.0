@@ -5,9 +5,13 @@ progress to SQLite after *every* step, and by deriving "what is left to do" from
 persisted state rather than from anything held in memory. On restart the runner
 loads the latest checkpoint and continues from the first incomplete step.
 
-Execution is dependency-aware: plan steps carry ``depends_on`` and run in
-topological levels (Kahn's algorithm) — a cycle or dangling dependency fails
-fast at plan time, a failed step blocks its dependents, and per-step
+Execution is dependency-aware and canonical (wave 17): every plan is
+the ONE plan verdict (``nomorals.planning.verdict``) compiled to the
+core ``TaskGraph`` — missions execute on that graph, never on a
+private topo sort. Steps run in graph levels with independent steps
+in parallel on farm lanes (owner missions on the reserved lane); a
+cycle or dangling dependency fails fast at plan time, a failed step
+blocks its dependents, and per-step
 policies (``optional`` for degraded mode, ``on_failure: continue`` vs
 ``fail_fast``) decide what a failure means.  A fail-fast failure triggers
 one replanning attempt (bounded, policy-gated) before the mission dies;
@@ -33,7 +37,6 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -335,16 +338,18 @@ def _policy_for_retry(detail: str, policy: dict[str, Any]) -> dict[str, Any]:
 
 
 def _topo_levels(steps: list[Any]) -> list[list[Any]]:
-    """Group plan steps into dependency levels (Kahn's algorithm).
+    """Group plan steps into dependency levels via the canonical graph.
 
-    Every step in level N may run only after all steps in levels < N
-    completed.  Steps inside one level are independent of each other and
-    run in plan order (deterministic; the blackboard stays sequential).
+    Wave 17: the plan compiles to the ONE verdict + core TaskGraph;
+    levels are read off that graph. Every step in level N may run
+    only after all steps in levels < N completed; steps inside one
+    level are independent and keep plan order (deterministic settle).
 
     Raises :class:`ValidationError` on an unknown dependency or a
-    dependency cycle — a plan that cannot be scheduled must fail at plan
-    time, not mid-run.
+    dependency cycle — a plan that cannot be scheduled must fail at
+    plan time, not mid-run.
     """
+    from ..planning.verdict import verdict_from_steps
     by_name: dict[str, Any] = {}
     for step in steps:
         name = str(getattr(step, "name", "") or "")
@@ -353,31 +358,66 @@ def _topo_levels(steps: list[Any]) -> list[list[Any]]:
         if name in by_name:
             raise ValidationError(f"duplicate plan step name: {name!r}")
         by_name[name] = step
-    for step in steps:
-        for dep in (getattr(step, "depends_on", None) or []):
-            if str(dep) not in by_name:
-                raise ValidationError(
-                    f"plan step {getattr(step, 'name', '?')!r} depends on "
-                    f"unknown step {dep!r}")
-    # Kahn's: repeatedly take steps whose deps are all emitted.
-    remaining = {name: set(str(d) for d in (getattr(s, "depends_on", None) or []))
-                 for name, s in by_name.items()}
-    order = [s.name for s in steps]  # stable plan order within a level
-    levels: list[list[Any]] = []
-    while remaining:
-        ready = [n for n in order if n in remaining and not remaining[n]]
-        if not ready:
-            cycle = sorted(remaining)
-            raise ValidationError(
-                "dependency cycle in plan steps: "
-                + ", ".join(cycle))
-        levels.append([by_name[n] for n in ready])
-        done = set(ready)
-        for n in ready:
-            del remaining[n]
-        for deps in remaining.values():
-            deps -= done
+    verdict = verdict_from_steps("missions", "", [
+        {"id": s.name, "name": s.name,
+         "goal": getattr(s, "goal", ""), "role": getattr(s, "role", ""),
+         "kind": getattr(getattr(s, "kind", "io"), "value",
+                         getattr(s, "kind", "io")),
+         "depends_on": list(getattr(s, "depends_on", None) or []),
+         "payload": dict(getattr(s, "payload", None) or {})}
+        for s in steps])
+    problems = [f for f in verdict.failure_labels
+                if f.label in ("unknown_dependency",
+                               "dependency_cycle", "duplicate_step")]
+    if problems:
+        raise ValidationError(problems[0].detail)
+    graph = verdict.to_task_graph(name="mission-plan")
+    # Levels from the graph itself (topological order grouped by
+    # longest dep chain), plan order preserved inside a level.
+    order = [s.name for s in steps]
+    depth: dict[str, int] = {}
+    for task in graph.topological_order():
+        depth[task.name] = 1 + max(
+            (depth[graph.tasks[d].name] for d in task.deps
+             if d in graph.tasks), default=-1)
+    if not depth:
+        return []
+    levels: list[list[Any]] = [[] for _ in range(max(depth.values()) + 1)]
+    for name in order:
+        levels[depth[name]].append(by_name[name])
     return levels
+
+
+def _verdict_for_steps(mission: Mission, steps: list[Any], *,
+                       producer: str = "orchestrator",
+                       plan_error: str = ""):
+    """The canonical verdict for a mission's plan steps (wave 17)."""
+    from ..planning.verdict import verdict_from_steps
+    override = (mission.metadata or {}).get("owner_override")
+    return verdict_from_steps(
+        producer, mission.goal, [
+            {"id": s.name, "name": s.name,
+             "goal": getattr(s, "goal", ""),
+             "role": getattr(s, "role", ""),
+             "kind": getattr(getattr(s, "kind", "io"), "value",
+                             getattr(s, "kind", "io")),
+             "depends_on": list(getattr(s, "depends_on", None) or []),
+             "payload": dict(getattr(s, "payload", None) or {}),
+             "owner": bool((mission.metadata or {}).get("owner"))}
+            for s in steps],
+        plan_error=plan_error, mission_id=mission.id,
+        owner_override=override if isinstance(override, dict) else None,
+        evidence={"mission_name": mission.name})
+
+
+def _persist_verdict(mission: Mission, verdict: Any) -> None:
+    """Verdict = truth in state; legacy plan = its projection."""
+    mission.state["plan_verdict"] = verdict.to_dict()
+    mission.state["task_graph"] = {
+        "schema": verdict.schema, "status": verdict.status,
+        "levels": verdict.levels(),
+        "deps": verdict.deps,
+    }
 
 
 def render_plan_text(levels: list[list[Any]], *,
@@ -1083,6 +1123,7 @@ class MissionRunner:
         reflect: bool = True,
         acceptance: dict[str, Any] | Any | None = None,
         metadata: dict[str, Any] | None = None,
+        owner_override: dict[str, Any] | None = None,
     ) -> MissionResult:
         """Create a mission and run it immediately.
 
@@ -1099,6 +1140,11 @@ class MissionRunner:
         # flag there silently discards a cancel() requested from another thread.
         self._cancel = False
         metadata = dict(metadata or {})
+        if owner_override:
+            # Owner sovereignty, recorded in the verdict — force a
+            # degraded plan, waive criteria, or cancel up front.
+            metadata["owner_override"] = dict(owner_override)
+            metadata["owner"] = True
         lock_key = str(metadata.get("lock_key") or "").strip()
         if lock_key:
             live = self.store.live_with_lock(lock_key)
@@ -1161,7 +1207,11 @@ class MissionRunner:
                     "holds the mission open")
         text = (render_plan_text(levels, warnings=warnings) if levels
                 else "(no steps planned)")
+        from ..planning.verdict import verdict_from_steps
+        verdict = verdict_from_steps(
+            "orchestrator", goal, steps, plan_error=plan_error)
         return {
+            "verdict": verdict.to_dict(),
             "goal": goal,
             "name": name or goal[:60],
             "step_count": len(steps),
@@ -1432,7 +1482,24 @@ class MissionRunner:
         # honors its graph instead of running flat in plan order.  A cycle
         # or dangling dependency fails fast here — never mid-run.
         levels = _topo_levels(plan_steps)
+        # Canonical substrate: the verdict + TaskGraph this run
+        # executes on. Completed steps from a prior run are marked
+        # done on the graph; settle mirrors every outcome back.
+        self._run_verdict = _verdict_for_steps(
+            mission, plan_steps,
+            plan_error=str(mission.state.get("plan_error") or ""))
+        self._run_graph = self._run_verdict.to_task_graph(
+            name=f"mission:{mission.id[:8]}")
         st = _RunState(completed=set(mission.state.get("completed_steps") or []))
+        for _name in st.completed:
+            _task = self._run_graph.get(_name)
+            if _task is not None and not _task.is_terminal:
+                _task.mark_done(
+                    (mission.state.get("outputs") or {}).get(_name))
+            _vstep = self._run_verdict.step(_name)
+            if _vstep is not None:
+                _vstep.status = "done"
+        _persist_verdict(mission, self._run_verdict)
         max_parallel = self._max_parallel(mission)
 
         level_idx = 0
@@ -1795,14 +1862,29 @@ class MissionRunner:
         """
         results: dict[str, tuple[Any, StepOutcome]] = {}
         enqueued_at: dict[str, float] = {}
-        with ThreadPoolExecutor(
-            max_workers=min(max_parallel, len(batch)),
+        # Farm lanes (wave 17): independent steps of the level run
+        # on the shared VirtualCPUFarm department core; an owner
+        # mission's steps take the reserved INTERACTIVE lane and
+        # never wait behind background missions. Per-mission settle
+        # order is preserved by the caller (plan-order settle).
+        from ..core.lanes import INTERACTIVE, STANDARD, \
+            PriorityLaneExecutor
+        owner_mission = bool((mission.metadata or {}).get("owner")
+                             or (mission.metadata or {}).get(
+                                 "owner_override"))
+        pool = PriorityLaneExecutor(
+            workers=min(max_parallel, len(batch)),
+            interactive_reserve=1 if max_parallel > 1 else 0,
             thread_name_prefix=f"mission-{mission.id[:8]}",
-        ) as pool:
+            department="missions")
+        try:
             futures = {}
             for step in batch:
                 enqueued_at[step.name] = self._clock()
-                futures[pool.submit(self._execute_step, mission, step)] = step
+                futures[pool.submit(
+                    self._execute_step, mission, step,
+                    priority=INTERACTIVE if owner_mission else STANDARD,
+                    label=f"mission-step:{step.name}")] = step
             waiting = list(futures)
             while waiting:
                 for future in list(waiting):
@@ -1828,6 +1910,8 @@ class MissionRunner:
                     results[step.name] = (step, outcome)
                 if waiting:
                     time.sleep(0.05)
+        finally:
+            pool.shutdown(wait=True)
         # Plan order: deterministic settle order regardless of finish order.
         return [results[s.name] for s in batch if s.name in results]
 
@@ -1856,6 +1940,40 @@ class MissionRunner:
             new_stall = self._apply_step_result(mission, outcome, step.name)
         else:
             new_stall = False
+        # Mirror the settle onto the canonical TaskGraph + verdict
+        # (per-mission ordered settlement: this method is the single
+        # settle path for both sequential and parallel drivers).
+        try:
+            from ..planning.verdict import classify_failure
+            graph = getattr(self, "_run_graph", None)
+            verdict = getattr(self, "_run_verdict", None)
+            if graph is not None:
+                task = graph.get(step.name)
+                if task is not None and not task.is_terminal:
+                    old = task.state
+                    if outcome.ok:
+                        task.mark_done(outcome.payload)
+                    elif not track_failure and "blocked" in (
+                            outcome.detail or ""):
+                        task.mark_skipped(outcome.detail)
+                    else:
+                        task.mark_failed(outcome.detail)
+                    graph.notify(task, old, task.state)
+            if verdict is not None:
+                vstep = verdict.step(step.name)
+                if vstep is not None:
+                    vstep.status = ("done" if outcome.ok else
+                                    "skipped" if not track_failure
+                                    and "blocked" in (outcome.detail or "")
+                                    else "failed")
+                    if not outcome.ok:
+                        vstep.failure_label = classify_failure(
+                            outcome.detail or "")
+                    vstep.evidence["seconds"] = round(outcome.seconds, 3)
+                    vstep.evidence["tokens"] = outcome.tokens
+                _persist_verdict(mission, verdict)
+        except Exception:  # noqa: BLE001 - mirror never breaks settle
+            _log.debug("mission verdict mirror failed", exc_info=True)
         self._heartbeat(mission)
         self._sync_external_status(mission)
         self.store.save(mission)
@@ -1983,6 +2101,8 @@ class MissionRunner:
                      if s.name in completed or s.name in failed]
                     + clean)
         mission.state["plan"] = _serialize_plan(SimpleNamespace(steps=combined))
+        _persist_verdict(mission, _verdict_for_steps(
+            mission, combined, producer="orchestrator-replan"))
         mission.state["replans"] = replans + 1
         mission.state["last_replan"] = {
             "at": time.time(),
@@ -2193,7 +2313,16 @@ class MissionRunner:
         """
         cached = mission.state.get("plan")
         if cached:
-            return _rehydrate_plan(mission.goal, cached)
+            steps = _rehydrate_plan(mission.goal, cached)
+            if not mission.state.get("plan_verdict"):
+                # Legacy mission migration: derive + persist the
+                # canonical verdict beside the legacy projection.
+                _persist_verdict(mission, _verdict_for_steps(
+                    mission, steps, producer="missions-legacy-plan",
+                    plan_error=str(mission.state.get("plan_error")
+                                   or "")))
+                self.store.save(mission)
+            return steps
         max_steps = int(mission.metadata.get("max_steps", 8))
         orchestrator = self._new_orchestrator(max_steps)
         plan = orchestrator.plan(mission.goal)
@@ -2217,6 +2346,16 @@ class MissionRunner:
             except Exception:  # noqa: BLE001 - telemetry never breaks a mission
                 _log.debug("mission plan-error telemetry failed", exc_info=True)
         mission.state["plan"] = _serialize_plan(plan, plan_error=plan_error)
+        # The verdict is the truth; state["plan"] is its legacy
+        # projection for rehydration. Producer verdict when the
+        # orchestrator emitted one, else built from the same steps.
+        verdict = getattr(plan, "verdict", None)
+        if verdict is None:
+            verdict = _verdict_for_steps(
+                mission, list(plan.steps), plan_error=plan_error)
+        else:
+            verdict.mission_id = mission.id
+        _persist_verdict(mission, verdict)
         self.store.save(mission)
         return plan.steps
 
@@ -2678,6 +2817,28 @@ class MissionRunner:
             # the same way the acceptance gate does.
             mission, status, error = self._verify_delegation(mission, error)
         mission.status = status
+        # Terminal verdict truth (wave 17): status + failure label
+        # land in state beside the legacy plan projection.
+        try:
+            verdict = getattr(self, "_run_verdict", None)
+            if verdict is None:
+                verdict = mission.plan_verdict()
+            verdict.status = {
+                MissionStatus.DONE: "done",
+                MissionStatus.FAILED: "failed",
+                MissionStatus.CANCELLED: "cancelled",
+            }.get(status, verdict.status)
+            if error and status != MissionStatus.DONE:
+                from ..planning.verdict import FailureLabel, \
+                    classify_failure
+                label = classify_failure(error)
+                if not any(f.label == label and f.detail == error[:500]
+                           for f in verdict.failure_labels):
+                    verdict.failure_labels.append(FailureLabel(
+                        label, error[:500], source="missions"))
+            _persist_verdict(mission, verdict)
+        except Exception:  # noqa: BLE001 - verdict never breaks finish
+            _log.debug("mission terminal verdict failed", exc_info=True)
         final_state = {
             MissionStatus.DONE: "COMPLETED",
             MissionStatus.FAILED: "FAILED",

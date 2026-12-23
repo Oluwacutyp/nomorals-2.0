@@ -153,7 +153,7 @@ MODULES = (
     "growth", "insights", "liveliness", "media_tools", "meetups",
     "miniapps", "miniapps2", "mirroring", "orchestration", "parties",
     "parties_quick", "party_jobs", "persona", "policy", "registry",
-    "token_economy", "welcome_moderation",
+    "token_economy", "truth_matrix", "welcome_moderation",
 )
 
 #: The department's canonical capability set — identical on every
@@ -309,12 +309,16 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "posts and sequences dispatched per target in parallel."),
     Specialist(
         "policy-registry", ("__init__", "policy", "registry",
-                            "failures"),
-        ("policy_registry_isolation", "failure_ledger"),
+                            "failures", "truth_matrix"),
+        ("policy_registry_isolation", "failure_ledger",
+         "metrics_doctor_qa"),
         ("closed-allowlist", "ast-isolation-gate"),
         "nomorals.community.registry.community_registry",
         "The isolation contract, the closed capability allowlist, "
-        "the community tool registry, the failure ledger."),
+        "the community tool registry, the failure ledger, and "
+        "the command/settings/principal truth matrix (wave17 "
+        "decoration audit: enforced vs partial vs decoration, "
+        "bot-rights checklist, stranger onboarding)."),
     Specialist(
         "department", ("department",),
         ("pipeline_lanes", "learning", "metrics_doctor_qa"),

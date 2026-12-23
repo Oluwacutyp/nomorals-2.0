@@ -502,7 +502,7 @@ class PluginHookBus:
                 results.calls.extend(
                     self._call_one(i, hook, args, kwargs) for i in tier)
                 continue
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(workers, len(tier)),
                     thread_name_prefix="nm-plugin-hook") as pool:

@@ -25,6 +25,7 @@ from ..core.errors import ToolError
 from ..core.http import HttpClient
 from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = get_logger(__name__)
 __all__ = ["BRANDS", "Card", "luhn_ok", "luhn_complete", "brand_of", "bin_lookup",
@@ -263,7 +264,7 @@ def spam(prefix: str, count: int = 10, *, workers: int = 5,
             print(f"  {card.line()}")
         return card
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         done = list(pool.map(job, cards))
     for card in done:
         counts[card.verdict] = counts.get(card.verdict, 0) + 1

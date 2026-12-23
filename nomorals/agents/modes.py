@@ -30,12 +30,14 @@ Each mode is built on systems that already exist — nothing parallel:
   organ-level idle coordinator (``nomorals.autonomy``), which keeps
   doing organ maintenance; the engine is the *task* layer that sees
   what needs doing and does it.
-* **planning** — :class:`PlanningRunner` is plan-first execution on top
-  of the existing :class:`nomorals.agents.planner.AgentPlanner`:
-  it reuses ``Plan`` / ``PlanStep`` / ``validate_plan`` /
-  ``execution_batches`` (the dependency graph).  The plan is emitted
-  via ``on_plan`` BEFORE any step runs; every step is verified; a
-  failed verification replans with the failure as evidence.
+* **planning** — :class:`PlanningRunner` is a plan *producer*
+  (wave 17): it decomposes into the ONE plan verdict and execution
+  runs on the canonical missions TaskGraph substrate
+  (``planning.verdict.execute_verdict``) — independent steps in
+  parallel, per-mission ordered settlement, owner lane.  The plan
+  is emitted via ``on_plan`` BEFORE any step runs; every step is
+  verified; a failed verification replans with the failure as
+  evidence. No private execution loop remains.
 
 Per-chat defaults live in :class:`ModeStore` (JSON, ``NM_AGENT_MODES_STORE``
 or ``<settings-home>/data/agent-modes.json`` — resolved against the
@@ -1207,7 +1209,15 @@ def _step_spec_key(step: PlanStep) -> tuple:
 
 
 class PlanningRunner:
-    """Plan-first execution over :class:`AgentPlanner`'s dependency graph.
+    """Plan producer + canonical TaskGraph execution (wave 17).
+
+    Decomposes into the ONE plan verdict; execution is redirected
+    to the missions substrate (``execute_verdict`` on the core
+    TaskGraph): independent steps parallel, dependents gated,
+    owner lane available, true-label failures, learning on success
+    and failure. The heartbeat-job step phases below are preserved
+    capability (no per-step timeout, presumed-dead honesty,
+    idempotency scopes), now driven by the shared executor.
 
     ``decompose(goal, evidence)`` produces step specs (``name``,
     ``description``, ``action``, ``parameters``, ``depends_on``);
@@ -1320,7 +1330,9 @@ class PlanningRunner:
                 return job
             if self._cancel_requested(cancel):
                 return None
-            await asyncio.sleep(0.1)
+            # 10ms poll: a 100ms poll added up to 100ms of pure
+            # latency to EVERY step phase (wave-17 timing proof).
+            await asyncio.sleep(0.01)
 
     @staticmethod
     def _job_failure(job) -> str:
@@ -1364,14 +1376,83 @@ class PlanningRunner:
         problems = self.planner.validate_plan(plan)
         if problems:
             raise ValueError("invalid plan: " + "; ".join(problems))
+        plan.verdict = self._verdict_for(plan)
         return plan
+
+    @staticmethod
+    def _verdict_for(plan: Plan, *, owner_override: Any = None):
+        from ..planning.verdict import verdict_from_steps
+        return verdict_from_steps(
+            "planning-runner", plan.goal, plan.steps,
+            plan_error=plan.plan_error, plan_id=plan.plan_id,
+            owner_override=owner_override)
+
+    async def produce_verdict(self, goal: str,
+                              decompose: Callable[..., Any], *,
+                              evidence: dict[str, Any] | None = None,
+                              owner_override: dict[str, Any] | None = None):
+        """Producer contract: goal -> ONE plan verdict.
+
+        Same shape the orchestrator and planner subagent emit;
+        missions execute it on the canonical TaskGraph.
+        """
+        plan = await self.plan(goal, decompose, evidence=evidence)
+        verdict = self._verdict_for(plan, owner_override=owner_override)
+        plan.verdict = verdict
+        return verdict
+
+    async def _run_step_phases(self, step: PlanStep, ctx: dict[str, Any],
+                               execute_step: Callable[..., Any],
+                               verify_step: Callable[..., Any] | None,
+                               cancel: Any) -> tuple[bool, Any, str]:
+        """Execute + verify one step as heartbeat jobs.
+
+        Returns (ok, value_or_detail, failure_label). Preserved
+        capability: no per-step timeout, cancel-aware wait,
+        presumed-dead = honest UNKNOWN, idempotency-scoped jobs.
+        """
+        finished = await self.run_step_job(
+            execute_step, step, ctx, phase="execute", cancel=cancel)
+        if finished is None:
+            return False, "run cancelled", "cancelled"
+        failure = self._job_failure(finished)
+        if finished.status == "presumed-dead":
+            return False, failure, "presumed_dead"
+        if failure:
+            return False, failure, "step_failed"
+        result = finished.result
+        if verify_step is not None:
+            vfinished = await self.run_step_job(
+                verify_step, step, ctx, phase="verify", cancel=cancel)
+            if vfinished is None:
+                return False, "run cancelled", "cancelled"
+            if vfinished.status == "presumed-dead":
+                return (False, f"verify {self._job_failure(vfinished)}",
+                        "presumed_dead")
+            if vfinished.status == "failed":
+                return (False, f"verify raised: {vfinished.error}"[:300],
+                        "verification_failed")
+            if not vfinished.result:
+                return False, "verification failed", "verification_failed"
+        return True, result, ""
 
     async def run(self, goal: str, *, decompose: Callable[..., Any],
                   execute_step: Callable[..., Any],
                   verify_step: Callable[..., Any] | None = None,
                   on_plan: Callable[[Plan], Any] | None = None,
                   max_replans: int = 2, account: str = "",
-                  cancel: Any = None) -> PlanResult:
+                  cancel: Any = None, owner: bool = False,
+                  owner_override: dict[str, Any] | None = None,
+                  max_parallel: int = 0) -> PlanResult:
+        """Produce a verdict and execute it on the canonical graph.
+
+        Independent steps run in parallel (ready-set scheduling);
+        settlement is ordered per mission; ``owner=True`` puts the
+        run on the reserved owner lane. Verify/replan, cancellation,
+        presumed-dead and idempotency semantics are preserved from
+        the historical runner — the private sequential loop is not.
+        """
+        from ..planning.verdict import execute_verdict
         started = time.time()
         if self._cancel_requested(cancel):
             return PlanResult(
@@ -1381,139 +1462,117 @@ class PlanningRunner:
                 duration_seconds=time.time() - started,
                 summary="cancelled before start",
             )
-        plan = await self.plan(goal, decompose)
-        if on_plan is not None:
-            await _maybe_await(on_plan(plan))
         results: dict[str, Any] = {}
         errors: list[str] = []
-        completed = 0
         replans = 0
-        halted = ""  # "presumed-dead" | "cancelled" — terminal, never a replan
+        halted = ""  # "presumed_dead" | "cancelled" — never a replan
         # Fingerprint of the work each completed step_id actually did.
-        # A replanned step that reuses a positional id (``step_{i+1}``)
-        # for DIFFERENT work must re-run — the old result is stale.
         done_specs: dict[str, tuple] = {}
-        # One idempotency identity for the whole run (replans included):
-        # _submit_step_job scopes each step job from it, so a step that
-        # a replan re-runs replays the tool effects it already landed
-        # instead of re-applying them. (The identity is per-run and
-        # in-memory, matching PlanningRunner's own lifetime: plan runs
-        # are not persisted, so there is no cross-restart run to join.
-        # A NEW run of the same goal is a new intended effect and gets
-        # a new id.)
         ctx: dict[str, Any] = {"goal": goal, "account": account,
                                "results": results,
                                "idempotency_run": new_id("planrun")}
+        evidence: dict[str, Any] | None = None
+        plan: Plan | None = None
+        verdict = None
         while True:
-            replanned = False
-            for batch in self.planner.execution_batches(plan):
-                for step in batch:
-                    if step.step_id in results:
-                        if done_specs.get(step.step_id) == _step_spec_key(step):
-                            continue  # identical work already done
-                        # Same id, different work: the carried-over result
-                        # is stale — drop it and re-run the step.
-                        del results[step.step_id]
-                        done_specs.pop(step.step_id, None)
-                        completed -= 1
-                    if self._cancel_requested(cancel):
-                        errors.append("run cancelled")
-                        halted = "cancelled"
-                        break
-                    if not all(d in results for d in step.depends_on):
-                        step.status = "skipped"
-                        step.error = "dependency failed"
-                        errors.append(f"{step.name}: dependency failed")
-                        continue
-                    step.status = "running"
-                    step.started_at = time.time()
-                    # Background job + heartbeats: no per-step timeout.
-                    # The wait is cancel-aware only; a silent job ends
-                    # via the dead-man's switch (honest UNKNOWN).
-                    finished = await self.run_step_job(
-                        execute_step, step, ctx, phase="execute",
-                        cancel=cancel)
-                    if finished is None:
-                        errors.append("run cancelled")
-                        halted = "cancelled"
-                        break
-                    failure = self._job_failure(finished)
-                    if finished.status == "presumed-dead":
-                        step.status = "presumed-dead"
-                        step.error = failure
-                        step.completed_at = time.time()
-                        errors.append(f"{step.name}: {step.error}")
-                        halted = "presumed-dead"
-                        break
-                    result = finished.result if not failure else None
-                    if not failure and verify_step is not None:
-                        vfinished = await self.run_step_job(
-                            verify_step, step, ctx, phase="verify",
-                            cancel=cancel)
-                        if vfinished is None:
-                            errors.append("run cancelled")
-                            halted = "cancelled"
-                            break
-                        if vfinished.status == "presumed-dead":
-                            step.status = "presumed-dead"
-                            step.error = (
-                                f"verify {self._job_failure(vfinished)}")
-                            step.completed_at = time.time()
-                            errors.append(f"{step.name}: {step.error}")
-                            halted = "presumed-dead"
-                            break
-                        if vfinished.status == "failed":
-                            ok, failure = False, (
-                                f"verify raised: {vfinished.error}"[:300])
-                        elif not vfinished.result:
-                            failure = "verification failed"
-                    if failure:
-                        if replans < max_replans:
-                            replans += 1
-                            evidence = {"failed_step": step.name,
-                                        "failed_step_id": step.step_id,
-                                        "error": failure,
-                                        "completed": sorted(results)}
-                            plan = await self.plan(goal, decompose,
-                                                   evidence=evidence)
-                            if on_plan is not None:
-                                await _maybe_await(on_plan(plan))
-                            replanned = True
-                            break
-                        step.status = "failed"
-                        step.error = failure
-                        step.completed_at = time.time()
-                        errors.append(f"{step.name}: {failure}")
-                        continue
-                    step.result = result
+            plan = await self.plan(goal, decompose, evidence=evidence)
+            if on_plan is not None:
+                await _maybe_await(on_plan(plan))
+            verdict = self._verdict_for(
+                plan, owner_override=owner_override)
+            plan.verdict = verdict
+            by_id = {s.step_id: s for s in plan.steps}
+            # Identical completed work is carried, never re-run;
+            # same id with different work re-runs (pass-15 rule).
+            precompleted = {
+                s.step_id: results[s.step_id]
+                for s in plan.steps
+                if s.step_id in results
+                and done_specs.get(s.step_id) == _step_spec_key(s)}
+            for sid in list(results):
+                if sid in by_id and sid not in precompleted:
+                    del results[sid]
+                    done_specs.pop(sid, None)
+
+            def handler(vstep, _by_id=by_id):
+                step = _by_id[vstep.id]
+                step.status = "running"
+                step.started_at = time.time()
+                ok, value, label = asyncio.run(self._run_step_phases(
+                    step, ctx, execute_step, verify_step, cancel))
+                if not ok:
+                    return {"ok": False, "error": value,
+                            "failure_label": label}
+                return value
+
+            out = await asyncio.to_thread(
+                execute_verdict, verdict, handler,
+                max_parallel=max_parallel, department="planning",
+                owner=owner,
+                cancel_check=lambda: self._cancel_requested(cancel),
+                precompleted=precompleted)
+            halted = str(out.get("halted") or "")
+            for step in plan.steps:
+                vstep = verdict.step(step.step_id)
+                if vstep is None:
+                    continue
+                if vstep.status == "done":
                     step.status = "completed"
+                    step.result = out["results"].get(step.step_id)
                     step.completed_at = time.time()
-                    results[step.step_id] = result
+                    results[step.step_id] = step.result
                     done_specs[step.step_id] = _step_spec_key(step)
-                    completed += 1
-                if replanned or halted:
-                    break
-            if not replanned:
+                elif vstep.status == "failed":
+                    step.status = ("presumed-dead"
+                                   if vstep.failure_label == "presumed_dead"
+                                   else "failed")
+                    step.error = next(
+                        (f.detail for f in verdict.failure_labels
+                         if f.step_id == step.step_id), "step failed")
+                    step.completed_at = time.time()
+                elif vstep.status == "skipped":
+                    step.status = "skipped"
+                    step.error = vstep.failure_label
+            if halted:
+                errors.extend(out["errors"] or [f"run {halted}"])
                 break
+            failed_steps = [s for s in plan.steps
+                            if s.status == "failed"]
+            if failed_steps and replans < max_replans:
+                replans += 1
+                first = failed_steps[0]
+                evidence = {"failed_step": first.name,
+                            "failed_step_id": first.step_id,
+                            "error": first.error or "step failed",
+                            "completed": sorted(results)}
+                continue
+            errors.extend(out["errors"])
+            break
+        completed = sum(
+            1 for s in (plan.steps if plan else [])
+            if s.step_id in results
+            and done_specs.get(s.step_id) == _step_spec_key(s))
+        total = len(plan.steps) if plan else 0
         if halted:
             summary = (f"cancelled ({halted}): {completed}/"
-                       f"{len(plan.steps)} steps, {replans} replan(s); "
+                       f"{total} steps, {replans} replan(s); "
                        f"errors: {errors[0]}" if errors else
                        f"cancelled ({halted})")
         else:
-            summary = (f"{completed}/{len(plan.steps)} steps, "
+            summary = (f"{completed}/{total} steps, "
                        f"{replans} replan(s)" + (f"; errors: {errors[0]}"
                                                  if errors else ""))
         return PlanResult(
-            plan_id=plan.plan_id,
+            plan_id=plan.plan_id if plan else new_id("plan"),
             success=not errors and not halted,
             cancelled=bool(halted),
             steps_completed=completed,
-            steps_total=len(plan.steps),
+            steps_total=total,
             results=results,
             errors=errors,
             duration_seconds=time.time() - started,
             summary=summary,
+            verdict=verdict.to_dict() if verdict is not None else None,
         )
 
     def run_sync(self, goal: str, **kwargs: Any) -> PlanResult:

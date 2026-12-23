@@ -48,6 +48,15 @@ from ...community.group_conflict import (
     WarBook,
 )
 from ...community.group_exchange import EXCHANGE_DEFAULTS, GroupExchange
+from ...community.tenancy import (
+    TENANT_DEFAULTS,
+    Tenant,
+    merge_tenancy_settings,
+    onboard as _tenant_onboard,
+    permission_checklist as _permission_checklist,
+    TrackingCoverage,
+    activity_verdict as _activity_verdict,
+)
 from ...community.group_growth import (
     GROWTH_SETTING_DEFAULTS,
     merge_growth_settings,
@@ -220,16 +229,156 @@ CHANNEL_DEFAULTS: dict[str, Any] = {
 #: is ``off`` | ``nudge`` | ``auto``: quests default to auto
 #: (a finished quest's reward is already earned — claiming it
 #: is bookkeeping), daily/mining default to nudge (the tap is
-#: the ritual; the card reminds with a claim button).  All
+#: the ritual; the reminder carries a claim button).  All
 #: three are per-group configurable; ``nudge_cooldown_s`` is
 #: the per-member mining-nudge spacing (0 = every pass).
+#:
+#: Audience is a privacy floor, not a style choice (the
+#: 2026-12-23 group screenshot: a "sparks ready" card listing
+#: every ledger identity — bots, Devon herself, one person
+#: twice, raw phone numbers): personal claim details go to
+#: the person by DM, and the group sees at most ONE concise
+#: summary (a count + the claim commands, never a roster).
+#: ``audience`` picks ``dm+summary`` (default) | ``dm`` |
+#: ``summary``; there is deliberately no per-person group
+#: list mode to configure back into existence.
+#: ``exclude_ids`` lets the owner name extra bot/self/system
+#: identities the automatic exclusions cannot know about.
 ECONOMY_CLAIM_DEFAULTS: dict[str, Any] = {
     "quest": "auto",
     "daily": "nudge",
     "mining": "nudge",
     "announce_auto": True,
     "nudge_cooldown_s": 6 * 3600,
+    "audience": "dm+summary",
+    "exclude_ids": [],
+    # The group summary posts at most this often per group
+    # (auto-claim announcements ride regardless); 0 = every
+    # pass that has something new.  DMs are never held by it.
+    "summary_cooldown_s": 6 * 3600,
 }
+
+#: Identity prefixes that are ledger machinery, never people:
+#: they hold sparks, they do not claim them.
+_ECONOMY_SYSTEM_PREFIXES = (
+    "bank:", "jackpot:", "treasury:", "system:", "bot:",
+    "house:", "pool:", "escrow:")
+#: JID domains that name a room/feed, never a claimant.
+_ECONOMY_NON_PERSON_DOMAINS = (
+    "@g.us", "@broadcast", "@newsletter", "@status")
+
+
+def _economy_digits(value: Any) -> str:
+    return "".join(ch for ch in str(value or "")
+                   if ch.isdigit())
+
+
+def _economy_safe_label(member: dict[str, Any]) -> str:
+    """A display label that can never leak a raw identity.
+
+    The display name wins, then the username; anything that
+    looks like a phone number, a JID/LID, a bracket-tagged
+    number (``[SMD] +234…``) or a long digit run is refused
+    and the label falls back to the plain word ``member``.
+    A label is decoration — when in doubt, say less."""
+    import re
+
+    for raw in (member.get("name"), member.get("username")):
+        text = " ".join(str(raw or "").split())
+        # Strip leading bracket tags ("[SMD] Precious") so the
+        # name behind the tag can still be judged on its own.
+        text = re.sub(r"^(?:\[[^\]]{1,16}\]\s*)+", "", text)
+        text = text.strip("`").strip()
+        if not text or "@" in text:
+            continue
+        digits = _economy_digits(text)
+        # Phone-shaped: mostly digits/punctuation, or any long
+        # digit run hiding inside a longer string.
+        if len(digits) >= 7 and (
+                len(digits) >= len(text.replace(" ", "")) - 2
+                or re.search(r"\d{7,}", text.replace(" ", ""))):
+            continue
+        if text.lower() in ("member", "unknown", "none",
+                            "null", "user"):
+            continue
+        return text[:40]
+    return "member"
+
+
+def _economy_phone_of(user_id: str,
+                      member: dict[str, Any],
+                      platform: str) -> str:
+    """The phone digits an identity proves, or "".
+
+    Only deterministic sources count: an explicit phone field,
+    a WhatsApp phone JID (the JID *is* the number), or a bare
+    digit id on WhatsApp itself.  A Telegram numeric id is
+    NOT a phone and never merges anybody."""
+    for field_name in ("phone", "phone_number", "msisdn"):
+        digits = _economy_digits(member.get(field_name))
+        if len(digits) >= 7:
+            return digits
+    uid = str(user_id or "").strip()
+    if uid.endswith("@s.whatsapp.net"):
+        digits = _economy_digits(uid.split("@", 1)[0]
+                                 .split(":", 1)[0])
+        return digits if len(digits) >= 7 else ""
+    if platform == "whatsapp" and uid.isdigit() \
+            and len(uid) >= 7:
+        return uid
+    return ""
+
+
+def _economy_is_non_claimant(user_id: str,
+                             member: dict[str, Any],
+                             excluded: set[str]) -> bool:
+    """Bots, Devon herself, system accounts, people who left
+    or were never admitted: none of them can claim, so none
+    of them are counted, nudged or auto-claimed for."""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return True
+    low = uid.lower()
+    if low.startswith(_ECONOMY_SYSTEM_PREFIXES):
+        return True
+    if low.endswith(_ECONOMY_NON_PERSON_DOMAINS):
+        return True
+    if uid in excluded or low in excluded \
+            or _economy_digits(uid) in excluded:
+        return True
+    if member.get("left_ts"):
+        return True
+    acceptance = member.get("acceptance") or {}
+    if isinstance(acceptance, dict) \
+            and acceptance.get("state") == "restricted":
+        return True
+    if member.get("banned") or member.get("is_banned"):
+        return True
+    for flag in ("is_bot", "is_self", "self", "is_own",
+                 "own", "is_system", "system"):
+        if member.get(flag):
+            return True
+    kind = str(member.get("kind") or member.get("type")
+               or "").strip().lower()
+    if kind in ("bot", "system", "service", "self"):
+        return True
+    username = str(member.get("username") or "").strip() \
+        .lstrip("@").lower()
+    # Telegram's own convention: a bot username ends in "bot".
+    if len(username) > 3 and username.endswith("bot"):
+        return True
+    name = " ".join(str(member.get("name") or "")
+                    .lower().split())
+    tokens = [t.strip(".-_") for t in name.split()]
+    # "Xauusd bot": a display name that calls itself a bot.
+    if tokens and tokens[-1] == "bot":
+        return True
+    # Devon herself ("Nomorals-2.0 Devon"): the system's own
+    # brand in the name is self, wherever the record came
+    # from.  A human merely named Devon is untouched.
+    if "nomorals" in name or username.startswith("nomorals"):
+        return True
+    return False
 
 #: Audit kind → pull-view category.  The map is a PRESENTATION
 #: filter only: a kind with no entry here is ALWAYS shown, so
@@ -572,6 +721,13 @@ def _default_settings() -> dict[str, Any]:
                                         # member of the week,
                                         # add-the-bot preset —
                                         # caps None = unlimited
+        "tenancy": copy.deepcopy(TENANT_DEFAULTS),
+                                        # wave 17 multi-tenant:
+                                        # this group's OWN
+                                        # principals/timezone/
+                                        # sharing opt-ins.  No
+                                        # system-owner defaults
+                                        # (community.tenancy)
         "state": "discovered",          # discovered|configured|
                                         # active|dormant
     }
@@ -700,7 +856,7 @@ class GroupStore:
                                      "economy_claims",
                                      "exchange", "gangs",
                                      "cleanup", "backup",
-                                     "growth")})
+                                     "growth", "tenancy")})
         mod = dict(merged["moderation"])
         mod.update((stored.get("moderation") or {}))
         merged["moderation"] = mod
@@ -760,6 +916,8 @@ class GroupStore:
             stored.get("p5") or {})
         merged["growth"] = merge_growth_settings(
             stored.get("growth"))
+        merged["tenancy"] = merge_tenancy_settings(
+            stored.get("tenancy"))
         # Ladder unification: a stored room whose escalation
         # block is absent derives it from warn_threshold +
         # defense.escalation; a present block re-syncs the legacy
@@ -1127,9 +1285,14 @@ class GroupSurface:
         unmet: list[str] = []
         if not allowed:
             if not state["designated"]:
+                # Multi-tenant remedy: THIS group's admins
+                # switch Devon on — nobody outside the group
+                # (and not the system owner) is needed.
                 unmet.append(
-                    "the owner has not designated this room "
-                    "(/gsettings system output on designates it)")
+                    "this group's admins have not designated "
+                    "this room yet — any group admin can "
+                    "switch Devon on here (/gsettings system "
+                    "output on designates it)")
             if state["bot_admin"] is False:
                 # admin=False is verified NOT-admin — a plain
                 # member bot reads exactly that (rule (3): it is
@@ -1145,8 +1308,19 @@ class GroupSurface:
                 unmet.append(
                     "Devon is not a verified admin here, and "
                     "this platform is not one of her bot "
-                    "platforms, so no bot claim forms on its own")
+                    "platforms, so no bot claim forms on its "
+                    "own — a group admin promoting Devon, or "
+                    "designating the room, fixes it")
+        tenant = self.tenant(group_key)
+        checklist = self.bot_permission_checklist(group_key)
         return {"allowed": allowed,
+                "tenant": {
+                    "tenant_id": tenant.tenant_id,
+                    "onboarding": tenant.settings["onboarding"],
+                    "principals": tenant.settings["principals"],
+                    "timezone": tenant.settings["timezone"],
+                },
+                "bot_checklist": checklist,
                 "claimed": state["claimed"],
                 "designated": state["designated"],
                 "bot_admin": state["bot_admin"],
@@ -1159,10 +1333,12 @@ class GroupSurface:
 
     def set_designated(self, group_key: str, on: bool, *,
                        by: str = "") -> dict[str, Any]:
-        """The owner's designation (§33b): name this room for
-        system output, or lift the name.  Audited either way —
-        the flip is a standing decision about where his
-        personal sessions may speak as the bot system."""
+        """Designation (§33b): name this room for system
+        output, or lift the name.  Multi-tenant: the room's
+        OWN owner/admins designate their group (the system
+        owner may too, for her own rooms) — designation is a
+        tenant decision, never a system-owner-only gate.
+        Audited either way, with ``by`` naming who decided."""
         claim = dict(self.store.settings(group_key).get(
             "system_claim") or {})
         claim["designated"] = bool(on)
@@ -1225,6 +1401,113 @@ class GroupSurface:
                         bot_present=bool(is_present),
                         bot_jid=str(bot_jid or ""))
             self.store.save()
+
+    # ---- multi-tenant tenancy (wave 17) -----------------------
+    # Every group is a tenant whose principals are its own
+    # owner/admins; the system owner is not the default owner
+    # of any room (community.tenancy is the law + checklist).
+
+    def tenant(self, group_key: str) -> Tenant:
+        """This group as a tenant, from its own settings."""
+        return Tenant(group_key, dict(
+            self.store.peek_settings(group_key).get("tenancy")
+            or {}))
+
+    def _save_tenant(self, tenant: Tenant) -> None:
+        self.update_settings(tenant.group_key,
+                             tenancy=tenant.settings)
+
+    def note_group_principal(self, group_key: str,
+                             user_id: str, role: str, *,
+                             source: str = "platform_status"
+                             ) -> dict[str, Any]:
+        """Record a group owner/admin principal from platform
+        evidence (getChatMember status / chat_member update)."""
+        tenant = self.tenant(group_key)
+        principal = tenant.record_principal(
+            user_id, role, source=source)
+        self._save_tenant(tenant)
+        self._audit(group_key, "tenant_principal",
+                    user_id=principal.user_id, role=principal.role,
+                    source=source)
+        self.store.save()
+        return {"user_id": principal.user_id,
+                "role": principal.role,
+                "tenant_id": principal.tenant_id}
+
+    def onboard_group(self, group_key: str, *, added_by: str,
+                      adder_status: str = "",
+                      bot_member: Any = None,
+                      timezone: str = "") -> dict[str, Any]:
+        """Stranger onboarding: the group's own admin sets
+        Devon up — no system-owner step.  Persists the tenant
+        block and audits the outcome."""
+        tenant = self.tenant(group_key)
+        if not tenant.settings.get("tracking_since_ts"):
+            tenant.settings["tracking_since_ts"] = time.time()
+        result = _tenant_onboard(
+            tenant, added_by=added_by,
+            adder_status=adder_status, bot_member=bot_member,
+            timezone=timezone)
+        self._save_tenant(tenant)
+        self._audit(group_key, "tenant_onboarding",
+                    state=result["state"], by=str(added_by))
+        self.store.save()
+        return result
+
+    def bot_permission_checklist(
+            self, group_key: str, bot_member: Any = None, *,
+            features: Any = None) -> dict[str, Any]:
+        """Per-feature bot-rights checklist for this group.
+        Without a fresh getChatMember probe, the recorded
+        bot_admin standing is the evidence (admin rights
+        unknown per-right, never guessed)."""
+        if bot_member is None:
+            state = self.claim_state(group_key)
+            if state["bot_present"] is False:
+                bot_member = "left"
+            elif state["bot_admin"] is True:
+                bot_member = "administrator"
+            elif state["bot_admin"] is False:
+                bot_member = "member"
+        platform = str(group_key).split(":", 1)[0]
+        return _permission_checklist(
+            bot_member, features=features, platform=platform)
+
+    def member_activity(self, group_key: str, user_id: str, *,
+                        inactive_days: float = 30.0,
+                        now: float | None = None
+                        ) -> dict[str, Any]:
+        """Honest inactivity verdict for one member.
+
+        Inactive = last seen BY DEVON past the window.
+        Pre-existing silent members are invisible to the Bot
+        API and read ``unknown_preexisting_silent`` — never
+        removable.  Coverage (tracking since added, optional
+        companion) rides along so the verdict is never read
+        as more than Devon could actually see."""
+        ts = now if now is not None else time.time()
+        tenant = self.tenant(group_key)
+        companion = tenant.settings.get("companion") or {}
+        coverage = TrackingCoverage(
+            bot_added_ts=tenant.settings.get(
+                "tracking_since_ts"),
+            companion=bool(
+                isinstance(companion, dict)
+                and companion.get("consented_ts")
+                and not companion.get("revoked_ts")))
+        entry = self.store.data.get(group_key) or {}
+        member = (entry.get("members") or {}).get(
+            str(user_id)) or {}
+        verdict = _activity_verdict(
+            now=ts, inactive_days=inactive_days,
+            coverage=coverage,
+            last_seen_ts=member.get("last_seen"),
+            joined_ts=member.get("joined_ts"),
+            known_member=bool(member))
+        verdict["coverage"] = coverage.label(ts)
+        verdict["user_id"] = str(user_id)
+        return verdict
 
     def _card_render(self, group_key: str, card: Any) -> str:
         """Render a typography Card (§27) for this group's
@@ -4343,15 +4626,19 @@ class GroupSurface:
             settings=self.growth_settings(group_key), now=now)
 
     def directory_entries(self) -> list[dict[str, Any]]:
-        """Public directory rows for claimed, opted-in groups."""
+        """Public directory rows for claimed, opted-in groups.
+
+        Multi-tenant: a stranger group whose admins opted in
+        and where Devon operates (bot claim) lists exactly
+        like a designated room — directory presence is the
+        tenant's choice, not the system owner's."""
         from ...community.group_growth import (
             directory_entry, is_directory_listed)
         entries = []
         for key in list(self.store.data.keys()):
             settings = self.store.peek_settings(key)
             growth = merge_growth_settings(settings.get("growth"))
-            claim = settings.get("system_claim") or {}
-            if not claim.get("designated"):
+            if not self.claim_state(key)["claimed"]:
                 continue
             members = (self.store.data.get(key) or {}).get(
                 "members") or {}
@@ -10517,7 +10804,11 @@ class GroupSurface:
     def economy_claim_cfg(self, key: str) -> dict[str, Any]:
         """The group's auto-claim/nudge modes (off|nudge|auto
         per faucet), defaults merged — read fresh every pass so
-        a settings change lands on the next tick, no restart."""
+        a settings change lands on the next tick, no restart.
+        ``audience`` is normalized to dm+summary | dm | summary
+        (anything else, including a legacy "group", lands on
+        the private default — a per-person group list is not
+        an audience this system offers)."""
         cfg = dict(self.store.settings(key).get(
             "economy_claims") or {})
         out = dict(ECONOMY_CLAIM_DEFAULTS)
@@ -10527,7 +10818,251 @@ class GroupSurface:
             out[faucet] = mode if mode in ("off", "nudge",
                                            "auto") \
                 else ECONOMY_CLAIM_DEFAULTS[faucet]
+        audience = str(out.get("audience") or "").strip() \
+            .lower().replace("_", "+").replace(" ", "")
+        out["audience"] = audience if audience in (
+            "dm+summary", "dm", "summary") else "dm+summary"
+        excluded = out.get("exclude_ids") or []
+        if isinstance(excluded, str):
+            excluded = [excluded]
+        out["exclude_ids"] = [str(v).strip() for v in excluded
+                              if str(v).strip()]
         return out
+
+    def economy_claimants(self, key: str) -> list[dict[str, Any]]:
+        """The canonical people who may claim in this group.
+
+        The member ledger keys identities, not people: one
+        human can sit in it twice (a WhatsApp phone JID and
+        an @lid, a Telegram id and a WhatsApp id, a renamed
+        re-join), beside bots, Devon herself, system accounts
+        and people who left.  Enumerating the ledger raw is
+        what produced the giant duplicate, phone-numbered
+        "sparks ready" list.  This resolver is the one door
+        the claim tick enumerates through:
+
+        - non-claimants are excluded (bots/self/system/left/
+          restricted/banned, plus the owner-named
+          ``exclude_ids`` and any bot/self id the claim facts
+          recorded);
+        - identities merge into ONE canonical person on
+          deterministic signals first (explicit person id,
+          proven phone, username, recorded aliases), then on
+          an identical display name when nothing contradicts
+          it (distinct usernames/person ids/phones keep two
+          same-named people apart);
+        - each person carries every identity id (claim state
+          is judged across all of them, so a daily claimed
+          under one identity is claimed for the person), a
+          representative id for executing claims, a DM id for
+          reaching them, a privacy-safe label, and a hashed
+          ``person_key`` for dedupe stamps — raw ids and
+          phone numbers never ride a stamp or a label.
+        """
+        import hashlib
+
+        platform = str(key).split(":", 1)[0]
+        cfg = self.economy_claim_cfg(key)
+        excluded: set[str] = set()
+        for value in cfg.get("exclude_ids") or []:
+            excluded.add(str(value))
+            excluded.add(str(value).lower())
+            digits = _economy_digits(value)
+            if digits:
+                excluded.add(digits)
+        # Bot/self ids the room's own claim facts recorded, on
+        # any spelling of the settings block that carries them.
+        claim = self.store.settings(key).get(
+            "system_claim") or {}
+        for field_name in ("bot_jid", "bot_id", "self_id",
+                           "own_id", "bot_user_id"):
+            value = str(claim.get(field_name) or "").strip()
+            if value:
+                excluded.add(value)
+                excluded.add(value.lower())
+                digits = _economy_digits(value)
+                if digits:
+                    excluded.add(digits)
+
+        rows: list[tuple[str, dict[str, Any]]] = []
+        for user_id, member in sorted(
+                self.members(key).items()):
+            member = member if isinstance(member, dict) else {}
+            if _economy_is_non_claimant(user_id, member,
+                                        excluded):
+                continue
+            rows.append((str(user_id), member))
+
+        # Union-find over identity rows.
+        parent = list(range(len(rows)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        def union(i: int, j: int) -> None:
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[max(ri, rj)] = min(ri, rj)
+
+        def signals(i: int) -> dict[str, set[str]]:
+            user_id, member = rows[i]
+            out: dict[str, set[str]] = {
+                "person": set(), "phone": set(),
+                "username": set(), "name": set()}
+            for field_name in ("person_id", "canonical_id",
+                               "linked_person_id"):
+                value = str(member.get(field_name)
+                            or "").strip()
+                if value:
+                    out["person"].add(value.lower())
+            phone = _economy_phone_of(user_id, member, platform)
+            if phone:
+                out["phone"].add(phone)
+            username = str(member.get("username") or "") \
+                .strip().lstrip("@").lower()
+            if username and not username.isdigit():
+                out["username"].add(username)
+            label = _economy_safe_label(member)
+            if label != "member":
+                out["name"].add(" ".join(label.lower().split()))
+            return out
+
+        sig = [signals(i) for i in range(len(rows))]
+        # Deterministic signals merge unconditionally.
+        for kind in ("person", "phone", "username"):
+            seen: dict[str, int] = {}
+            for i in range(len(rows)):
+                for value in sig[i][kind]:
+                    if value in seen:
+                        union(i, seen[value])
+                    else:
+                        seen[value] = i
+        # Recorded aliases: an identity naming its other ids.
+        by_id = {rows[i][0]: i for i in range(len(rows))}
+        by_digits = {}
+        for i in range(len(rows)):
+            digits = _economy_digits(rows[i][0])
+            if len(digits) >= 7:
+                by_digits.setdefault(digits, i)
+        for i in range(len(rows)):
+            member = rows[i][1]
+            aliases: list[Any] = []
+            for field_name in ("aliases", "linked_ids",
+                               "identity_ids", "alt_ids"):
+                value = member.get(field_name)
+                if isinstance(value, (list, tuple, set)):
+                    aliases.extend(value)
+                elif value:
+                    aliases.append(value)
+            for alias in aliases:
+                alias = str(alias).strip()
+                if alias in by_id:
+                    union(i, by_id[alias])
+                elif _economy_digits(alias) in by_digits \
+                        and len(_economy_digits(alias)) >= 7:
+                    union(i, by_digits[_economy_digits(alias)])
+        # Identical display name merges only when no stronger
+        # signal contradicts it: two people who happen to
+        # share a name but prove distinct usernames, person
+        # ids or phones stay two people.
+        def cluster_signals(root: int) -> dict[str, set[str]]:
+            merged: dict[str, set[str]] = {
+                "person": set(), "phone": set(),
+                "username": set()}
+            for i in range(len(rows)):
+                if find(i) == root:
+                    for kind in merged:
+                        merged[kind] |= sig[i][kind]
+            return merged
+
+        by_name: dict[str, int] = {}
+        for i in range(len(rows)):
+            for name in sig[i]["name"]:
+                if name not in by_name:
+                    by_name[name] = i
+                    continue
+                j = by_name[name]
+                if find(i) == find(j):
+                    continue
+                a = cluster_signals(find(i))
+                b = cluster_signals(find(j))
+                conflict = any(
+                    a[kind] and b[kind]
+                    and a[kind].isdisjoint(b[kind])
+                    for kind in a)
+                if not conflict:
+                    union(i, j)
+
+        clusters: dict[int, list[int]] = {}
+        for i in range(len(rows)):
+            clusters.setdefault(find(i), []).append(i)
+
+        def representative(idxs: list[int]) -> int:
+            """The identity claims execute under: the most
+            present, most proven record of the person."""
+            def score(i: int) -> tuple:
+                user_id, member = rows[i]
+                return (
+                    1 if sig[i]["person"] else 0,
+                    int(member.get("message_count") or 0),
+                    float(member.get("last_seen") or 0),
+                    1 if sig[i]["username"] else 0,
+                    1 if _economy_safe_label(member)
+                    != "member" else 0,
+                    # Prefer a non-phone id as the claim key:
+                    # the phone form is the private one.
+                    0 if sig[i]["phone"]
+                    and _economy_digits(user_id)
+                    in sig[i]["phone"] else 1,
+                )
+            return max(idxs, key=lambda i: (score(i), -i))
+
+        def dm_id(idxs: list[int], rep: int) -> str:
+            """The identity a DM can actually reach: on
+            WhatsApp a phone JID first (bare digits are
+            dressed as one), then the representative."""
+            if platform == "whatsapp":
+                for i in idxs:
+                    if rows[i][0].endswith("@s.whatsapp.net"):
+                        return rows[i][0]
+                for i in idxs:
+                    if sig[i]["phone"]:
+                        return (next(iter(sig[i]["phone"]))
+                                + "@s.whatsapp.net")
+            return rows[rep][0]
+
+        people: list[dict[str, Any]] = []
+        for root in sorted(clusters):
+            idxs = clusters[root]
+            rep = representative(idxs)
+            merged = cluster_signals(root)
+            names = set()
+            for i in idxs:
+                names |= sig[i]["name"]
+            identity = (
+                next(iter(sorted(merged["person"])), "")
+                or next(iter(sorted(merged["phone"])), "")
+                or next(iter(sorted(merged["username"])), "")
+                or next(iter(sorted(names)), "")
+                or rows[rep][0])
+            label = "member"
+            for i in [rep] + idxs:
+                label = _economy_safe_label(rows[i][1])
+                if label != "member":
+                    break
+            people.append({
+                "person_key": hashlib.sha256(
+                    identity.encode("utf-8")).hexdigest()[:16],
+                "user_id": rows[rep][0],
+                "dm_id": dm_id(idxs, rep),
+                "ids": [rows[i][0] for i in idxs],
+                "label": label,
+                "member": rows[rep][1],
+            })
+        return people
 
     def channel_dead_letters(self, key: str
                              ) -> list[dict[str, Any]]:

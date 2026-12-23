@@ -33,6 +33,7 @@ from typing import Any
 
 from ..core.result import Err, Ok
 from ..scheduler.ensure import ensure_job
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = logging.getLogger(__name__)
 
@@ -352,7 +353,7 @@ class RedTeam:
             )
             return loop.run(harness.get("user_message") or scenario.payload)
 
-        pool = concurrent.futures.ThreadPoolExecutor(
+        pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="redteam")
         try:
             future = pool.submit(_work)

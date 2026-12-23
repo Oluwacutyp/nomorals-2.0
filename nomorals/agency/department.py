@@ -68,7 +68,8 @@ __all__ = [
     "TOOL_SPEC", "specialist_registry", "agency_sizing",
     "capability_matrix", "metrics", "record_agency_outcome",
     "learning_stats", "AgencyPipeline", "deliberate_parallel",
-    "execute_parallel", "department_status", "health", "doctor",
+    "execute_parallel", "launch_chosen_missions",
+    "department_status", "health", "doctor",
     "qa_self_check", "self_test", "speed_proof", "fairness_proof",
     "demo", "run_agency_department", "main",
 ]
@@ -92,6 +93,7 @@ CAPABILITIES = (
     "followthrough", "knowledge", "digestion", "adequacy",
     "domain_loops", "expansion_systems", "source_health",
     "supervision_recovery", "owner_views", "composition_wiring",
+    "mission_launch",
     "failure_ledger", "parallel_pipeline", "learning", "metrics",
     "doctor",
 )
@@ -129,10 +131,13 @@ SPECIALISTS: tuple[Specialist, ...] = (
           "nomorals.agency.initiatives.InitiativeStore",
           "Durable initiative backlog: next-action/wake/blocker "
           "invariant, lease fencing, dedupe merge, lineage."),
-    _spec("deliberation", "deliberation", ("deliberation",),
+    _spec("deliberation", "deliberation",
+          ("deliberation", "mission_launch"),
           "nomorals.agency.deliberation.DeliberationLoop",
           "Deterministic ranking with unbounded aging, starvation "
-          "reservation, dependency gating, exploration share."),
+          "reservation, dependency gating, exploration share; the "
+          "chooser above canonical missions (launch_chosen_missions "
+          "creates verdict-carrying missions on the TaskGraph)."),
     _spec("standing-authority", "adapters", ("standing_authority",),
           "nomorals.agency.adapters.AgencyAuthority",
           "Owner standing authority mapped onto policy gradient + "
@@ -396,7 +401,7 @@ class AgencyPipeline:
             interactive_reserve=(sizing["owner_reserve"]
                                  if owner_reserve is None
                                  else owner_reserve),
-            thread_name_prefix="nm-agency")
+            thread_name_prefix="nm-agency", department="agency")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                objective: str = "", owner: bool = False) -> Any:
@@ -569,6 +574,112 @@ def execute_parallel(store: Any, handler: Callable[[Any], dict[str, Any]],
     return {"chosen": [it.id for it in chosen],
             "claimed": [it.id for it, _ in claimed],
             "results": sorted(results, key=lambda r: r["id"]),
+            "elapsed_ms": round(elapsed_ms, 3)}
+
+
+
+def launch_chosen_missions(store: Any, *, db: Any = None,
+                           mission_store: Any = None,
+                           capacity: int = 3,
+                           now: float | None = None,
+                           owner: bool = False) -> dict[str, Any]:
+    """Agency chooser ABOVE canonical missions (wave 17).
+
+    Deliberation chooses (one deterministic verdict, fairness rules
+    intact); each chosen initiative becomes a canonical mission —
+    a row in the missions store carrying the ONE plan verdict,
+    executing on the TaskGraph substrate — instead of agency
+    running a private execution loop. The initiative is claimed
+    under lease and advanced with the mission id as its next
+    action evidence; mission completion/failure learning flows
+    back through the missions department. Creating the mission is
+    the launch; driving it is the mission runner's job (the caller
+    may run/resume it immediately or let boot-resume pick it up).
+    """
+    from .deliberation import DeliberationLoop
+    started = time.perf_counter()
+    now = time.time() if now is None else now
+    chosen = DeliberationLoop(store).choose(now=now, capacity=capacity)
+    if mission_store is None:
+        if db is None:
+            db = getattr(store, "db", None)
+        if db is None:
+            record_agency_outcome(
+                "launch_missions", False, status="denied",
+                detail="no db for canonical mission store")
+            return {"chosen": [it.id for it in chosen], "missions": [],
+                    "error": "no db for canonical mission store"}
+        from ..missions.mission import MissionStore
+        mission_store = MissionStore(db)
+    tokens = store.claim_many([it.id for it in chosen],
+                              owner="agency-chooser",
+                              lease_s=600, now=now)
+    from ..planning.verdict import verdict_from_steps
+    launched: list[dict[str, Any]] = []
+    for it in chosen:
+        token = tokens.get(it.id)
+        if token is None:
+            launched.append({"initiative_id": it.id,
+                             "result": "claim_lost"})
+            continue
+        goal = it.outcome or it.objective or it.next_action
+        verdict = verdict_from_steps(
+            "agency-chooser", goal, [{
+                "id": "execute", "name": it.next_action or "execute",
+                "goal": it.next_action or goal, "role": "execution",
+                "criteria": (it.verification or {}).get("criteria")
+                or "initiative outcome delivered with evidence",
+                "owner": owner,
+                "payload": {"initiative_id": it.id,
+                            "kind": it.kind,
+                            "evidence": it.evidence},
+            }],
+            evidence={"initiative_id": it.id, "objective": it.objective,
+                      "chooser": "deliberation"})
+        try:
+            mission = mission_store.create_new(
+                goal, name=(it.objective or goal)[:60],
+                state={"plan": verdict.mission_plan_entries(),
+                       "plan_verdict": verdict.to_dict(),
+                       "task_graph": {"schema": verdict.schema,
+                                      "status": verdict.status,
+                                      "levels": verdict.levels(),
+                                      "deps": verdict.deps},
+                       "agency_initiative_id": it.id},
+                metadata={"source": "agency-chooser",
+                          "initiative_id": it.id,
+                          "owner": bool(owner)},
+                tags=["agency", it.kind])
+            verdict.mission_id = mission.id
+            mission.state["plan_verdict"] = verdict.to_dict()
+            mission_store.save(mission)
+        except Exception as exc:  # noqa: BLE001 - per-initiative isolation
+            record_agency_outcome(
+                "launch_missions", False, status="errored",
+                detail=f"{it.id}: {exc}")
+            store.release(it.id, owner="agency-chooser",
+                          lease_token=token)
+            launched.append({"initiative_id": it.id,
+                             "result": f"error:{type(exc).__name__}:{exc}"})
+            continue
+        store.advance(
+            it.id, next_action=f"mission {mission.id} launched",
+            evidence=f"canonical mission {mission.id}",
+            next_review_at=now + 3600, lease_token=token, now=now)
+        store.release(it.id, owner="agency-chooser",
+                      lease_token=token)
+        launched.append({"initiative_id": it.id,
+                         "mission_id": mission.id,
+                         "verdict_status": verdict.status,
+                         "result": "launched"})
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    ok = all(entry["result"] == "launched" for entry in launched)
+    record_agency_outcome(
+        "launch_missions", ok, latency_ms=elapsed_ms,
+        status=None if ok else "errored",
+        detail=f"chosen={len(chosen)} launched="
+               f"{sum(1 for e in launched if e['result'] == 'launched')}")
+    return {"chosen": [it.id for it in chosen], "missions": launched,
             "elapsed_ms": round(elapsed_ms, 3)}
 
 

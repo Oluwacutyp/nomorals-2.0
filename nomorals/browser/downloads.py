@@ -537,7 +537,7 @@ class DownloadQueue:
         width = len(jobs) if workers == 0 else max(1, int(workers))
         if width <= 1:
             return [self.run_job(j.job_id) for j in jobs]
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(width, len(jobs)),
                                 thread_name_prefix="nm-downloads") as pool:
             return list(pool.map(lambda j: self.run_job(j.job_id), jobs))

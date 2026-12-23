@@ -772,7 +772,8 @@ class Workspace:
             "min_vcpus": self.min_vcpus,
             "target_vcpus": self.target_vcpus,
             "max_vcpus": self.max_vcpus,
-            "fleet_busy": round(busy, 3),
+            "fleet_lane_occupancy": round(busy, 3),
+            "fleet_busy": round(busy, 3),  # deprecated: lane occupancy, not host CPU
             "fleet_pressure": round(self._fleet_pressure(), 3),
             "queued_total": queued,
             "autoscale": self._autoscale,
@@ -800,7 +801,7 @@ class Workspace:
                          for k, n in sorted(states.items()))
         kinds = " ".join(f"{k}:{n}" for k, n in sorted(st["kinds"].items()))
         return (f"workspace: {st['vcpus']} vcpu(s) [{label}] "
-                f"busy {st['fleet_busy']:.0%} pressure {st['fleet_pressure']:.0%} "
+                f"lane-occupancy {st['fleet_lane_occupancy']:.0%} (synthetic, not host CPU) pressure {st['fleet_pressure']:.0%} "
                 f"queued {st['queued_total']} kinds({kinds}) "
                 f"profile={st['profile']['kind']} "
                 f"envelope {st['min_vcpus']}-{st['target_vcpus']}-{st['max_vcpus']}")
@@ -820,13 +821,13 @@ class Workspace:
         rows = st["details"]
         lines = [
             f"⚙ workspace farm · profile={st['profile']['kind']} · "
-            f"{st['vcpus']} vcpu(s) · busy {st['fleet_busy']:.0%} · "
+            f"{st['vcpus']} vcpu(s) · lane-occupancy {st['fleet_lane_occupancy']:.0%} (synthetic) · "
             f"pressure {st['fleet_pressure']:.0%} · queued {st['queued_total']}",
             f"  envelope {st['min_vcpus']}-{st['target_vcpus']}-{st['max_vcpus']}"
             f" · autoscale {'on' if st['autoscale'] else 'off'}"
             + (f" · last: {st['last_scale']}" if st["last_scale"] else ""),
             "┌──────────┬──────────┬────────┬──────────────┬──────┬───────┬───────┐",
-            "│ vcpu     │ kind     │ status │ load         │ busy │ queue │ tasks │",
+            "│ vcpu     │ kind     │ status │ load         │ lane │ queue │ tasks │",
             "├──────────┼──────────┼────────┼──────────────┼──────┼───────┼───────┤",
         ]
         glyph = {"idle": "○", "busy": "●", "paused": "⏸",

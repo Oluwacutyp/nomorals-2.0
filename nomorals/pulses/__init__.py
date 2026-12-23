@@ -13,9 +13,12 @@ from __future__ import annotations
 
 from .adoption import AdoptionStore, default_pulses_path, record_adoption
 from .command_truth import audit_surfaces
+from .edit_flow import PulseEditFlow, parse_free_text
 from .slots import (
     PulseConfigError,
     apply_edit,
+    apply_scoped_edit,
+    normalize_scope,
     catchup_decision,
     next_run_utc,
     parse_time,
@@ -37,6 +40,10 @@ __all__ = [
     "AdoptionStore",
     "PulseConfigError",
     "apply_edit",
+    "apply_scoped_edit",
+    "normalize_scope",
+    "PulseEditFlow",
+    "parse_free_text",
     "audit_surfaces",
     "catchup_decision",
     "next_run_utc",

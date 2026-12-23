@@ -67,6 +67,15 @@ __all__ += [
     "meetups", "miniapps2", "mirroring", "orchestration",
     "parties_quick", "party_jobs", "persona", "token_economy",
 ]
+
+# Wave 17: the member registry department — every member
+# registered (join/service events + roster reconcile), honest
+# coverage/unknown labelling, rminactive core.  Name only, lazy.
+__all__ += ["member_registry"]
+
+# Wave 17 builder K: command/settings/principal truth matrix
+# (decoration audit).  Name only, lazy.
+__all__ += ["truth_matrix"]
 # De-duplicate while keeping order (earlier waves named some twice
 # across tiers); __all__ is a surface list, not a set.
 __all__ = list(dict.fromkeys(__all__))

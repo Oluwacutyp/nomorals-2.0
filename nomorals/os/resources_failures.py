@@ -35,12 +35,15 @@ its callers would defeat the purpose.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from nomorals.core import failure_store as _failure_store
 from nomorals.core.limits import env_limit, tail
+
+_log = logging.getLogger(__name__)
 
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
@@ -125,8 +128,12 @@ def record_failure(site: str, exc: BaseException, *,
         from .learning import record_failure_outcome
         record_failure_outcome(str(site or "os"), exc,
                                label=label)
-    except Exception:  # noqa: BLE001 - learning never breaks work
-        pass
+    except Exception as learn_exc:  # noqa: BLE001 - learning never breaks work
+        # Never breaks work, never vanishes either: the ledger entry
+        # above already recorded the original failure; note that the
+        # learning hand-off itself failed so it can be diagnosed.
+        _log.debug("resources failure learning hand-off failed: %r",
+                   learn_exc)
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:

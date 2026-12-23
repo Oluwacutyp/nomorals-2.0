@@ -385,7 +385,7 @@ class PluginBridge:
                 for plugin in to_stage:
                     staged[plugin.name] = self._stage(plugin)
             else:
-                from concurrent.futures import ThreadPoolExecutor
+                from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
                 with ThreadPoolExecutor(
                         max_workers=workers,
                         thread_name_prefix="nm-plugin-load") as pool:

@@ -195,6 +195,7 @@ class BenchmarkTest(unittest.TestCase):
 
 class RegistryTest(unittest.TestCase):
     def test_tool_is_registered_and_callable(self) -> None:
+        from nomorals.core.policy import Capability, CapabilitySet
         from nomorals.tools.registry import ToolRegistry
 
         registry = ToolRegistry()
@@ -203,8 +204,19 @@ class RegistryTest(unittest.TestCase):
 
         wl = _wordlist("password\n")
         try:
+            # Deny-closed: no grant, no crack — hash_crack declares
+            # exec.code and the bare system actor does not hold it.
+            denied = registry.call(
+                "hash_crack",
+                target=hashlib.md5(b"password").hexdigest(),
+                mode="wordlist",
+                wordlist=wl,
+            )
+            self.assertFalse(denied.ok)
+            self.assertIn("exec.code", str(denied.error or ""))
             outcome = registry.call(
                 "hash_crack",
+                capabilities=CapabilitySet.of(Capability.EXEC_CODE),
                 target=hashlib.md5(b"password").hexdigest(),
                 mode="wordlist",
                 wordlist=wl,

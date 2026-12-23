@@ -30,7 +30,17 @@ from ..workspace.vcpu import KINDS
 
 __all__ = ["RuntimeVCPUAdapter", "register_promotion", "promotion_active",
            "IdleWorkRegistry", "file_index_idle", "module_warm_idle",
-           "batch_idle"]
+           "batch_idle", "host_truth"]
+
+
+def host_truth() -> dict[str, Any]:
+    """Actual host vCPU capacity + provenance (wave 17).
+
+    Lanes/vcores are concurrency and fairness, not compute; this is
+    the real machine: effective CPUs (affinity/cgroup/cpuset),
+    owner reserve, process-pool width."""
+    from ..core.lanes import host_cpu_capacity
+    return host_cpu_capacity()
 
 _log = get_logger(__name__)
 
@@ -203,6 +213,7 @@ class RuntimeVCPUAdapter:
         name: str = "",
         timeout: float = 0.0,
         vcpu: str = "",
+        work_kind: str = "",
         **kwargs: Any,
     ) -> cf.Future:
         """Submit ``fn(*args, **kwargs)``. Returns a standard Future.
@@ -217,6 +228,21 @@ class RuntimeVCPUAdapter:
         if affinity not in KINDS:
             raise ValueError(
                 f"unknown affinity {affinity!r}; expected {KINDS}")
+        # Wave 17: explicit cpu/blocking_native work routes by
+        # physics (process pool / mesh / sacrificial process via
+        # BorrowFarm), not onto lane threads that cannot scale it.
+        if work_kind:
+            from ..core.lanes import classify_work
+            classification = classify_work(fn, explicit=work_kind)
+            if classification["routes"]:
+                with self._lock:
+                    self.stats["submitted"] += 1
+                    self.stats["farm_tasks"] += 1
+                return self.borrow_farm.submit(
+                    fn, *args, work_kind=work_kind,
+                    timeout_s=timeout or 30.0,
+                    label=name or getattr(fn, "__name__", ""),
+                    **kwargs)
         with self._lock:
             self.stats["submitted"] += 1
         if self._farm is not None:
@@ -288,14 +314,18 @@ class RuntimeVCPUAdapter:
                        label: str = "", borrow: bool | None = None,
                        idempotent: bool = False,
                        idempotency_key: str = "",
+                       work_kind: str = "", timeout_s: float = 30.0,
                        **kwargs: Any) -> cf.Future:
         """Run work on its own virtual core, borrowing peer/process
-        capacity transparently when the local farm saturates."""
+        capacity transparently when the local farm saturates.
+        Explicit ``work_kind`` routes by physics: cpu -> process/
+        mesh, blocking_native -> sacrificial process, io -> lanes."""
         return self.borrow_farm.submit(
             fn, *args, vcore=vcore, group=group, department=department,
             command=command, priority=priority, key=key, label=label,
             borrow=borrow, idempotent=idempotent,
-            idempotency_key=idempotency_key, **kwargs)
+            idempotency_key=idempotency_key, work_kind=work_kind,
+            timeout_s=timeout_s, **kwargs)
 
     def submit_group(self, fn: Callable[..., Any], *args: Any,
                      group: str, key: str | None = None,
@@ -329,6 +359,23 @@ class RuntimeVCPUAdapter:
         return self.virtual_farm.submit_idle(
             work, *args, category=category, label=label, **kwargs)
 
+    def thread_pool(self, max_workers: int | None = None,
+                    thread_name_prefix: str = "", **kwargs: Any) -> Any:
+        """A drop-in ThreadPoolExecutor riding this farm.
+
+        Returns a ``FarmThreadPoolExecutor`` (stdlib
+        ``concurrent.futures.Executor`` surface: submit / map /
+        shutdown(wait, cancel_futures) / context manager) bound to
+        this adapter's virtual farm — the on-ramp for the ~190 raw
+        ThreadPoolExecutor sites instead of private threads.
+        ``farm=False`` in kwargs opts back out to private threads;
+        owner/interactive prefixes take the reserved owner lane."""
+        from ..core.farm_executor import FarmThreadPoolExecutor
+        kwargs.setdefault("farm", self.virtual_farm)
+        return FarmThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix=thread_name_prefix, **kwargs)
+
     def department_pool(self, department: str, **kwargs: Any) -> Any:
         """A department lane pool riding this farm.
 
@@ -349,9 +396,22 @@ class RuntimeVCPUAdapter:
         """Register labelled useful idle work and start filling
         idle slices: periodic file indexing of ``root`` (change
         detection / search warm-up) and module cache-warming so
-        first commands don't pay import latency.  Explicit opt-in
-        — idle work is real work with a product, never busywork
-        started behind the owner's back.  Returns job names."""
+        first commands don't pay import latency.  Wave 17: the
+        partner runtime starts this in production by default;
+        ``NM_IDLE_WORK=off`` is the owner opt-out and
+        ``NM_IDLE_INTERVAL_S`` pins the period.  Idle work is real
+        work with a product, never busywork.  Returns job names."""
+        import os
+        if os.environ.get("NM_IDLE_WORK", "").strip().lower() in (
+                "0", "off", "no", "false", "none"):
+            return []
+        env_interval = os.environ.get(
+            "NM_IDLE_INTERVAL_S", "").strip()
+        if env_interval:
+            try:
+                interval_s = max(1.0, float(env_interval))
+            except ValueError:
+                pass
         names = []
         if root:
             self.idle_registry.register(
@@ -433,6 +493,7 @@ class RuntimeVCPUAdapter:
                 farm_status = self._farm.status()
             except Exception:  # noqa: BLE001 - report, never raise
                 farm_status = {"error": "farm status unavailable"}
+        utilization = self.virtual_farm.utilization()
         return {
             "backend": self.backend,
             "using_farm": self.using_farm,
@@ -452,9 +513,12 @@ class RuntimeVCPUAdapter:
             "borrow": {k: v for k, v in self.borrow_farm.status().items()
                        if k != "local"},
             "idle_work": self.idle_registry.status(),
-            "utilization": self.virtual_farm.utilization(),
+            "utilization": utilization,
+            "host_truth": host_truth(),
+            "status_text": utilization["status_text"],
             "shared_farm": self.shared_farm,
             "department_pools": _department_pool_stats(),
+            "thread_pools": _thread_pool_stats(),
         }
 
     def shutdown(self, *, wait: bool = True) -> None:
@@ -498,6 +562,14 @@ def _department_pool_stats() -> dict[str, Any]:
         return {"error": "department pool stats unavailable"}
 
 
+def _thread_pool_stats() -> dict[str, Any]:
+    try:
+        from ..core.farm_executor import farm_thread_pool_stats
+        return farm_thread_pool_stats()
+    except Exception:  # noqa: BLE001 - status never raises
+        return {"error": "thread pool stats unavailable"}
+
+
 register_promotion()
 
 
@@ -518,7 +590,10 @@ register_promotion()
 # speculative department work).  They run only in otherwise-idle
 # slices, yield instantly to owner/standard work, and every run is
 # accounted by category — utilization earned by useful work only,
-# never busywork for metrics.
+# never busywork for metrics.  Wave 17: that accounting is lane
+# occupancy (synthetic); actual host vCPU use is measured separately
+# (host_cpu_utilization / process_cpu_cores) and idle work admits
+# only into measured headroom under a ceiling, never toward 100%.
 
 
 class IdleWorkRegistry:
@@ -530,6 +605,9 @@ class IdleWorkRegistry:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._ticker: threading.Thread | None = None
+        self.pressure_skips = 0
+        self.last_headroom: dict[str, Any] = {}
+        self._pressure_since: float | None = None
 
     def register(self, name: str, *, category: str,
                  factory: Callable[[], Any], interval_s: float = 0.0,
@@ -573,11 +651,16 @@ class IdleWorkRegistry:
         future.add_done_callback(_done)
         return future
 
-    def start(self, tick_s: float = 1.0) -> None:
+    @property
+    def ticker_alive(self) -> bool:
+        return self._ticker is not None and self._ticker.is_alive()
+
+    def start(self, tick_s: float = 1.0) -> bool:
         """Periodic idle filling: due jobs run only when no real
-        (non-idle) work is pending — idle work never competes."""
-        if self._ticker is not None and self._ticker.is_alive():
-            return
+        (non-idle) work is pending — idle work never competes.
+        Idempotent; returns True when a ticker is running."""
+        if self.ticker_alive:
+            return True
         self._stop.clear()
 
         def _tick() -> None:
@@ -585,6 +668,28 @@ class IdleWorkRegistry:
                 try:
                     if self.farm.pending_count(include_idle=False) > 0:
                         continue
+                    # Wave 17: idle work fills measured headroom
+                    # only — stop on host load/steal/PSI pressure,
+                    # never target 100%, owner reserve intact.  The
+                    # farm gate also bounds deferral (anti-starve).
+                    headroom_fn = getattr(
+                        self.farm, "idle_headroom_now", None)
+                    if headroom_fn is not None:
+                        headroom = headroom_fn()
+                        self.last_headroom = headroom
+                        if not headroom.get("admitted"):
+                            # Delay starting under pressure, bounded:
+                            # after 5s of pressure the farm gate
+                            # (start-deferral + trickle width) is the
+                            # authority, so useful work never starves.
+                            if self._pressure_since is None:
+                                self._pressure_since = time.monotonic()
+                            if time.monotonic() - \
+                                    self._pressure_since < 5.0:
+                                self.pressure_skips += 1
+                                continue
+                        else:
+                            self._pressure_since = None
                 except Exception:  # noqa: BLE001
                     continue
                 now = time.monotonic()
@@ -604,9 +709,20 @@ class IdleWorkRegistry:
         self._ticker = threading.Thread(target=_tick, daemon=True,
                                         name="nm-idle-registry")
         self._ticker.start()
+        return True
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = True) -> None:
+        """Stop the ticker cleanly (joined, not abandoned).
+
+        In-flight idle slices are cooperative and preemptible;
+        they finish or yield on the farm — stopping the ticker
+        only stops *starting* new idle runs, it never kills work
+        mid-slice."""
         self._stop.set()
+        ticker, self._ticker = self._ticker, None
+        if wait and ticker is not None \
+                and ticker is not threading.current_thread():
+            ticker.join(timeout=5.0)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -614,6 +730,9 @@ class IdleWorkRegistry:
                     for job in self._jobs.values()]
         return {"jobs": jobs,
                 "registered": len(jobs),
+                "ticker_alive": self.ticker_alive,
+                "pressure_skips": self.pressure_skips,
+                "last_headroom": self.last_headroom,
                 "utilization": self.farm.utilization()}
 
 

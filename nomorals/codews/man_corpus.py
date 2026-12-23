@@ -720,7 +720,7 @@ class ManCorpus:
             self._collect_candidates(root, force, stats, candidates)
         parsed: list[tuple[Any, float, int]] = []
         if candidates:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
             def _parse(item: tuple[Path, int, float, int]):
                 path, _section, mtime, size = item

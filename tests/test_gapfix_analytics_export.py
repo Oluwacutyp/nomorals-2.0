@@ -47,6 +47,19 @@ from tests.test_gapfix_museum_send import _SendRecordingGateway
 DUCKDB_AVAILABLE = load_optional("duckdb") is not None
 
 
+def _scratch_dir() -> Path:
+    """Scratch root on the big disk (``/tmp`` is a small tmpfs here).
+
+    Created on demand: an isolated ``HOME`` (CI, sandboxed suite runs)
+    has no ``~/workspace`` yet, and ``TemporaryDirectory(dir=...)``
+    refuses a missing parent — every class must go through here
+    instead of assuming a sibling test created it first.
+    """
+    scratch = Path.home() / "workspace" / "analyticsexport-verify"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return scratch
+
+
 def _args(argv):
     return _parser().parse_args(argv)
 
@@ -127,7 +140,7 @@ class AnalyticsExportCliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(
             prefix="nm-analytics-export-",
-            dir=str(Path.home() / "workspace" / "analyticsexport-verify"))
+            dir=str(_scratch_dir()))
         self.ctx = _ctx()
 
     def tearDown(self):
@@ -268,7 +281,7 @@ class AnalyticsExportDuckDBTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(
             prefix="nm-analytics-export-ddb-",
-            dir=str(Path.home() / "workspace" / "analyticsexport-verify"))
+            dir=str(_scratch_dir()))
         self.ctx = _ctx()
 
     def tearDown(self):
@@ -323,10 +336,8 @@ class AnalyticsRegistrationTests(unittest.TestCase):
 
 class AnalyticsChatTests(unittest.TestCase):
     def setUp(self) -> None:
-        scratch = Path.home() / "workspace" / "analyticsexport-verify"
-        scratch.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(
-            prefix="nm-analytics-chat-", dir=str(scratch))
+            prefix="nm-analytics-chat-", dir=str(_scratch_dir()))
         settings = load_settings(overrides={
             "home": self.tmp.name,
             "partner.platforms": "local",

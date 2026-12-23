@@ -666,7 +666,7 @@ def assess_listing(text: str, *, store: Any = None,
         return {"ok": False, "error": "empty listing text",
                 "department": DEPARTMENT}
     try:
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         from .passport import true_cost
         from .scam import check_listing
@@ -762,7 +762,7 @@ def cross_listing_groups(listings: Sequence[dict[str, Any]], *,
     verdicts: dict[tuple[int, int], bool] = {}
     if pairs:
         width = max(2, int(workers or property_sizing()["workers"]))
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         def _check(pair: tuple[int, int]) -> tuple[tuple[int, int], bool]:
             """One pair verdict (parallel stage)."""

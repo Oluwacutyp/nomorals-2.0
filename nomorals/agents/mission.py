@@ -252,6 +252,8 @@ class MissionControl:
                     steps=plan_steps,
                     rationale="mission launch: one plan step per pending "
                               "goal step, in order")
+        # Wave 17: launch is a producer — ONE verdict, TaskGraph run.
+        verdict = plan.produce_verdict()
 
         try:
             result = orch.run(
@@ -301,6 +303,7 @@ class MissionControl:
             "steps": outcomes,
             "goal_completed": completed_goal,
             "answer": result.answer[:2000],
+            "verdict": verdict.to_dict(),
         }
 
     # ── portfolio risk scoring (wave 64) ───────────────────────────────────
@@ -539,8 +542,13 @@ def mission_action(context: Any, action: str, *, goal: str = "",
             progress = store.progress(m.id)
         except Exception:  # noqa: BLE001
             progress = {}
+        try:
+            verdict = m.plan_verdict().to_dict()
+        except Exception:  # noqa: BLE001 - summary never breaks
+            verdict = None
         return {"id": m.id, "name": m.name, "goal": m.goal,
-                "status": m.status, "progress": progress}
+                "status": m.status, "progress": progress,
+                "verdict": verdict}
 
     if action == "start":
         goal = str(goal or "").strip()

@@ -2623,7 +2623,7 @@ def batch_quotes(symbols: list[str],
         finally:
             lanes.shutdown(wait=True)
     except Exception:  # noqa: BLE001 - lanes unavailable: still parallel
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         width = workers or min(16, len(items))
         with ThreadPoolExecutor(max_workers=max(1, width),

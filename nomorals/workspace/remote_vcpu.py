@@ -45,6 +45,13 @@ __all__ = [
     "CAPABILITY_TRAIN",
 ]
 
+
+def _lanes_truth() -> Any:
+    """Lazy lanes import (classification/host truth) — remote_vcpu
+    stays importable standalone without the core package cycle."""
+    from ..core import lanes
+    return lanes
+
 CAPABILITY_CPU = "cpu"
 CAPABILITY_GPU = "gpu"
 CAPABILITY_IO = "io"
@@ -161,8 +168,16 @@ class RemoteFarm:
         if int(local_workers or 0) > 0:
             local_n = int(local_workers)
         else:
-            import os
-            local_n = max(4, min(32, (os.cpu_count() or 4) * 2))
+            # Wave 17: effective CPUs (affinity/cgroup), not raw
+            # cpu_count.  These are IO lane threads; CPU-bound work
+            # routes to process/mesh capacity, not more threads.
+            try:
+                effective = _lanes_truth().host_cpu_capacity()[
+                    "effective_cpus"]
+            except Exception:  # noqa: BLE001 - standalone fallback
+                import os
+                effective = float(os.cpu_count() or 4)
+            local_n = max(4, min(32, int(effective * 2)))
         self.local_workers = local_n
         self._local_pool = ThreadPoolExecutor(
             max_workers=local_n,
@@ -257,7 +272,9 @@ class RemoteFarm:
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                require: frozenset[str] | set[str] | None = None,
-               prefer_gpu: bool = False, **kwargs: Any) -> "Future[RemoteResult]":
+               prefer_gpu: bool = False, work_kind: str = "",
+               timeout_s: float = 30.0,
+               **kwargs: Any) -> "Future[RemoteResult]":
         """Route ``fn(*args, **kwargs)`` to the best worker.
 
         Returns a ``Future[RemoteResult]``.  When the picked remote
@@ -269,6 +286,35 @@ class RemoteFarm:
         """
         with self._lock:
             self.stats["submitted"] += 1
+        # Wave 17 work physics: explicit cpu requires a cpu-capable
+        # worker (mesh borrowing); blocking_native never runs on a
+        # lane thread — sacrificial local process with timeout.
+        classification = _lanes_truth().classify_work(
+            fn, explicit=work_kind) if work_kind else None
+        if classification and classification["routes"] and \
+                classification["kind"] == "blocking_native":
+            future: Future = Future()
+            routed, _route = _lanes_truth().run_blocking_native(
+                fn, args, kwargs, timeout_s=timeout_s)
+
+            def _sacrificial_done(done_f: Future) -> None:
+                if done_f.exception() is not None:
+                    self._resolve(future, RemoteResult(
+                        worker="local-sacrificial", host="local",
+                        route="sacrificial-process",
+                        error=f"{type(done_f.exception()).__name__}: "
+                              f"{done_f.exception()}"))
+                else:
+                    self._resolve(future, RemoteResult(
+                        result=done_f.result(),
+                        worker="local-sacrificial", host="local",
+                        route="sacrificial-process"))
+
+            routed.add_done_callback(_sacrificial_done)
+            return future
+        if classification and classification["kind"] == "cpu" \
+                and not require:
+            require = {CAPABILITY_CPU}
         worker = self.pick_worker(require, prefer_gpu=prefer_gpu)
         future: Future = Future()
         if worker is None:
@@ -642,6 +688,7 @@ class PeerCapacity:
     failures: int = 0
     successes: int = 0
     circuit_open_until: float = 0.0
+    close: Callable[[], None] | None = None  # e.g. process-pool shutdown
 
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind,
@@ -754,9 +801,14 @@ class BorrowFarm:
                       label: str = "", idempotent: bool = False,
                       idempotency_key: str = "",
                       borrow: bool | None = None,
+                      work_kind: str = "", timeout_s: float = 30.0,
                       **kwargs: Any) -> "Future[BorrowOutcome]":
         """Submit with route accounting.  ``priority<=0`` is owner
-        (never borrowed).  ``borrow`` forces/forbids borrowing."""
+        (never borrowed).  ``borrow`` forces/forbids borrowing.
+        Explicit ``work_kind="cpu"`` borrows process/mesh capacity
+        by default (threads do not scale past the GIL);
+        ``"blocking_native"`` runs in a sacrificial process with
+        ``timeout_s`` kill; ``"io"`` stays on farm lanes."""
         with self._lock:
             self.stats["submitted"] += 1
             self._seq += 1
@@ -764,13 +816,22 @@ class BorrowFarm:
         # Only caller-supplied tokens enter the ledger: an invented
         # token would fake idempotency the job never promised.
         token = idempotency_key
+        classification = _lanes_truth().classify_work(
+            fn, explicit=work_kind, label=label)
         job = {"fn": fn, "args": args, "kwargs": kwargs, "vcore": vcore,
                "group": group, "department": department,
                "command": command, "priority": int(priority),
                "key": str(key) if key is not None else None,
                "label": label, "idempotent": bool(idempotent),
                "token": token, "borrow": borrow,
+               "work_kind": classification["kind"],
+               "work_routes": bool(classification["routes"]),
+               "timeout_s": float(timeout_s),
                "future": Future()}
+        with self._lock:
+            kinds = self.stats.setdefault("work_kind_counts", {})
+            kinds[classification["kind"]] = \
+                kinds.get(classification["kind"], 0) + 1
         if job["key"] is None:
             self._dispatch(job)
         else:
@@ -796,6 +857,30 @@ class BorrowFarm:
                 deduped=True))
             return
         owner = job["priority"] <= 0
+        # Blocking-native: sacrificial process, timeout kill — never
+        # a lane thread, never a peer thread it could wedge.
+        if job.get("work_routes") and \
+                job.get("work_kind") == "blocking_native":
+            routed, route = _lanes_truth().run_blocking_native(
+                job["fn"], job["args"], job["kwargs"],
+                timeout_s=job.get("timeout_s", 30.0))
+
+            def _blocking_done(done_f: Future) -> None:
+                if done_f.exception() is not None:
+                    self._resolve(job, BorrowOutcome(
+                        route=route, attempts=1,
+                        error=f"{type(done_f.exception()).__name__}: "
+                              f"{done_f.exception()}"))
+                else:
+                    if job["token"]:
+                        self.ledger.complete(job["token"],
+                                             done_f.result())
+                    self._resolve(job, BorrowOutcome(
+                        result=done_f.result(), route=route,
+                        attempts=1))
+
+            routed.add_done_callback(_blocking_done)
+            return
         peer = None
         if not owner and job["borrow"] is not False:
             local_pending = 0
@@ -804,7 +889,11 @@ class BorrowFarm:
                     include_idle=False)
             except Exception:  # noqa: BLE001 - duck-typed local farm
                 local_pending = 0
+            # CPU-bound work borrows by physics, not by queue depth:
+            # local lanes cannot give it another core.
             want = (job["borrow"] is True or self.always_borrow
+                    or (job.get("work_routes")
+                        and job.get("work_kind") == "cpu")
                     or local_pending >= self.borrow_threshold)
             if want:
                 with self._lock:
@@ -812,6 +901,30 @@ class BorrowFarm:
                     if peer is not None:
                         peer.inflight += 1
         if peer is None:
+            if job.get("work_routes") and \
+                    job.get("work_kind") == "cpu" and not owner:
+                # No peer to borrow: local process pool is still
+                # real CPU beyond the GIL (owner cpu stays on the
+                # reserved lane unless declared via farm submit).
+                routed, route = _lanes_truth().run_cpu_bound(
+                    job["fn"], job["args"], job["kwargs"])
+
+                def _cpu_done(done_f: Future) -> None:
+                    if done_f.exception() is not None:
+                        self._resolve(job, BorrowOutcome(
+                            route=route, attempts=1,
+                            error=f"{type(done_f.exception()).__name__}"
+                                  f": {done_f.exception()}"))
+                    else:
+                        if job["token"]:
+                            self.ledger.complete(job["token"],
+                                                 done_f.result())
+                        self._resolve(job, BorrowOutcome(
+                            result=done_f.result(), route=route,
+                            attempts=1))
+
+                routed.add_done_callback(_cpu_done)
+                return
             self._run_local(job, route="local", attempts=1,
                             owner=owner)
             return
@@ -942,19 +1055,43 @@ class BorrowFarm:
             local_stats = self.local.stats()
         except Exception:  # noqa: BLE001
             local_stats = {}
+        try:
+            host_capacity = _lanes_truth().host_cpu_capacity()
+        except Exception:  # noqa: BLE001 - status never raises
+            host_capacity = {}
         return {"borrowing_available": bool(peers), "peers": peers,
                 "borrow_threshold": self.borrow_threshold,
                 "always_borrow": self.always_borrow,
                 "stats": stats, "ledger_hits": self.ledger.hits,
+                "host_capacity": host_capacity,
                 "local": local_stats}
+
+    def close_peers(self) -> None:
+        """Close peer resources (process pools) this farm borrowed."""
+        with self._lock:
+            peers = list(self._peers.values())
+        for peer in peers:
+            if peer.close is not None:
+                try:
+                    peer.close()
+                except Exception:  # noqa: BLE001 - teardown
+                    pass
 
 
 def process_pool_peer(name: str = "process-pool", *,
-                      max_workers: int = 2) -> PeerCapacity:
+                      max_workers: int | None = None) -> PeerCapacity:
     """Borrow a local process pool: real CPU beyond the GIL.
 
     ``fn`` must be picklable (module-level).  The pool is created
-    lazily on first borrow so an idle farm spawns no processes."""
+    lazily on first borrow so an idle farm spawns no processes.
+    Default width: effective CPUs minus the owner reserve — real
+    capacity accounting, not a guessed 2."""
+    if max_workers is None:
+        try:
+            max_workers = _lanes_truth().host_cpu_capacity()[
+                "cpu_pool_workers"]
+        except Exception:  # noqa: BLE001
+            max_workers = 2
     pool: dict[str, Any] = {}
 
     def runner(fn, args, kwargs, token):
@@ -972,9 +1109,14 @@ def process_pool_peer(name: str = "process-pool", *,
                 raise PeerDown(str(exc)) from exc
             raise
 
+    def _close() -> None:
+        existing = pool.pop("pool", None)
+        if existing is not None:
+            existing.shutdown(wait=False, cancel_futures=True)
+
     return PeerCapacity(name=name, runner=runner,
                         max_concurrent=max(1, int(max_workers)),
-                        kind="process-pool")
+                        kind="process-pool", close=_close)
 
 
 def remote_farm_peer(farm: RemoteFarm, name: str = "mesh-peers", *,

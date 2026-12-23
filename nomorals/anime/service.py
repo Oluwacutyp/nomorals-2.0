@@ -261,7 +261,7 @@ class AnimeService:
         # independent reads (the cross-check needs only the search
         # hit's title): run them as parallel stages instead of
         # queueing one source behind the other.
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         def _fetch_detail() -> MediaRecord:
             return self._anilist.media_detail(rec.source_id)

@@ -25,7 +25,7 @@ import json
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any
 
 from ...core.ids import new_short_id

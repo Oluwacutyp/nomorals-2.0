@@ -261,7 +261,7 @@ def preload(*names: str, parallel: bool = False,
             return False
 
     if parallel and len(wanted) > 1:
-        from concurrent.futures import ThreadPoolExecutor
+        from .core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         lanes = workers or min(8, len(wanted))
         with ThreadPoolExecutor(max_workers=lanes) as pool:

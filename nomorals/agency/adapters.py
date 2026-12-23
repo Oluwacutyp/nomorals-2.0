@@ -1206,12 +1206,15 @@ class GigsAdapter:
 # ── Planner ────────────────────────────────────────────────────────
 
 class PlannerAdapter:
-    """Real ``planning/graph_missions.py`` plan-graph execution.
+    """Real plan-graph execution on the canonical substrate.
 
     The graph functions (``plan_authoring``, ``PlanGraph.from_dict``,
     ``execute_graph``) are INJECTED by the caller (higher layer) —
-    the agency layer never imports ``planning`` (layering). Without
-    them, graphs are reported unexecutable, never faked.
+    the agency layer never imports ``planning`` (layering). Wave 17:
+    injected compile produces the ONE plan verdict and injected
+    execute runs it on the canonical TaskGraph; this adapter is a
+    producer surface, not a second execution loop. Without the
+    injected organs, graphs are reported unexecutable, never faked.
     """
 
     def __init__(self, graphs: list[dict[str, Any]] | None = None,
@@ -1234,6 +1237,20 @@ class PlannerAdapter:
         graph = self.compile_fn(spec)
         to_dict = getattr(graph, "to_dict", None)
         return dict(to_dict()) if callable(to_dict) else {"ok": bool(graph)}
+
+    def produce_verdict(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """Producer contract: spec -> ONE plan verdict dict.
+
+        The injected compiler (wiring) compiles authoring specs to
+        the canonical verdict; without it this reports honestly
+        instead of inventing a shape.
+        """
+        verdict = self.compile(spec)
+        if verdict.get("schema") != "plan-verdict/1":
+            return {"ok": False,
+                    "error": "no verdict compiler injected",
+                    "compiled": verdict}
+        return verdict
 
     def execute_graph(self, graph: Any) -> dict[str, Any]:
         real = graph

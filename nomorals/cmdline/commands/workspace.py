@@ -55,12 +55,12 @@ def _utilization(context: Any, ws: Any) -> dict[str, Any]:
     fleet_busy = st.get("fleet_busy", 0.0)
     out: dict[str, Any] = {
         "fleet": {
-            "vcpus": st.get("vcpus"), "busy_pct": round(100 * fleet_busy, 2),
+            "vcpus": st.get("vcpus"), "lane_occupancy_pct": round(100 * fleet_busy, 2), "lane_occupancy_is_synthetic": True, "busy_pct": round(100 * fleet_busy, 2),
             "idle_pct": round(100 * (1 - fleet_busy), 2),
             "queued": st.get("queued_total"),
             "dispatched": (st.get("stats") or {}).get("dispatched"),
             "cores": [{"id": d["id"], "status": d["status"],
-                       "busy_pct": round(100 * d["busy_fraction"], 2),
+                       "lane_occupancy_pct": round(100 * d["busy_fraction"], 2), "busy_pct": round(100 * d["busy_fraction"], 2),
                        "idle_pct": round(100 * (1 - d["busy_fraction"]), 2),
                        "queue": d["queue"],
                        "tasks": d["stats"]["tasks_run"]}
@@ -129,18 +129,21 @@ def _utilization(context: Any, ws: Any) -> dict[str, Any]:
 
 def _utilization_line(util: dict[str, Any]) -> str:
     fleet = util["fleet"]
-    line = (f"vcpu fleet: {fleet['vcpus']} core(s) busy "
-            f"{fleet['busy_pct']:.1f}% idle {fleet['idle_pct']:.1f}% "
+    line = (f"vcpu fleet: {fleet['vcpus']} lane core(s) lane-occupancy "
+            f"{fleet['lane_occupancy_pct']:.1f}% (synthetic, not host CPU) "
+            f"lane-idle {100 - fleet['lane_occupancy_pct']:.1f}% "
             f"queued {fleet['queued']} dispatched {fleet['dispatched']}")
     vf = util.get("virtual_farm")
     if vf and "utilization" in vf:
         u = vf["utilization"]
-        line += (f" | virtual farm: {u['virtual_cores']} vcores on "
-                 f"{u['physical_threads']} thread(s) (+owner lane) "
-                 f"busy {u['busy_pct']:.1f}% idle {u['idle_pct']:.1f}% "
-                 f"idle-work {u['idle_work_busy_s']:.2f}s "
-                 f"({u['idle_work_share_of_busy_pct']:.0f}% of busy) "
-                 f"steals {u['steals']} preemptions {u['preemptions']}")
+        if u.get("status_text"):
+            line += f" | virtual farm: {u['status_text']}"
+        else:
+            line += (f" | virtual farm: {u['virtual_cores']} vcores on "
+                     f"{u['physical_threads']} thread(s) (+owner lane) "
+                     f"lane-occupancy {u.get('lane_busy_pct', u['busy_pct']):.1f}% "
+                     f"(synthetic, not host CPU) steals {u['steals']} "
+                     f"preemptions {u['preemptions']}")
     else:
         line += " | virtual farm: not attached to this context"
     pools = util.get("department_pools") or {}

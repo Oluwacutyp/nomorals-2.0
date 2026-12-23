@@ -2317,7 +2317,7 @@ class RuntimeLiveMixin:
                 "original [on|off]]")
 
     # ── pulse / briefings ──────────────────────────────────────────────
-    def _control_pulse(self, tail: str) -> str:
+    def _control_pulse(self, tail: str, chat_key: str = "", message=None) -> str:
         """Briefing slots: health, editable config, runs. Never raises.
 
         /pulse                → status (HEALTH: last/next/stale/model)
@@ -2386,7 +2386,12 @@ class RuntimeLiveMixin:
 
             from ..morning_pulse import handle_pulse_command
 
-            result = handle_pulse_command(self.context, tail or "")
+            _is_owner = True if message is None else self._is_operator(message)
+            _is_admin = bool(message is not None and self._group_key_or_none(message) and self._group_admin_ok(message))
+            result = handle_pulse_command(
+                self.context, tail or "", chat_key=chat_key or "",
+                actor_id=str(getattr(message, "sender_id", "") or ""),
+                is_owner=bool(_is_owner), is_group_admin=_is_admin)
             if result.get("buttons"):
                 from ...social.chat.tgbot_buttons import actionable
 

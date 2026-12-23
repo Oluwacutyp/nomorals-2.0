@@ -83,6 +83,7 @@ from ..llm.base import Message, SamplingParams
 from ..tools.edit_loop import EditConflictError, EditLoop
 from ..tools.pytest_runner import run_tests
 from .role_specs import BUILTIN_ROLES, RoleSpec, role_routing
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "ROSTER",
@@ -391,9 +392,39 @@ class PlanResult:
     items: list[PlanItem]
     fallback: bool = False
     note: str = ""
+    #: Wave 17: the ONE plan verdict dict for this file plan.
+    verdict: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+    def produce_verdict(self, task: str = ""):
+        """Compile the file plan to the ONE verdict shape.
+
+        Items chain in plan order (file edits are ordered work);
+        each item's acceptance text becomes its criterion. A
+        fallback plan is labelled ``degraded_producer`` — never a
+        clean model plan.
+        """
+        from ..planning.verdict import verdict_from_steps
+        steps = []
+        for i, item in enumerate(self.items):
+            steps.append({
+                "id": f"file-{i + 1}", "name": item.path,
+                "goal": item.why, "role": "coding",
+                "action": "create_file" if item.new_file else "edit_file",
+                "depends_on": [f"file-{i}"] if i else [],
+                "criteria": item.acceptance,
+                "payload": {"path": item.path,
+                            "new_file": item.new_file},
+            })
+        verdict = verdict_from_steps(
+            "planner-subagent", task, steps,
+            plan_error=(self.note or "planner fallback")
+            if self.fallback else "",
+            evidence={"note": self.note, "ordered": True})
+        self.verdict = verdict.to_dict()
+        return verdict
 
 
 class Planner(Subagent):
@@ -433,6 +464,10 @@ class Planner(Subagent):
                             acceptance="human review")
         return PlanResult(items=[item], fallback=True, note=reason)
 
+    def produce_verdict(self, inp: PlanInput):
+        """Producer contract: task -> ONE plan verdict."""
+        return self.run(inp).produce_verdict(inp.task)
+
     def run(self, inp: PlanInput) -> PlanResult:
         # Bound resolution: the tighter of the input's bound and the
         # configured bound; 0 on either side = unlimited there, both
@@ -455,10 +490,14 @@ class Planner(Subagent):
             f"must stay inside the project root (no \"..\", no absolute "
             f"paths); keep the plan minimal.")
         if error:
-            return self._fallback(inp, error)
+            result = self._fallback(inp, error)
+            result.produce_verdict(inp.task)
+            return result
         raw_items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(raw_items, list) or not raw_items:
-            return self._fallback(inp, "model returned no plan items")
+            result = self._fallback(inp, "model returned no plan items")
+            result.produce_verdict(inp.task)
+            return result
         items: list[PlanItem] = []
         seen: set[str] = set()
         dropped = 0
@@ -481,7 +520,10 @@ class Planner(Subagent):
                 new_file=bool(raw.get("new_file", False)),
                 acceptance=str(raw.get("acceptance", ""))[:500]))
         if not items:
-            return self._fallback(inp, "no usable plan items after validation")
+            result = self._fallback(
+                inp, "no usable plan items after validation")
+            result.produce_verdict(inp.task)
+            return result
         truncated = bool(max_files) and len(items) > max_files
         if max_files:
             items = items[:max_files]
@@ -490,7 +532,9 @@ class Planner(Subagent):
             note += f"dropped {dropped} invalid/duplicate item(s). "
         if truncated:
             note += f"truncated to the {max_files}-file bound."
-        return PlanResult(items=items, note=note.strip())
+        result = PlanResult(items=items, note=note.strip())
+        result.produce_verdict(inp.task)
+        return result
 
 # ── 2. Implementer ───────────────────────────────────────────────────────
 
@@ -1967,7 +2011,10 @@ def _merge_planner(runs: list[AgentRun]) -> dict[str, Any]:
         for item in run.result.items:
             items.setdefault(item.path, item)
     ordered = [items[k] for k in sorted(items)]
-    return {"items": [i.to_dict() for i in ordered], "count": len(ordered)}
+    merged = PlanResult(items=ordered)
+    verdict = merged.produce_verdict()
+    return {"items": [i.to_dict() for i in ordered],
+            "count": len(ordered), "verdict": verdict.to_dict()}
 
 
 def _merge_implementer(runs: list[AgentRun]) -> dict[str, Any]:
@@ -2090,7 +2137,7 @@ def run_parallel(subagents: list[Subagent], inputs: list[Any], *,
              or f"{getattr(agent, 'roster_type', 'agent')}-{i}"
              for i, agent in enumerate(subagents)]
     runs: list[AgentRun | None] = [None] * len(subagents)
-    with concurrent.futures.ThreadPoolExecutor(
+    with ThreadPoolExecutor(
             max_workers=max(1, len(subagents)),
             thread_name_prefix="subagent") as executor:
         futures = {

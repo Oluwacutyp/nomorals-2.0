@@ -74,6 +74,8 @@ __all__ = [
     "welcome_flow",
     "validate_identity",
     "IdentityError",
+    "link_domains",
+    "moderation_truth_lines",
 ]
 
 
@@ -128,21 +130,39 @@ def _rules_block(rules: list[str]) -> str:
     return "📜 Rules:\n" + "\n".join(f"  {i}. {r}" for i, r in enumerate(rules, 1))
 
 
+def _safe_format(template: str, **values: str) -> str:
+    """Substitute known ``{placeholders}`` only.
+
+    Admin-authored welcome text is data, not a format program: an
+    unknown placeholder (``{name}``), a stray brace, or a format
+    spec must render literally, never crash the join path (the
+    surface feeds the group's custom ``welcome_text`` straight in
+    as the template)."""
+    out = str(template or "")
+    for key, value in values.items():
+        out = out.replace("{" + key + "}", str(value))
+    return out
+
+
 def render_welcome(member: str, config: WelcomeConfig) -> str:
-    intro = config.intro_prompt.format(member=member, group=config.group_name)
-    return config.welcome_template.format(
-        member=member, group=config.group_name,
+    intro = _safe_format(config.intro_prompt, member=member,
+                         group=config.group_name)
+    return _safe_format(
+        config.welcome_template, member=member,
+        group=config.group_name,
         rules=_rules_block(config.rules), intro=intro,
     )
 
 
 def render_goodbye(member: str, config: WelcomeConfig) -> str:
-    return config.goodbye_template.format(member=member, group=config.group_name)
+    return _safe_format(config.goodbye_template, member=member,
+                        group=config.group_name)
 
 
 def welcome_flow(member: str, config: WelcomeConfig) -> list[dict[str, Any]]:
     """Join pipeline: rules → intro → role. Ordered steps, each with text."""
-    intro = config.intro_prompt.format(member=member, group=config.group_name)
+    intro = _safe_format(config.intro_prompt, member=member,
+                         group=config.group_name)
     return [
         {
             "step": "rules",
@@ -279,7 +299,11 @@ class CaptchaGate:
         """A moderator's release: drop the hold, mark admitted.
         Returns whether a hold was open."""
         had = self._pending.pop(user_id, None) is not None
-        self._admitted.add(user_id)
+        # Only a real hold admits: releasing an unknown user used
+        # to mark them admitted, so a later request_join waved
+        # them past the captcha they never faced.
+        if had:
+            self._admitted.add(user_id)
         return {"released": had}
 
     def verify(self, user_id: str, answer: str) -> dict[str, Any]:
@@ -332,6 +356,44 @@ class ModerationConfig:
     # regex.  filter_action is what a match earns.
     word_filters: list[str] = field(default_factory=list)
     filter_action: str = "delete"  # delete | warn | mute
+
+
+def moderation_truth_lines(config: ModerationConfig) -> list[str]:
+    """What the enforcer actually does, in member words.
+
+    The single rendering /rules (and any settings card) should
+    show: every line names a stage ``Moderator.check_message``
+    really runs, with the group's own numbers — including the
+    stages that are OFF (links open, no word filters), because
+    silence about a stage reads as protection that is not there.
+    Free-text rules are NOT in here: prose rules are displayed,
+    never machine-enforced, and the render must not imply
+    otherwise."""
+    lines = [
+        f"Flood: more than {config.flood_max} messages in "
+        f"{config.flood_window_s:.0f}s earns a {config.flood_action}"
+        + (f" for {config.flood_action_seconds}s"
+           if config.flood_action in ("tban", "tmute") else "")
+        + ".",
+        f"Repeats: the same message ×{config.repeat_threshold} "
+        f"in {config.repeat_window_s:.0f}s is "
+        + ("warned, then removed." if config.warn_before_mute
+           else "removed."),
+    ]
+    if config.link_allowlist:
+        lines.append(
+            "Links: only these domains are permitted — "
+            + ", ".join(sorted(config.link_allowlist))
+            + " (bare domains count, not just https:// links).")
+    else:
+        lines.append("Links: open — no link allowlist is set.")
+    if config.word_filters:
+        lines.append(
+            f"Word filters: {len(config.word_filters)} configured; "
+            f"a match earns a {config.filter_action}.")
+    else:
+        lines.append("Word filters: none configured.")
+    return lines
 
 
 @dataclass
@@ -406,6 +468,45 @@ class Appeal:
 
 _URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#]|$)", re.I)
 
+#: Bare-domain links (no scheme): ``t.me/abc``, ``www.evil.example``,
+#: ``evil.example/path``.  A link allowlist that only sees
+#: ``https://`` URLs is decoration — every spammer posts bare
+#: domains.  A bare host counts when it carries a path/query, a
+#: ``www.`` prefix, or a well-known link TLD; plain dotted words
+#: (``e.g.``, ``file.txt``, a sentence's ``end.Start``) and email
+#: addresses do not.
+_BARE_LINK_RE = re.compile(
+    r"(?<![\w@.\-])((?:www\.)?(?:[A-Za-z0-9-]+\.)+"
+    r"(?:com|net|org|io|me|co|gg|xyz|top|site|online|link|"
+    r"click|info|biz|app|dev|tv|cc|ru|su|vip|live|pro|fun|"
+    r"shop|store|club|work|life|world|today|monster|quest|"
+    r"bet|casino|loan|win|bid|trade|webcam|science|party|"
+    r"gdn|review|date|faith|accountant|cricket|download|"
+    r"racing|host|press|website|space|tech|one|icu|buzz|"
+    r"best|lol|run|pw|tk|ml|ga|cf|gq|ng|za|ke|gh|in|pk|bd|"
+    r"lk|np|mm|kh|vn|id|ph|sg|my|th|ae|sa|qa|kw|eg|ma|dz|"
+    r"tn|ly|sd|et|tz|ug|ao|mz|zm|zw|bw|na|sn|ci|cm|"
+    r"uk|de|fr|es|it|nl|be|ch|at|se|no|dk|fi|pl|cz|hu|ro|"
+    r"bg|gr|pt|ie|nz|au|ca|us|br|mx|ar|cl|pe|ve|co|"
+    r"jp|kr|cn|tw|hk|tr|il|ir|iq|af|uz|kz|ua|by|md|ge|am|az))"
+    r"(?::\d+)?(?:[/?#][^\s]*)?",
+    re.I)
+_BARE_PATH_RE = re.compile(
+    r"(?<![\w@.\-])((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})"
+    r"(?::\d+)?(?:/[^\s]*)", re.I)
+
+
+def link_domains(text: str) -> list[str]:
+    """Every link host in ``text``: scheme URLs AND bare domains,
+    normalised (lowercase, ``www.`` stripped), order-preserved."""
+    seen: list[str] = []
+    for pattern in (_URL_RE, _BARE_LINK_RE, _BARE_PATH_RE):
+        for domain in pattern.findall(text or ""):
+            host = domain.lower().removeprefix("www.").rstrip(".")
+            if host and host not in seen:
+                seen.append(host)
+    return seen
+
 
 def _filter_hit(filters: list[str], text: str) -> str | None:
     """The filter entry that matches ``text``, or None."""
@@ -422,6 +523,13 @@ def _filter_hit(filters: list[str], text: str) -> str | None:
                 continue
             except re.error as exc:
                 record_failure("welcome_moderation._filter_hit", exc)
+                # A broken regex degrades to a literal match on
+                # its body — searching for the slashed form
+                # ("/[/") would never match anything, silently
+                # disabling the filter the admin configured.
+                if entry[1:-1].lower() in lowered:
+                    return entry
+                continue
         if entry.lower() in lowered:
             return entry
     return None
@@ -590,6 +698,28 @@ class BanList:
     ) -> Ban:
         if scope not in ("group", "global"):
             raise ValueError(f"scope must be group|global, got {scope!r}")
+        # One active record per (user, scope, group, fed): a
+        # second /ban used to stack a duplicate, and lifting one
+        # record left the duplicate active — the member stayed
+        # banned after a successful unban.  Re-banning returns
+        # the live record, extending its expiry when the new
+        # sentence is longer (permanent beats temp).
+        want_group = "" if scope == "global" else group_id
+        for existing in self._bans.values():
+            if (existing.active and existing.user_id == user_id
+                    and existing.scope == scope
+                    and existing.group_id == want_group
+                    and existing.fed_id == str(fed_id or "")):
+                if expires_at is None and \
+                        existing.expires_at is not None:
+                    existing.expires_at = None
+                    self._persist()
+                elif expires_at is not None and \
+                        existing.expires_at is not None and \
+                        expires_at > existing.expires_at:
+                    existing.expires_at = expires_at
+                    self._persist()
+                return existing
         ban = Ban(
             id=self._next_id("ban"), user_id=user_id,
             group_id="" if scope == "global" else group_id,
@@ -755,9 +885,15 @@ class Moderator:
                 lock = self._key_locks[key] = threading.Lock()
             return lock
 
+    #: The in-memory action log is a ring, not an archive: the
+    #: durable audit lives in the surface's held log / bans.json.
+    #: Unbounded, a busy public group grew this list forever.
+    LOG_RING = 1000
+
     def _log(self, action: ModerationAction) -> None:
         with self._log_lock:
             self.log.append({**action.to_dict(), "ts": time.time()})
+            del self.log[:-self.LOG_RING]
 
     # ── window persistence (survive restart) ───────────────────
     def snapshot_windows(self, group_id: str, *,
@@ -929,13 +1065,13 @@ class Moderator:
                 actions.append(act)
                 self._log(act)
                 return actions
-        # Links: any URL whose domain is not allowlisted.
-        for domain in _URL_RE.findall(text or ""):
-            # removeprefix, not lstrip("www."): lstrip strips a
-            # character SET, so ww.example.com / wwwexample.com
-            # used to mangle into example.com and pass the
-            # allowlist — a link-filter bypass.
-            domain = domain.lower().removeprefix("www.")
+        # Links: any link whose domain is not allowlisted —
+        # scheme URLs and bare domains alike (link_domains;
+        # removeprefix, not lstrip("www."): lstrip strips a
+        # character SET, so ww.example.com / wwwexample.com
+        # used to mangle into example.com and pass the
+        # allowlist — a link-filter bypass).
+        for domain in link_domains(text or ""):
             allowed = any(
                 domain == allow.lower().removeprefix("www.")
                 or domain.endswith(

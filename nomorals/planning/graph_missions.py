@@ -20,8 +20,14 @@ Three views of one plan, kept in sync by construction:
 
 Execution is dependency-driven: a node runs only after every node it
 ``depends`` on has succeeded. A failed node is retried via its
-alternatives (depth-first, cycle-safe, visited set) before the mission
-is declared failed. Every public function never raises.
+alternatives before the mission is declared failed. Every public
+function never raises.
+
+Wave 17 convergence: a PlanGraph is an authoring view. It compiles
+to the ONE plan verdict (:mod:`.verdict`) and executes on the
+canonical core TaskGraph via ``execute_verdict`` — independent nodes
+run in parallel, alternatives reroute, failures carry true labels.
+No private execution loop remains here.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from .verdict import execute_verdict
 
 _log = get_logger(__name__)
 
@@ -112,12 +119,15 @@ class ExecutionResult:
     reroutes: list[dict[str, str]] = field(default_factory=list)
     message: str = ""
     attempts: int = 0
+    #: Wave 17: the ONE plan verdict dict this execution ran.
+    verdict: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "completed": list(self.completed),
                 "failed": list(self.failed),
                 "reroutes": [dict(r) for r in self.reroutes],
-                "message": self.message, "attempts": self.attempts}
+                "message": self.message, "attempts": self.attempts,
+                "verdict": self.verdict}
 
 
 @dataclass
@@ -256,6 +266,36 @@ class PlanGraph:
             _log.debug("graph_missions compile failed", exc_info=True)
             return CompiledPlan(order=sorted(self.nodes),
                                 cycles=[sorted(self.nodes)])
+
+    # ── canonical verdict (wave 17) ─────────────────────────────
+    def to_verdict(self, *, mission_id: str = "",
+                   owner_override: dict[str, Any] | None = None):
+        """Compile this authoring graph to the ONE plan verdict.
+
+        Goal nodes are membership, not work; alternative nodes are
+        gated reroutes of their primary; ``depends`` edges between
+        task nodes become verdict deps. The verdict executes on the
+        canonical TaskGraph — this graph never executes itself.
+        """
+        from .verdict import verdict_from_steps
+        steps: list[dict[str, Any]] = []
+        for node in self.nodes.values():
+            if node.kind == "goal":
+                continue
+            deps = [d for d in self.dependencies(node.node_id)
+                    if self.nodes.get(d) is not None
+                    and self.nodes[d].kind == "task"]
+            steps.append({
+                "id": node.node_id, "name": node.label,
+                "goal": node.label, "action": node.action,
+                "depends_on": deps,
+                "alternatives": self.alternatives(node.node_id),
+                "payload": {"node_kind": node.kind, **node.attrs},
+            })
+        return verdict_from_steps(
+            "graph-missions", self.goal, steps,
+            evidence={"authoring": "PlanGraph"},
+            mission_id=mission_id, owner_override=owner_override)
 
     # ── persistence ─────────────────────────────────────────────
 
@@ -423,20 +463,21 @@ def execute_graph(
     actions: dict[str, Callable[..., Any]] | None = None,
     *,
     context: dict[str, Any] | None = None,
+    max_parallel: int = 0,
+    owner: bool = False,
 ) -> ExecutionResult:
-    """Execute a plan graph.
+    """Execute a plan graph on the canonical TaskGraph (wave 17).
 
     ``actions`` maps a node's ``action`` key to a callable
     ``(node, context) -> bool | None``; a callable returning falsy or
     raising counts as failure. Nodes with no registered action count
-    as succeeded (planning-only nodes) — the graph, not the registry,
-    decides structure.
+    as succeeded (planning-only nodes).
 
-    On a node failure the executor follows ``alternative`` edges
-    (depth-first, cycle-safe) and tries each alternative in order;
-    an alternative that succeeds satisfies the failed node. The
-    result message says "found another way" when any reroute saved
-    the mission, and names the failed node only when no alternative
+    The graph compiles to the ONE plan verdict and runs through
+    ``execute_verdict``: independent nodes in parallel, dependents
+    only after deps settle, alternatives as reroutes. The result
+    message says "found another way" when any reroute saved the
+    mission, and names the failed node only when no alternative
     worked. Never raises.
     """
     result = ExecutionResult()
@@ -446,79 +487,51 @@ def execute_graph(
             return result
         actions = actions or {}
         ctx = dict(context or {})
-        plan = graph.compile()
-        succeeded: set[str] = set()
-        attempted: set[str] = set()
+        verdict = graph.to_verdict()
+        if verdict.status == "invalid":
+            result.failed = [s.name for s in verdict.steps]
+            result.message = ("could not complete — invalid plan: "
+                              + "; ".join(
+                                  f.detail for f in
+                                  verdict.failure_labels))
+            return result
+        attempts = [0]
 
-        def run_node(node_id: str, seen: frozenset) -> bool:
-            """Run one node; on failure try its alternatives."""
-            nonlocal result
-            if node_id in succeeded:
+        def handler(step):
+            node = graph.nodes.get(step.id)
+            fn = actions.get(step.action) if step.action else None
+            if not callable(fn):
                 return True
-            if node_id in seen:
-                return False
-            node = graph.nodes.get(node_id)
-            if node is None:
-                return False
-            result.attempts += 1
-            attempted.add(node_id)
-            fn = actions.get(node.action) if node.action else None
-            ok = True
-            if callable(fn):
-                try:
-                    ok = bool(fn(node, ctx))
-                except Exception:  # noqa: BLE001 — failure, not crash
-                    ok = False
-            if ok:
-                succeeded.add(node_id)
-                result.completed.append(node.label)
-                return True
-            # Failure: follow alternative edges before giving up.
-            for alt_id in graph.alternatives(node_id):
-                if alt_id in seen:
-                    continue
-                alt = graph.nodes.get(alt_id)
-                if alt is None:
-                    continue
-                result.reroutes.append(
-                    {"failed": node.label,
-                     "alternative": alt.label})
-                if run_node(alt_id, seen | {node_id}):
-                    succeeded.add(node_id)
+            attempts[0] += 1
+            ok = fn(node, ctx)
+            if not ok:
+                return {"ok": False,
+                        "error": f"action {step.action!r} returned falsy",
+                        "failure_label": "step_failed"}
+            return True
+
+        out = execute_verdict(verdict, handler,
+                              max_parallel=max_parallel,
+                              department="planning", owner=owner)
+        result.attempts = attempts[0]
+        result.reroutes = [dict(r) for r in out["reroutes"]]
+        for step in verdict.steps:
+            node = graph.nodes.get(step.id)
+            label = node.label if node else step.name
+            if step.status == "done":
+                via = step.evidence.get("satisfied_via")
+                if via and graph.nodes.get(via) is not None:
                     result.completed.append(
-                        f"{node.label} (via {alt.label})")
-                    return True
-            result.failed.append(node.label)
-            return False
-
-        overall = True
-        for node_id in plan.order:
-            node = graph.nodes.get(node_id)
-            if node is None or node.kind == "goal":
-                continue
-            # Alternatives are only entered via reroute, never directly.
-            if node.kind == "alternative":
-                continue
-            if node_id in succeeded:
-                continue
-            # A task runs only after its dependencies succeeded (or
-            # were satisfied via an alternative).
-            deps_ok = all(d in succeeded
-                          or graph.nodes.get(d) is not None
-                          and graph.nodes[d].kind == "goal"
-                          for d in graph.dependencies(node_id)
-                          if graph.nodes.get(d) is not None
-                          and graph.nodes[d].kind != "alternative")
-            if not deps_ok:
-                # Dependency failed with no working alternative: this
-                # node cannot run — it fails without being attempted.
-                if node.label not in result.failed:
-                    result.failed.append(node.label)
-                overall = False
-                continue
-            if not run_node(node_id, frozenset()):
-                overall = False
-        result.ok = overall and not result.failed
+                        f"{label} (via {graph.nodes[via].label})")
+                else:
+                    result.completed.append(label)
+            elif step.status == "failed":
+                result.failed.append(label)
+            elif step.status == "skipped" and \
+                    step.failure_label == "dependency_failed":
+                result.failed.append(label)
+        result.verdict = verdict.to_dict()
+        result.ok = bool(out["ok"]) and not result.failed
         if result.ok and result.reroutes:
             via = "; ".join(
                 f"'{r['failed']}' → '{r['alternative']}'"

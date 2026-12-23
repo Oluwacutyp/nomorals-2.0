@@ -353,7 +353,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
             PriorityLaneExecutor,
         )
     except Exception:  # noqa: BLE001 — lanes are an accelerator
-        from concurrent.futures import ThreadPoolExecutor
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=width,
                                 thread_name_prefix="legal-lane") as pool:

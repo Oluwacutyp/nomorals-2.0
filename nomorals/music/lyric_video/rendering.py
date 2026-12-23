@@ -27,6 +27,7 @@ from .common import (
 from .lighting import LIGHTING_PALETTES, LightingDept
 from .performer import PerformerDept, PerformerState
 from .typography import TypographyDept
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 
 def _drawtext_font() -> str:
@@ -351,7 +352,7 @@ class RenderingDept:
                 progress_cb(min(total, int(round(end * fps))), total)
             return seg_path
 
-        with concurrent.futures.ThreadPoolExecutor(
+        with ThreadPoolExecutor(
                 max_workers=max(1, workers)) as pool:
             list(pool.map(_render_one, range(n_seg)))
         if cancel_cb is not None and cancel_cb():

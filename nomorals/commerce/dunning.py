@@ -192,7 +192,7 @@ def run_dunning_tick_once(context: Any, *, http: Any = None,
         due = gw.dunning_due()
         result["attempted"] = len(due)
         if due:
-            from concurrent.futures import ThreadPoolExecutor
+            from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=max(1, min(int(workers), len(due))),
                     thread_name_prefix="nm-dunning") as pool:
