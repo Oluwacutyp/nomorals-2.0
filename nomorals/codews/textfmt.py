@@ -292,18 +292,29 @@ def _parse_csv(text: str) -> tuple[Any, list[Diagnostic]]:
         rows = list(csv.reader(io.StringIO(text)))
     except csv.Error as exc:
         return None, [Diagnostic(1, 1, str(exc), "parse")]
-    rows = [row for row in rows if row]
-    if not rows:
+    # Keep original line numbers: filtering blank rows first made
+    # ragged-row diagnostics point at the wrong line.
+    numbered = [(lineno, row) for lineno, row in enumerate(rows, 1)
+                if row]
+    if not numbered:
         return [], []
-    width = len(rows[0])
-    for lineno, row in enumerate(rows, 1):
+    width = len(numbered[0][1])
+    for lineno, row in numbered:
         if len(row) != width:
             return None, [Diagnostic(
                 lineno, 1,
                 f"ragged row: {len(row)} fields, header has {width}",
                 "parse")]
-    headers = rows[0]
-    return [dict(zip(headers, row, strict=True)) for row in rows[1:]], []
+    headers = numbered[0][1]
+    if len(set(headers)) != len(headers):
+        # dict(zip(...)) would silently drop the earlier column.
+        dupes = sorted({h for h in headers if headers.count(h) > 1})
+        return None, [Diagnostic(
+            numbered[0][0], 1,
+            f"duplicate CSV header(s): {', '.join(dupes)} — "
+            "columns would be silently dropped", "parse")]
+    return [dict(zip(headers, row, strict=True))
+            for _lineno, row in numbered[1:]], []
 
 
 def _parse_data(text: str, fmt: str) -> tuple[Any, list[Diagnostic]]:
@@ -1531,6 +1542,24 @@ def convert(text: str, from_fmt: str, to_fmt: str) -> TransformResult:
 
 def transform(text: str, *, operation: str, format_in: str = "auto",
               format_out: str | None = None) -> TransformResult:
+    """Public entry; every outcome teaches the department (fail-open)."""
+    result = _transform(text, operation=operation, format_in=format_in,
+                        format_out=format_out)
+    try:
+        from .department import record_codews_outcome
+
+        record_codews_outcome(
+            f"textfmt_{operation}", bool(result.ok),
+            detail=f"{result.format_in}->{result.format_out}"
+                   + ("" if result.ok else f" error={result.error}"),
+            status=None if result.ok else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
+    return result
+
+
+def _transform(text: str, *, operation: str, format_in: str = "auto",
+               format_out: str | None = None) -> TransformResult:
     """One entry the tool, chat and CLI surfaces share.
 
     ``operation`` is beautify | minify | validate | convert | fix |

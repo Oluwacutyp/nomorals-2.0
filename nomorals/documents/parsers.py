@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import time
 import json
 import re
 import zipfile
@@ -36,6 +37,24 @@ __all__ = ["artifact_body_text", "detect_format", "extract_text",
            "parse_bytes", "parse_path"]
 
 _log = get_logger(__name__)
+
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one documents outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks parsing.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("documents", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
 
 
 def _emit(topic: str, data: dict[str, Any]) -> None:
@@ -1733,10 +1752,12 @@ def parse_bytes(data: bytes, *, filename: str = "", mime: str = "") -> Document:
     bytes, then ``mime``.  Raises :class:`DocumentError` on unknown or
     unparseable input — never returns an empty Document.
     """
-    fmt = _sniff(data, filename, mime)
-    doc = new_document(format=fmt, title=_stem(filename),
-                       source=filename or mime or "")
+    started = time.monotonic()
+    fmt = "unknown"
     try:
+        fmt = _sniff(data, filename, mime)
+        doc = new_document(format=fmt, title=_stem(filename),
+                           source=filename or mime or "")
         if fmt in ("csv", "tsv"):
             doc = _parse_delimited(data, doc, "\t" if fmt == "tsv" else ",", fmt)
         else:
@@ -1748,7 +1769,20 @@ def parse_bytes(data: bytes, *, filename: str = "", mime: str = "") -> Document:
             # parse_bytes carries a taxonomy kind.
             exc.kind = "parse"
             exc.details["kind"] = "parse"
+        record_outcome("parse_bytes", False,
+                       detail=f"format={fmt} kind={exc.kind}: {exc}",
+                       latency_ms=(time.monotonic() - started) * 1000.0)
         raise
+    except Exception as exc:  # noqa: BLE001 — learn, then propagate
+        record_outcome("parse_bytes", False, status="errored",
+                       detail=f"format={fmt} "
+                              f"{type(exc).__name__}: {exc}",
+                       latency_ms=(time.monotonic() - started) * 1000.0)
+        raise
+    record_outcome("parse_bytes", True,
+                   detail=f"format={doc.format} "
+                          f"sections={len(doc.sections)}",
+                   latency_ms=(time.monotonic() - started) * 1000.0)
     _emit("document.parsed", {
         "doc_id": doc.id,
         "format": doc.format,

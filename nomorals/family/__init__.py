@@ -32,11 +32,47 @@ UNIVERSAL — N PACKS, NIGERIA DEFAULT, NEVER A BOUNDARY: locale packs
 (Nigeria: Lagos, Africa/Lagos). Any pack — or a caller-supplied one —
 works through exactly the same code paths; no pack is ever rejected
 for not being Nigeria, and no feature is Nigeria-only.
+
+``department`` is the corporation around the specialists, built so
+nothing private can leak through it: scope-isolated pipeline
+(owner-private vs group vs visible-to-actor), counts-only digest
+cache, scope-labelled exports with a leak validator, integrity
+supervision, per-person parallel lanes, metrics/health (counts
+only), learning that cannot leak (no free-text detail exists), QA
+and the standalone proof (``python -m nomorals.family``). The
+closed tool allowlist above is unchanged by it.
 """
 
 from __future__ import annotations
 
-from . import locales, members, policy, registry, roles, safety, store
+from . import (department, locales, members, policy, registry, roles,
+               safety, store)
+from .department import (
+    SCOPES,
+    SPECIALISTS,
+    TOOL_SPEC,
+    DigestCache,
+    audit_digest,
+    department_tool_spec,
+    export_household,
+    family_health,
+    integrity_check,
+    keyed_parallel_map,
+    kid_safe_scan_many,
+    learning_stats,
+    locale_matrix,
+    member_digests,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    record_outcome,
+    resolve_workers,
+    run_department_action,
+    search_visible,
+    self_proof,
+    shared_board,
+    validate_export,
+)
 from .locales import DEFAULT_LOCALE, LOCALE_PACKS, get_locale_pack, list_locale_packs
 from .members import Household
 from .policy import FAMILY_CAPABILITIES, check_capability, family_policy
@@ -46,7 +82,15 @@ from .safety import filter_for_role, is_kid_safe, scan_text
 from .store import FamilyItem, PerPersonStore, default_family_root
 
 __all__ = [
-    "locales", "members", "policy", "registry", "roles", "safety", "store",
+    "department", "locales", "members", "policy", "registry", "roles",
+    "safety", "store",
+    "SCOPES", "SPECIALISTS", "TOOL_SPEC", "DigestCache",
+    "audit_digest", "department_tool_spec", "export_household",
+    "family_health", "integrity_check", "keyed_parallel_map",
+    "kid_safe_scan_many", "learning_stats", "locale_matrix",
+    "member_digests", "metrics", "parallel_map", "qa_self_check",
+    "record_outcome", "resolve_workers", "run_department_action",
+    "search_visible", "self_proof", "shared_board", "validate_export",
     "DEFAULT_LOCALE", "LOCALE_PACKS", "get_locale_pack", "list_locale_packs",
     "Household", "FAMILY_CAPABILITIES", "check_capability", "family_policy",
     "FAMILY_TOOL_NAMES", "family_registry",

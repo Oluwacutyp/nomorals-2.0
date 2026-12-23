@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import io
 import os
-import queue
+from collections import deque
 import sys
 import threading
 import time
@@ -333,33 +333,90 @@ class InputLine:
         return rows
 
 
+def _learn_command(success: bool, elapsed_s: float) -> None:
+    """Department learning per console command, fail-open.
+
+    Command text is never recorded — only the outcome + latency.
+    """
+    try:
+        from ..core.department_learning import record_outcome
+
+        record_outcome("console", "godconsole_command", success,
+                       latency_ms=elapsed_s * 1000)
+    except Exception:  # noqa: BLE001 — learning is fail-open
+        pass
+
+
 class EventBuffer:
-    """Thread-safe event queue. Background threads push, UI thread drains."""
+    """Bounded priority event buffer.  Background threads push, UI drains.
 
-    def __init__(self, max_events: int = 100):
-        self._queue: queue.Queue[str] = queue.Queue()
+    The old posture was an unbounded ``queue``: a flooding
+    background producer grew memory without limit and owner events
+    queued behind thousands of background ones.  Now pending is
+    bounded (backpressure by drop-oldest for background events,
+    counted honestly), owner events are never dropped and drain
+    first, and retained display history stays capped.
+    """
+
+    def __init__(self, max_events: int = 100, *,
+                 max_pending: int | None = None):
+        self._max = max(1, int(max_events))
+        # Owner override: NM_CONSOLE_EVENT_PENDING=0 means unbounded.
+        if max_pending is None:
+            raw = (os.environ.get("NM_CONSOLE_EVENT_PENDING")
+                   or "").strip()
+            try:
+                max_pending = int(raw) if raw else max(1000, self._max * 10)
+            except ValueError:
+                max_pending = max(1000, self._max * 10)
+        self._max_pending = int(max_pending)
+        self._pending: deque[str] = deque()
+        self._owner_pending: deque[str] = deque()
         self._events: list[str] = []
-        self._max = max_events
         self._lock = threading.Lock()
+        self._pushed = 0
+        self._dropped = 0
+        self._owner_pushed = 0
 
-    def push(self, event: str) -> None:
-        """Called from any thread. Never blocks the UI."""
-        self._queue.put(event)
+    def push(self, event: str, *, owner: bool = False) -> None:
+        """Called from any thread. Never blocks the UI or producer."""
+        with self._lock:
+            self._pushed += 1
+            if owner:
+                self._owner_pushed += 1
+                self._owner_pending.append(event)
+                return
+            if self._max_pending > 0:
+                while len(self._pending) >= self._max_pending:
+                    self._pending.popleft()  # drop oldest background
+                    self._dropped += 1
+            self._pending.append(event)
 
     def drain(self) -> list[str]:
-        """Called from UI thread. Returns new events since last drain."""
-        new = []
-        try:
-            while True:
-                new.append(self._queue.get_nowait())
-        except queue.Empty:
-            pass
-        if new:
-            with self._lock:
-                self._events.extend(new)
-                self._events = self._events[-self._max:]
+        """Called from UI thread. Owner events first, then background."""
         with self._lock:
+            owner_new = list(self._owner_pending)
+            bg_new = list(self._pending)
+            self._owner_pending.clear()
+            self._pending.clear()
+            if bg_new or owner_new:
+                # Background history trims to the cap first; owner
+                # events append after and are never evicted by a
+                # background flood.
+                self._events = (self._events + bg_new)[-self._max:]
+                self._events.extend(owner_new)
             return list(self._events[-20:])  # last 20 for display
+
+    def stats(self) -> dict[str, Any]:
+        """Buffer posture: pushed/dropped/pending/retained (audit)."""
+        with self._lock:
+            return {"pushed": self._pushed, "dropped": self._dropped,
+                    "owner_pushed": self._owner_pushed,
+                    "pending": len(self._pending)
+                    + len(self._owner_pending),
+                    "retained": len(self._events),
+                    "max_events": self._max,
+                    "max_pending": self._max_pending}
 
 
 class GodConsole:
@@ -379,6 +436,8 @@ class GodConsole:
         completer: Callable[[str], list[str]] | None = None,
         highlighter: Callable[[str], str] | None = None,
         history_path: str | None = None,
+        command_grace_s: float | None = None,
+        command_workers: int | None = None,
     ):
         self._snapshot = snapshot or (lambda: {})
         self._on_command = on_command or (lambda cmd: f"echo: {cmd}")
@@ -395,10 +454,143 @@ class GodConsole:
         self._output_lines: list[str] = []
         self._show_output = False  # command output takes the main pane
         self._color = supports_color()
+        # Command lanes: a typed command NEVER runs synchronously on
+        # the UI thread behind the slowest command (the serial
+        # queue).  Commands dispatch to reserved owner-interactive
+        # PriorityLaneExecutor lanes; instant commands land within
+        # a bounded grace, slow ones finish in background and their
+        # output lands in the pane on a later frame.  Owner
+        # overrides: NM_CONSOLE_COMMAND_GRACE_MS (0 = never block,
+        # huge = synchronous), NM_CONSOLE_WORKERS (0 = unlimited).
+        if command_grace_s is None:
+            raw = (os.environ.get("NM_CONSOLE_COMMAND_GRACE_MS")
+                   or "").strip()
+            try:
+                command_grace_s = float(raw) / 1000.0 if raw else 0.05
+            except ValueError:
+                command_grace_s = 0.05
+        self._command_grace_s = max(0.0, float(command_grace_s))
+        self._command_workers = command_workers
+        self._lanes: Any = None
+        self._lanes_lock = threading.Lock()
+        self._pending_commands: list[tuple[int, str, Any]] = []
+        self._command_seq = 0
+        self._commands_completed = 0
+        self._commands_failed = 0
 
-    def push_event(self, event: str) -> None:
-        """External API: push a background event. Thread-safe."""
-        self._events.push(event)
+    # -- command lanes --------------------------------------------------
+
+    def _command_lanes(self):
+        """Lazily built owner-interactive lanes (profile-aware width)."""
+        with self._lanes_lock:
+            if self._lanes is None:
+                from ..core.lanes import PriorityLaneExecutor
+
+                workers = self._command_workers
+                if workers is None:
+                    raw = (os.environ.get("NM_CONSOLE_WORKERS")
+                           or "").strip()
+                    if raw:
+                        try:
+                            workers = int(raw)
+                        except ValueError:
+                            workers = None
+                if workers is not None and workers <= 0:
+                    workers = max(8, (os.cpu_count() or 4) * 4)
+                self._lanes = PriorityLaneExecutor(
+                    workers=workers,
+                    thread_name_prefix="console-command")
+            return self._lanes
+
+    def submit_command(self, cmd: str) -> int:
+        """Dispatch one command to the owner lane; returns its seq.
+
+        The UI thread waits at most the grace window; output is
+        appended by :meth:`_poll_command_results` when ready.
+        Each command is its own key: a slow command never blocks
+        a fast one submitted after it.
+        """
+        from ..core.lanes import INTERACTIVE
+
+        self._command_seq += 1
+        seq = self._command_seq
+        started = time.perf_counter()
+
+        def run() -> str:
+            try:
+                result = str(self._on_command(cmd))
+            except Exception as exc:  # noqa: BLE001 — pane, not crash
+                _learn_command(False, time.perf_counter() - started)
+                return f"error: {exc}"
+            _learn_command(True, time.perf_counter() - started)
+            return result
+
+        future = self._command_lanes().submit(
+            run, priority=INTERACTIVE, key=f"console:{seq}")
+        self._pending_commands.append((seq, cmd, future))
+        self._show_output = True
+        if self._command_grace_s > 0:
+            try:
+                future.result(timeout=self._command_grace_s)
+            except Exception:  # noqa: BLE001 — still running: fine
+                pass
+            self._poll_command_results()
+        return seq
+
+    def _poll_command_results(self) -> None:
+        """Append finished command output to the pane (UI thread)."""
+        still: list[tuple[int, str, Any]] = []
+        for seq, cmd, future in self._pending_commands:
+            if not future.done():
+                still.append((seq, cmd, future))
+                continue
+            try:
+                result = future.result()
+                self._commands_completed += 1
+            except Exception as exc:  # noqa: BLE001
+                result = f"error: {exc}"
+                self._commands_failed += 1
+            self._output_lines.append(f"❯ {cmd}")
+            self._output_lines.extend(str(result).split("\n")[:50])
+            self._output_lines = self._output_lines[-200:]
+            self._show_output = True
+        self._pending_commands = still
+
+    def wait_idle(self, timeout: float = 5.0) -> bool:
+        """Wait for pending commands (tests/shutdown); True if idle."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while self._pending_commands:
+            self._poll_command_results()
+            if not self._pending_commands:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+        return True
+
+    def command_stats(self) -> dict[str, Any]:
+        """Command-lane posture for health/audit."""
+        stats: dict[str, Any] = {
+            "submitted": self._command_seq,
+            "completed": self._commands_completed,
+            "failed": self._commands_failed,
+            "pending": len(self._pending_commands),
+            "grace_s": self._command_grace_s,
+        }
+        if self._lanes is not None:
+            stats["lanes"] = self._lanes.stats()
+        return stats
+
+    def close(self) -> None:
+        """Shut the command lanes down (idempotent)."""
+        with self._lanes_lock:
+            lanes, self._lanes = self._lanes, None
+        if lanes is not None:
+            lanes.shutdown(wait=False)
+
+    def push_event(self, event: str, *, owner: bool = False) -> None:
+        """External API: push an event. Thread-safe, never blocks."""
+        self._events.push(event, owner=owner)
 
     def _get_size(self) -> tuple[int, int]:
         try:
@@ -504,6 +696,7 @@ class GodConsole:
         return [paint("─" * w, DIM), hints[:w]]
 
     def _render_frame(self) -> str:
+        self._poll_command_results()
         w, h = self._width, self._height
         input_h = self._input_height(w)
         main_h = h - self.HEADER_H - self.EVENT_H - input_h - self.STATUS_H
@@ -646,15 +839,7 @@ class GodConsole:
         if action == "submit":
             cmd = self._input.take_submit().strip()
             if cmd:
-                try:
-                    result = self._on_command(cmd)
-                    self._output_lines.append(f"❯ {cmd}")
-                    self._output_lines.extend(str(result).split("\n")[:50])
-                    self._output_lines = self._output_lines[-200:]
-                    self._show_output = True
-                except Exception as exc:
-                    self._output_lines.append(f"error: {exc}")
-                    self._show_output = True
+                self.submit_command(cmd)
             return True
         if action == "cancel":
             self._show_output = False

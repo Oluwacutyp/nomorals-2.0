@@ -172,7 +172,21 @@ def grade_slices(context_or_db: Any, *, kind: str | None = None,
 
     Recency-weighted (14-day half-life, same ruler as trajectories).
     Tool slices also fold in the ``tool_calls`` audit ledger when it
-    exists — decision='allow' with no error counts as success.
+    exists. Every outcome teaches, under its true label:
+
+    - ``status='ok'`` with no error: success.
+    - ``status='error'`` (or a recorded error): failure. Failed
+      tasks are the richest lessons — they grade the slice down,
+      promote a brain pass, and feed failure clusters.
+    - Denied: the tool never ran, so it says nothing about the
+      tool's competence — but it is still learned, as a separate
+      ``tool_access`` slice grading the access path, so the brain
+      learns which routes get blocked and need another way in.
+    - Pending: no outcome yet, ungraded while fresh. Pending for
+      over an hour is a stuck/abandoned task, and grades as
+      failure — silence is an outcome too.
+
+    Permission alone is never counted as success.
     """
     db = _db_of(context_or_db)
     if db is None:
@@ -192,15 +206,53 @@ def grade_slices(context_or_db: Any, *, kind: str | None = None,
         slot[0] += w * (1.0 if success else 0.0)
         slot[1] += w
         slot[2] += 1
-    if kind in (None, "tool"):
-        for tool, decision, created in _rows(
-                db, "SELECT tool, decision, created_at FROM tool_calls"):
-            age_days = max(0.0, (now - float(created or now)) / 86400.0)
-            w = math.pow(0.5, age_days / _HALF_LIFE_DAYS)
-            slot = agg.setdefault(("tool", str(tool)), [0.0, 0.0, 0])
-            slot[0] += w * (1.0 if str(decision) == "allow" else 0.0)
-            slot[1] += w
-            slot[2] += 1
+    if kind in (None, "tool", "tool_access"):
+        ledger = _rows(
+            db, "SELECT tool, decision, status, error, created_at "
+                "FROM tool_calls")
+        if not ledger:
+            # Older ledgers without outcome columns: an allowed call
+            # with no recorded error is the best outcome evidence
+            # available; anything else stays ungraded.
+            ledger = [(tool, decision, "ok" if decision == "allow"
+                       else "", "", created)
+                      for tool, decision, created in _rows(
+                          db, "SELECT tool, decision, created_at "
+                              "FROM tool_calls")]
+        for tool, decision, status, error, created in ledger:
+            status = str(status or "").strip().lower()
+            decision = str(decision or "").strip().lower()
+            age_s = max(0.0, now - float(created or now))
+            if decision == "deny" or status == "denied":
+                # Learned, but as an access-path slice: the route
+                # was blocked, the tool itself was never tested.
+                slice_kind, outcome = "tool_access", 0.0
+            elif status == "ok" and not str(error or "").strip():
+                slice_kind, outcome = "tool", 1.0
+            elif status == "error" or str(error or "").strip():
+                slice_kind, outcome = "tool", 0.0
+            elif status == "pending" and age_s > 3600.0:
+                # Stuck/abandoned: a task that never finishes is a
+                # failure the system must learn from, not ignore.
+                slice_kind, outcome = "tool", 0.0
+            else:
+                # Fresh pending / unknown: no task outcome yet.
+                slice_kind, outcome = None, 0.0
+            w = math.pow(0.5, (age_s / 86400.0) / _HALF_LIFE_DAYS)
+            if slice_kind and kind in (None, slice_kind):
+                slot = agg.setdefault((slice_kind, str(tool)),
+                                      [0.0, 0.0, 0])
+                slot[0] += w * outcome
+                slot[1] += w
+                slot[2] += 1
+            if decision == "allow" and kind in (None, "tool_access"):
+                # The access path worked; grade it alongside the
+                # denials so its rate means something.
+                slot = agg.setdefault(("tool_access", str(tool)),
+                                      [0.0, 0.0, 0])
+                slot[0] += w
+                slot[1] += w
+                slot[2] += 1
     out = []
     for (k, name), (wins, total_w, n) in agg.items():
         rate = wins / total_w if total_w else 0.5
@@ -211,6 +263,13 @@ def grade_slices(context_or_db: Any, *, kind: str | None = None,
 
 def _guidance(g: dict) -> str:
     pct = round(g["rate"] * 100)
+    if g["kind"] == "tool_access" and g["verdict"] in ("weak",
+                                                      "failing"):
+        return (f"access to {g['name']} is {g['verdict']} "
+                f"({pct}% allowed over {g['n']} attempts) — the "
+                f"route keeps getting blocked; learn another way "
+                f"in (grant, confirmation, or alternate tool) "
+                f"instead of retrying the same door.")
     if g["verdict"] == "strong":
         return (f"{g['kind']} {g['name']} is proven ({pct}% over "
                 f"{g['n']} outcomes) — trust its deterministic path.")

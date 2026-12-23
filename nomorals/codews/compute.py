@@ -130,6 +130,15 @@ _ALLOWED_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
 _ALLOWED_UNARY = (ast.USub, ast.UAdd)
 
 
+def _max_pow() -> int:
+    """Live ``NM_CODEWS_MAX_POW`` (0 = unlimited, owner opt-in)."""
+    try:
+        return max(0, int(_os.environ.get("NM_CODEWS_MAX_POW",
+                                          str(_MAX_POW)) or 0))
+    except ValueError:
+        return _MAX_POW
+
+
 def _eval_exact(node: ast.AST) -> Fraction:
     """Evaluate an arithmetic AST exactly; anything else raises."""
     if isinstance(node, ast.Expression):
@@ -158,9 +167,27 @@ def _eval_exact(node: ast.AST) -> Fraction:
         if isinstance(node.op, ast.Mod):
             return Fraction(left % right)
         if isinstance(node.op, ast.Pow):
-            if ((_MAX_POW and abs(right) > _MAX_POW)
-                    or right.denominator != 1):
+            cap = _max_pow()
+            if (cap and abs(right) > cap) or right.denominator != 1:
                 raise ValueError("exponent out of range")
+            if cap and left not in (Fraction(0), Fraction(1),
+                                    Fraction(-1)):
+                # Nested powers ((10**1000)**1000) pass a per-node
+                # exponent check yet build a million-digit integer
+                # that then crashes formatting. Bound the RESULT
+                # size (digits), not just the exponent. Owner can
+                # lift it entirely with NM_CODEWS_MAX_POW=0.
+                import math
+
+                digits = abs(int(right)) * math.log10(
+                    max(abs(float(left)), 1.0000001)) \
+                    if abs(left) > 1 else 0.0
+                # Denominator growth counts too ((1/10)**1000).
+                if left.denominator > 1:
+                    digits = max(digits, abs(int(right)) * math.log10(
+                        float(left.denominator)))
+                if digits > cap * 4:
+                    raise ValueError("power result out of range")
             return left ** int(right)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, _ALLOWED_UNARY):
         value = _eval_exact(node.operand)
@@ -193,9 +220,11 @@ def _try_arithmetic(query: str) -> Computation | None:
     if pct:
         try:
             base = _eval_exact(ast.parse(pct.group(2).strip(), mode="eval"))
+            rate = Fraction(Decimal(pct.group(1))) / 100
         except Exception:  # noqa: BLE001 — not arithmetic, next rung
+            # "..% of 100" used to raise InvalidOperation out of
+            # compute_answer, breaking its never-raises contract.
             return None
-        rate = Fraction(Decimal(pct.group(1))) / 100
         value = base * rate
         decimal_style = "." in pct.group(1) or "." in pct.group(2)
         return Computation(
@@ -267,12 +296,16 @@ _TEMPERATURE = {"c", "celsius", "f", "fahrenheit", "k", "kelvin"}
 
 
 def _format_decimal(value: Decimal) -> str:
-    text = format(value.quantize(Decimal("0.0000000001")), "f")
+    try:
+        text = format(value.quantize(Decimal("0.0000000001")), "f")
+    except InvalidOperation:
+        # Huge magnitude: quantize overflows the decimal context.
+        text = format(value.normalize(), "f")
     return text.rstrip("0").rstrip(".") or "0"
 
 
 def _try_units(query: str) -> Computation | None:
-    m = re.fullmatch(r"([\d.]+)\s*([a-zA-Z]+)\s+to\s+([a-zA-Z]+)",
+    m = re.fullmatch(r"(-?[\d.]+)\s*([a-zA-Z]+)\s+to\s+([a-zA-Z]+)",
                      query.strip(), re.IGNORECASE)
     if not m:
         return None
@@ -483,6 +516,37 @@ def _try_sympy(query: str) -> Computation | None:
 def compute_answer(query: str, *, appid: str | None = None,
                    fetcher: Any = None,
                    rung: str = "auto") -> Computation:
+    """Public ladder entry; every outcome teaches the department.
+
+    Success and failure both record into department learning under
+    their true label (fail-open: learning never breaks an answer).
+    """
+    import time as _time
+
+    started = _time.perf_counter()
+    try:
+        result = _compute_answer(query, appid=appid, fetcher=fetcher,
+                                 rung=rung)
+    except Exception as exc:  # noqa: BLE001 - never-raises contract
+        result = _unanswered(query, formal=(query or "").strip(),
+                             wolfram_error=f"{type(exc).__name__}: {exc}")
+    try:
+        from .department import record_codews_outcome
+
+        record_codews_outcome(
+            "compute", bool(result.ok),
+            detail=f"rung={result.rung}"
+                   + ("" if result.ok else f" error={result.error}"),
+            latency_ms=(_time.perf_counter() - started) * 1000,
+            status=None if result.ok else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
+    return result
+
+
+def _compute_answer(query: str, *, appid: str | None = None,
+                    fetcher: Any = None,
+                    rung: str = "auto") -> Computation:
     """Answer a computable question through the ladder.
 
     ``rung`` is ``auto`` (Wolfram when keyed, then stdlib, then

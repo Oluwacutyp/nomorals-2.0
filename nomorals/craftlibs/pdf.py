@@ -51,6 +51,12 @@ def safe_url(url: str) -> bool:
     case-insensitively.
     """
     text = url.strip()
+    # Whitespace/control characters anywhere inside are refused:
+    # browsers strip tabs/newlines from URLs, so "exam\tple.com"
+    # or a spaced host is not the target it appears to be.
+    if not text or any(ord(ch) <= 0x20 or ord(ch) == 0x7F
+                       for ch in text):
+        return False
     if ":" not in text:
         return False
     scheme, rest = text.split(":", 1)
@@ -58,7 +64,7 @@ def safe_url(url: str) -> bool:
     if scheme in ("http", "https"):
         if not rest.startswith("//"):
             return False
-        return _host(rest[2:]) != ""
+        return _valid_host_port(rest[2:])
     if scheme == "mailto":
         return _has_recipient(rest)
     return False
@@ -81,6 +87,37 @@ def _host(rest: str) -> str:
     return host_port.split(":", 1)[0]
 
 
+def _valid_host_port(rest: str) -> bool:
+    """A real host (DNS labels or a bracketed IP) with, when a
+    port is written, a numeric port in range."""
+    host = _host(rest)
+    if not host:
+        return False
+    authority = rest
+    for sep in ("/", "?", "#", "\\"):
+        authority = authority.split(sep, 1)[0]
+    host_port = (authority.rsplit("@", 1)[1] if "@" in authority
+                 else authority)
+    if host_port.startswith("["):
+        tail = host_port.split("]", 1)[1] if "]" in host_port else "?"
+        if tail:
+            if not tail.startswith(":") or not tail[1:].isdigit():
+                return False
+            if not 0 < int(tail[1:]) <= 65535:
+                return False
+        return all(ch.isalnum() or ch in ":." for ch in host)
+    if ":" in host_port:
+        port = host_port.rsplit(":", 1)[1]
+        if not port.isdigit() or not 0 < int(port) <= 65535:
+            return False
+    labels = host.rstrip(".").split(".")
+    return all(label and all(ch.isalnum() or ch == "-"
+                             for ch in label)
+               and not label.startswith("-")
+               and not label.endswith("-")
+               for label in labels)
+
+
 def _has_recipient(rest: str) -> bool:
     """Whether a ``mailto:`` remainder names an address, before
     its headers or in a ``to`` header."""
@@ -88,12 +125,12 @@ def _has_recipient(rest: str) -> bool:
         to, headers = rest.split("?", 1)
     else:
         to, headers = rest, ""
-    if to.strip():
+    if "@" in to.strip():
         return True
     for header in headers.split("&"):
         if "=" in header:
             key, value = header.split("=", 1)
-            if key.lower() == "to" and value.strip():
+            if key.lower() == "to" and "@" in value.strip():
                 return True
     return False
 

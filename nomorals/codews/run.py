@@ -62,9 +62,19 @@ _UNITTEST_FAILED_RE = re.compile(r"FAILED\s*\(failures=(\d+),\s*errors=(\d+)\)")
 _MAKE_TARGET_RE = re.compile(r"^([\w][\w.\-/]*)\s*:(?![:=])")
 
 
+def _output_cap() -> int:
+    """Live ``NM_CODEWS_OUTPUT_CAP`` (0 = never truncate)."""
+    try:
+        return max(0, int(os.environ.get("NM_CODEWS_OUTPUT_CAP",
+                                         str(_OUTPUT_CAP)) or 0))
+    except ValueError:
+        return _OUTPUT_CAP
+
+
 def _cap(text: str) -> str:
-    if _OUTPUT_CAP and len(text) > _OUTPUT_CAP:
-        return text[:_OUTPUT_CAP] + "\n...[output truncated]"
+    cap = _output_cap()
+    if cap and len(text) > cap:
+        return text[:cap] + "\n...[output truncated]"
     return text
 
 
@@ -100,14 +110,47 @@ def _resolve_root(root: str | Path) -> Path:
     return base
 
 
+_PYTEST_AVAILABLE: bool | None = None
+
+
 def _pytest_available() -> bool:
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "--version"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return proc.returncode == 0
+    """Cached importability probe — no subprocess spawn per detect.
+
+    ``detect_stack`` runs on every test/build call; spawning
+    ``python -m pytest --version`` each time was a serial process
+    tax before any real work started.
+    """
+    global _PYTEST_AVAILABLE
+    if _PYTEST_AVAILABLE is None:
+        try:
+            _PYTEST_AVAILABLE = \
+                importlib.util.find_spec("pytest") is not None
+        except (ImportError, ValueError):
+            _PYTEST_AVAILABLE = False
+    return _PYTEST_AVAILABLE
+
+
+_PRUNED_DIRS = frozenset({
+    ".git", ".venv", "venv", "node_modules", "__pycache__",
+    ".tox", ".mypy_cache", ".pytest_cache", "dist", "build",
+    "target", ".next", "vendor",
+})
+
+
+def _has_test_files(base: Path) -> bool:
+    """Any test_*.py / *_test.py, pruning heavy vendor trees.
+
+    The old ``rglob`` walked the whole checkout — including
+    ``.venv``/``node_modules`` with tens of thousands of files —
+    on every stack detection.
+    """
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in _PRUNED_DIRS]
+        for name in filenames:
+            if (name.startswith("test_") and name.endswith(".py")) \
+                    or name.endswith("_test.py"):
+                return True
+    return False
 
 
 def _parse_pytest(output: str) -> tuple[int, int]:
@@ -217,9 +260,12 @@ def parse_junit_xml(path: str | Path) -> dict[str, Any]:
 # ── stack detection ───────────────────────────────────────────────────────
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    # A package.json that is a list/string used to crash detect_stack
+    # with AttributeError on .get.
+    return data if isinstance(data, dict) else {}
 
 
 def detect_stack(root: str | Path) -> dict[str, Any]:
@@ -244,8 +290,13 @@ def detect_stack(root: str | Path) -> dict[str, Any]:
         language = "node"
         manifest = _read_json(pkg)
         scripts = manifest.get("scripts", {})
-        dev_deps = {**manifest.get("devDependencies", {}),
-                    **manifest.get("dependencies", {})}
+        if not isinstance(scripts, dict):
+            scripts = {}
+        dev_deps: dict[str, Any] = {}
+        for key in ("devDependencies", "dependencies"):
+            value = manifest.get(key, {})
+            if isinstance(value, dict):
+                dev_deps.update(value)
         if "test" in scripts:
             if "vitest" in dev_deps:
                 test = {"runner": "vitest", "args": ["npx", "vitest", "run"]}
@@ -287,7 +338,7 @@ def detect_stack(root: str | Path) -> dict[str, Any]:
     py_markers = (base / "pyproject.toml", base / "pytest.ini",
                   base / "setup.cfg", base / "tox.ini")
     has_pytest_cfg = any(p.is_file() for p in py_markers)
-    has_test_files = any(base.rglob("test_*.py")) or any(base.rglob("*_test.py"))
+    has_test_files = _has_test_files(base)
     if has_pytest_cfg or has_test_files or (base / "setup.py").is_file():
         language = "python" if language == "unknown" else language
         if test is None:
@@ -426,6 +477,16 @@ def run_tests(root: str | Path, selector: str = "",
         "failed": failed,
         "duration_s": result["duration_s"],
     })
+    try:
+        from .department import record_codews_outcome
+
+        record_codews_outcome(
+            "run_tests", bool(result["ok"]),
+            detail=f"runner={runner} passed={passed} failed={failed}",
+            latency_ms=duration_s * 1000,
+            status=None if result["ok"] else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
     return result
 
 
@@ -484,4 +545,14 @@ def run_build(root: str | Path, target: str = "",
         "ok": result["ok"],
         "duration_s": result["duration_s"],
     })
+    try:
+        from .department import record_codews_outcome
+
+        record_codews_outcome(
+            "run_build", bool(result["ok"]),
+            detail=f"runner={runner} target={target_label}",
+            latency_ms=duration_s * 1000,
+            status=None if result["ok"] else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
     return result

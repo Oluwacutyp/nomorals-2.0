@@ -191,7 +191,9 @@ def point_fbm(p: tuple[float, float, float], octaves: int, seed: int,
     amp = _f32(0.5)
     norm = _f32(0.0)
     q = (_f32(p[0]), _f32(p[1]), _f32(p[2]))
-    for o in range(max(1, min(12, octaves))):
+    # No artificial octave ceiling: the owner asks for the
+    # octaves they ask for (grid_fbm never had one either).
+    for o in range(max(1, int(octaves))):
         total = _f32(total + _f32(amp * _f32(base(q, _u32(seed + o * 31)))))
         norm = _f32(norm + amp)
         q = tuple(_f32(_f32(v * _f32(2.0)) + _f32(17.13)) for v in q)
@@ -249,9 +251,21 @@ def _grid_lerp(a: np.ndarray, b: np.ndarray, t: np.ndarray) -> np.ndarray:
     return a + (b - a) * t
 
 
+def _grid_shape(w: int, h: int, cells: float) -> None:
+    """Named refusal for a degenerate grid (never a numpy shape
+    error or a silent empty field)."""
+    if isinstance(w, bool) or isinstance(h, bool) \
+            or int(w) < 1 or int(h) < 1:
+        raise ValueError(f"grid size must be >= 1x1, got {w}x{h}")
+    if not (cells == cells) or cells in (float("inf"), float("-inf")) \
+            or float(cells) <= 0:
+        raise ValueError(f"cells must be positive and finite, got {cells}")
+
+
 def grid_perlin(w: int, h: int, cells: float, seed: int,
                 tiling: tuple[bool, bool] = (True, True)) -> np.ndarray:
     """Tileable Perlin gradient noise in [0, 1], shape (h, w)."""
+    _grid_shape(w, h, cells)
     perm = grid_permutation_table(seed)
     period_x = max(1, int(round(cells)))
     period_y = max(1, int(round(cells)))
@@ -289,6 +303,7 @@ def grid_perlin(w: int, h: int, cells: float, seed: int,
 def grid_value_noise(w: int, h: int, cells: float, seed: int,
                      tiling: tuple[bool, bool] = (True, True)) -> np.ndarray:
     """Tileable value noise in [0, 1], shape (h, w)."""
+    _grid_shape(w, h, cells)
     period_x = max(1, int(round(cells)))
     period_y = max(1, int(round(cells)))
     xs = (np.arange(w, dtype=np.float64) + 0.5) / w * cells
@@ -323,6 +338,9 @@ def grid_fbm(w: int, h: int, cells: float, octaves: int, seed: int,
              kind: str = "perlin",
              tiling: tuple[bool, bool] = (True, True)) -> np.ndarray:
     """Fractal sum of octaves of Perlin or value noise, in [0, 1]."""
+    _grid_shape(w, h, cells)
+    if kind not in ("perlin", "value"):
+        raise ValueError(f"grid_fbm kind must be perlin|value, got {kind!r}")
     total = np.zeros((h, w), dtype=np.float64)
     amplitude = 1.0
     norm = 0.0
@@ -348,6 +366,10 @@ def grid_worley(w: int, h: int, cells: float, seed: int,
     nearest), ``f2-f1`` (crack/edge field, upstream's default) and
     ``cell`` (a flat random value per cell).
     """
+    _grid_shape(w, h, cells)
+    if mode not in ("f1", "f2", "f2-f1", "cell"):
+        raise ValueError(f"grid_worley mode must be f1|f2|f2-f1|cell, "
+                         f"got {mode!r}")
     period_x = max(1, int(round(cells)))
     period_y = max(1, int(round(cells)))
     xs = (np.arange(w, dtype=np.float64) + 0.5) / w * cells
@@ -360,16 +382,20 @@ def grid_worley(w: int, h: int, cells: float, seed: int,
     cell_id = np.zeros((h, w))
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
-            nx = cx + dx
-            ny = cy + dy
-            if tiling[0]:
-                nx = np.mod(nx, period_x)
-            if tiling[1]:
-                ny = np.mod(ny, period_y)
+            # The wrapped cell names the feature point (hash);
+            # the UNWRAPPED neighbour coordinate places it.
+            # Using the wrapped coordinate for distance (the old
+            # code) put the wrap-around neighbour a whole period
+            # away, so the field tore at the tile seam instead
+            # of tiling.
+            ux = cx + dx
+            uy = cy + dy
+            nx = np.mod(ux, period_x) if tiling[0] else ux
+            ny = np.mod(uy, period_y) if tiling[1] else uy
             px = grid_hash2(nx, ny, seed)
             py = grid_hash2(nx, ny, seed + 104729)
-            ddx = nx + px - xx
-            ddy = ny + py - yy
+            ddx = ux + px - xx
+            ddy = uy + py - yy
             dist = np.sqrt(ddx * ddx + ddy * ddy)
             nearer = dist < f1
             f2 = np.where(nearer, f1, np.minimum(f2, dist))

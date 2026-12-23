@@ -27,22 +27,39 @@ def load_toml(path: str | Path) -> list[dict[str, Any]]:
     return list(data.get("cases", []))
 
 
-def run_cases(cases, run_case=None) -> dict[str, Any]:
+def run_cases(cases, run_case=None, *, workers: int = 1
+              ) -> dict[str, Any]:
     """Run a list of case dicts. ``run_case`` runs one case and
     raises on mismatch; the default runs the craftlibs
-    operations. One case's failure never stops the rest."""
+    operations. One case's failure never stops the rest.
+    ``workers > 1`` runs independent cases in parallel (the
+    department pipeline does this); result order is always the
+    case order, identical to the serial run."""
     runner = run_case or _run_case
-    passed_ids: list[str] = []
-    failures: list[dict[str, str]] = []
-    for case in cases:
-        case_id = str(case.get("id", "<unnamed>"))
+    cases = list(cases)
+
+    def _one(case) -> dict[str, str] | None:
         try:
             runner(case)
         except Exception as exc:  # noqa: BLE001 — one case's failure
-            failures.append({"id": case_id,
-                             "reason": f"{type(exc).__name__}: {exc}"})
-        else:
-            passed_ids.append(case_id)
+            return {"id": str(case.get("id", "<unnamed>")),
+                    "reason": f"{type(exc).__name__}: {exc}"}
+        return None
+
+    if workers and int(workers) > 1 and len(cases) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(
+                max_workers=int(workers),
+                thread_name_prefix="nm-craftlibs-parity") as pool:
+            outcomes = list(pool.map(_one, cases))
+    else:
+        outcomes = [_one(case) for case in cases]
+    passed_ids = [str(case.get("id", "<unnamed>"))
+                  for case, outcome in zip(cases, outcomes)
+                  if outcome is None]
+    failures = [outcome for outcome in outcomes
+                if outcome is not None]
     return {"passed": len(passed_ids),
             "failed": [entry["id"] for entry in failures],
             "passed_ids": passed_ids,
@@ -51,19 +68,20 @@ def run_cases(cases, run_case=None) -> dict[str, Any]:
             "skipped": []}
 
 
-def run_parity(source=None, run_case=None) -> dict[str, Any]:
+def run_parity(source=None, run_case=None, *, workers: int = 1
+               ) -> dict[str, Any]:
     """Run the parity cases: the default TOML when ``source`` is
     ``None``, a TOML path, or a list of case dicts. A missing
     TOML fails, never skips."""
     if isinstance(source, (list, tuple)):
-        return run_cases(list(source), run_case)
+        return run_cases(list(source), run_case, workers=workers)
     toml_path = Path(source) if source is not None else _DEFAULT_PATH
     if not toml_path.exists():
         return {"passed": 0, "failed": ["<toml>"], "passed_ids": [],
                 "failures": [{"id": "<toml>",
                               "reason": f"missing {toml_path}"}],
                 "total": 0, "skipped": []}
-    return run_cases(load_toml(toml_path), run_case)
+    return run_cases(load_toml(toml_path), run_case, workers=workers)
 
 
 def _close(got: float, want: float, tol: float = 1e-6) -> bool:

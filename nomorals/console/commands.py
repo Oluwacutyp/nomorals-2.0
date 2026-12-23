@@ -9,6 +9,7 @@ bot normally — console input is never broken by this.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Callable
 
 from .banner import tip_of_the_day
@@ -128,6 +129,9 @@ class ConsoleCommands:
         """
         self._snapshot = snapshot_provider
         self._history: list[str] = []  # commands typed this session
+        # Commands now run on parallel lanes: history is lock-guarded
+        # so concurrent handle() calls never interleave a record.
+        self._history_lock = threading.Lock()
         self._cmdline_dispatch = cmdline_dispatch
         self._cmdline_commands = cmdline_commands
 
@@ -191,9 +195,10 @@ class ConsoleCommands:
 
     def _record(self, text: str) -> None:
         line = (text or "").strip()
-        if line and (not self._history or self._history[-1] != line):
-            self._history.append(line)
-            del self._history[:-100]
+        with self._history_lock:
+            if line and (not self._history or self._history[-1] != line):
+                self._history.append(line)
+                del self._history[:-100]
 
     def _safe_snapshot(self) -> dict[str, Any]:
         try:

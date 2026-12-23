@@ -33,8 +33,10 @@ def _sha256(path: Path) -> str:
 
 
 def verify_attribution(path: str | Path | None = None,
-                       clone_root: str | Path | None = None
-                       ) -> dict[str, Any]:
+                       clone_root: str | Path | None = None,
+                       *, workers: int = 1) -> dict[str, Any]:
+    """Verify every asset; ``workers > 1`` hashes in parallel
+    (I/O-bound), result order identical to the serial run."""
     toml_path = Path(path) if path is not None else _DEFAULT_PATH
     if not toml_path.exists():
         return {"verified": 0,
@@ -45,27 +47,39 @@ def verify_attribution(path: str | Path | None = None,
         data = tomllib.load(handle)
     clones = Path(clone_root) if clone_root is not None else _CLONES
     repo_root = Path(__file__).resolve().parents[2]
-    verified = 0
-    failed: list[dict[str, str]] = []
-    skipped: list[dict[str, str]] = []
-    for asset in data.get("assets", []):
+    def _check(asset) -> tuple[str, dict[str, str] | None]:
         asset_id = str(asset.get("id", "<unnamed>"))
         upstream = str(asset.get("upstream", ""))
         want = str(asset.get("sha256", ""))
         repo = str(asset.get("repo", "craft-libs"))
         source = clones / repo / upstream
         if not source.exists():
-            skipped.append({"id": asset_id,
-                            "reason": f"upstream clone lacks "
-                                      f"{repo}/{upstream}"})
-            continue
+            return "skipped", {"id": asset_id,
+                               "reason": f"upstream clone lacks "
+                                         f"{repo}/{upstream}"}
         got = _sha256(source)
         if got != want:
-            failed.append({"id": asset_id,
-                           "reason": f"sha256 mismatch: got {got[:12]}, "
-                                     f"want {want[:12]}"})
-        else:
-            verified += 1
+            return "failed", {"id": asset_id,
+                              "reason": f"sha256 mismatch: got "
+                                        f"{got[:12]}, want "
+                                        f"{want[:12]}"}
+        return "verified", None
+
+    assets = list(data.get("assets", []))
+    if workers and int(workers) > 1 and len(assets) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(
+                max_workers=int(workers),
+                thread_name_prefix="nm-craftlibs-attribution") as pool:
+            outcomes = list(pool.map(_check, assets))
+    else:
+        outcomes = [_check(asset) for asset in assets]
+    verified = sum(1 for kind, _ in outcomes if kind == "verified")
+    failed = [entry for kind, entry in outcomes
+              if kind == "failed" and entry is not None]
+    skipped = [entry for kind, entry in outcomes
+               if kind == "skipped" and entry is not None]
     for entry in data.get("devon", []):
         entry_id = str(entry.get("id", "<unnamed>"))
         devon_path = repo_root / str(entry.get("path", ""))

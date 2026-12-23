@@ -167,6 +167,31 @@ def _print_capabilities(result: dict[str, Any]) -> None:
         print(f"  model {name}: {why}")
     print("model path:", "available"
           if result.get("router_vision") else "not configured")
+    capture = result.get("capture") or {}
+    if capture.get("available_backends") is not None:
+        print("capture backends here:",
+              ", ".join(capture["available_backends"]) or "none yet",
+              "(chain:", " → ".join(capture.get("strategy_chain") or []),
+              ")")
+    dept = result.get("department") or {}
+    if dept and not dept.get("error"):
+        sizing = dept.get("sizing") or {}
+        metrics = dept.get("metrics") or {}
+        print(f"department: doctor={'ok' if dept.get('doctor_ok') else 'ISSUES'}"
+              f" specialists={len(dept.get('specialists') or [])}"
+              f" profile={sizing.get('profile_kind')}"
+              f" workers={sizing.get('workers')}"
+              f" owner_reserve={sizing.get('owner_reserve')}")
+        print("capability invariant (same set every profile, "
+              "termux included):",
+              dept.get("capability_invariant_holds"))
+        print(f"learning: outcomes={metrics.get('outcomes_total')}"
+              f" success_rate={metrics.get('success_rate')}"
+              f" cache_hits={(metrics.get('cache') or {}).get('hits')}"
+              f" shared_contract={dept.get('learning_shared_available')}")
+        for failure in (dept.get("recent_failures") or [])[:5]:
+            print(f"  recent failure: {failure.get('action')} "
+                  f"x{failure.get('count')} {failure.get('detail', '')[:80]}")
 
 
 def _cmd_vision(args: argparse.Namespace, context: Any) -> int:

@@ -1,4 +1,10 @@
-"""``nm sysprofile`` — the live system profile from the CLI."""
+"""``nm sysprofile`` — the live system profile from the CLI.
+
+``--line``/``--gaps`` ride the cached stale-while-revalidate
+snapshot (fast, never blocking behind a scan); the full view
+detects fresh on parallel probe lanes and its JSON payload carries
+department health/metrics/learning alongside the profile.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +12,11 @@ import argparse
 from typing import Any
 
 from ...system_profile import (
+    cached_system_profile,
     detect_system_profile,
     format_system_profile,
     live_profile,
+    system_profile_health,
 )
 from ..emit import _emit
 
@@ -22,6 +30,11 @@ def _cmd_sysprofile(args: argparse.Namespace, settings: Any) -> int:
     only the honest gaps. ``--json`` (or the global ``nm --json``)
     emits the full profile dict.
     """
+    if getattr(args, "health", False):
+        health = system_profile_health()
+        _emit(args, {"health": health},
+              f"system profile department: {health.get('status', 'unknown')}")
+        return 0
     configured = str(getattr(settings, "profile", "") or "")
     if getattr(args, "refresh", False):
         live = live_profile()
@@ -41,9 +54,11 @@ def _cmd_sysprofile(args: argparse.Namespace, settings: Any) -> int:
             text += "\n  unchanged since last snapshot"
         _emit(args, payload, text)
         return 0
-    prof = detect_system_profile(configured_kind=configured,
-                                 include_public_ip=not bool(
-                                     getattr(args, "line", False)))
+    if getattr(args, "line", False) or getattr(args, "gaps", False):
+        prof = cached_system_profile(include_public_ip=False)
+    else:
+        prof = detect_system_profile(configured_kind=configured,
+                                     include_public_ip=True)
     if getattr(args, "line", False):
         _emit(args, {"line": prof.line,
                      "detected_kind": prof.detected_kind}, prof.line)
@@ -56,5 +71,7 @@ def _cmd_sysprofile(args: argparse.Namespace, settings: Any) -> int:
             "system profile: no gaps — everything readable"
         _emit(args, payload, text)
         return 0
-    _emit(args, prof.to_dict(), format_system_profile(prof))
+    payload = prof.to_dict()
+    payload["health"] = system_profile_health()
+    _emit(args, payload, format_system_profile(prof))
     return 0

@@ -31,6 +31,8 @@ from .profile import EnvironmentProfile, detect_profile, resolve_profile
 __all__ = [
     "profile_summary",
     "profile_visible_line",
+    "profile_runtime_report",
+    "profile_truth",
     "free_memory_mb",
     "power_shed",
 ]
@@ -109,14 +111,51 @@ def _workers_for(profile: EnvironmentProfile, shed: str) -> int:
     return profile.target_vcpus
 
 
+def profile_truth() -> dict[str, Any]:
+    """The profile truth every surface must show (census + wave-3).
+
+    This module reports the *environment* profile (machine kind +
+    runtime tune).  The switchable per-person user profile is a
+    separate entity — ``nomorals.profiles.service.ProfileService``,
+    active per chat_key, surfaced by ``nm profile`` — it exists
+    (the census found it absent; the profile-runtime merge built
+    it).  Capability is invariant across environment profiles; only
+    scheduling adapts.  Department-completeness data:
+    ``nomorals.core.runtune.profile_department_gap()``."""
+    from .runtune import profile_department_gap
+
+    gap = profile_department_gap()
+    return {
+        "environment_profile": gap["environment_profile"],
+        "switchable_per_person_profile":
+            gap["switchable_per_person_profile"],
+        "meanings": gap["meanings"],
+        "capability_rule": gap["capability_rule"],
+        "gaps": gap["gaps"],
+        "line": ("environment profile (machine) — per-person user "
+                 "profile is separate and switchable per chat "
+                 "(nm profile); capability invariant across "
+                 "profiles, only scheduling adapts"),
+    }
+
+
 def profile_summary(profile: EnvironmentProfile | str | None = None,
                     shed: str | None = None,
-                    monitor: Any = None) -> dict[str, Any]:
+                    monitor: Any = None,
+                    settings: Any = None,
+                    tune: Any = None,
+                    live: Any = None,
+                    include_tune: bool = True) -> dict[str, Any]:
     """Full profile dict + one-line string (key ``"line"``).
 
     ``profile``: a detected/pinned :class:`EnvironmentProfile`, a kind
     name (``"termux"``), or None (detect). ``shed``: explicit shed
-    level, else read from the power gate.
+    level, else read from the power gate.  With ``include_tune``
+    (default) the dict also carries the effective runtime tune,
+    live signals, sizing envelope, provenance notes, capability
+    invariants, and :func:`profile_truth` — the surface ``nm
+    profile`` (per-person) does not show today; cmdline should
+    render :func:`profile_runtime_report` alongside it.
     """
     if isinstance(profile, str):
         prof = resolve_profile(profile)
@@ -144,7 +183,7 @@ def profile_summary(profile: EnvironmentProfile | str | None = None,
             line += f" gpu forwarded {prof.gpu.forward_url}"
     if prof.antivirus.has_engine:
         line += f" av {prof.antivirus.primary}"
-    return {
+    summary: dict[str, Any] = {
         "profile": prof.kind,
         "kind": prof.kind,
         "vcpu": {
@@ -166,6 +205,22 @@ def profile_summary(profile: EnvironmentProfile | str | None = None,
         "detail": prof.detail,
         "line": line,
     }
+    if include_tune:
+        try:
+            if tune is None:
+                from .runtune import build_tune
+
+                tune = build_tune(settings, profile=prof, live=live)
+            summary["tune"] = tune.to_dict()
+            summary["live"] = tune.live.to_dict()
+            summary["sizing"] = tune.sizing.to_dict()
+            summary["provenance"] = list(tune.notes)
+            summary["capability"] = tune.capability_dict()
+            summary["truth"] = profile_truth()
+        except Exception as exc:  # noqa: BLE001 - display fails open
+            record_failure("profile_visible.profile_summary.tune", exc)
+            summary["tune"] = None
+    return summary
 
 
 def profile_visible_line(profile: EnvironmentProfile | str | None = None,
@@ -173,4 +228,44 @@ def profile_visible_line(profile: EnvironmentProfile | str | None = None,
                          monitor: Any = None) -> str:
     """The one line: ``termux 2 vcpu 1.4GB free heavy shed``."""
     return str(profile_summary(profile, shed=shed,
-                               monitor=monitor)["line"])
+                               monitor=monitor,
+                               include_tune=False)["line"])
+
+
+def profile_runtime_report(profile: EnvironmentProfile | str | None = None,
+                           settings: Any = None,
+                           tune: Any = None,
+                           live: Any = None,
+                           *, color: bool | None = None) -> str:
+    """Full environment-profile report text for console surfaces.
+
+    Effective tune + live signals + sizing envelope + provenance +
+    profile truth.  This is the text cmdline should show next to the
+    per-person ``nm profile`` output (worker-1 territory); it is
+    deliberately not wired into cmdline from here."""
+    if tune is None:
+        from .runtune import build_tune
+
+        if isinstance(profile, str):
+            prof = resolve_profile(profile)
+        else:
+            prof = profile or detect_profile()
+        tune = build_tune(settings, profile=prof, live=live)
+    return tune.describe(color=color)
+
+
+def _self_proof() -> int:
+    """Standalone run: one line + tune/truth keys present."""
+    summary = profile_summary()
+    assert summary["line"] and summary["tune"] and summary["sizing"]
+    assert summary["truth"]["switchable_per_person_profile"]["exists"]
+    print(summary["line"])
+    print(profile_runtime_report(tune=None, color=False)
+          .splitlines()[0])
+    print("profile_visible self-proof OK: environment tune + live + "
+          "sizing + provenance + profile truth")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_self_proof())

@@ -31,7 +31,9 @@ from __future__ import annotations
 import contextlib
 import difflib
 import json
+import os
 import re
+import threading
 import secrets
 import time
 from dataclasses import dataclass
@@ -725,44 +727,81 @@ class ExplanationStore:
         self.path = str(path) if path else str(
             _default_home(None) / "data" / _EXPLANATIONS_FILENAME)
         self._data: dict[str, Any] = {"explanations": {}}
+        self._lock = threading.RLock()
+        self.recovered_from_corruption = False
+        self.corrupt_backup = ""
         self._load()
 
     def _load(self) -> None:
         try:
             data = json.loads(Path(self.path).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
         except (OSError, ValueError):
+            # Preserve corrupt evidence; never silently start empty
+            # and overwrite it on the next save.
+            self.recovered_from_corruption = True
+            try:
+                import time as _time
+
+                backup = f"{self.path}.corrupt-{int(_time.time())}"
+                Path(self.path).replace(backup)
+                self.corrupt_backup = backup
+            except OSError:
+                self.corrupt_backup = ""
             return
         if isinstance(data, dict) and isinstance(
                 data.get("explanations"), dict):
             self._data = data
 
     def _save(self) -> None:
+        # Caller holds the lock. Unique temp name: a fixed ".tmp"
+        # collides under lane-parallel saves.
+        import tempfile
+
         path = Path(self.path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2, default=str),
-                       encoding="utf-8")
-        tmp.replace(path)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                   prefix=".expl-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(self._data, indent=2, default=str))
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def save(self, explanation: dict[str, Any]) -> None:
-        self._data["explanations"][explanation["explanation_id"]] = explanation
-        self._save()
+        key = str(explanation.get("explanation_id") or "")
+        if not key:
+            raise ValueError("explanation needs an explanation_id")
+        with self._lock:
+            self._data["explanations"][key] = explanation
+            self._save()
 
     def get(self, explanation_id: str) -> dict[str, Any] | None:
         key = (explanation_id or "").strip()
         if not key:
             return None
-        rows = self._data["explanations"]
-        if key in rows:
-            return rows[key]
-        matches = [row for eid, row in rows.items() if eid.startswith(key)]
-        return matches[0] if len(matches) == 1 else None
+        with self._lock:
+            rows = self._data["explanations"]
+            if key in rows:
+                return rows[key]
+            matches = [row for eid, row in rows.items()
+                       if eid.startswith(key)]
+            return matches[0] if len(matches) == 1 else None
 
     def list(self) -> list[dict[str, Any]]:
-        rows = sorted(self._data["explanations"].values(),
-                      key=lambda r: r.get("created_at", ""), reverse=True)
-        return [{"explanation_id": r["explanation_id"],
-                 "command": r["command"],
+        with self._lock:
+            rows = [r for r in self._data["explanations"].values()
+                    if isinstance(r, dict)]
+        rows.sort(key=lambda r: str(r.get("created_at", "")),
+                  reverse=True)
+        return [{"explanation_id": r.get("explanation_id", ""),
+                 "command": r.get("command", ""),
                  "created_at": r.get("created_at", "")} for r in rows]
 
 
@@ -837,7 +876,8 @@ def explain_command(home: str | Path | None, command: str, *,
                     store: ExplanationStore | None = None,
                     llm_fn: Any = None,
                     help_fetcher: Any = None,
-                    tldr_fetcher: Any = None) -> dict[str, Any]:
+                    tldr_fetcher: Any = None,
+                    auto_ingest: bool = True) -> dict[str, Any]:
     """Explain a shell command, fragment by fragment.
 
     Never raises and never executes the command. Returns the
@@ -860,11 +900,15 @@ def explain_command(home: str | Path | None, command: str, *,
     if own_corpus:
         corpus = open_man_corpus(home)
     assert corpus is not None
-    try:
-        if corpus.status()["pages"] == 0:
-            corpus.ingest()
-    except Exception as exc:  # noqa: BLE001 — empty corpus, not fatal
-        _log.debug("man corpus auto-ingest failed: %s", exc)
+    # auto_ingest=False lets batch/standalone callers explain against
+    # a deliberately empty/synthetic corpus without triggering a full
+    # host man-page ingest (a serial minutes-long queue) on first use.
+    if auto_ingest:
+        try:
+            if corpus.status()["pages"] == 0:
+                corpus.ingest()
+        except Exception as exc:  # noqa: BLE001 — empty corpus, not fatal
+            _log.debug("man corpus auto-ingest failed: %s", exc)
     try:
         parsed = parse_bash(text)
     except Exception as exc:  # noqa: BLE001 — parse never raises, belt
@@ -1073,6 +1117,14 @@ def explain_command(home: str | Path | None, command: str, *,
             store.save(explanation)
         except Exception as exc:  # noqa: BLE001 — store never breaks explain
             _log.debug("explanation store save failed: %s", exc)
+    try:
+        from .department import record_codews_outcome
+
+        record_codews_outcome(
+            "explain", True,
+            detail=f"grounded={grounded} unknown={unknown}")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
     return explanation
 
 

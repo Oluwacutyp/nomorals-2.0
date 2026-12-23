@@ -51,6 +51,25 @@ __all__ = [
 
 _log = get_logger(__name__)
 
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one connectors outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks a connector call.  Detail
+    carries op/attempts/status only — never credentials or bodies.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("connectors", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
+
 #: HTTP statuses worth one more try (plus 429 handled separately).
 _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
@@ -171,16 +190,34 @@ def request_with_retry(
     import random
     import time as _time
 
+    started = _time.monotonic()
     attempt = 0
     while True:
         attempt += 1
         try:
-            return do_request()
-        except ConnectorAuthError:
+            result = do_request()
+            record_outcome(
+                "request_with_retry", True,
+                detail=f"op={op} attempts={attempt}",
+                latency_ms=(_time.monotonic() - started) * 1000.0)
+            return result
+        except ConnectorAuthError as exc:
+            record_outcome(
+                "request_with_retry", False, status="denied",
+                detail=f"op={op} attempts={attempt} auth: {exc}",
+                latency_ms=(_time.monotonic() - started) * 1000.0)
             raise
-        except ConnectorValidationError:
+        except ConnectorValidationError as exc:
+            record_outcome(
+                "request_with_retry", False, status="failure",
+                detail=f"op={op} attempts={attempt} validation: {exc}",
+                latency_ms=(_time.monotonic() - started) * 1000.0)
             raise
-        except ConnectorNotFoundError:
+        except ConnectorNotFoundError as exc:
+            record_outcome(
+                "request_with_retry", False, status="failure",
+                detail=f"op={op} attempts={attempt} not-found: {exc}",
+                latency_ms=(_time.monotonic() - started) * 1000.0)
             raise
         except (ConnectorRateLimitError, ConnectorNetworkError) as exc:
             wait = getattr(exc, "retry_after", 0.0) or 0.0
@@ -191,6 +228,13 @@ def request_with_retry(
                 except Exception:  # noqa: BLE001 - advisory only
                     pass
             if attempt >= max_attempts:
+                record_outcome(
+                    "request_with_retry", False,
+                    status="denied" if isinstance(
+                        exc, ConnectorRateLimitError) else "errored",
+                    detail=f"op={op} attempts={attempt} "
+                           f"{type(exc).__name__}: {exc}",
+                    latency_ms=(_time.monotonic() - started) * 1000.0)
                 raise ConnectorError(
                     f"{op} failed after {attempt} attempts (rate "
                     f"limited/unreachable): {exc}"
@@ -213,6 +257,13 @@ def request_with_retry(
                            op, status, attempt, sleep_for)
                 _time.sleep(sleep_for)
                 continue
+            record_outcome(
+                "request_with_retry", False,
+                status="denied" if status in (401, 403, 429)
+                else "errored",
+                detail=f"op={op} attempts={attempt} http={status} "
+                       f"{type(exc).__name__}: {exc}",
+                latency_ms=(_time.monotonic() - started) * 1000.0)
             raise
 
 

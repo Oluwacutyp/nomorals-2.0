@@ -51,6 +51,8 @@ class CodeWorkspace:
         self.root = Path(root).expanduser().resolve()
         self.artifact_store = artifact_store
         self.mission_id = mission_id
+        self._git_bin_cache: str | None = None
+        self._git_verified = False
         _emit("codews.workspace.opened", {
             "root": str(self.root),
             "mission_id": mission_id,
@@ -58,10 +60,12 @@ class CodeWorkspace:
 
     # ── plumbing ──────────────────────────────────────────────────────────
     def _git_bin(self) -> str:
-        git = shutil.which("git")
-        if not git:
-            raise WorkspaceError("git binary not found on PATH")
-        return git
+        if self._git_bin_cache is None:
+            git = shutil.which("git")
+            if not git:
+                raise WorkspaceError("git binary not found on PATH")
+            self._git_bin_cache = git
+        return self._git_bin_cache
 
     def _run(self, args: list[str], *, timeout: int = _DEFAULT_TIMEOUT) -> subprocess.CompletedProcess[str]:
         try:
@@ -77,12 +81,23 @@ class CodeWorkspace:
                 f"git {' '.join(args)} timed out after {timeout}s") from exc
 
     def _ensure_git(self) -> None:
-        """Fail fast unless ``root`` is a git repository."""
+        """Fail fast unless ``root`` is a git repository.
+
+        Verified once per workspace object: every operation used to
+        spawn a second git process (``rev-parse``) before its real
+        command — a serial tax on every status/branch/diff call.
+        The cheap ``is_dir`` check still runs every time so a root
+        deleted mid-session fails honestly.
+        """
         if not self.root.is_dir():
+            self._git_verified = False
             raise WorkspaceError(f"{self.root} is not a git repository")
+        if self._git_verified:
+            return
         proc = self._run(["rev-parse", "--git-dir"])
         if proc.returncode != 0:
             raise WorkspaceError(f"{self.root} is not a git repository")
+        self._git_verified = True
 
     def _checked(self, args: list[str], what: str) -> subprocess.CompletedProcess[str]:
         self._ensure_git()
@@ -320,18 +335,6 @@ class CodeWorkspace:
             raise WorkspaceError(f"git commit failed: {proc.stderr.strip()}")
         sha = self._run(["rev-parse", "HEAD"]).stdout.strip()
         return {"sha": sha, "message": message.strip(), "committed": True}
-
-    def push(self, remote: str = "origin", branch: str = "") -> dict[str, Any]:
-        """Push to ``remote`` (default ``origin``); ``branch`` pins the
-        refspec when given."""
-        if not remote or not remote.strip():
-            raise WorkspaceError("remote name must not be empty")
-        args = ["push", remote.strip()]
-        if branch and branch.strip():
-            args.append(branch.strip())
-        proc = self._checked(args, f"git push {remote.strip()}")
-        return {"remote": remote.strip(), "branch": branch.strip(),
-                "pushed": True, "output": proc.stderr.strip()}
 
     def pull(self, remote: str = "origin", branch: str = "") -> dict[str, Any]:
         """Pull from ``remote`` (default ``origin``).  Merge conflicts

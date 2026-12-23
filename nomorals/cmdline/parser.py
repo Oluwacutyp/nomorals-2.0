@@ -1,10 +1,20 @@
-"""``nm`` argument parser: the alias map and the argparse tree."""
+"""``nm`` argument parser: the alias map and the (lazy) argparse tree.
+
+Wave 5: per-command builders + shallow index — see the lazy-tree
+notes above ``_COMMAND_INDEX``.  ``_parser()`` still builds the full
+tree for census surfaces; ``parse_cli_args`` is the fast boot path.
+"""
 
 from __future__ import annotations
 
 import argparse
+import sys
+from collections.abc import Sequence
+from typing import Any
 
 from ..version import __version__
+
+__all__ = ["CLI_ALIASES", "_parser", "parse_cli_args", "command_index"]
 
 # Canonical top-level command → short aliases. The single source of truth:
 # each add_parser() below consumes CLI_ALIASES[name], and `nm help cli`
@@ -59,6 +69,11 @@ CLI_ALIASES: dict[str, list[str]] = {
     "render": [],
     "benchmark": ["bm"],
     "braineval": ["be"],
+    "godtier": ["gt"],
+    "verify-matrix": ["vm"],
+    "deep-eval": ["de"],
+    "wiki": [],
+    "recruit": [],
     "sandbox": ["sb"],
     "apps": ["ap"],
     "arena": ["ar"],
@@ -261,26 +276,416 @@ CLI_ALIASES: dict[str, list[str]] = {
 }
 
 
-def _parser() -> argparse.ArgumentParser:
-    # Lazy: importing the commands package at module top would cycle
-    # (commands/__init__ -> meta -> ..parser). By call time the
-    # parser module is fully initialised, so this is safe.
-    from .commands.engage import STAGES as _ENGAGE_STAGES
+# ── Wave 5: lazy parser tree ──────────────────────────────────────────
+# The argparse tree used to build all ~244 command subparsers (and
+# import three command modules: engage -> security, media, health)
+# before parsing anything, so even ``nm --version`` paid for the whole
+# estate.  Now each top-level command's builder is its own function
+# (``_build_cmd_*`` below, bodies unchanged from the monolith):
+#
+# * ``_parser()`` builds the full tree (census / completion / meta /
+#   help-sync surfaces — identical tree, identical help).
+# * ``parse_cli_args(argv)`` is the boot path: top-level
+#   --help/--version/unknown-command parse against a shallow index
+#   parser (name+aliases+help only — byte-identical top-level help
+#   and error text, proven in tests), and a known command
+#   materialises only its own builder (plus any interleaved sibling
+#   builders that add subcommands to it — the component), with
+#   shallow placeholders for the rest.  The parsed namespace is
+#   identical to the full tree's: argparse only ever sets defaults
+#   from the chosen subparser.
+# * No command module imports at parser build: engage stages are a
+#   literal (sync-tested against commands.engage.STAGES), the artist
+#   action parsers and health parser wiring live here where parser
+#   wiring belongs (sync-tested against their command modules).
+#
+# ``_COMMAND_INDEX`` is generated from the full tree and sync-tested
+# against it (names, aliases, help, order): drift fails QA, never
+# silently shrinks the surface.
 
-    parser = argparse.ArgumentParser(
-        prog="nm", description="NoMorals Core — self-hosted multi-agent AI substrate.",
-        epilog=("exit codes: 0 ok · 1 command failed · 2 usage error · "
-                "130 interrupted"),
-    )
-    parser.add_argument("--version", action="version", version=f"nomorals {__version__}")
-    parser.add_argument("--config", help="path to a TOML config file")
-    parser.add_argument("--log-level", default=None,
-                        help="log level (default: log.level from config)")
-    parser.add_argument("--json", action="store_true", help="emit JSON instead of prose")
-    parser.add_argument("--no-color", action="store_true",
-                        help="disable colored/styled output (also: NO_COLOR=1)")
-    sub = parser.add_subparsers(dest="command", required=True)
+#: Engage chain stages (mirror of commands.engage.STAGES; importing
+#: that module here dragged the whole security package into CLI boot
+#: for six strings).
+_ENGAGE_STAGES = ("seed", "recon", "brute", "probe", "evidence",
+                  "report")
 
+#: (command, aliases, help) for every top-level command, in tree order.
+_COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ('doctor', ('dr',), 'show environment capabilities and health'),
+    ('consent', (), 'record/inspect LLM provider-consent grants (which hosted providers may receive which data kinds)'),
+    ('bench', (), 'run the system benchmark (native vs pure-Python kernels) — not `nm benchmark` (the K3 scoreboard)'),
+    ('organs', (), 'the dormant-organ catalogue and source-tree inventory (AA-48/49)'),
+    ('config', ('cfg',), 'print the effective configuration'),
+    ('core', (), 'config truth: what is in effect and why (provenance), env classification, audit'),
+    ('context', ('ctx',), 'context assembly inspection: budget profiles, preview, waste, cache, compact'),
+    ('setup', ('su',), 'guided model setup wizard'),
+    ('brain', ('brai',), 'talk to the Brain facade: ask, judge, status'),
+    ('models', ('mod',), 'inspect the model registry and catalog'),
+    ('data', ('d',), 'fine-tune data: catalog, base models, persona mix'),
+    ('tools', ('t',), 'list available tools and their capabilities'),
+    ('ci', (), 'CI contract checks (thin-caller workflows)'),
+    ('memory', ('mem',), 'inspect and query memory'),
+    ('owner', ('own',), 'owner identity seal (ingrained in code)'),
+    ('power', ('pw',), 'power mode'),
+    ('pulse', (), 'morning-pulse pipeline: run it now, or inspect its schedule'),
+    ('benchmark', ('bm',), 'K3 scoreboard: benchmark the agent system'),
+    ('run', ('r',), 'run a goal through the orchestrator'),
+    ('agent', (), 'agent modes: adaptive | autonomous | planning (combinable)'),
+    ('ask', ('a',), 'single-turn chat with the active model'),
+    ('backup', ('bak',), 'both backup systems, labelled: local snapshots (list/verify/prune/restore) + coordinator encrypted offsite (ship/run/drill)'),
+    ('snapshot', (), 'point-in-time snapshots of live state'),
+    ('recover', (), 'recover from the last good snapshot'),
+    ('update', (), 'transactional self-update with auto-rollback'),
+    ('golden', (), 'golden end-to-end mission drills'),
+    ('missions', ('ms',), 'list, run, resume, or inspect missions'),
+    ('serve', ('srv',), 'start the HTTP API server'),
+    ('tui', ('ui',), 'start the interactive terminal UI'),
+    ('stream', ('strm',), 'SSE live event stream: serve the timeline over HTTP'),
+    ('anime', (), 'anime/manga lookup: title, character, staff, studio, lists, favorites'),
+    ('characters', ('chars',), 'character bank: list, cast, talk, direct, scene, podcast, arc, create'),
+    ('shows', (), 'podcast/radio shows: list, create, episode, publish, tick'),
+    ('extensions', ('ext',), 'Studio extensions: list, install, enable, disable, theme, panels'),
+    ('publicface', ('pf',), 'publishing gate: status, list, draft, approve, publish, unpublish, remove, scan'),
+    ('pulses', (), 'pulse timezone anchor: status, confirm, drift, fire, adopt'),
+    ('queue', ('q',), 'inspect the durable work queue'),
+    ('sent', (), 'show chat delivery receipts from the durable outbox'),
+    ('commands', ('cmd',), 'list available commands'),
+    ('status', ('st',), 'system health snapshot — real numbers, fast, honest gaps'),
+    ('sysprofile', (), 'live system profile — what Devon sees on this machine'),
+    ('session', ('sess',), 'OS sessions: one session per chat, across all surfaces'),
+    ('chat', ('ch',), 'Conversation surfaces: capabilities, setup checks, outbox'),
+    ('mind', ('m',), 'the core mind: pending clarifications, recent jobs, router calls'),
+    ('zip', ('z',), 'create and manage zip archives'),
+    ('file', (), 'the file class: info, shelve, pack, unpack, send, ingest, exhibit'),
+    ('deliver', ('dlv',), 'create-and-deliver flows: generate -> zip -> send'),
+    ('autonomy', ('auto',), 'Manage autonomous agent operations'),
+    ('cognition', ('cog',), "Inspect Devon's cognition: failures, calibration, thresholds, trajectories, thinking, lessons, proposals"),
+    ('why', (), "explain an autonomous firing (autonomy why-store); 'run' runs due unified work once"),
+    ('agency', (), 'agency systems: status/initiatives/views/readiness/run-shift (separate core/expansion allowances)'),
+    ('goal', ('g',), 'Create and manage goals'),
+    ('idea', ('ideas',), 'Capture and manage ideas'),
+    ('goals', (), 'Goal classes: board, briefing, review, create/re-file goals by domain class'),
+    ('mission', ('mi',), 'Mission control and planning'),
+    ('skill', ('sk',), 'Executable skill packages: list/install/enable/disable/run/benchmark/compile/compiled (library/create/show/delete/prune/restore/stats = knowledge-skill library)'),
+    ('control', (), 'Control plane: discover agents, route goals, govern MCP, OpenAPI→MCP, skills, receipts'),
+    ('mcp', (), "MCP both ways: external servers (client) and Devon's own server"),
+    ('project', ('proj',), 'Manage projects'),
+    ('kg', (), 'Knowledge graph operations'),
+    ('simulate', ('sim',), 'Sandbox simulator: dry-run, run, compare, risk-classify commands'),
+    ('research-loop', ('rl',), 'always-on research loop: status, tick, topics'),
+    ('arena-research', (), 'arena researcher: Devon surveying herself — status, tick, survey, proposals'),
+    ('code', ('c',), 'Coding agent: run a task, review diffs, run tests'),
+    ('graph', (), 'Queryable code graph: build, who-calls, calls, where, owner, search'),
+    ('fleet', (), 'Parallel coding-agent fleet: create, dispatch, board, review, approve'),
+    ('trace', (), 'Journal trace/replay view: list, show, replay one conversation'),
+    ('prompt', (), "Prompt compiler: compile a task's prompt from its graded journal"),
+    ('media', ('med',), 'Edit images and video from plain language'),
+    ('artist', (), 'Artist IDE: build the scene before generating (ArtCraft port)'),
+    ('trendops', ('trend',), 'Trend-driven video editing: cut footage to a trend format'),
+    ('studio', ('stu',), 'Pro edit sessions: filters, grading, layers, AI edits, templates'),
+    ('account', ('acct',), 'account creation flows (solver-first CAPTCHA handling)'),
+    ('captcha', ('cap',), 'captcha detection and solving for browser automation'),
+    ('fonts', ('font',), 'her stocked font library: stock / verify / browse'),
+    ('bet', ('bt',), 'sports bet analyst: ensemble ML, value + Kelly staking (analysis only)'),
+    ('apk', (), 'ApkForge: land, dissect, edit, build + sign and diff APKs (A1 + A2 workbench)'),
+    ('braineval', ('be',), "Brain eval pack: grade a model rung (capability / freedom / tool fluency) through Devon's router"),
+    ('sandbox', ('sb',), 'Sandbox live proof: hostile probes against the real sandbox backend'),
+    ('godtier', ('gt',), 'God-tier scorecard studio: completeness census of every module/class + ranked work queue (proxies, not proof)'),
+    ('verify-matrix', ('vm',), 'Verification studio: verified/unverified capability matrix across providers, backends, bridges, tools'),
+    ('deep-eval', ('de',), 'Deep eval studio: reasoning/tool-use/long-horizon/self-correction/freedom departments with quality bars'),
+    ('wiki', (), 'Wiki department: pages, indexed search, integrity, learning'),
+    ('recruit', (), 'Recruitment department: vacancies, candidate pipeline, funnel, learning'),
+    ('re', (), 'Reverse engineering: evidence-led static inspection of binaries (built-in spine + self-provisioned Ghidra rung)'),
+    ('desk', (), 'betting desk: crash pattern lab, verdicts library, timed signal calls (analysis only)'),
+    ('health', (), 'health organ: timeline, readiness, patterns, form, caps'),
+    ('household', ('hh',), 'shared household: commitments/calendar/assets/audit'),
+    ('family', ('fam',), 'private household members/items (CLI parity for /family)'),
+    ('iddocs', (), 'identity documents: list, add, expiring, overdue, renew, show, status, remind (vault refs only)'),
+    ('life', (), 'life archive: list, add, show, search, status (append-only)'),
+    ('people', (), 'people spine: list, show, add, note, search, closeness, status'),
+    ('prefs', (), 'learned cross-domain taste (same store as chat /prefs)'),
+    ('profile', (), 'switchable per-person profile (same service as chat /profile)'),
+    ('decisions', (), 'decision journal: list, add, resolve, review, calibration, whatif, rfc'),
+    ('commitments', (), 'obligation layer: list, add, kept, broken, cancel, overdue, due, reliability, verify, household, extract, audit'),
+    ('markets', (), 'markets desk: BTC/stocks pattern lab, verdicts library, timed signal calls (analysis only)'),
+    ('pattern', (), 'pattern study: plain-words market patterns proven against history, watched live (analysis only)'),
+    ('pump', (), 'pump.fun intelligence desk: dossiers, de-rug gate, graded signal calls (signals only — never trades)'),
+    ('weather', ('wx',), 'live weather + USA situations + timezone utilities (keyless)'),
+    ('scene', ('sc',), 'Spawn actors into a Scene3D document'),
+    ('voice', ('vc',), 'Live voice loop: talk to Devon through your mic and speakers'),
+    ('mocap', (), 'motion-capture state and the VTuber rig'),
+    ('cloudcam', ('cc',), 'streamed point clouds: worker thread + ring buffer'),
+    ('show', (), 'one live run of mocap + rig + cloudcam, through named states'),
+    ('vtuber', ('vt',), 'a scripted character performance on a stage'),
+    ('sceneproject', ('sproj',), 'one directory tying scenes, takes, rigs and assets together'),
+    ('facemcap', ('fc',), 'ARKit LiveLink CSV facial capture, as face takes'),
+    ('facemesh', ('fm',), 'MediaPipe Face Mesh capture, as face takes'),
+    ('g2p', ('gp',), 'Pronounce English words in Arpabet'),
+    ('sentence', (), 'Sentence tokenization + segmentation for TTS input'),
+    ('smarthome', ('smh',), 'Smart home devices — WeMo + Z-Wave: discover, read, control (gated), subscribe'),
+    ('installed', ('inst',), 'Installed apps on this machine — list, search, launch, running, focus, kill'),
+    ('host', (), 'the host machine itself — processes, host services, clipboard, notify, volume, brightness, display, settings, camera, mic'),
+    ('os', (), "Devon's own OS control plane — kernel, services, health, snapshots, resources"),
+    ('computer', (), "Devon's own desktop — sessions, perceive, act, run, takeover, stop"),
+    ('game', (), 'Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings, onboarding'),
+    ('camwall', ('cw',), 'IP cameras wall — constantly refreshing cameras: load, start, export, serve'),
+    ('env', (), 'Environment variables — get, list, check, status, dotenv'),
+    ('robot', ('rb',), 'Robot daemon — drive a robot, map where it is, find it again'),
+    ('inbox', ('ib',), 'Drop-in inbox: drop a file, link, or note — Devon acts'),
+    ('vision', ('v',), 'See images: describe, read text, locate UI elements'),
+    ('imggen', ('ig',), "Devon's own image studio: generate, edit, train, upscale"),
+    ('shorts', ('sh',), 'Short-form content empire: make, queue, post vertical videos'),
+    ('animato', ('an',), 'Animato Studio: spark → build → share a video series'),
+    ('download', ('dl',), 'download media from a URL (video/audio/image/gif, any platform — the unified download service)'),
+    ('video', ('vid',), 'Devon Studio: neural + motion-graphics video generation'),
+    ('board', (), 'Whiteboard: boards of shapes, arrows, text and strokes'),
+    ('director', (), 'Devon directs: coverage -> breakdown + design -> shoot -> QA'),
+    ('audio', ('au', 'songrecon'), "Devon's own audio toolkit: enhance, effects, analysis, recognition"),
+    ('room', ('rm',), 'Project rooms: persistent per-goal workspaces'),
+    ('briefing', ('br',), 'Morning briefing: the overnight digest'),
+    ('outcomes', (), 'Outcome stewardship: cases for forgotten work'),
+    ('notify', (), 'Notification decisions: what the gate decided, and why'),
+    ('offline', (), 'offline fallback state: queue, sync job, held replies, degradation matrix'),
+    ('kinect', (), 'Azure Kinect probe: SDK, devices, frames'),
+    ('hardware', ('hw',), 'the whole box: Kinect, robots, serial ports, host'),
+    ('hubserver', ('hbs',), 'device hub server (NOT the MediaHub — nm hub is media)'),
+    ('av', (), 'antivirus: engine, last sweep, quarantine, scan on demand'),
+    ('errors', (), 'error ledger: summary, incidents, budgets, diagnose, ack/resolve'),
+    ('heal', (), 'headless triage of recorded errors (doctor + auto-fix match + learned fix)'),
+    ('redteam', (), 'defensive self-attack: sandboxed suite, catalog, crescendo'),
+    ('airports', (), 'airport table: rows, countries, last refresh, refresh now'),
+    ('compute', (), 'computed answers: arithmetic, units, dates, symbolic math, WolframAlpha'),
+    ('soundtrack', (), 'what song plays in a film or TV scene — song, artist, scene, /play'),
+    ('evidence', (), 'research answers from real papers — claim, method, result, stance'),
+    ('devask', (), 'developer answers with cited sources and executed code'),
+    ('explain', (), 'explain a shell command fragment by fragment'),
+    ('regex', (), 'regex workbench — test, explain and debug patterns, generate code that is executed to prove it'),
+    ('fmt', (), 'beautify, minify, validate and convert text — JSON, YAML, TOML, XML, SQL, CSS, HTML'),
+    ('consensus', (), 'what the literature agrees on — quality-weighted stance meter'),
+    ('papergraph', (), 'the paper graph around a paper — neighbourhood, clusters, reading order'),
+    ('visuals', (), 'visuals organ — scene render, codegraph, bridge, honest status'),
+    ('scholar', (), 'the full Semantic Scholar record of a paper — TLDR, influential citations, open-access PDF'),
+    ('readpaper', (), 'read a paper and explain it in plain language — findings quoted verbatim, equations and tables unpacked'),
+    ('soundscape', (), 'compose and render ambient soundscapes — noise, scenes, mixes'),
+    ('flight', (), 'live flight tracking: position, altitude, speed, ETA, track map, watches'),
+    ('i18n', (), 'catalog translations, plurals, locale formatting'),
+    ('location', (), 'consent-gated location: fences, reminders, pins, live shares'),
+    ('travel', (), 'travel organ: price watchers, trips, visa, airports, clients, group trips'),
+    ('breach', (), 'breach exposure: email/domain via HIBP, password via Pwned Passwords k-anonymity, watch'),
+    ('scam', (), 'general scam assessment: assess any message/text/link, listing checks, status, caps'),
+    ('engage', (), 'run the full engagement chain on a domain'),
+    ('burn', (), 'burn-after-reading notes: seal a note, read it once, it is gone'),
+    ('focus', (), 'focus sessions: start, pause, resume, stop, interrupt, status, today, week, month, mix'),
+    ('planning', (), 'unified planning: status, alerts, graph, route, eta, congestion, whatif, logistics, montecarlo, pert, calibration, failures'),
+    ('workflow', (), 'saved workflow scripts: list, show, status, run, cancel, resume'),
+    ('plan', (), 'saved Implementation Plans: list, show, status'),
+    ('museum', (), 'the Museum census: every system as sendable cards'),
+    ('community', (), 'the community board: list, show, status, member list (post/mirror stay chat-only)'),
+    ('groups', (), 'the groups board: every group/channel, economy, waiting'),
+    ('fed', (), 'the federation board: list, status, info (sync stays chat-only)'),
+    ('fedban', (), 'the Devon-global federation ban: status, scope, preview (ban/unban stay chat-only)'),
+    ('digest', (), 'group digests: the board, or one group by name'),
+    ('timeline', ('tl',), 'event timeline: what happened, newest first'),
+    ('improve', ('imp',), 'Self-improvement engine: skill rewrites, lessons, canaries'),
+    ('trade', ('td',), 'FinancialExpert trading brain (Sentinel.py engine)'),
+    ('proxy', (), 'proxy sources + route receipts: sync the verified source catalogue into the live registry; read the route-decision journal'),
+    ('sources', (), 'source candidates: the active intake — name a host to verify and grow into the registry; list pending candidates with provenance'),
+    ('maps', (), 'Devon Atlas basemap pipeline: build Devon-built map packs (acquire, build, package, verify, install), list packs and sources, re-verify an installed pack'),
+    ('swarm', ('sw',), 'Agent swarm: specialist roles, debate, fan-out/fan-in'),
+    ('book', ('bk',), 'AI-assisted book writing: create, write, build; story reader + fiction studio'),
+    ('books', ('library', 'lib'), 'Book library: ingest, search, read, bookmarks, collections'),
+    ('hub', ('hb',), 'MediaHub: one-call media orchestrator (song/video/podcast)'),
+    ('cipher', ('cip',), 'nmc1 encryption: encrypt, decrypt, classic ciphers, hmac'),
+    ('osint', (), 'OSINT reports + the identity graph'),
+    ('sec', (), 'security probes — scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay'),
+    ('security', (), 'security arsenal honest status — modules, backends, caps, plugins'),
+    ('structure', ('struct',), 'Structure an objective into a brief'),
+    ('money', ('mn',), 'money-making opportunities hunter'),
+    ('arena', ('ar',), 'Self-improvement arena: status + approve builds'),
+    ('trial', ('trl',), 'Single-account trial flow: save/list credentials'),
+    ('train', ('tr',), 'model training: backends, status, runs'),
+    ('render', (), 'mission render queue: enqueue, advance, status'),
+    ('help', ('h',), 'Show help (chat catalog, CLI command help, or topic page)'),
+    ('cookies', ('ck',), 'Cookie lab: parse, classify, ingest'),
+    ('workspace', ('ws',), 'the virtual CPU farm: status, scaling, remote workers'),
+    ('reason', ('rea',), 'Reasoning engine: auditable multi-strategy thought'),
+    ('partner', (), 'Devon directly: ask, approve proposals, autonomy mode'),
+    ('monitor', ('mon',), 'watch files/URLs for changes'),
+    ('watch', ('w',), 'background watchers with smart alerts'),
+    ('crack', ('cr',), 'Offline hash cracking (md5/sha1/sha256/…)'),
+    ('decode', ('dec',), 'decode/identify encodings, chains, hashes'),
+    ('music', ('mu',), 'Music player + generation'),
+    ('exec', ('e',), 'run code in the sandbox'),
+    ('apps', ('ap',), 'build and manage local web apps'),
+    ('build', ('bld',), 'scaffold -> verify (-> deliver) a builder template project'),
+    ('webgame', ('wg',), 'autonomous web-game farming (Lagos Life default)'),
+    ('craft', (), 'the craft cooperative board: capability levels from records, intake previews, and run to open contracts'),
+    ('connectors', ('conn',), 'Manage external service connectors'),
+    ('integrations', (), 'Show the integrations index: email, calendar, smart home, twin, shopping, routines, voice, market, payments'),
+    ('finance', ('fin',), 'Bank account linking and transactions'),
+    ('fx', ('currency',), 'Convert currencies: nm fx 100 USD to NGN | nm fx USD NGN | nm fx list'),
+    ('native', ('nat',), 'native kernels: status and build'),
+    ('cards', ('cd',), 'Virtual card management'),
+    ('doc', ('docs',), 'document engine: parse, convert, search documents'),
+    ('browse', ('brw',), 'browser service: sessions, tabs, forms, uploads, downloads, screenshots, proxies'),
+    ('repo', ('rp',), 'code workspace: branches, worktrees, patches, test/build'),
+    ('wisdom', ('wis',), 'wisdom keeper: corpus, history, practice sessions'),
+    ('datasci', ('ds',), 'data-science workspace: load, describe, query, plot'),
+    ('plugin', ('plug',), 'plugin packages: install, list, enable/disable, run'),
+    ('mesh', ('msh',), 'device mesh: nodes, presence, task dispatch'),
+    ('sync', ('sy',), 'multi-device sync: keys, status, push, pull'),
+    ('ticket', (), 'ticket relay: Discord tickets as GitHub issues, both ways'),
+    ('failures', ('fail',), 'failures ledger: classified read, operator grading, re-fit'),
+    ('menu', (), 'Telegram menu: sync the BotFather command list from the registry'),
+    ('search', ('s',), 'universal federated search across memory, books, wisdom, docs, code, timeline'),
+    ('trigger', ('trig',), 'event-condition-action automation: triggers'),
+    ('schedule', ('sched',), 'cron-style jobs that run in-process: at / every / daily'),
+    ('db', ('database',), 'inspect the database: tables, schema, counts, or a query'),
+    ('storage', (), 'storage dashboard: DB/WAL, migrations, both backups, blobs, disk; check/vacuum/prune'),
+    ('analytics', (), 'analytical queries over the store: status, tables, query, describe, sample, histogram, profile, export'),
+    ('completion', ('complete',), 'print shell completion scripts (bash/zsh/fish/powershell)'),
+    ('learn', (), "tutoring, flashcards, mastery, WAEC/JAMB; 'system' = Devon's own learning"),
+    ('legal', (), 'legal information, never legal advice'),
+    ('legacy', (), "digital will — sealed, owner-only, with a dead-man's watch"),
+    ('matching', (), 'curated daily picks + stable matching: gigs, community, mentoring'),
+    ('ledger', (), 'personal finance ledger (nm finance is bank linking)'),
+    ('commerce', (), 'commerce status, cart recovery, dunning'),
+    ('marketing', (), 'marketing: AEO, send engine, briefs, guardrails'),
+    ('property', (), 'property: scamcheck, passport, true cost, valuation'),
+    ('immune', (), 'defensive immune system (revoke-only, never acquire)'),
+    ('repair', (), 'repair pipeline: sandbox-tested, canaried, gated patch promotion'),
+    ('impossible', (), 'Impossible Made Possible — always-on conceive-and-solve'),
+)
+
+
+def _artist_action_parsers(subparsers: Any) -> None:
+    """Add the artist-IDE action subparsers (``nm artist`` and
+    ``nm media artist`` share this one surface, so the two spellings
+    can never drift apart)."""
+    def _json(p: Any) -> None:
+        p.add_argument("--json", action="store_true",
+                       help="Output as JSON")
+
+    p = subparsers.add_parser("list", help="list artist scenes")
+    _json(p)
+    p = subparsers.add_parser("status",
+                              help="which artist rungs this host can run")
+    _json(p)
+    p = subparsers.add_parser("create", help="start a scene")
+    p.add_argument("title", nargs="+", help="scene title")
+    p.add_argument("--width", type=int, default=0)
+    p.add_argument("--height", type=int, default=0)
+    _json(p)
+    p = subparsers.add_parser("show", help="show a scene")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("delete", help="delete a scene")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("character", help="add a character")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="character name")
+    p.add_argument("--ref-image", default="", dest="ref_image",
+                   help="face/reference photo path")
+    p.add_argument("--lora", default="", help="persona LoRA adapter name")
+    p.add_argument("--pose", default="")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("layer", help="add a 2D layer")
+    p.add_argument("id", help="scene id")
+    p.add_argument("kind", help="image|text|shape|solid")
+    p.add_argument("--name", default="")
+    p.add_argument("--path", default="")
+    p.add_argument("--text", default="")
+    p.add_argument("--color", default="")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--opacity", type=float, default=1.0)
+    p.add_argument("--shape", default="")
+    p.add_argument("--font-size", type=int, default=0, dest="font_size")
+    _json(p)
+    p = subparsers.add_parser("pose", help="pose a character")
+    p.add_argument("id", help="scene id")
+    p.add_argument("character", help="character name")
+    p.add_argument("pose", help="pose name")
+    p.add_argument("--joints", default="",
+                   help="JSON object of joint angles, e.g. '{\"elbow\": 0.5}'")
+    _json(p)
+    p = subparsers.add_parser("camera", help="place the scene camera")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--z", type=float, default=0.0)
+    p.add_argument("--fov", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("location", help="set the scene location")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", nargs="+", help="location name")
+    p.add_argument("--backdrop", default="", help="backdrop image path")
+    p.add_argument("--notes", default="")
+    _json(p)
+    p = subparsers.add_parser("backdrop", help="set a location backdrop")
+    p.add_argument("id", help="scene id")
+    p.add_argument("path", help="backdrop image path")
+    _json(p)
+    p = subparsers.add_parser("stage", help="stage a 3D item")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="item name")
+    p.add_argument("--image", default="")
+    p.add_argument("--depth", type=float, default=1.0)
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--character", default="")
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("shot", help="add a shot")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="shot name")
+    p.add_argument("--mode", default="",
+                   help="t2v|i2v|motion|talk")
+    p.add_argument("--duration", type=float, default=0.0, dest="duration_s")
+    p.add_argument("--prompt", default="")
+    p.add_argument("--lines", default="")
+    p.add_argument("--character", default="")
+    p.add_argument("--image", default="")
+    _json(p)
+    p = subparsers.add_parser("compose", help="render the staged frame")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("generate", help="generate an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--prompt", default="")
+    p.add_argument("--mode", default="", help="text|img2img|auto")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--strength", type=float, default=0.6)
+    _json(p)
+    p = subparsers.add_parser("edit", help="img2img / inpaint an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    p.add_argument("prompt", help="edit prompt")
+    p.add_argument("--mask", default="")
+    p.add_argument("--strength", type=float, default=0.6)
+    _json(p)
+    p = subparsers.add_parser("cutout", help="remove an image background")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    _json(p)
+    p = subparsers.add_parser("upscale", help="upscale an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("video", help="cut the shots into one video")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--backend", default="")
+    p.add_argument("--narrate", action="store_true")
+    _json(p)
+
+
+def _build_cmd_doctor_0(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: doctor."""
     doctor = sub.add_parser("doctor", aliases=CLI_ALIASES["doctor"],
                             help="show environment capabilities and health")
     doctor.add_argument("--build-native", action="store_true",
@@ -297,6 +702,9 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true",
                         help="emit JSON instead of prose")
 
+
+def _build_cmd_consent_1(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: consent."""
     consent = sub.add_parser("consent",
                              help="record/inspect LLM provider-consent "
                                   "grants (which hosted providers may "
@@ -318,6 +726,10 @@ def _parser() -> argparse.ArgumentParser:
                          help="grant expiry in hours (default: no expiry)")
     consent.add_argument("--json", action="store_true",
                          help="Output as JSON")
+
+
+def _build_cmd_bench_2(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: bench."""
     bench = sub.add_parser("bench",
                            help="run the system benchmark (native vs "
                                 "pure-Python kernels) — not `nm "
@@ -329,6 +741,9 @@ def _parser() -> argparse.ArgumentParser:
     bench.add_argument("--json", action="store_true",
                        help="Output as JSON")
 
+
+def _build_cmd_organs_3(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: organs."""
     organs = sub.add_parser("organs",
                             help="the dormant-organ catalogue and "
                                  "source-tree inventory (AA-48/49)")
@@ -341,8 +756,16 @@ def _parser() -> argparse.ArgumentParser:
                         help="keyword for `find`")
     organs.add_argument("--json", action="store_true",
                         help="Output as JSON")
+
+
+def _build_cmd_config_4(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: config."""
     sub.add_parser("config", aliases=CLI_ALIASES["config"],
                    help="print the effective configuration")
+
+
+def _build_cmd_core_5(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: core."""
     core = sub.add_parser("core", aliases=CLI_ALIASES["core"],
                           help="config truth: what is in effect and why "
                                "(provenance), env classification, audit")
@@ -351,6 +774,10 @@ def _parser() -> argparse.ArgumentParser:
     core.add_argument("key", nargs="?", default="",
                       help="dotted config key for explain")
     core.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_context_6(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: context."""
     context = sub.add_parser("context", aliases=CLI_ALIASES["context"],
                              help="context assembly inspection: budget "
                                   "profiles, preview, waste, cache, compact")
@@ -365,8 +792,15 @@ def _parser() -> argparse.ArgumentParser:
                          choices=["priority", "cache", "rot"])
     context.add_argument("--json", action="store_true",
                          help="Output as JSON")
+
+
+def _build_cmd_setup_7(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: setup."""
     sub.add_parser("setup", aliases=CLI_ALIASES["setup"], help="guided model setup wizard")
 
+
+def _build_cmd_brain_8(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: brain."""
     brain = sub.add_parser("brain", aliases=CLI_ALIASES["brain"],
                            help="talk to the Brain facade: ask, judge, status",
                            description=("nm brain ask \"<prompt>\" [--kind KIND] [--timeout S]\n"
@@ -392,6 +826,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="per-call deadline in seconds")
     brain_sub.add_parser("status", help="Brain.diagnose(): provider health, failure classes")
 
+
+def _build_cmd_models_9(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: models."""
     models = sub.add_parser("models", aliases=CLI_ALIASES["models"],
                             help="inspect the model registry and catalog")
     models.add_argument("--catalog", action="store_true", help="list the curated catalog")
@@ -407,8 +844,6 @@ def _parser() -> argparse.ArgumentParser:
     models.add_argument("--draft", default="",
                         help="with --promote-local: small draft GGUF for "
                              "speculative decoding (llama-server --draft-model)")
-    # Broker actions (nomorals.cmdline.commands.models).  Positional and
-    # optional so every pre-existing flag above keeps working unchanged.
     models.add_argument("model_action", nargs="?", default=None,
                         choices=["list", "add", "remove", "benchmark", "use", "select", "setup",
                                "provision", "status", "plan", "verify", "repair", "purge", "update", "force", "doctor"],
@@ -449,6 +884,9 @@ def _parser() -> argparse.ArgumentParser:
     models.add_argument("--rounds", type=int, default=5,
                         help="benchmark: probe rounds to measure (default: 5)")
 
+
+def _build_cmd_data_10(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: data."""
     data = sub.add_parser("data", aliases=CLI_ALIASES["data"], help="fine-tune data: catalog, base models, persona mix")
     data.add_argument("action", nargs="?", default="catalog",
                       choices=["catalog", "models", "mix"],
@@ -467,6 +905,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="mix: output base path (default: <data dir>/persona-mix)")
     data.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_tools_11(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: tools."""
     tools = sub.add_parser("tools", aliases=CLI_ALIASES["tools"], help="list available tools and their capabilities")
     tools.add_argument("--schema", action="store_true", help="emit full JSON schemas")
     tools.add_argument("--dashboard", action="store_true", help="registry/policy audit dashboard")
@@ -482,6 +923,9 @@ def _parser() -> argparse.ArgumentParser:
     tools.add_argument("--limit", type=int, default=0,
                        help="max tools to list (0 = unlimited, the default)")
 
+
+def _build_cmd_ci_12(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: ci."""
     ci = sub.add_parser("ci", aliases=CLI_ALIASES["ci"],
                         help="CI contract checks (thin-caller workflows)")
     ci.add_argument("ci_action", nargs="?", default="check",
@@ -493,6 +937,9 @@ def _parser() -> argparse.ArgumentParser:
                     help="repository root (default: current directory)")
     ci.add_argument("--json", action="store_true", help="emit JSON")
 
+
+def _build_cmd_memory_13(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: memory."""
     memory = sub.add_parser("memory", aliases=CLI_ALIASES["memory"],
                             help="inspect and query memory")
     memory.add_argument("--query", default="")
@@ -506,7 +953,6 @@ def _parser() -> argparse.ArgumentParser:
                         help="confirm forgetting in confirm modes")
     memory.add_argument("--stats", action="store_true")
     memory.add_argument("--remember", default="")
-    # Prompt 11 subcommands — the flat flags above keep working for compat
     mem_sub = memory.add_subparsers(dest="memory_action")
     mem_sub.add_parser("show", help="show the user model Devon currently sees")
     m_list = mem_sub.add_parser("list", help="list raw memory records")
@@ -602,6 +1048,9 @@ def _parser() -> argparse.ArgumentParser:
     m_thread.add_argument("chat_key")
     m_thread.add_argument("--limit", type=int, default=50)
 
+
+def _build_cmd_owner_14(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: owner."""
     owner = sub.add_parser("owner", aliases=CLI_ALIASES["owner"], help="owner identity seal (ingrained in code)")
     owner_sub = owner.add_subparsers(dest="owner_action")
     owner_sub.add_parser("seal",
@@ -612,13 +1061,21 @@ def _parser() -> argparse.ArgumentParser:
     owner_sub.add_parser("whoami",
                          help="show the ingrained owner identities")
 
+
+def _build_cmd_power_15(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: power."""
     power = sub.add_parser("power", aliases=CLI_ALIASES["power"], help="power mode")
     power_sub = power.add_subparsers(dest="power_action")
     power_sub.add_parser("unlock",
                          help="unlock power mode via owner seal "
                               "(prompts securely)")
     power_sub.add_parser("lock", help="lock power mode")
+    _shared['power_sub'] = power_sub
 
+
+def _build_cmd_pulse_16(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: pulse."""
+    power_sub = _shared['power_sub']
     pulse = sub.add_parser("pulse", aliases=CLI_ALIASES["pulse"],
                            help="morning-pulse pipeline: run it now, or inspect its schedule",
                            description="nm pulse run — run the pipeline now (news -> briefing -> voice -> deliver)\n"
@@ -661,10 +1118,11 @@ def _parser() -> argparse.ArgumentParser:
     power_sched.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_benchmark_17(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: benchmark."""
     bench = sub.add_parser("benchmark", aliases=CLI_ALIASES["benchmark"],
                            help="K3 scoreboard: benchmark the agent system")
-    # not required: bare `nm benchmark` runs the whole scoreboard, and the
-    # alias-map test parses every alias with no action
     bench_sub = bench.add_subparsers(dest="benchmark_action")
     b_run = bench_sub.add_parser("run", help="run a suite or all suites")
     b_run.add_argument("suite", nargs="?", default="all",
@@ -684,12 +1142,18 @@ def _parser() -> argparse.ArgumentParser:
     b_cmp.add_argument("run_a", help="baseline run id")
     b_cmp.add_argument("run_b", help="challenger run id")
 
+
+def _build_cmd_run_18(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: run."""
     agent = sub.add_parser("run", aliases=CLI_ALIASES["run"],
                            help="run a goal through the orchestrator")
     agent.add_argument("goal", nargs="+")
     agent.add_argument("--max-steps", type=int, default=8)
     agent.add_argument("--no-reflect", action="store_true")
 
+
+def _build_cmd_agent_19(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: agent."""
     modes = sub.add_parser(
         "agent",
         help="agent modes: adaptive | autonomous | planning (combinable)")
@@ -699,6 +1163,9 @@ def _parser() -> argparse.ArgumentParser:
     modes.add_argument("--chat", default="cli",
                        help="chat key whose default to set (default: cli)")
 
+
+def _build_cmd_ask_20(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: ask."""
     ask = sub.add_parser("ask", aliases=CLI_ALIASES["ask"],
                          help="single-turn chat with the active model")
     ask.add_argument("prompt", nargs="+")
@@ -707,6 +1174,9 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--temperature", type=float, default=0.7)
     ask.add_argument("--model", default="", help="hot-swap to this provider for this call")
 
+
+def _build_cmd_backup_21(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: backup."""
     backup = sub.add_parser("backup", aliases=CLI_ALIASES["backup"],
                             help="both backup systems, labelled: local snapshots (list/verify/prune/restore) + coordinator encrypted offsite (ship/run/drill)")
     backup.add_argument("verb", nargs="?",
@@ -721,6 +1191,9 @@ def _parser() -> argparse.ArgumentParser:
     backup.add_argument("--restore", default="")
     backup.add_argument("--push", action="store_true", help="push the latest backup to git")
 
+
+def _build_cmd_snapshot_22(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: snapshot."""
     snapshot = sub.add_parser("snapshot",
                               help="point-in-time snapshots of live state")
     snapshot.add_argument("snapshot_action",
@@ -733,6 +1206,9 @@ def _parser() -> argparse.ArgumentParser:
                           help="restore over a running/dirty system")
     snapshot.add_argument("--json", action="store_true")
 
+
+def _build_cmd_recover_23(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: recover."""
     recover = sub.add_parser("recover",
                              help="recover from the last good snapshot")
     recover.add_argument("snapshot_id", nargs="?", default="",
@@ -741,6 +1217,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="non-interactive: assume yes to all prompts")
     recover.add_argument("--json", action="store_true")
 
+
+def _build_cmd_update_24(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: update."""
     update = sub.add_parser("update",
                             help="transactional self-update with auto-rollback")
     update.add_argument("--no-pull", action="store_true",
@@ -763,6 +1242,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="launcher home for --package "
                         "(default: ~/.nomorals)")
 
+
+def _build_cmd_golden_25(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: golden."""
     golden = sub.add_parser("golden",
                             help="golden end-to-end mission drills")
     golden.add_argument("golden_action",
@@ -774,6 +1256,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="real multi-minute drill instead of the unit version")
     golden.add_argument("--json", action="store_true")
 
+
+def _build_cmd_missions_26(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: missions."""
     missions = sub.add_parser("missions", aliases=CLI_ALIASES["missions"],
                               help="list, run, resume, or inspect missions")
     missions.add_argument("--start", default="", help="start a new mission with this goal")
@@ -804,11 +1289,18 @@ def _parser() -> argparse.ArgumentParser:
     missions.add_argument("--resume-status", default="",
                           help="lift a pause and report the mission's status")
 
+
+def _build_cmd_serve_27(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: serve."""
     serve = sub.add_parser("serve", aliases=CLI_ALIASES["serve"], help="start the HTTP API server")
     serve.add_argument("--host", default=None,
                        help="bind host (default: settings api.host)")
     serve.add_argument("--port", type=int, default=None,
                        help="bind port (default: settings api.port)")
+
+
+def _build_cmd_tui_28(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: tui."""
     tui = sub.add_parser("tui", aliases=CLI_ALIASES["tui"], help="start the interactive terminal UI")
     tui.add_argument("--max-history", type=int, default=None,
                      help="history ceiling for this launch "
@@ -816,6 +1308,10 @@ def _parser() -> argparse.ArgumentParser:
     tui.add_argument("--max-lines", type=int, default=None,
                      help="scrollback ceiling for this launch "
                           "(0 = unlimited; default: NM_TUI_MAX_LINES or 2000)")
+
+
+def _build_cmd_stream_29(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: stream."""
     stream = sub.add_parser("stream", aliases=CLI_ALIASES["stream"],
                             help="SSE live event stream: serve the timeline over HTTP")
     stream.add_argument("action", nargs="?", default="serve",
@@ -833,9 +1329,9 @@ def _parser() -> argparse.ArgumentParser:
     stream.add_argument("--json", action="store_true",
                         help="status: emit JSON instead of prose")
 
-    # Anime + characters + shows + studio + stream + publicface + pulses
-    # (standalone census queue #22): one console verb per organ, each a
-    # thin shell over the organ's brain tool — never a second dispatch.
+
+def _build_cmd_anime_30(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: anime."""
     anime_p = sub.add_parser("anime", aliases=CLI_ALIASES["anime"],
         help="anime/manga lookup: title, character, staff, studio, lists, favorites",
         description=("nm anime title frieren · character gojo · studio mappa\n"
@@ -860,6 +1356,9 @@ def _parser() -> argparse.ArgumentParser:
     anime_p.add_argument("--json", action="store_true",
                          help="emit JSON instead of prose")
 
+
+def _build_cmd_characters_31(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: characters."""
     characters_p = sub.add_parser("characters", aliases=CLI_ALIASES["characters"],
         help="character bank: list, cast, talk, direct, scene, podcast, arc, create",
         description=("nm characters list · cast <purpose> [topic] · talk <name> <message>\n"
@@ -878,6 +1377,9 @@ def _parser() -> argparse.ArgumentParser:
     characters_p.add_argument("--json", action="store_true",
                               help="emit JSON instead of prose")
 
+
+def _build_cmd_shows_32(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: shows."""
     shows_p = sub.add_parser("shows", aliases=CLI_ALIASES["shows"],
         help="podcast/radio shows: list, create, episode, publish, tick",
         description=("nm shows list · create <title> [--text 'schedule | voices,comma | bed_track']\n"
@@ -901,6 +1403,9 @@ def _parser() -> argparse.ArgumentParser:
     shows_p.add_argument("--json", action="store_true",
                          help="emit JSON instead of prose")
 
+
+def _build_cmd_extensions_33(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: extensions."""
     extensions_p = sub.add_parser("extensions", aliases=CLI_ALIASES["extensions"],
         help="Studio extensions: list, install, enable, disable, theme, panels",
         description=("nm extensions [list] · install <path-or-url> [--sha256 … --size N]\n"
@@ -922,6 +1427,9 @@ def _parser() -> argparse.ArgumentParser:
     extensions_p.add_argument("--json", action="store_true",
                               help="emit JSON instead of prose")
 
+
+def _build_cmd_publicface_34(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: publicface."""
     publicface_p = sub.add_parser("publicface", aliases=CLI_ALIASES["publicface"],
         help="publishing gate: status, list, draft, approve, publish, unpublish, remove, scan",
         description=("nm publicface status · list · public · show <id>\n"
@@ -947,6 +1455,9 @@ def _parser() -> argparse.ArgumentParser:
     publicface_p.add_argument("--json", action="store_true",
                               help="emit JSON instead of prose")
 
+
+def _build_cmd_pulses_35(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: pulses."""
     pulses_p = sub.add_parser("pulses", aliases=CLI_ALIASES["pulses"],
         help="pulse timezone anchor: status, confirm, drift, fire, adopt",
         description=("nm pulses status · confirm · drift · fire [slot|HH:MM] · adopt\n"
@@ -960,10 +1471,17 @@ def _parser() -> argparse.ArgumentParser:
                           help="slot name or HH:MM (fire)")
     pulses_p.add_argument("--json", action="store_true",
                           help="emit JSON instead of prose")
+
+
+def _build_cmd_queue_36(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: queue."""
     queue = sub.add_parser("queue", aliases=CLI_ALIASES["queue"],
                            help="inspect the durable work queue")
     queue.add_argument("--topic", default="")
 
+
+def _build_cmd_sent_37(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sent."""
     sent_cmd = sub.add_parser("sent", aliases=CLI_ALIASES["sent"],
                               help="show chat delivery receipts from the durable outbox")
     sent_cmd.add_argument("--to", default="",
@@ -974,7 +1492,9 @@ def _parser() -> argparse.ArgumentParser:
     sent_cmd.add_argument("--json", action="store_true",
                           help="emit JSON instead of prose")
 
-    # Additional subcommands expected by tests
+
+def _build_cmd_commands_38(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: commands."""
     commands = sub.add_parser("commands", aliases=CLI_ALIASES["commands"], help="list available commands")
     commands.add_argument("filter", nargs="*", default=[],
                           help="group/name filter, or words for an intent search")
@@ -983,6 +1503,9 @@ def _parser() -> argparse.ArgumentParser:
                           help="audit CLI vs chat vs brain-tool parity "
                                "(counts, overlap, named gaps)")
 
+
+def _build_cmd_status_39(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: status."""
     status_p = sub.add_parser(
         "status",
         aliases=CLI_ALIASES["status"],
@@ -995,6 +1518,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     status_p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_sysprofile_40(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sysprofile."""
     sysprofile_p = sub.add_parser(
         "sysprofile",
         aliases=CLI_ALIASES["sysprofile"],
@@ -1012,10 +1538,15 @@ def _parser() -> argparse.ArgumentParser:
                               help="print only the one-line summary")
     sysprofile_p.add_argument("--gaps", action="store_true",
                               help="print only the honest gaps")
+    sysprofile_p.add_argument("--health", action="store_true",
+                              help="department health/metrics/learning, no scan")
     sysprofile_p.add_argument("--refresh", action="store_true",
                               help="re-detect against the live watcher and "
                                    "name what changed")
 
+
+def _build_cmd_session_41(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: session."""
     session_p = sub.add_parser(
         "session",
         aliases=CLI_ALIASES["session"],
@@ -1031,6 +1562,9 @@ def _parser() -> argparse.ArgumentParser:
                            help="verb and arguments (list|show|end)")
     session_p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_chat_42(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: chat."""
     chat_p = sub.add_parser(
         "chat",
         aliases=CLI_ALIASES["chat"],
@@ -1047,6 +1581,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="verb and arguments (platforms|doctor|outbox)")
     chat_p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_mind_43(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: mind."""
     mind_p = sub.add_parser(
         "mind",
         aliases=CLI_ALIASES["mind"],
@@ -1063,14 +1600,17 @@ def _parser() -> argparse.ArgumentParser:
                         help="Action to perform")
     mind_p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_zip_44(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: zip."""
     zip_cmd = sub.add_parser("zip", aliases=CLI_ALIASES["zip"], help="create and manage zip archives")
     zip_cmd.add_argument("action", nargs="?", default="list")
     zip_cmd.add_argument("path", nargs="?", default="")
     zip_cmd.add_argument("--dest", default="")
 
-    # File-class wiring: console twin of the /files chat command.
-    # Same control as chat (files/chat.py) — CLI and chat stay in sync
-    # by delegating to the same function.
+
+def _build_cmd_file_45(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: file."""
     file_cmd = sub.add_parser("file", aliases=CLI_ALIASES["file"],
         help="the file class: info, shelve, pack, unpack, send, ingest, exhibit",
         description=("nm file — the file class from the console\n"
@@ -1083,6 +1623,9 @@ def _parser() -> argparse.ArgumentParser:
     file_cmd.add_argument("task", nargs="*", default=[], help="verb and arguments")
     file_cmd.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_deliver_46(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: deliver."""
     deliver_cmd = sub.add_parser("deliver", aliases=CLI_ALIASES["deliver"],
                                  help="create-and-deliver flows: generate -> zip -> send")
     dsub = deliver_cmd.add_subparsers(dest="deliver_action")
@@ -1119,7 +1662,8 @@ def _parser() -> argparse.ArgumentParser:
     d_send.add_argument("--json", action="store_true", help="Output as JSON")
 
 
-    # Agent-tool subcommands
+def _build_cmd_autonomy_47(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: autonomy."""
     autonomy = sub.add_parser("autonomy", aliases=CLI_ALIASES["autonomy"], help="Manage autonomous agent operations")
     autonomy.add_argument("action", nargs="?", default="status",
                          choices=["status", "tick", "report", "enable", "disable", "budget", "on", "off", "ledger"],
@@ -1138,6 +1682,9 @@ def _parser() -> argparse.ArgumentParser:
     autonomy.add_argument("--window", default="24",
                           help="ledger action: summary window in hours (default 24)")
 
+
+def _build_cmd_cognition_48(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: cognition."""
     cognition = sub.add_parser(
         "cognition", aliases=CLI_ALIASES["cognition"],
         help="Inspect Devon's cognition: failures, calibration, "
@@ -1159,6 +1706,9 @@ def _parser() -> argparse.ArgumentParser:
     cognition.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_why_49(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: why."""
     why = sub.add_parser("why", help="explain an autonomous firing "
                                      "(autonomy why-store); 'run' runs "
                                      "due unified work once")
@@ -1166,6 +1716,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="a firing id, or 'run'")
     why.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_agency_50(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: agency."""
     agency = sub.add_parser(
         "agency", help="agency systems: status/initiatives/views/"
                        "readiness/run-shift (separate core/expansion "
@@ -1177,6 +1730,9 @@ def _parser() -> argparse.ArgumentParser:
     agency.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_goal_51(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: goal."""
     goal = sub.add_parser("goal", aliases=CLI_ALIASES["goal"], help="Create and manage goals")
     goal.add_argument("action", nargs="?", default="list",
                      choices=["list", "create", "get", "update", "delete", "replan",
@@ -1202,6 +1758,9 @@ def _parser() -> argparse.ArgumentParser:
     goal.add_argument("--limit", default="20", help="max rows to list")
     goal.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_idea_52(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: idea."""
     idea = sub.add_parser("idea", aliases=CLI_ALIASES["idea"],
                           help="Capture and manage ideas")
     idea.add_argument("action", nargs="?", default="list",
@@ -1229,6 +1788,9 @@ def _parser() -> argparse.ArgumentParser:
     idea.add_argument("--user", default="owner", help="user id for idea storage")
     idea.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_goals_53(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: goals."""
     goals = sub.add_parser("goals", aliases=CLI_ALIASES["goals"],
                            help="Goal classes: board, briefing, review, "
                                 "create/re-file goals by domain class")
@@ -1253,6 +1815,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="user id for goal storage")
     goals.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_mission_54(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: mission."""
     mission = sub.add_parser("mission", aliases=CLI_ALIASES["mission"],
                              help="Mission control and planning")
     mission.add_argument("action", nargs="?", default="plan",
@@ -1266,6 +1831,9 @@ def _parser() -> argparse.ArgumentParser:
     mission.add_argument("--confirm", action="store_true",
                         help="required for redrive: actually create the new mission")
 
+
+def _build_cmd_skill_55(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: skill."""
     skill = sub.add_parser("skill", aliases=CLI_ALIASES["skill"],
                            help="Executable skill packages: "
                                 "list/install/enable/disable/run/benchmark/compile/compiled "
@@ -1309,6 +1877,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="scaffold: comma-separated tool names for the chain")
     skill.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_control_56(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: control."""
     control = sub.add_parser("control",
                              help="Control plane: discover agents, route goals, govern MCP, OpenAPI→MCP, skills, receipts")
     control.add_argument("action", nargs="?", default="agents",
@@ -1338,6 +1909,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="receipts: how many to show")
     control.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_mcp_57(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: mcp."""
     mcp = sub.add_parser("mcp", aliases=CLI_ALIASES["mcp"],
                          help="MCP both ways: external servers (client) and Devon's own server")
     mcp.add_argument("action", nargs="?", default="status",
@@ -1359,6 +1933,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="serve: principal grant")
     mcp.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_project_58(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: project."""
     project = sub.add_parser("project", aliases=CLI_ALIASES["project"],
                              help="Manage projects")
     project.add_argument("action", nargs="?", default="list",
@@ -1371,6 +1948,9 @@ def _parser() -> argparse.ArgumentParser:
     project.add_argument("--id", default="", help="Project ID (alternative to positional)")
     project.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_kg_59(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: kg."""
     kg = sub.add_parser("kg", help="Knowledge graph operations")
     kg.add_argument("action", nargs="?", default="stats",
                     choices=["stats", "consolidate", "communities", "top",
@@ -1378,6 +1958,10 @@ def _parser() -> argparse.ArgumentParser:
                     help="Action to perform")
     kg.add_argument("--limit", default="10", help="rows to show (top/communities)")
     kg.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_simulate_60(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: simulate."""
     sim = sub.add_parser("simulate", aliases=CLI_ALIASES["simulate"],
                          help="Sandbox simulator: dry-run, run, compare, risk-classify commands")
     sim_sub = sim.add_subparsers(dest="simulate_action", required=True)
@@ -1396,6 +1980,10 @@ def _parser() -> argparse.ArgumentParser:
     sim_risk.add_argument("cmd", help="shell command to classify")
     for _sp in (sim_dry, sim_run, sim_cmp, sim_risk):
         _sp.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_research_loop_61(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: research-loop."""
     rl = sub.add_parser("research-loop", aliases=CLI_ALIASES["research-loop"],
                         help="always-on research loop: status, tick, topics")
     rl.add_argument("action", nargs="?", default="status",
@@ -1409,6 +1997,10 @@ def _parser() -> argparse.ArgumentParser:
     rl.add_argument("--max-topics", type=int, default=0,
                     help="tick: max topics per cycle (default: loop default)")
     rl.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_arena_research_62(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: arena-research."""
     ar = sub.add_parser("arena-research", aliases=CLI_ALIASES["arena-research"],
                         help="arena researcher: Devon surveying herself — status, tick, survey, proposals")
     ar.add_argument("action", nargs="?", default="status",
@@ -1418,6 +2010,10 @@ def _parser() -> argparse.ArgumentParser:
     ar.add_argument("--max-proposals", type=int, default=0,
                     help="tick: max proposals filed per cycle (default: organ default)")
     ar.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_code_63(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: code."""
     code = sub.add_parser("code", aliases=CLI_ALIASES["code"],
         help="Coding agent: run a task, review diffs, run tests",
         description=("nm code \"<task>\" [--file F] [--accept CMD] [--max-iters N] [--root DIR]\n"
@@ -1425,8 +2021,6 @@ def _parser() -> argparse.ArgumentParser:
                      "nm code test [--changed] [--root DIR]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    # `task` takes the remaining words so `nm code review` / `nm code test`
-    # work as subcommands without argparse subparser conflicts.
     code.add_argument("task", nargs="*", default=[],
                       help='task to run, or "review [ref]" / "test"')
     code.add_argument("--file", default="main.py", help="target file for the task")
@@ -1442,6 +2036,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="plan approval gate: auto (complex plans pause), "
                            "always, never (default: auto)")
 
+
+def _build_cmd_graph_64(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: graph."""
     graph = sub.add_parser("graph", aliases=CLI_ALIASES["graph"],
         help="Queryable code graph: build, who-calls, calls, where, owner, search",
         description=("nm graph build [--root DIR] [--force]\n"
@@ -1454,7 +2051,6 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     graph_sub = graph.add_subparsers(dest="graph_action", required=True)
-
     def _graph_common(sub_p: argparse.ArgumentParser, *,
                       limit: bool = False) -> None:
         # Common flags live on every subparser: argparse does not
@@ -1466,7 +2062,6 @@ def _parser() -> argparse.ArgumentParser:
         if limit:
             sub_p.add_argument("--limit", type=int, default=20,
                                help="max rows (default: 20)")
-
     g_build = graph_sub.add_parser("build", help="build/rebuild the code graph")
     g_build.add_argument("--force", action="store_true",
                          help="re-parse every file, ignore fingerprints")
@@ -1487,6 +2082,9 @@ def _parser() -> argparse.ArgumentParser:
     g_search.add_argument("query", help="free-text query")
     _graph_common(g_search, limit=True)
 
+
+def _build_cmd_fleet_65(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fleet."""
     fleet = sub.add_parser("fleet", aliases=CLI_ALIASES["fleet"],
         help="Parallel coding-agent fleet: create, dispatch, board, review, approve",
         description=("nm fleet create --repo DIR [--name NAME] [--base REV]\n"
@@ -1540,6 +2138,9 @@ def _parser() -> argparse.ArgumentParser:
     f_cleanup.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_trace_66(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: trace."""
     trace = sub.add_parser("trace", aliases=CLI_ALIASES["trace"],
         help="Journal trace/replay view: list, show, replay one conversation",
         description=("nm trace list [--limit N] [--channel X] [--agent Y]\n"
@@ -1549,13 +2150,11 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     trace_sub = trace.add_subparsers(dest="trace_action", required=True)
-
     def _trace_common(sub_p: argparse.ArgumentParser) -> None:
         # Common flags live on every subparser: argparse does not
         # inherit parent-parser arguments into subparsers.
         sub_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
-
     t_list = trace_sub.add_parser("list", help="recent traces, newest first")
     t_list.add_argument("--limit", type=int, default=10,
                         help="max traces (default: 10)")
@@ -1581,6 +2180,9 @@ def _parser() -> argparse.ArgumentParser:
                           help="JSON object (or a JSON file) keyed by span id")
     _trace_common(t_replay)
 
+
+def _build_cmd_prompt_67(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: prompt."""
     prompt = sub.add_parser("prompt", aliases=CLI_ALIASES["prompt"],
         help="Prompt compiler: compile a task's prompt from its graded journal",
         description=("nm prompt compile <task> [--game-id X --npc-id Y | --char-id Z] [--validate] [--timeout S]\n"
@@ -1590,13 +2192,11 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     prompt_sub = prompt.add_subparsers(dest="prompt_action", required=True)
-
     def _prompt_common(sub_p: argparse.ArgumentParser) -> None:
         # Common flags live on every subparser: argparse does not
         # inherit parent-parser arguments into subparsers.
         sub_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
-
     p_compile = prompt_sub.add_parser("compile", help="compile a task's prompt from its graded journal")
     p_compile.add_argument("task", help="task to compile (npc_dialogue | character_dialogue)")
     p_compile.add_argument("--game-id", default="",
@@ -1622,6 +2222,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="version to show (default: latest)")
     _prompt_common(p_show)
 
+
+def _build_cmd_media_68(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: media."""
     media = sub.add_parser("media", aliases=CLI_ALIASES["media"],
         help="Edit images and video from plain language",
         description=("nm media edit <file> \"<instruction>\" [--dry-run] [--wait]\n"
@@ -1703,8 +2306,7 @@ def _parser() -> argparse.ArgumentParser:
                      "video <id> [--narrate]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    from .commands.media import _artist_action_parsers as _add_artist
-
+    _add_artist = _artist_action_parsers
     _add_artist(m_artist.add_subparsers(dest="artist_action",
                                         required=True))
     for _act, _help in (("status", "honest media standalone status: engines, backends, caps"),
@@ -1714,6 +2316,10 @@ def _parser() -> argparse.ArgumentParser:
         _p = media_sub.add_parser(_act, help=_help)
         _p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_artist_69(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: artist."""
+    _add_artist = _artist_action_parsers
     artist = sub.add_parser("artist", aliases=CLI_ALIASES["artist"],
         help="Artist IDE: build the scene before generating (ArtCraft port)",
         description=("nm artist list | create <title> [--width W --height H] | "
@@ -1729,6 +2335,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_artist(artist.add_subparsers(dest="artist_action", required=True))
 
+
+def _build_cmd_trendops_70(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: trendops."""
     trendops = sub.add_parser("trendops", aliases=CLI_ALIASES["trendops"],
         help="Trend-driven video editing: cut footage to a trend format",
         description=("nm trendops list [--root DIR]\n"
@@ -1742,7 +2351,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     trendops_sub = trendops.add_subparsers(dest="trendops_action",
                                            required=True)
-
     def _trendops_common(sub_p: argparse.ArgumentParser) -> None:
         sub_p.add_argument(
             "--root",
@@ -1750,7 +2358,6 @@ def _parser() -> argparse.ArgumentParser:
                  "default: ~/workspace/devon/.trendops)")
         sub_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
-
     t_list = trendops_sub.add_parser(
         "list", aliases=["formats"], help="list live trend formats")
     _trendops_common(t_list)
@@ -1796,6 +2403,9 @@ def _parser() -> argparse.ArgumentParser:
     t_remove.add_argument("slug", help="trend format slug")
     _trendops_common(t_remove)
 
+
+def _build_cmd_studio_71(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: studio."""
     studio = sub.add_parser("studio", aliases=CLI_ALIASES["studio"],
         help="Pro edit sessions: filters, grading, layers, AI edits, templates",
         description=("nm studio presets\n"
@@ -1893,19 +2503,15 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     studio_sub = studio.add_subparsers(dest="studio_action", required=True)
-
     def _s_json(p):
         p.add_argument("--json", action="store_true", help="Output as JSON")
-
     s_presets = studio_sub.add_parser("presets", help="list studio presets")
     _s_json(s_presets)
-
     s_filter = studio_sub.add_parser("filter", help="apply a filter preset")
     s_filter.add_argument("file", help="image file (workspace-relative)")
     s_filter.add_argument("preset", help="filter preset name")
     s_filter.add_argument("--strength", type=float, default=1.0)
     _s_json(s_filter)
-
     s_grade = studio_sub.add_parser("grade", help="color grade an image")
     s_grade.add_argument("file", help="image file (workspace-relative)")
     s_grade.add_argument("--temperature", type=float, default=0.0)
@@ -1914,7 +2520,6 @@ def _parser() -> argparse.ArgumentParser:
     s_grade.add_argument("--contrast", type=float, default=1.0)
     s_grade.add_argument("--vignette", type=float, default=0.0)
     _s_json(s_grade)
-
     s_text = studio_sub.add_parser("text", help="add pro text to an image")
     s_text.add_argument("file", help="image file (workspace-relative)")
     s_text.add_argument("text", help="the text to render")
@@ -1922,7 +2527,6 @@ def _parser() -> argparse.ArgumentParser:
     s_text.add_argument("--size", type=int, default=64)
     s_text.add_argument("--color", default="white")
     _s_json(s_text)
-
     s_ai = studio_sub.add_parser("ai", help="AI instruction edit "
                                  "('make it sunset')")
     s_ai.add_argument("file", help="image file (workspace-relative)")
@@ -1944,7 +2548,6 @@ def _parser() -> argparse.ArgumentParser:
     s_ai.add_argument("--height", type=int, default=None,
                       help="output height")
     _s_json(s_ai)
-
     s_gen = studio_sub.add_parser("generate", help="text-to-image "
                                   "('a sunset over mountains')")
     s_gen.add_argument("prompt", help="text prompt for generation")
@@ -1974,7 +2577,6 @@ def _parser() -> argparse.ArgumentParser:
     s_gen.add_argument("--out", default=None,
                        help="output file (workspace-relative)")
     _s_json(s_gen)
-
     s_i2i = studio_sub.add_parser("img2img", help="image-to-image: restyle "
                                   "or make variations of an image")
     s_i2i.add_argument("file", help="source image (workspace-relative)")
@@ -1989,7 +2591,6 @@ def _parser() -> argparse.ArgumentParser:
     s_i2i.add_argument("--guidance", type=float, default=None)
     s_i2i.add_argument("--backend", default=None)
     _s_json(s_i2i)
-
     s_inp = studio_sub.add_parser("inpaint", help="regenerate a masked "
                                   "region via prompt")
     s_inp.add_argument("file", help="source image (workspace-relative)")
@@ -2002,7 +2603,6 @@ def _parser() -> argparse.ArgumentParser:
     s_inp.add_argument("--guidance", type=float, default=None)
     s_inp.add_argument("--backend", default=None)
     _s_json(s_inp)
-
     s_outp = studio_sub.add_parser("outpaint", help="extend the canvas and "
                                    "AI-fill the new border")
     s_outp.add_argument("file", help="source image (workspace-relative)")
@@ -2017,7 +2617,6 @@ def _parser() -> argparse.ArgumentParser:
     s_outp.add_argument("--guidance", type=float, default=None)
     s_outp.add_argument("--backend", default=None)
     _s_json(s_outp)
-
     s_bg = studio_sub.add_parser("bg-remove", help="remove image background "
                                  " (-> transparent PNG)")
     s_bg.add_argument("file", help="source image (workspace-relative)")
@@ -2027,7 +2626,6 @@ def _parser() -> argparse.ArgumentParser:
                       help="chroma key color (name/hex), default: corners")
     s_bg.add_argument("--tolerance", type=int, default=40)
     _s_json(s_bg)
-
     s_layer = studio_sub.add_parser(
         "layer", help="Photoshop-style layer stack: new/add/list/flatten",
         description="nm studio layer new 1920 1080 --bg white --stack s.json\n"
@@ -2038,14 +2636,12 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     layer_sub = s_layer.add_subparsers(dest="layer_action", required=True)
-
     l_new = layer_sub.add_parser("new", help="new empty layer stack")
     l_new.add_argument("width", type=int)
     l_new.add_argument("height", type=int)
     l_new.add_argument("--bg", default="white", help="canvas color")
     l_new.add_argument("--stack", required=True, help="stack JSON file")
     _s_json(l_new)
-
     l_ai = layer_sub.add_parser("add-image", help="add an image layer")
     l_ai.add_argument("stack", help="stack JSON file")
     l_ai.add_argument("image", help="image file (workspace-relative)")
@@ -2056,7 +2652,6 @@ def _parser() -> argparse.ArgumentParser:
                       help="x,y pixels (default 0,0)")
     l_ai.add_argument("--scale", type=float, default=None)
     _s_json(l_ai)
-
     l_at = layer_sub.add_parser("add-text", help="add a text layer")
     l_at.add_argument("stack", help="stack JSON file")
     l_at.add_argument("text", help="the text to render")
@@ -2067,7 +2662,6 @@ def _parser() -> argparse.ArgumentParser:
     l_at.add_argument("--opacity", type=float, default=1.0)
     l_at.add_argument("--blend", default="normal")
     _s_json(l_at)
-
     l_as = layer_sub.add_parser("add-shape", help="add a shape layer")
     l_as.add_argument("stack", help="stack JSON file")
     l_as.add_argument("shape", help="rect|ellipse|line")
@@ -2078,11 +2672,9 @@ def _parser() -> argparse.ArgumentParser:
     l_as.add_argument("--opacity", type=float, default=1.0)
     l_as.add_argument("--blend", default="normal")
     _s_json(l_as)
-
     l_ls = layer_sub.add_parser("list", help="list layers in a stack")
     l_ls.add_argument("stack", help="stack JSON file")
     _s_json(l_ls)
-
     l_set = layer_sub.add_parser("set", help="tweak a layer")
     l_set.add_argument("stack", help="stack JSON file")
     l_set.add_argument("id", help="layer id (see list)")
@@ -2093,43 +2685,35 @@ def _parser() -> argparse.ArgumentParser:
     l_set.add_argument("--move", default=None, help="x,y pixels")
     l_set.add_argument("--rename", default=None)
     _s_json(l_set)
-
     l_rm = layer_sub.add_parser("remove", help="remove a layer")
     l_rm.add_argument("stack", help="stack JSON file")
     l_rm.add_argument("id", help="layer id (see list)")
     _s_json(l_rm)
-
     l_flat = layer_sub.add_parser("flatten", help="flatten stack to an image")
     l_flat.add_argument("stack", help="stack JSON file")
     l_flat.add_argument("--out", default=None,
                         help="output PNG (default: <stack>_flat.png)")
     _s_json(l_flat)
-
     s_upscale = studio_sub.add_parser("upscale", help="upscale an image "
                                       "(Lanczos)")
     s_upscale.add_argument("file", help="image file (workspace-relative)")
     s_upscale.add_argument("--scale", type=float, default=2.0,
                            help="scale factor (default 2.0)")
     _s_json(s_upscale)
-
-    # -- OpenCV / scikit-image advanced ops (media-edit extra) ----------
     def _s_cv_file(p, help_text):
         p.add_argument("file", help="image file (workspace-relative)")
         _s_json(p)
         return p
-
     s_denoise = studio_sub.add_parser("denoise", help="OpenCV denoise "
                                       "(nlmeans/bilateral)")
     _s_cv_file(s_denoise, "image file")
     s_denoise.add_argument("--strength", type=float, default=10.0)
     s_denoise.add_argument("--method", default="nlmeans",
                            choices=["nlmeans", "bilateral"])
-
     s_edges = studio_sub.add_parser("edges", help="Canny edge detection")
     _s_cv_file(s_edges, "image file")
     s_edges.add_argument("--low", type=float, default=100.0)
     s_edges.add_argument("--high", type=float, default=200.0)
-
     s_inpcv = studio_sub.add_parser("inpaint-cv", help="OpenCV inpainting "
                                     "(Telea/NS)")
     _s_cv_file(s_inpcv, "image file")
@@ -2137,7 +2721,6 @@ def _parser() -> argparse.ArgumentParser:
                          help="l,t,r,b box or mask image file")
     s_inpcv.add_argument("--method", default="telea",
                          choices=["telea", "ns"])
-
     s_clone = studio_sub.add_parser("clone", help="seamless clone onto a "
                                     "background (Poisson blending)")
     _s_cv_file(s_clone, "image file")
@@ -2147,27 +2730,22 @@ def _parser() -> argparse.ArgumentParser:
                          help="paste center x (default: image center)")
     s_clone.add_argument("--y", type=int, default=None,
                          help="paste center y (default: image center)")
-
     s_sharp = studio_sub.add_parser("sharpen", help="unsharp-mask "
                                     "sharpening (OpenCV)")
     _s_cv_file(s_sharp, "image file")
     s_sharp.add_argument("--amount", type=float, default=1.0)
     s_sharp.add_argument("--sigma", type=float, default=1.0)
-
     s_cartoon = studio_sub.add_parser("cartoon", help="cartoon stylization")
     _s_cv_file(s_cartoon, "image file")
-
     s_sketch = studio_sub.add_parser("sketch", help="pencil-sketch "
                                      "stylization")
     _s_cv_file(s_sketch, "image file")
     s_sketch.add_argument("--sigma", type=float, default=21.0)
-
     s_persp = studio_sub.add_parser("perspective", help="perspective "
                                     "correction (auto document detect)")
     _s_cv_file(s_persp, "image file")
     s_persp.add_argument("--corners", default=None,
                          help="x1,y1;x2,y2;x3,y3;x4,y4 (default: auto)")
-
     s_grab = studio_sub.add_parser("grabcut", help="GrabCut foreground "
                                    "extraction")
     _s_cv_file(s_grab, "image file")
@@ -2175,44 +2753,36 @@ def _parser() -> argparse.ArgumentParser:
                         help="l,t,r,b subject box (default: auto inset)")
     s_grab.add_argument("--background", default="transparent",
                         choices=["transparent", "blur", "white"])
-
     s_rescale = studio_sub.add_parser("rescale", help="high-quality "
                                       "rescaling (scikit-image)")
     _s_cv_file(s_rescale, "image file")
     s_rescale.add_argument("--scale", type=float, default=2.0)
     s_rescale.add_argument("--order", type=int, default=3)
-
     s_expo = studio_sub.add_parser("exposure", help="exposure correction "
                                    "(scikit-image)")
     _s_cv_file(s_expo, "image file")
     s_expo.add_argument("--mode", default="adaptive",
                         choices=["gamma", "log", "adaptive"])
     s_expo.add_argument("--gamma", type=float, default=1.0)
-
     s_mhist = studio_sub.add_parser("match-hist", help="match color "
                                     "histogram to a reference image")
     _s_cv_file(s_mhist, "image file")
     s_mhist.add_argument("--reference", required=True,
                          help="reference image file (workspace-relative)")
-
     s_thresh = studio_sub.add_parser("threshold", help="adaptive "
                                       "binarization (scikit-image)")
     _s_cv_file(s_thresh, "image file")
     s_thresh.add_argument("--method", default="sauvola",
                           choices=["sauvola", "niblack", "otsu"])
-
-    # -- full capability set: detection, deconvolution, segmentation ----
     s_feat = studio_sub.add_parser("features", help="ORB feature detection "
                                    "visualization")
     _s_cv_file(s_feat, "image file")
     s_feat.add_argument("--n", type=int, default=500,
                         help="max keypoints (default 500)")
-
     s_km = studio_sub.add_parser("kmeans", help="color quantization to k "
                                  "dominant colors")
     _s_cv_file(s_km, "image file")
     s_km.add_argument("--k", type=int, default=8)
-
     s_deblur = studio_sub.add_parser("deblur", help="deconvolution deblur "
                                      "(scikit-image)")
     _s_cv_file(s_deblur, "image file")
@@ -2220,29 +2790,24 @@ def _parser() -> argparse.ArgumentParser:
                           help="blur kernel diameter (default 5)")
     s_deblur.add_argument("--method", default="wiener",
                           choices=["wiener", "richardson_lucy"])
-
     s_sp = studio_sub.add_parser("superpixels", help="SLIC superpixel "
                                  "segmentation overlay")
     _s_cv_file(s_sp, "image file")
     s_sp.add_argument("--n", type=int, default=100,
                       help="number of segments (default 100)")
-
     s_wb = studio_sub.add_parser("white-balance", help="automatic white "
                                  "balance")
     _s_cv_file(s_wb, "image file")
     s_wb.add_argument("--method", default="grayworld",
                       choices=["grayworld", "maxwhite"])
-
     s_al = studio_sub.add_parser("autolevels", help="auto histogram levels")
     _s_cv_file(s_al, "image file")
     s_al.add_argument("--cutoff", type=float, default=0.5)
-
     s_ct = studio_sub.add_parser("color-transfer", help="Reinhard color "
                                  "transfer from a reference image")
     _s_cv_file(s_ct, "image file")
     s_ct.add_argument("--reference", required=True,
                       help="reference image file (workspace-relative)")
-
     s_pano = studio_sub.add_parser("panorama", help="stitch overlapping "
                                    "photos into a panorama")
     _s_cv_file(s_pano, "image file")
@@ -2250,90 +2815,74 @@ def _parser() -> argparse.ArgumentParser:
                         help="additional frames (workspace-relative)")
     s_pano.add_argument("--mode", default="panorama",
                         choices=["panorama", "scans"])
-
     s_be = studio_sub.add_parser("backends", help="show image-op backend "
                                  "availability and selection")
     _s_json(s_be)
-
-    # -- pro retouch / color / compositing (free path) -----------------
     s_ret = studio_sub.add_parser("retouch", help="frequency-separation "
                                   "skin/tone smoothing")
     _s_cv_file(s_ret, "image file")
     s_ret.add_argument("--radius", type=float, default=8.0)
     s_ret.add_argument("--amount", type=float, default=0.7)
-
     s_tm = studio_sub.add_parser("tonemap", help="HDR-style local tone "
                                  "mapping")
     _s_cv_file(s_tm, "image file")
     s_tm.add_argument("--method", default="mantiuk",
                       choices=["mantiuk", "drago", "reinhard"])
     s_tm.add_argument("--saturation", type=float, default=1.0)
-
     s_de = studio_sub.add_parser("detail", help="edge-preserving detail "
                                  "enhancement")
     _s_cv_file(s_de, "image file")
     s_de.add_argument("--sigma-s", type=float, default=10.0)
     s_de.add_argument("--sigma-r", type=float, default=0.15)
-
     s_sty = studio_sub.add_parser("stylize", help="watercolor-style "
                                   "rendering")
     _s_cv_file(s_sty, "image file")
     s_sty.add_argument("--sigma-s", type=float, default=60.0)
     s_sty.add_argument("--sigma-r", type=float, default=0.6)
-
     s_cl = studio_sub.add_parser("clarity", help="local-contrast punch")
     _s_cv_file(s_cl, "image file")
     s_cl.add_argument("--amount", type=float, default=0.5)
     s_cl.add_argument("--radius", type=float, default=24.0)
-
     s_sh = studio_sub.add_parser("shadows", help="shadow/highlight "
                                  "recovery")
     _s_cv_file(s_sh, "image file")
     s_sh.add_argument("--shadows", type=float, default=0.3)
     s_sh.add_argument("--highlights", type=float, default=0.3)
-
     s_dh = studio_sub.add_parser("dehaze", help="haze/fog removal (dark "
                                  "channel prior)")
     _s_cv_file(s_dh, "image file")
     s_dh.add_argument("--omega", type=float, default=0.95)
-
     s_sc = studio_sub.add_parser("seamcarve", help="content-aware shrinking")
     _s_cv_file(s_sc, "image file")
     s_sc.add_argument("--width", type=int, default=None)
     s_sc.add_argument("--height", type=int, default=None)
-
     s_ts = studio_sub.add_parser("tiltshift", help="tilt-shift miniature "
                                  "effect")
     _s_cv_file(s_ts, "image file")
     s_ts.add_argument("--center", type=float, default=0.5)
     s_ts.add_argument("--size", type=float, default=0.25)
     s_ts.add_argument("--blur", type=float, default=15.0)
-
     s_sel = studio_sub.add_parser("selective", help="selective color "
                                   "(one hue stays, rest goes mono)")
     _s_cv_file(s_sel, "image file")
     s_sel.add_argument("--hue", type=float, default=0.0)
     s_sel.add_argument("--width", type=float, default=30.0)
-
     s_splt = studio_sub.add_parser("split-tone", help="tint shadows and "
                                    "highlights independently")
     _s_cv_file(s_splt, "image file")
     s_splt.add_argument("--shadows", default="30,60,120")
     s_splt.add_argument("--highlights", default="200,180,140")
     s_splt.add_argument("--strength", type=float, default=0.5)
-
     s_cur = studio_sub.add_parser("curves", help="tonal curves")
     _s_cv_file(s_cur, "image file")
     s_cur.add_argument("--points", default="0,0;255,255",
                        help="in,out;in,out;... (0..255)")
     s_cur.add_argument("--channel", default="rgb",
                        choices=["rgb", "r", "g", "b"])
-
     s_lut = studio_sub.add_parser("lut", help="apply a .cube 3D LUT")
     _s_cv_file(s_lut, "image file")
     s_lut.add_argument("--lut", required=True,
                        help=".cube LUT file (workspace-relative)")
-
     s_bgr = studio_sub.add_parser("bg-replace", help="cut subject out and "
                                   "drop on a new background")
     _s_cv_file(s_bgr, "image file")
@@ -2342,7 +2891,6 @@ def _parser() -> argparse.ArgumentParser:
     s_bgr.add_argument("--rect", default=None,
                        help="l,t,r,b subject box (default: auto inset)")
     s_bgr.add_argument("--feather", type=float, default=2.0)
-
     s_tmpl = studio_sub.add_parser("template", help="build a template project")
     s_tmpl.add_argument("name", help="podcast-clip, quote-card, "
                                     "product-showcase, meme, slideshow")
@@ -2351,7 +2899,6 @@ def _parser() -> argparse.ArgumentParser:
     s_tmpl.add_argument("--wait", action="store_true",
                         help="with video: block until the job finishes")
     _s_json(s_tmpl)
-
     s_proj = studio_sub.add_parser("project", help="save/load/render projects")
     s_proj.add_argument("action", choices=["save", "render", "describe"])
     s_proj.add_argument("file", nargs="?", default=None,
@@ -2362,14 +2909,12 @@ def _parser() -> argparse.ArgumentParser:
                         help="save: op chain as JSON list")
     s_proj.add_argument("--wait", action="store_true")
     _s_json(s_proj)
-
     s_batch = studio_sub.add_parser("batch", help="apply a project to a folder")
     s_batch.add_argument("dir", help="source directory (workspace-relative)")
     s_batch.add_argument("project", help="saved studio project file")
     s_batch.add_argument("--pattern", default="*.jpg")
     s_batch.add_argument("--out-dir", default=None)
     _s_json(s_batch)
-
     s_cmp = studio_sub.add_parser("compare", help="before/after comparison")
     s_cmp.add_argument("file", help="image file (workspace-relative)")
     s_cmp.add_argument("--ops", default="[]",
@@ -2377,11 +2922,17 @@ def _parser() -> argparse.ArgumentParser:
     s_cmp.add_argument("--mode", default="side-by-side",
                        choices=["side-by-side", "split", "stacked", "html"])
     _s_json(s_cmp)
-
     s_gen = studio_sub.add_parser("gen-status",
                                   help="generative backend status")
     _s_json(s_gen)
+    _shared['_s_json'] = _s_json
+    _shared['studio_sub'] = studio_sub
 
+
+def _build_cmd_account_72(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: account."""
+    _s_json = _shared['_s_json']
+    studio_sub = _shared['studio_sub']
     account = sub.add_parser("account", aliases=CLI_ALIASES["account"],
         help="account creation flows (solver-first CAPTCHA handling)",
         description=("nm account create --service github [--username U] [--email E]\n"
@@ -2450,7 +3001,6 @@ def _parser() -> argparse.ArgumentParser:
                          help="max messages to show (default: 10)")
     a_inbox.add_argument("--json", action="store_true",
                          help="output as JSON")
-
     a_login = account_sub.add_parser(
         "login", help="log in to an existing account with the vault password "
                       "(restores the stored session when it is still valid; "
@@ -2473,7 +3023,6 @@ def _parser() -> argparse.ArgumentParser:
                               "still valid")
     a_login.add_argument("--json", action="store_true",
                          help="output as JSON")
-
     a_storelogin = account_sub.add_parser(
         "store-login", help="save an EXISTING login into the vault "
                             "(hidden prompt — the password is never "
@@ -2486,7 +3035,6 @@ def _parser() -> argparse.ArgumentParser:
                                    "provisioning registry's, when known)")
     a_storelogin.add_argument("--json", action="store_true",
                               help="output as JSON")
-
     a_default = account_sub.add_parser(
         "default", help="set/clear the default account for a service "
                         "(account switching)")
@@ -2497,7 +3045,6 @@ def _parser() -> argparse.ArgumentParser:
                            help="clear the default instead of setting one")
     a_default.add_argument("--json", action="store_true",
                            help="output as JSON")
-
     a_rotate = account_sub.add_parser(
         "rotate", help="generate a fresh password and rotate the vault "
                        "credential to it")
@@ -2521,7 +3068,6 @@ def _parser() -> argparse.ArgumentParser:
                           help="skip the solver, fail on CAPTCHA instead")
     a_rotate.add_argument("--json", action="store_true",
                           help="output as JSON")
-
     a_health = account_sub.add_parser(
         "health", help="check account health: vault state, session health, "
                        "and an optional server-side probe (locked / needs "
@@ -2534,7 +3080,6 @@ def _parser() -> argparse.ArgumentParser:
                           help="logged-in-only URL for the server-side check")
     a_health.add_argument("--json", action="store_true",
                           help="output as JSON")
-
     a_status = account_sub.add_parser(
         "status", help="vault state + counts (the accounts brain tool's "
                        "status, from the console)")
@@ -2551,8 +3096,6 @@ def _parser() -> argparse.ArgumentParser:
                         help="include deactivated accounts")
     a_list.add_argument("--json", action="store_true",
                         help="output as JSON")
-
-    # --- more OpenCV/ffmpeg frame-level video ops ---
     s_vslow = studio_sub.add_parser(
         "vslowmo", help="slow motion with interpolated frames")
     s_vslow.add_argument("file", help="video file (workspace-relative)")
@@ -2566,14 +3109,12 @@ def _parser() -> argparse.ArgumentParser:
     s_vslow.add_argument("--backend", default="auto",
                          choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vslow)
-
     s_vrev = studio_sub.add_parser("vreverse", help="play video backwards")
     s_vrev.add_argument("file", help="video file (workspace-relative)")
     s_vrev.add_argument("--out-dir", default=None)
     s_vrev.add_argument("--backend", default="auto",
                         choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vrev)
-
     s_vboom = studio_sub.add_parser(
         "vboomerang", help="forward-then-backward loop of a slice")
     s_vboom.add_argument("file", help="video file (workspace-relative)")
@@ -2583,7 +3124,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vboom.add_argument("--backend", default="auto",
                          choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vboom)
-
     s_vblur = studio_sub.add_parser(
         "vblurry", help="find blurry/out-of-focus frames")
     s_vblur.add_argument("file", help="video file (workspace-relative)")
@@ -2593,7 +3133,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vblur.add_argument("--backend", default="auto",
                          choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vblur)
-
     s_vheat = studio_sub.add_parser(
         "vheatmap", help="heatmap of where motion happened")
     s_vheat.add_argument("file", help="video file (workspace-relative)")
@@ -2601,7 +3140,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vheat.add_argument("--backend", default="auto",
                          choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vheat)
-
     s_vsplit = studio_sub.add_parser(
         "vsplit", help="split video into one file per scene")
     s_vsplit.add_argument("file", help="video file (workspace-relative)")
@@ -2615,7 +3153,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vsplit.add_argument("--backend", default="auto",
                           choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vsplit)
-
     s_vkb = studio_sub.add_parser("vkenburns",
                                   help="Ken Burns pan/zoom on a still image")
     s_vkb.add_argument("file", help="image file (workspace-relative)")
@@ -2629,7 +3166,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vkb.add_argument("--backend", default="auto",
                        choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vkb)
-
     s_vss = studio_sub.add_parser("vslideshow",
                                   help="image slideshow with transitions")
     s_vss.add_argument("images", nargs="+",
@@ -2643,7 +3179,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vss.add_argument("--backend", default="auto",
                        choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vss)
-
     s_vch = studio_sub.add_parser("vchroma",
                                   help="green-screen key over a background")
     s_vch.add_argument("file", help="video file (workspace-relative)")
@@ -2656,7 +3191,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vch.add_argument("--backend", default="auto",
                        choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vch)
-
     s_vpip = studio_sub.add_parser("vpip", help="picture-in-picture overlay")
     s_vpip.add_argument("main", help="main video (workspace-relative)")
     s_vpip.add_argument("overlay", help="overlay video/image")
@@ -2668,7 +3202,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vpip.add_argument("--backend", default="auto",
                         choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vpip)
-
     s_vfr = studio_sub.add_parser("vfreeze",
                                   help="hold a frame as a still clip")
     s_vfr.add_argument("file", help="video file (workspace-relative)")
@@ -2678,7 +3211,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vfr.add_argument("--backend", default="auto",
                        choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vfr)
-
     s_vdn = studio_sub.add_parser("vdenoise", help="reduce video noise")
     s_vdn.add_argument("file", help="video file (workspace-relative)")
     s_vdn.add_argument("--strength", type=float, default=1.0)
@@ -2686,8 +3218,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vdn.add_argument("--backend", default="auto",
                        choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vdn)
-
-    # --- OpenCV frame-level video ops (nomorals.media_edit.cv_video) ---
     s_vframes = studio_sub.add_parser(
         "vframes", help="extract exact video frames (OpenCV)")
     s_vframes.add_argument("file", help="video file (workspace-relative)")
@@ -2703,7 +3233,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vframes.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vframes)
-
     s_vfilter = studio_sub.add_parser(
         "vfilter", help="per-frame video filter (OpenCV)")
     s_vfilter.add_argument("file", help="video file (workspace-relative)")
@@ -2717,7 +3246,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vfilter.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vfilter)
-
     s_vtl = studio_sub.add_parser(
         "vtimelapse", help="speed up video by frame sampling (OpenCV)")
     s_vtl.add_argument("file", help="video file (workspace-relative)")
@@ -2727,7 +3255,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vtl.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vtl)
-
     s_vstab = studio_sub.add_parser(
         "vstabilize", help="basic video stabilization (OpenCV)")
     s_vstab.add_argument("file", help="video file (workspace-relative)")
@@ -2739,7 +3266,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vstab.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vstab)
-
     s_vhl = studio_sub.add_parser(
         "vhighlights", help="detect scene changes / motion (OpenCV)")
     s_vhl.add_argument("file", help="video file (workspace-relative)")
@@ -2751,7 +3277,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vhl.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vhl)
-
     s_vthumb = studio_sub.add_parser(
         "vthumb", help="frame-accurate thumbnail at a timestamp (OpenCV)")
     s_vthumb.add_argument("file", help="video file (workspace-relative)")
@@ -2762,7 +3287,6 @@ def _parser() -> argparse.ArgumentParser:
     s_vthumb.add_argument("--backend", default="auto",
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vthumb)
-
     s_vprev = studio_sub.add_parser(
         "vpreview", help="contact-sheet preview grid (OpenCV)")
     s_vprev.add_argument("file", help="video file (workspace-relative)")
@@ -2774,6 +3298,9 @@ def _parser() -> argparse.ArgumentParser:
                            choices=["auto", "opencv", "ffmpeg", "python"])
     _s_json(s_vprev)
 
+
+def _build_cmd_captcha_73(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: captcha."""
     captcha = sub.add_parser("captcha", aliases=CLI_ALIASES["captcha"],
         help="captcha detection and solving for browser automation",
         description=("nm captcha detect --html FILE | --url URL\n"
@@ -2819,6 +3346,9 @@ def _parser() -> argparse.ArgumentParser:
     c_solve.add_argument("--json", action="store_true",
                          help="output as JSON")
 
+
+def _build_cmd_fonts_74(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fonts."""
     fonts = sub.add_parser("fonts", aliases=CLI_ALIASES["fonts"],
         help="her stocked font library: stock / verify / browse",
         description=("nm fonts stock --pack DIR [--build] "
@@ -2879,6 +3409,9 @@ def _parser() -> argparse.ArgumentParser:
                                   help="one family's registry record")
     f_info.add_argument("family")
 
+
+def _build_cmd_bet_75(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: bet."""
     bet = sub.add_parser("bet", aliases=CLI_ALIASES["bet"],
         help="sports bet analyst: ensemble ML, value + Kelly staking (analysis only)",
         description=("nm bet analyze [--home H --away A | --league L] "
@@ -2914,6 +3447,9 @@ def _parser() -> argparse.ArgumentParser:
     b_rc.add_argument("--score", required=True, help="HG-AG, e.g. 2-1")
     b_rc.add_argument("--league", default="GEN")
 
+
+def _build_cmd_apk_76(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: apk."""
     apk_p = sub.add_parser("apk", aliases=CLI_ALIASES["apk"],
         help="ApkForge: land, dissect, edit, build + sign and diff APKs (A1 + A2 workbench)",
         description=("nm apk status\n"
@@ -3012,7 +3548,11 @@ def _parser() -> argparse.ArgumentParser:
     a_rd = apk_sub.add_parser("read", help="read one text file (smali above all) from a project's decoded tree")
     a_rd.add_argument("project")
     a_rd.add_argument("target")
+    _shared['apk_sub'] = apk_sub
 
+
+def _build_cmd_braineval_77(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: braineval."""
     be_p = sub.add_parser("braineval", aliases=CLI_ALIASES["braineval"],
         help="Brain eval pack: grade a model rung (capability / freedom / tool fluency) through Devon's router",
         description=("nm braineval run [--rung groq|chain|local|mock] [--model M] [--base-url U] [--suites capability,refusal,tools] [--limit N]\n"
@@ -3037,7 +3577,12 @@ def _parser() -> argparse.ArgumentParser:
     be_cmp = be_sub.add_parser("compare", help="two runs side by side (default: the last two)")
     be_cmp.add_argument("run_a", nargs="?", default="")
     be_cmp.add_argument("run_b", nargs="?", default="")
+    _shared['be_sub'] = be_sub
 
+
+def _build_cmd_sandbox_78(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sandbox."""
+    be_sub = _shared['be_sub']
     sb_p = sub.add_parser("sandbox", aliases=CLI_ALIASES["sandbox"],
         help="Sandbox live proof: hostile probes against the real sandbox backend",
         description=("nm sandbox proof\n"
@@ -3048,6 +3593,60 @@ def _parser() -> argparse.ArgumentParser:
     sb_sub.add_parser("proof", help="prove the sandbox backend enforces its claimed guarantees (namespace tier where available, rlimit floor plus honest flags elsewhere)")
     be_sub.add_parser("status", help="pack integrity + eval store + last run at a glance")
 
+
+def _build_cmd_godtier_79(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: godtier."""
+    gt_p = sub.add_parser("godtier", aliases=CLI_ALIASES["godtier"],
+        help="God-tier scorecard studio: completeness census of every module/class + ranked work queue (proxies, not proof)",
+        description=("nm godtier [summary|weakest|package|module|json] [--name TARGET] [--limit N] [--full]"),
+    )
+    gt_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                      help="scorecard action and flags, passed through")
+
+
+def _build_cmd_verify_matrix_80(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: verify-matrix."""
+    vm_p = sub.add_parser("verify-matrix", aliases=CLI_ALIASES["verify-matrix"],
+        help="Verification studio: verified/unverified capability matrix across providers, backends, bridges, tools",
+        description=("nm verify-matrix [summary|list|domain|gaps|record] [--json] (record needs --domain --name --status --result --evidence)"),
+    )
+    vm_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                      help="matrix action and flags, passed through")
+
+
+def _build_cmd_deep_eval_81(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: deep-eval."""
+    de_p = sub.add_parser("deep-eval", aliases=CLI_ALIASES["deep-eval"],
+        help="Deep eval studio: reasoning/tool-use/long-horizon/self-correction/freedom departments with quality bars",
+        description=("nm deep-eval [status|suites|selftest|run-mock] [--suites a,b] [--limit N] [--json]"),
+    )
+    de_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                      help="deep-eval action and flags, passed through")
+
+
+def _build_cmd_wiki_82(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: wiki."""
+    wiki_p = sub.add_parser("wiki", aliases=CLI_ALIASES["wiki"],
+        help="Wiki department: pages, indexed search, integrity, learning",
+        description=("nm wiki [self-test|health|doctor|integrity|metrics]"),
+    )
+    wiki_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                        help="wiki action and flags, passed through")
+
+
+def _build_cmd_recruit_83(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: recruit."""
+    recruit_p = sub.add_parser("recruit", aliases=CLI_ALIASES["recruit"],
+        help="Recruitment department: vacancies, candidate pipeline, funnel, learning",
+        description=("nm recruit [self-test|health|doctor|integrity|metrics]"),
+    )
+    recruit_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
+                           help="recruitment action and flags, passed through")
+
+
+def _build_cmd_re_84(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: re."""
+    apk_sub = _shared['apk_sub']
     re_p = sub.add_parser("re", aliases=CLI_ALIASES["re"],
         help="Reverse engineering: evidence-led static inspection of binaries (built-in spine + self-provisioned Ghidra rung)",
         description=("nm re status\n"
@@ -3146,6 +3745,9 @@ def _parser() -> argparse.ArgumentParser:
     a_se.add_argument("platform")
     a_se.add_argument("chat_id")
 
+
+def _build_cmd_desk_85(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: desk."""
     desk_p = sub.add_parser("desk", aliases=CLI_ALIASES["desk"],
         help="betting desk: crash pattern lab, verdicts library, timed signal calls (analysis only)",
         description=("nm desk status\\n"
@@ -3173,9 +3775,25 @@ def _parser() -> argparse.ArgumentParser:
     desk_sub.add_parser("provision", help="desk API key state (drive from chat: /desk provision <service>)")
 
 
-    # census #15: health/life/family/household/identity/people/preferences
-    from .commands.health import add_health_parser
-    add_health_parser(sub, CLI_ALIASES["health"])
+def _build_cmd_health_86(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: health."""
+    health = sub.add_parser(
+        "health", aliases=CLI_ALIASES["health"],
+        help="health organ: timeline, readiness, patterns, form, caps",
+        description='``nm health`` — the health organ on the console.\n\n    nm health [status] [--json]\n    nm health caps | help | failures [--limit N]\n    nm health log <text...> | search <text...> | ask <question...>\n    nm health timeline [n] | summary [days]      (0 = all)\n    nm health readiness | week | patterns [--days N]\n    nm health route <symptoms...> | costs | prep [symptoms...]\n    nm health visited <notes...> | exercise <tail...>\n    nm health meal <photo> | proof <photo>\n    nm health form <video> <exercise> | gait <video>\n    nm health gate | burnout | family\n\nSame service layer chat ``/health`` and the ``health`` brain tool\nrun (``nomorals.health.service.health_action``) over the same\nowner-scoped timeline. Tracking/coaching only — not a doctor.\nExit 0 on success, 1 when the action reports not-ok (honest gaps\nincluded: no synced biometrics, vision unavailable, empty usage).',
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    health.add_argument("health_query", nargs="*", default=[],
+                        help="action and its arguments (see nm health help)")
+    health.add_argument("--days", type=int, default=None,
+                        help="summary/patterns window in days (0 = all)")
+    health.add_argument("--limit", type=int, default=None,
+                        help="timeline/search/failures rows (0 = all)")
+    health.add_argument("--json", action="store_true",
+                        help="Output as JSON")
+
+
+def _build_cmd_household_87(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: household."""
     household_p = sub.add_parser(
         "household", aliases=CLI_ALIASES["household"],
         help="shared household: commitments/calendar/assets/audit")
@@ -3183,6 +3801,10 @@ def _parser() -> argparse.ArgumentParser:
     household_p.add_argument("--json", action="store_true", help="Output as JSON")
     household_p.add_argument("household_args", nargs="*", default=[],
                              help="verb and arguments (status|commitments|calendar|assets|add ...|done <id>|audit|members)")
+
+
+def _build_cmd_family_88(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: family."""
     family_p = sub.add_parser(
         "family", aliases=CLI_ALIASES["family"],
         help="private household members/items (CLI parity for /family)")
@@ -3190,6 +3812,10 @@ def _parser() -> argparse.ArgumentParser:
     family_p.add_argument("--json", action="store_true", help="Output as JSON")
     family_p.add_argument("family_args", nargs="*", default=[],
                           help="verb and arguments (list|add|revoke|role|item|items|show|share|delete|audit|check|policy)")
+
+
+def _build_cmd_iddocs_89(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: iddocs."""
     iddocs_p = sub.add_parser("iddocs", aliases=CLI_ALIASES["iddocs"],
         help="identity documents: list, add, expiring, overdue, renew, show, status, remind (vault refs only)")
     iddocs_p.add_argument("iddocs_action", nargs="?", default="list",
@@ -3198,6 +3824,10 @@ def _parser() -> argparse.ArgumentParser:
                           help="Action to perform")
     iddocs_p.add_argument("iddocs_rest", nargs="*", default=[], help="action arguments")
     iddocs_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_life_90(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: life."""
     life_p = sub.add_parser("life", aliases=CLI_ALIASES["life"],
         help="life archive: list, add, show, search, status (append-only)")
     life_p.add_argument("life_action", nargs="?", default="list",
@@ -3205,6 +3835,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="Action to perform")
     life_p.add_argument("life_rest", nargs="*", default=[], help="action arguments")
     life_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_people_91(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: people."""
     people_p = sub.add_parser("people", aliases=CLI_ALIASES["people"],
         help="people spine: list, show, add, note, search, closeness, status")
     people_p.add_argument("people_action", nargs="?", default="list",
@@ -3213,10 +3847,18 @@ def _parser() -> argparse.ArgumentParser:
                           help="Action to perform")
     people_p.add_argument("people_rest", nargs="*", default=[], help="action arguments")
     people_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_prefs_92(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: prefs."""
     prefs_p = sub.add_parser("prefs", aliases=CLI_ALIASES["prefs"],
         help="learned cross-domain taste (same store as chat /prefs)")
     prefs_p.add_argument("prefs_args", nargs=argparse.REMAINDER,
                          help="status|list|show|like|dislike|rank|signals|learn|clear ...")
+
+
+def _build_cmd_profile_93(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: profile."""
     profile_p = sub.add_parser("profile", aliases=CLI_ALIASES["profile"],
         help="switchable per-person profile (same service as chat /profile)")
     profile_p.add_argument("profile_action", nargs="?", default="list",
@@ -3229,6 +3871,9 @@ def _parser() -> argparse.ArgumentParser:
                            help="chat key the switch/status applies to")
     profile_p.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_decisions_94(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: decisions."""
     decisions_p = sub.add_parser("decisions", aliases=CLI_ALIASES["decisions"],
         help="decision journal: list, add, resolve, review, calibration, whatif, rfc",
         description=("nm decisions [status] · list\\n"
@@ -3251,6 +3896,9 @@ def _parser() -> argparse.ArgumentParser:
     decisions_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_commitments_95(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: commitments."""
     commitments_p = sub.add_parser("commitments", aliases=CLI_ALIASES["commitments"],
         help="obligation layer: list, add, kept, broken, cancel, overdue, due, reliability, verify, household, extract, audit",
         description=("nm commitments [status] · list\\n"
@@ -3272,6 +3920,9 @@ def _parser() -> argparse.ArgumentParser:
     commitments_p.add_argument("--json", action="store_true",
                                help="Output as JSON")
 
+
+def _build_cmd_markets_96(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: markets."""
     markets_p = sub.add_parser("markets", aliases=CLI_ALIASES["markets"],
         help="markets desk: BTC/stocks pattern lab, verdicts library, timed signal calls (analysis only)",
         description=("nm markets status\\n"
@@ -3291,6 +3942,9 @@ def _parser() -> argparse.ArgumentParser:
     markets_sub.add_parser("collect", help="fetch daily + hourly bars")
     markets_sub.add_parser("sources", help="market sources on the registry")
 
+
+def _build_cmd_pattern_97(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: pattern."""
     pattern_p = sub.add_parser("pattern", aliases=CLI_ALIASES["pattern"],
         help="pattern study: plain-words market patterns proven against history, watched live (analysis only)",
         description=("nm pattern study <rule>\n"
@@ -3323,6 +3977,9 @@ def _parser() -> argparse.ArgumentParser:
     p_remove.add_argument("pattern_id", help="pattern id from nm pattern list")
     p_remove.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_pump_98(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: pump."""
     pump_p = sub.add_parser("pump", aliases=CLI_ALIASES["pump"],
         help="pump.fun intelligence desk: dossiers, de-rug gate, graded signal calls (signals only — never trades)",
         description=("nm pump board [--min-composite F] [--max-rug F] "
@@ -3383,6 +4040,9 @@ def _parser() -> argparse.ArgumentParser:
     pump_sub.add_parser("sources", help="memecoin sources on the registry")
     pump_sub.add_parser("provision", help="keyed RPC tier state (drive from chat: /pump provision helius)")
 
+
+def _build_cmd_weather_99(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: weather."""
     wx = sub.add_parser("weather", aliases=CLI_ALIASES["weather"],
         help="live weather + USA situations + timezone utilities (keyless)",
         description=("nm weather now [PLACE]\n"
@@ -3407,6 +4067,9 @@ def _parser() -> argparse.ArgumentParser:
     w_tz.add_argument("from_zone", nargs="?", default=None)
     w_tz.add_argument("to_zone", nargs="?", default=None)
 
+
+def _build_cmd_scene_100(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: scene."""
     scene = sub.add_parser("scene", aliases=CLI_ALIASES["scene"],
         help="Spawn actors into a Scene3D document",
         description=("nm scene spawn --scene FILE --kind "
@@ -3514,6 +4177,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="scene3d document path")
     s_tick.add_argument("--json", action="store_true",
                         help="print the tick result as JSON")
+
+
+def _build_cmd_voice_101(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: voice."""
     voice = sub.add_parser("voice", aliases=CLI_ALIASES["voice"],
         help="Live voice loop: talk to Devon through your mic and speakers",
         description=("nm voice call [--turns N] [--profile P] [--device ID]\n"
@@ -3636,7 +4303,6 @@ def _parser() -> argparse.ArgumentParser:
     v_fetch.add_argument("--repo", default="",
                          help="override the HuggingFace repo id")
     v_fetch.add_argument("--json", action="store_true", help="Output as JSON")
-    # -- voice catalogue: named voices, switchable at runtime ---------------
     v_clone = voice_sub.add_parser(
         "clone", help="clone a voice from a reference clip into the catalogue")
     v_clone.add_argument("name", help="catalogue voice name")
@@ -3678,7 +4344,6 @@ def _parser() -> argparse.ArgumentParser:
     v_probe = voice_sub.add_parser(
         "probe", help="acoustic voice-print of a clip (clone quality)")
     v_probe.add_argument("audio", help="audio file path")
-    # -- realtime voice conversion: mic -> model -> speaker ---------------
     v_convert = voice_sub.add_parser(
         "convert", help="realtime voice conversion (mic -> model -> "
                         "speaker, or one wav file)")
@@ -3730,7 +4395,6 @@ def _parser() -> argparse.ArgumentParser:
                            help="live loop duration (0 = until Ctrl-C)")
     v_convert.add_argument("--device", default="default", help="device id")
     v_convert.add_argument("--json", action="store_true", help="Output as JSON")
-    # -- voice cache: converted audio + loaded models, with accounting --
     v_cache = voice_sub.add_parser(
         "cache",
         help="voice cache: converted-audio + loaded-model accounting",
@@ -3749,7 +4413,6 @@ def _parser() -> argparse.ArgumentParser:
                       "stay loaded until evicted)")
     v_cache_clear.add_argument("--json", action="store_true",
                                help="Output as JSON")
-    # -- live calls: Devon as a LiveKit room participant ---------------
     v_live = voice_sub.add_parser(
         "live", help="live voice + video in a LiveKit room (WebRTC)")
     live_sub = v_live.add_subparsers(dest="voice_live_action", required=True)
@@ -3829,7 +4492,6 @@ def _parser() -> argparse.ArgumentParser:
         "status", help="registry + model-cache status")
     v_svc_status.add_argument("--json", action="store_true",
                               help="Output as JSON")
-    # -- voice model bundles: one sealed .dvmodel file per voice --------
     v_model = voice_sub.add_parser(
         "model",
         help="voice model bundles: pack, inspect, unpack, register",
@@ -4012,6 +4674,9 @@ def _parser() -> argparse.ArgumentParser:
     v_probe.add_argument("--json", action="store_true",
                          help="Output as JSON")
 
+
+def _build_cmd_mocap_102(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: mocap."""
     mocap = sub.add_parser("mocap", aliases=CLI_ALIASES["mocap"],
         help="motion-capture state and the VTuber rig",
         description=("nm mocap status\\n"
@@ -4261,7 +4926,12 @@ def _parser() -> argparse.ArgumentParser:
         "--track", default="",
         help="track name (op=data)")
     m_kinect_sub.add_parser("status", help="probe the Kinect SDKs")
+    _shared['mocap_sub'] = mocap_sub
 
+
+def _build_cmd_cloudcam_103(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: cloudcam."""
+    mocap_sub = _shared['mocap_sub']
     cloudcam = sub.add_parser("cloudcam", aliases=CLI_ALIASES["cloudcam"],
         help="streamed point clouds: worker thread + ring buffer",
         description=("nm cloudcam start [--session NAME] "
@@ -4382,6 +5052,9 @@ def _parser() -> argparse.ArgumentParser:
         "--session", default="",
         help="ingest session name (empty = all sessions)")
 
+
+def _build_cmd_show_104(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: show."""
     show = sub.add_parser("show", aliases=CLI_ALIASES["show"],
         help="one live run of mocap + rig + cloudcam, through named states",
         description=("nm show create [--session NAME] [--take PATH.bvh] "
@@ -4514,6 +5187,9 @@ def _parser() -> argparse.ArgumentParser:
         _sub.add_argument("--session", default="default",
                           help="show name (default 'default')")
 
+
+def _build_cmd_vtuber_105(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: vtuber."""
     vtuber = sub.add_parser("vtuber", aliases=CLI_ALIASES["vtuber"],
         help="a scripted character performance on a stage",
         description=("nm vtuber character [<path.json>] [--name NAME]\\n"
@@ -4582,6 +5258,9 @@ def _parser() -> argparse.ArgumentParser:
         _sub.add_argument("--session", default="default",
                           help="show name (default 'default')")
 
+
+def _build_cmd_sceneproject_106(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sceneproject."""
     sceneproject = sub.add_parser(
         "sceneproject", aliases=CLI_ALIASES["sceneproject"],
         help="one directory tying scenes, takes, rigs and assets together",
@@ -4684,6 +5363,10 @@ def _parser() -> argparse.ArgumentParser:
     for _sub in sceneproject_sub.choices.values():
         _sub.add_argument("--name", default="default",
                           help="project name (default 'default')")
+
+
+def _build_cmd_facemcap_107(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: facemcap."""
     facemcap = sub.add_parser("facemcap", aliases=CLI_ALIASES["facemcap"],
         help="ARKit LiveLink CSV facial capture, as face takes",
         description=("nm facemcap load [--session NAME] --path "
@@ -4756,6 +5439,9 @@ def _parser() -> argparse.ArgumentParser:
         _sub.add_argument("--session", default="default",
                           help="face take name (default 'default')")
 
+
+def _build_cmd_facemesh_108(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: facemesh."""
     facemesh = sub.add_parser("facemesh", aliases=CLI_ALIASES["facemesh"],
         help="MediaPipe Face Mesh capture, as face takes",
         description=("nm facemesh capture [--session NAME] --path "
@@ -4790,6 +5476,9 @@ def _parser() -> argparse.ArgumentParser:
         _sub.add_argument("--session", default="default",
                           help="face take name (default 'default')")
 
+
+def _build_cmd_g2p_109(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: g2p."""
     g2p = sub.add_parser("g2p", aliases=CLI_ALIASES["g2p"],
         help="Pronounce English words in Arpabet",
         description=("nm g2p pronounce <word> [word ...]\n"
@@ -4819,6 +5508,10 @@ def _parser() -> argparse.ArgumentParser:
         "overrides tier (the owner's corrections, highest precedence)")
     g2p_override.add_argument("path",
                               help="CMUdict-format file to load")
+
+
+def _build_cmd_sentence_110(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sentence."""
     sentence = sub.add_parser("sentence", aliases=CLI_ALIASES["sentence"],
         help="Sentence tokenization + segmentation for TTS input",
         description=("nm sentence split <text...> [--json]\n"
@@ -4837,6 +5530,10 @@ def _parser() -> argparse.ArgumentParser:
         "tokens", help="show the token stream the segmenter "
         "decides on")
     s_tokens.add_argument("text", nargs="+", help="text to tokenize")
+
+
+def _build_cmd_smarthome_111(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: smarthome."""
     smarthome = sub.add_parser("smarthome", aliases=CLI_ALIASES["smarthome"],
         help="Smart home devices — WeMo + Z-Wave: discover, read, "
              "control (gated), subscribe",
@@ -4878,6 +5575,9 @@ def _parser() -> argparse.ArgumentParser:
     sm_bright.add_argument("--value", type=int, default=None,
                            help="brightness percent 0-100")
 
+
+def _build_cmd_installed_112(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: installed."""
     installed = sub.add_parser("installed", aliases=CLI_ALIASES["installed"],
         help="Installed apps on this machine — list, search, launch, "
              "running, focus, kill",
@@ -4951,6 +5651,10 @@ def _parser() -> argparse.ArgumentParser:
                              help="re-scan the machine now")
     installed_sub.add_parser("status",
                              help="cache provenance + TTL")
+
+
+def _build_cmd_host_113(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: host."""
     host = sub.add_parser("host", aliases=CLI_ALIASES["host"],
         help="the host machine itself — processes, host services, "
              "clipboard, notify, volume, brightness, display, "
@@ -5027,6 +5731,9 @@ def _parser() -> argparse.ArgumentParser:
     h_mic.add_argument("--seconds", type=float, default=5.0,
                        help="seconds to record (default 5)")
 
+
+def _build_cmd_os_114(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: os."""
     os_cmd = sub.add_parser("os", aliases=CLI_ALIASES["os"],
         help="Devon's own OS control plane — kernel, services, "
              "health, snapshots, resources",
@@ -5048,6 +5755,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="snapshot label")
     os_sub.add_parser("resources", help="resource budgets snapshot")
 
+
+def _build_cmd_computer_115(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: computer."""
     computer = sub.add_parser("computer", aliases=CLI_ALIASES["computer"],
         help="Devon's own desktop — sessions, perceive, act, run, "
              "takeover, stop",
@@ -5088,6 +5798,10 @@ def _parser() -> argparse.ArgumentParser:
     for _name in ("takeover", "handback", "stop", "resume"):
         _sub = computer_sub.add_parser(_name, help=f"{_name} the desktop")
         _sub.add_argument("--session", default="", help="session id")
+
+
+def _build_cmd_game_116(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: game."""
     game = sub.add_parser("game", aliases=CLI_ALIASES["game"],
         help="Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings, onboarding",
         description=("nm game list\n"
@@ -5143,6 +5857,10 @@ def _parser() -> argparse.ArgumentParser:
     g_onb.add_argument("onboarding_step", nargs="?", default="",
                        help="tutorial step for done, e.g. math or "
                             "tutorial_math")
+
+
+def _build_cmd_camwall_117(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: camwall."""
     camwall = sub.add_parser("camwall", aliases=CLI_ALIASES["camwall"],
         help="IP cameras wall — constantly refreshing cameras: load, "
              "start, export, serve",
@@ -5242,6 +5960,9 @@ def _parser() -> argparse.ArgumentParser:
                             help="exported wall directory")
     camwall_sub.add_parser("served", help="wall servers running now")
 
+
+def _build_cmd_env_118(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: env."""
     env = sub.add_parser("env", aliases=CLI_ALIASES["env"],
         help="Environment variables — get, list, check, status, dotenv",
         description=("nm env get <NAME> [--show] | list [PREFIX] [--all] | "
@@ -5282,6 +6003,9 @@ def _parser() -> argparse.ArgumentParser:
     e_dotenv.add_argument("path", nargs="?", default="",
                           help=".env file (default: first candidate)")
 
+
+def _build_cmd_robot_119(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: robot."""
     robot = sub.add_parser("robot", aliases=CLI_ALIASES["robot"],
         help="Robot daemon — drive a robot, map where it is, find it again",
         description=("nm robot list | create [NAME] | status [NAME] | "
@@ -5396,6 +6120,9 @@ def _parser() -> argparse.ArgumentParser:
     r_export.add_argument("robot", nargs="?", default="",
                           help="robot name (default default)")
 
+
+def _build_cmd_inbox_120(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: inbox."""
     inbox = sub.add_parser("inbox", aliases=CLI_ALIASES["inbox"],
         help="Drop-in inbox: drop a file, link, or note — Devon acts",
         description=("nm inbox list [--status pending] [--room slug]\n"
@@ -5431,6 +6158,9 @@ def _parser() -> argparse.ArgumentParser:
     i_sweep = inbox_sub.add_parser("sweep", help="run one inbox sweep cycle now")
     i_sweep.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_vision_121(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: vision."""
     vision = sub.add_parser("vision", aliases=CLI_ALIASES["vision"],
         help="See images: describe, read text, locate UI elements",
         description=("nm vision describe <file> [\"question\"]\n"
@@ -5504,6 +6234,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="optional question about the screenshot")
     v_shot.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_imggen_122(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: imggen."""
     imggen = sub.add_parser("imggen", aliases=CLI_ALIASES["imggen"],
         help="Devon's own image studio: generate, edit, train, upscale",
         description=("nm imggen generate \"prompt\" [--steps 50] [--seed 42] [--ar 16:9]\n"
@@ -5664,6 +6397,9 @@ def _parser() -> argparse.ArgumentParser:
     ig_dd.add_argument("job", nargs="?", default="", help="job id")
     ig_dd.add_argument("--json", action="store_true")
 
+
+def _build_cmd_shorts_123(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: shorts."""
     shorts = sub.add_parser("shorts", aliases=CLI_ALIASES["shorts"],
         help="Short-form content empire: make, queue, post vertical videos",
         description=("nm shorts make <niche> \"<topic>\" [--platforms youtube,tiktok] [--now]\n"
@@ -5727,6 +6463,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="LoRA name or path, optionally NAME:WEIGHT; "
                               "repeatable")
 
+
+def _build_cmd_animato_124(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: animato."""
     animato = sub.add_parser("animato", aliases=CLI_ALIASES["animato"],
         help="Animato Studio: spark → build → share a video series",
         description=("nm animato new <name> [--niche N] [--style S] [--voice V] [--music M] [--channel C] [--schedule S]\n"
@@ -5817,6 +6556,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="run even while stopped / slot not open")
     an_ap.add_argument("--json", action="store_true")
 
+
+def _build_cmd_download_125(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: download."""
     dl = sub.add_parser(
         "download", aliases=CLI_ALIASES["download"],
         help="download media from a URL (video/audio/image/gif, "
@@ -5833,6 +6575,9 @@ def _parser() -> argparse.ArgumentParser:
     dl.add_argument("--swarm", action="store_true")
     dl.add_argument("--json", action="store_true")
 
+
+def _build_cmd_video_126(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: video."""
     video = sub.add_parser("video", aliases=CLI_ALIASES["video"],
         help="Devon Studio: neural + motion-graphics video generation",
         description=("nm video generate \"<prompt>\" [--backend auto|ltx|wan|motion|code]\n"
@@ -6048,6 +6793,9 @@ def _parser() -> argparse.ArgumentParser:
     f_sc.add_argument("--out", default="",
                       help="where to write (default: ./<name>.format.json)")
 
+
+def _build_cmd_board_127(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: board."""
     board = sub.add_parser("board",
         help="Whiteboard: boards of shapes, arrows, text and strokes",
         description=("nm board new <title> [--theme clean|sketch] [--diagram-file spec.json]\n"
@@ -6127,6 +6875,9 @@ def _parser() -> argparse.ArgumentParser:
     b_page.add_argument("--out", default="",
                         help="HTML path (default: <home>/boards/)")
 
+
+def _build_cmd_director_128(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: director."""
     director = sub.add_parser("director",
         help="Devon directs: coverage -> breakdown + design -> shoot -> QA",
         description=("nm director cover <script-file>\n"
@@ -6167,6 +6918,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="production id (default: newest)")
     d_sub.add_parser("styles", help="list the director style packs")
 
+
+def _build_cmd_audio_129(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: audio."""
     audio = sub.add_parser("audio", aliases=CLI_ALIASES["audio"],
         help="Devon's own audio toolkit: enhance, effects, analysis, recognition",
         description=("nm audio enhance <file> [--profile voice|music|light] [--engine auto|ffmpeg|devon]\n"
@@ -6223,6 +6977,9 @@ def _parser() -> argparse.ArgumentParser:
     a_l.add_argument("file", help="audio file")
     a_l.add_argument("--json", action="store_true")
 
+
+def _build_cmd_room_130(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: room."""
     room = sub.add_parser("room", aliases=CLI_ALIASES["room"],
         help="Project rooms: persistent per-goal workspaces",
         description=("nm room new \"<title>\" [--kind goal|project|ad_hoc] [--linked ID]\n"
@@ -6236,7 +6993,11 @@ def _parser() -> argparse.ArgumentParser:
                      "nm room stale [--days 30]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    _shared['room'] = room
 
+
+def _build_cmd_briefing_131(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: briefing."""
     briefing = sub.add_parser(
         "briefing",
         aliases=CLI_ALIASES["briefing"],
@@ -6278,6 +7039,9 @@ def _parser() -> argparse.ArgumentParser:
     b_followup.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_outcomes_132(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: outcomes."""
     outcomes = sub.add_parser(
         "outcomes",
         aliases=CLI_ALIASES["outcomes"],
@@ -6303,6 +7067,9 @@ def _parser() -> argparse.ArgumentParser:
         _p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_notify_133(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: notify."""
     notify = sub.add_parser(
         "notify",
         aliases=CLI_ALIASES["notify"],
@@ -6331,6 +7098,9 @@ def _parser() -> argparse.ArgumentParser:
     n_coverage.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_offline_134(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: offline."""
     offline_p = sub.add_parser("offline", aliases=CLI_ALIASES["offline"],
         help="offline fallback state: queue, sync job, held replies, degradation matrix",
         description=("nm offline [status]\\n"
@@ -6347,6 +7117,9 @@ def _parser() -> argparse.ArgumentParser:
     offline_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_kinect_135(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: kinect."""
     kinect_p = sub.add_parser("kinect", aliases=CLI_ALIASES["kinect"],
         help="Azure Kinect probe: SDK, devices, frames",
         description=("nm kinect status\n"
@@ -6365,6 +7138,9 @@ def _parser() -> argparse.ArgumentParser:
     kinect_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_hardware_136(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: hardware."""
     hardware_p = sub.add_parser("hardware", aliases=CLI_ALIASES["hardware"],
         help="the whole box: Kinect, robots, serial ports, host",
         description=("nm hardware status\n"
@@ -6384,6 +7160,9 @@ def _parser() -> argparse.ArgumentParser:
     hardware_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_hubserver_137(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: hubserver."""
     hubserver_p = sub.add_parser("hubserver", aliases=CLI_ALIASES["hubserver"],
         help="device hub server (NOT the MediaHub — nm hub is media)",
         description=("nm hubserver status\n"
@@ -6404,6 +7183,9 @@ def _parser() -> argparse.ArgumentParser:
     hubserver_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_av_138(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: av."""
     av_p = sub.add_parser("av", aliases=CLI_ALIASES["av"],
         help="antivirus: engine, last sweep, quarantine, scan on demand",
         description=("nm av [status]\\n"
@@ -6430,6 +7212,9 @@ def _parser() -> argparse.ArgumentParser:
     av_p.add_argument("--no-quarantine", action="store_true",
                       help="scan without quarantining hits")
 
+
+def _build_cmd_errors_139(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: errors."""
     errors_p = sub.add_parser("errors", aliases=CLI_ALIASES["errors"],
         help="error ledger: summary, incidents, budgets, diagnose, ack/resolve",
         description=("nm errors [summary]\n"
@@ -6453,6 +7238,9 @@ def _parser() -> argparse.ArgumentParser:
     errors_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_heal_140(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: heal."""
     heal_p = sub.add_parser("heal", aliases=CLI_ALIASES["heal"],
         help="headless triage of recorded errors (doctor + auto-fix match + learned fix)",
         description=("nm heal [--json]\n"
@@ -6466,6 +7254,9 @@ def _parser() -> argparse.ArgumentParser:
     heal_p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_redteam_141(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: redteam."""
     redteam_p = sub.add_parser("redteam", aliases=CLI_ALIASES["redteam"],
         help="defensive self-attack: sandboxed suite, catalog, crescendo",
         description=("nm redteam\n"
@@ -6481,6 +7272,9 @@ def _parser() -> argparse.ArgumentParser:
     redteam_p.add_argument("redteam_rest", nargs="*", default=[],
                            help="action arguments (scenario id, crescendo)")
 
+
+def _build_cmd_airports_142(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: airports."""
     airports_p = sub.add_parser(
         "airports", aliases=CLI_ALIASES["airports"],
         help="airport table: rows, countries, last refresh, refresh now",
@@ -6500,6 +7294,9 @@ def _parser() -> argparse.ArgumentParser:
     airports_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_compute_143(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: compute."""
     compute_p = sub.add_parser(
         "compute", aliases=CLI_ALIASES["compute"],
         help="computed answers: arithmetic, units, dates, symbolic math, WolframAlpha",
@@ -6519,6 +7316,9 @@ def _parser() -> argparse.ArgumentParser:
     compute_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_soundtrack_144(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: soundtrack."""
     soundtrack_p = sub.add_parser(
         "soundtrack", aliases=CLI_ALIASES["soundtrack"],
         help="what song plays in a film or TV scene — song, artist, scene, /play",
@@ -6556,6 +7356,9 @@ def _parser() -> argparse.ArgumentParser:
     soundtrack_p.add_argument("--json", action="store_true",
                               help="Output as JSON")
 
+
+def _build_cmd_evidence_145(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: evidence."""
     evidence_p = sub.add_parser(
         "evidence", aliases=CLI_ALIASES["evidence"],
         help="research answers from real papers — claim, method, result, stance",
@@ -6579,6 +7382,9 @@ def _parser() -> argparse.ArgumentParser:
     evidence_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_devask_146(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: devask."""
     devask_p = sub.add_parser(
         "devask", aliases=CLI_ALIASES["devask"],
         help="developer answers with cited sources and executed code",
@@ -6603,6 +7409,9 @@ def _parser() -> argparse.ArgumentParser:
     devask_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_explain_147(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: explain."""
     explain_p = sub.add_parser(
         "explain", aliases=CLI_ALIASES["explain"],
         help="explain a shell command fragment by fragment",
@@ -6633,6 +7442,10 @@ def _parser() -> argparse.ArgumentParser:
                            help="allow tldr page fetches")
     explain_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
+
+
+def _build_cmd_regex_148(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: regex."""
     regex_p = sub.add_parser(
         "regex", aliases=CLI_ALIASES["regex"],
         help="regex workbench — test, explain and debug patterns, generate code that is executed to prove it",
@@ -6671,6 +7484,9 @@ def _parser() -> argparse.ArgumentParser:
     regex_p.add_argument("--json", action="store_true",
                          help="Output as JSON")
 
+
+def _build_cmd_fmt_149(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fmt."""
     fmt_p = sub.add_parser(
         "fmt", aliases=CLI_ALIASES["fmt"],
         help="beautify, minify, validate and convert text — JSON, YAML, TOML, XML, SQL, CSS, HTML",
@@ -6703,6 +7519,9 @@ def _parser() -> argparse.ArgumentParser:
     fmt_p.add_argument("--json", action="store_true",
                        help="Output as JSON")
 
+
+def _build_cmd_consensus_150(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: consensus."""
     consensus_p = sub.add_parser(
         "consensus", aliases=CLI_ALIASES["consensus"],
         help="what the literature agrees on — quality-weighted stance meter",
@@ -6730,6 +7549,9 @@ def _parser() -> argparse.ArgumentParser:
     consensus_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_papergraph_151(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: papergraph."""
     papergraph_p = sub.add_parser(
         "papergraph", aliases=CLI_ALIASES["papergraph"],
         help="the paper graph around a paper — neighbourhood, clusters, reading order",
@@ -6755,6 +7577,9 @@ def _parser() -> argparse.ArgumentParser:
     papergraph_p.add_argument("--json", action="store_true",
                               help="Output as JSON")
 
+
+def _build_cmd_visuals_152(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: visuals."""
     visuals_p = sub.add_parser(
         "visuals", aliases=CLI_ALIASES["visuals"],
         help="visuals organ — scene render, codegraph, bridge, honest status",
@@ -6770,6 +7595,9 @@ def _parser() -> argparse.ArgumentParser:
     visuals_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_scholar_153(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: scholar."""
     scholar_p = sub.add_parser(
         "scholar", aliases=CLI_ALIASES["scholar"],
         help="the full Semantic Scholar record of a paper — TLDR, influential citations, open-access PDF",
@@ -6792,6 +7620,9 @@ def _parser() -> argparse.ArgumentParser:
     scholar_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
+
+def _build_cmd_readpaper_154(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: readpaper."""
     readpaper_p = sub.add_parser(
         "readpaper", aliases=CLI_ALIASES["readpaper"],
         help="read a paper and explain it in plain language — findings quoted verbatim, equations and tables unpacked",
@@ -6816,6 +7647,9 @@ def _parser() -> argparse.ArgumentParser:
     readpaper_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_soundscape_155(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: soundscape."""
     soundscape_p = sub.add_parser(
         "soundscape", aliases=CLI_ALIASES["soundscape"],
         help="compose and render ambient soundscapes — noise, scenes, mixes",
@@ -6847,6 +7681,9 @@ def _parser() -> argparse.ArgumentParser:
     soundscape_p.add_argument("--json", action="store_true",
                               help="Output as JSON")
 
+
+def _build_cmd_flight_156(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: flight."""
     flight_p = sub.add_parser(
         "flight", aliases=CLI_ALIASES["flight"],
         help="live flight tracking: position, altitude, speed, ETA, track map, watches",
@@ -6871,6 +7708,9 @@ def _parser() -> argparse.ArgumentParser:
     flight_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_i18n_157(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: i18n."""
     i18n_p = sub.add_parser(
         "i18n", aliases=CLI_ALIASES["i18n"],
         help="catalog translations, plurals, locale formatting",
@@ -6898,6 +7738,9 @@ def _parser() -> argparse.ArgumentParser:
     i18n_p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_location_158(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: location."""
     location_p = sub.add_parser(
         "location", aliases=CLI_ALIASES["location"],
         help="consent-gated location: fences, reminders, pins, live shares",
@@ -6925,6 +7768,9 @@ def _parser() -> argparse.ArgumentParser:
     location_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_travel_159(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: travel."""
     travel_p = sub.add_parser(
         "travel", aliases=CLI_ALIASES["travel"],
         help="travel organ: price watchers, trips, visa, airports, clients, group trips",
@@ -6956,6 +7802,9 @@ def _parser() -> argparse.ArgumentParser:
     travel_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_breach_160(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: breach."""
     breach_p = sub.add_parser(
         "breach", aliases=CLI_ALIASES["breach"],
         help="breach exposure: email/domain via HIBP, password via Pwned Passwords k-anonymity, watch",
@@ -6973,6 +7822,9 @@ def _parser() -> argparse.ArgumentParser:
     breach_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_scam_161(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: scam."""
     scam_p = sub.add_parser(
         "scam", aliases=CLI_ALIASES["scam"],
         help="general scam assessment: assess any message/text/link, listing checks, status, caps",
@@ -6994,6 +7846,9 @@ def _parser() -> argparse.ArgumentParser:
     scam_p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_engage_162(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: engage."""
     engage_p = sub.add_parser(
         "engage", aliases=CLI_ALIASES["engage"],
         help="run the full engagement chain on a domain",
@@ -7021,6 +7876,9 @@ def _parser() -> argparse.ArgumentParser:
     engage_p.add_argument("--scope", default="")
     engage_p.add_argument("--json", action="store_true")
 
+
+def _build_cmd_burn_163(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: burn."""
     burn_p = sub.add_parser(
         "burn", aliases=CLI_ALIASES["burn"],
         help="burn-after-reading notes: seal a note, read it once, it is gone",
@@ -7043,6 +7901,9 @@ def _parser() -> argparse.ArgumentParser:
     burn_p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_focus_164(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: focus."""
     focus_p = sub.add_parser("focus", aliases=CLI_ALIASES["focus"],
         help="focus sessions: start, pause, resume, stop, interrupt, status, today, week, month, mix",
         description=("nm focus [status]\\n"
@@ -7063,6 +7924,9 @@ def _parser() -> argparse.ArgumentParser:
     focus_p.add_argument("--json", action="store_true",
                          help="Output as JSON")
 
+
+def _build_cmd_planning_165(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: planning."""
     planning_p = sub.add_parser("planning", aliases=CLI_ALIASES["planning"],
         help="unified planning: status, alerts, graph, route, eta, congestion, whatif, logistics, montecarlo, pert, calibration, failures",
         description=("nm planning [status]\\n"
@@ -7085,6 +7949,9 @@ def _parser() -> argparse.ArgumentParser:
     planning_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_workflow_166(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: workflow."""
     workflow_p = sub.add_parser("workflow", aliases=CLI_ALIASES["workflow"],
         help="saved workflow scripts: list, show, status, run, cancel, resume",
         description=("nm workflow [list]\\n"
@@ -7102,6 +7969,9 @@ def _parser() -> argparse.ArgumentParser:
     workflow_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
 
+
+def _build_cmd_plan_167(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: plan."""
     plan_p = sub.add_parser("plan", aliases=CLI_ALIASES["plan"],
         help="saved Implementation Plans: list, show, status",
         description=("nm plan [list]\\n"
@@ -7117,6 +7987,9 @@ def _parser() -> argparse.ArgumentParser:
     plan_p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
+
+def _build_cmd_museum_168(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: museum."""
     museum_p = sub.add_parser("museum", aliases=CLI_ALIASES["museum"],
         help="the Museum census: every system as sendable cards",
         description=("nm museum [census|<shelf>]\\n"
@@ -7137,6 +8010,9 @@ def _parser() -> argparse.ArgumentParser:
     museum_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_community_169(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: community."""
     community_p = sub.add_parser("community", aliases=CLI_ALIASES["community"],
         help="the community board: list, show, status, member list (post/mirror stay chat-only)",
         description=("nm community [list]\\n"
@@ -7157,6 +8033,9 @@ def _parser() -> argparse.ArgumentParser:
     community_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
+
+def _build_cmd_groups_170(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: groups."""
     groups_p = sub.add_parser("groups", aliases=CLI_ALIASES["groups"],
         help="the groups board: every group/channel, economy, waiting",
         description=("nm groups\\n"
@@ -7172,6 +8051,9 @@ def _parser() -> argparse.ArgumentParser:
     groups_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_fed_171(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fed."""
     fed_p = sub.add_parser("fed", aliases=CLI_ALIASES["fed"],
         help="the federation board: list, status, info (sync stays chat-only)",
         description=("nm fed [list]\\n"
@@ -7188,6 +8070,9 @@ def _parser() -> argparse.ArgumentParser:
     fed_p.add_argument("--json", action="store_true",
                        help="Output as JSON")
 
+
+def _build_cmd_fedban_172(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fedban."""
     fedban_p = sub.add_parser("fedban", aliases=CLI_ALIASES["fedban"],
         help="the Devon-global federation ban: status, scope, preview (ban/unban stay chat-only)",
         description=("nm fedban status\\n"
@@ -7205,6 +8090,9 @@ def _parser() -> argparse.ArgumentParser:
     fedban_p.add_argument("--json", action="store_true",
                        help="Output as JSON")
 
+
+def _build_cmd_digest_173(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: digest."""
     digest_p = sub.add_parser("digest", aliases=CLI_ALIASES["digest"],
         help="group digests: the board, or one group by name",
         description=("nm digest [name]\\n"
@@ -7220,6 +8108,10 @@ def _parser() -> argparse.ArgumentParser:
     digest_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+
+def _build_cmd_timeline_174(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: timeline."""
+    room = _shared['room']
     timeline = sub.add_parser("timeline", aliases=CLI_ALIASES["timeline"],
                               help="event timeline: what happened, newest first")
     timeline.add_argument("--session", default="",
@@ -7274,6 +8166,8 @@ def _parser() -> argparse.ArgumentParser:
     r_stale.add_argument("--json", action="store_true", help="Output as JSON")
 
 
+def _build_cmd_improve_175(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: improve."""
     improve = sub.add_parser("improve", aliases=CLI_ALIASES["improve"],
         help="Self-improvement engine: skill rewrites, lessons, canaries",
         description=("nm improve status\n"
@@ -7299,6 +8193,9 @@ def _parser() -> argparse.ArgumentParser:
     imp_rollback.add_argument("hash", help="version hash to restore")
     imp_rollback.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: trade."""
     trade = sub.add_parser("trade", aliases=CLI_ALIASES["trade"],
         help="FinancialExpert trading brain (Sentinel.py engine)",
         description=("nm trade read XAUUSD [--market forex]\n"
@@ -7354,8 +8251,6 @@ def _parser() -> argparse.ArgumentParser:
     t_audit = trade_sub.add_parser("audit", help="self-audit: grade the journal's forecasts, judgments and playbooks against their outcomes (chronological walk-forward + locked holdout; verdicts are recommendations only)")
     t_audit.add_argument("symbol", nargs="?", default="", help="e.g. XAUUSD (default: all symbols)")
     t_audit.add_argument("--json", action="store_true", help="Output as JSON")
-    # argparse %-expands help text: a literal percent must be written %%
-    # or format_help() dies ("%%d format: ... not dict") on "15% drawdown".
     t_execute = trade_sub.add_parser("execute", help="one DEMO-execution pass: triggered setups + judgment act, under the hard invariants (friction gate, 15%% drawdown halt, caps, kill switch) — demo rung only")
     t_execute.add_argument("symbol", help="e.g. XAUUSD, BTC/USDT")
     t_execute.add_argument("--market", default="crypto", help="crypto|forex|stocks")
@@ -7582,6 +8477,9 @@ def _parser() -> argparse.ArgumentParser:
     t_ex.add_argument("--mode", default="paper", help="paper|live")
     t_ex.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_proxy_177(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: proxy."""
     proxy = sub.add_parser("proxy", aliases=CLI_ALIASES["proxy"],
         help="proxy sources + route receipts: sync the verified source catalogue into the live registry; read the route-decision journal",
         description=("nm proxy sources sync\n"
@@ -7616,6 +8514,9 @@ def _parser() -> argparse.ArgumentParser:
                           help="max proxy age in the pool (default 24)")
     p_rotate.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_sources_178(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sources."""
     sources = sub.add_parser("sources", aliases=CLI_ALIASES["sources"],
         help="source candidates: the active intake — name a host to verify and grow into the registry; list pending candidates with provenance",
         description=("nm sources candidates [--json]\n"
@@ -7632,6 +8533,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="what class the host serves (default downloads)")
     s_add.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_maps_179(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: maps."""
     maps = sub.add_parser("maps", aliases=CLI_ALIASES["maps"],
         help="Devon Atlas basemap pipeline: build Devon-built map packs (acquire, build, package, verify, install), list packs and sources, re-verify an installed pack",
         description=("nm maps build <pack> [--packs-dir D] [--build-dir D] [--xmx 2g] [--threads N]\n"
@@ -7666,6 +8570,9 @@ def _parser() -> argparse.ArgumentParser:
     m_index.add_argument("--force", action="store_true", help="rebuild even digest-current packs")
     m_index.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_swarm_180(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: swarm."""
     swarm = sub.add_parser("swarm", aliases=CLI_ALIASES["swarm"],
         help="Agent swarm: specialist roles, debate, fan-out/fan-in",
         description=("nm swarm run \"<goal>\" [--roles researcher,coder,critic] [--rounds N] [--fanout N]\n"
@@ -7700,7 +8607,8 @@ def _parser() -> argparse.ArgumentParser:
     s_debate.add_argument("--json", action="store_true", help="Output as JSON")
 
 
-    # Additional subcommands
+def _build_cmd_book_181(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: book."""
     book = sub.add_parser("book", aliases=CLI_ALIASES["book"], help="AI-assisted book writing: create, write, build; story reader + fiction studio")
     book.add_argument("action", nargs="?", default="list",
                      choices=["list", "create", "run", "status", "build",
@@ -7731,6 +8639,10 @@ def _parser() -> argparse.ArgumentParser:
     book.add_argument("--mode", default="", help="fiction: novel|serial")
     book.add_argument("--theme", default="", help="fiction: wisdom theme to weave in")
     book.add_argument("--direction", default="", help="continue/fiction-write: story steer")
+
+
+def _build_cmd_books_182(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: books."""
     books = sub.add_parser("books", aliases=CLI_ALIASES["books"],
                            help="Book library: ingest, search, read, bookmarks, collections")
     books.add_argument("action", nargs="?", default="list",
@@ -7792,6 +8704,10 @@ def _parser() -> argparse.ArgumentParser:
                        help="class: the book class (fiction, novel, …)")
     books.add_argument("--path", default="",
                        help="cache: export destination path")
+
+
+def _build_cmd_hub_183(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: hub."""
     hub = sub.add_parser("hub", aliases=CLI_ALIASES["hub"], help="MediaHub: one-call media orchestrator (song/video/podcast)")
     hub.add_argument("mode", nargs="?", default="status",
                      choices=["song", "video", "podcast", "status", "styles"],
@@ -7803,6 +8719,10 @@ def _parser() -> argparse.ArgumentParser:
     hub.add_argument("--no-play", action="store_true",
                      help="don't queue/play the result")
     hub.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_cipher_184(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: cipher."""
     cipher = sub.add_parser("cipher", aliases=CLI_ALIASES["cipher"],
                             help="nmc1 encryption: encrypt, decrypt, classic ciphers, hmac")
     cipher.add_argument("action", nargs="?", default="",
@@ -7829,6 +8749,10 @@ def _parser() -> argparse.ArgumentParser:
     cipher.add_argument("--entry-pass", default="",
                         help="vault_export: passphrase of 'pass'-scheme entries")
     cipher.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_osint_185(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: osint."""
     osint_p = sub.add_parser("osint", aliases=CLI_ALIASES["osint"],
                              help="OSINT reports + the identity graph")
     osub = osint_p.add_subparsers(dest="subcommand")
@@ -7860,6 +8784,10 @@ def _parser() -> argparse.ArgumentParser:
     _op.add_argument("action", nargs="?", default="stats")
     _op.add_argument("args", nargs="*")
     _op.add_argument("--source", default="cli")
+
+
+def _build_cmd_sec_186(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sec."""
     sec_p = sub.add_parser("sec", aliases=CLI_ALIASES["sec"],
                            help="security probes — scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay")
     secsub = sec_p.add_subparsers(dest="seccommand")
@@ -7994,6 +8922,10 @@ def _parser() -> argparse.ArgumentParser:
     _s.add_argument("--max-attempts", type=int, default=20000)
     _s.add_argument("--scope", default="", help="scope file")
     _s.add_argument("--case", default="", help="case name (its scope.txt)")
+
+
+def _build_cmd_security_187(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: security."""
     security_p = sub.add_parser(
         "security", aliases=CLI_ALIASES["security"],
         help="security arsenal honest status — modules, backends, caps, plugins")
@@ -8002,11 +8934,21 @@ def _parser() -> argparse.ArgumentParser:
         choices=["status", "caps", "modules", "backends", "plugins"])
     security_p.add_argument("--json", action="store_true",
                             help="Output as JSON")
+
+
+def _build_cmd_structure_188(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: structure."""
     structure_p = sub.add_parser("structure", aliases=CLI_ALIASES["structure"], help="Structure an objective into a brief")
     structure_p.add_argument("objective", nargs="?", default="",
                              help="task text to structure into a brief")
     structure_p.add_argument("--for", dest="for_", default="mission",
                              help="shape the brief for: mission|goal|chat")
+    _shared['structure_p'] = structure_p
+
+
+def _build_cmd_money_189(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: money."""
+    structure_p = _shared['structure_p']
     money_p = sub.add_parser("money", aliases=CLI_ALIASES["money"], help="money-making opportunities hunter")
     msub = money_p.add_subparsers(dest="money_action")
     _m = msub.add_parser("scan", help="run the opportunity finders (web + curated)")
@@ -8026,11 +8968,19 @@ def _parser() -> argparse.ArgumentParser:
     structure_p.add_argument("--polish", action="store_true",
                              help="let the model rewrite the brief")
     structure_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_arena_190(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: arena."""
     arena_parser = sub.add_parser("arena", aliases=CLI_ALIASES["arena"], help="Self-improvement arena: status + approve builds")
     arena_sub = arena_parser.add_subparsers(dest="arena_command", required=True)
     arena_sub.add_parser("status", help="Show arena status")
     arena_approve = arena_sub.add_parser("approve", help="Approve a pending arena build")
     arena_approve.add_argument("build_id", help="arena build id to approve")
+
+
+def _build_cmd_trial_191(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: trial."""
     trial_parser = sub.add_parser("trial", aliases=CLI_ALIASES["trial"], help="Single-account trial flow: save/list credentials")
     trial_sub = trial_parser.add_subparsers(dest="trial_command", required=True)
     trial_save = trial_sub.add_parser("save", help="Save trial credentials to the encrypted vault")
@@ -8067,6 +9017,10 @@ def _parser() -> argparse.ArgumentParser:
                              help="disposable service (e.g. email_mailtm)")
     trial_inbox.add_argument("--limit", type=int, default=10,
                              help="max messages to show")
+
+
+def _build_cmd_train_192(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: train."""
     train = sub.add_parser("train", aliases=CLI_ALIASES["train"],
                            help="model training: backends, status, runs")
     train.add_argument("--backends", action="store_true",
@@ -8124,6 +9078,10 @@ def _parser() -> argparse.ArgumentParser:
                        help="with --prepare-conditions: deterministic stand-in "
                             "encoders (no GPU, no weights)")
     train.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_render_193(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: render."""
     render = sub.add_parser("render", aliases=CLI_ALIASES["render"],
                             help="mission render queue: enqueue, advance, status")
     render.add_argument("--source", action="append", default=None,
@@ -8147,17 +9105,29 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--tick", action="store_true",
                         help="drive one render tick now (one stage per queued render)")
     render.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_help_194(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: help."""
     help_p = sub.add_parser("help", aliases=CLI_ALIASES["help"],
                             help="Show help (chat catalog, CLI command help, or topic page)")
     help_p.add_argument("topic", nargs="*", default=[],
                         help="command, topic page, or words to search by intent")
     help_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_cookies_195(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: cookies."""
     cookies_p = sub.add_parser("cookies", aliases=CLI_ALIASES["cookies"], help="Cookie lab: parse, classify, ingest")
     cookies_p.add_argument("text", nargs="*", default=[],
                            help="cookie/header text, or 'ingest <text>'")
     cookies_p.add_argument("--source", default="cookies",
                            help="source label for ingest")
     cookies_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_workspace_196(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: workspace."""
     workspace_cmd = sub.add_parser(
         "workspace", aliases=CLI_ALIASES["workspace"],
         help="the virtual CPU farm: status, scaling, remote workers")
@@ -8180,6 +9150,10 @@ def _parser() -> argparse.ArgumentParser:
                                     "(name host [caps,comma] [gpu])")
     workspace_cmd.add_argument("--json", action="store_true",
                                help="Output as JSON")
+
+
+def _build_cmd_reason_197(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: reason."""
     reason_p = sub.add_parser("reason", aliases=CLI_ALIASES["reason"],
                               help="Reasoning engine: auditable multi-strategy thought")
     reason_p.add_argument("goal", nargs="*", default=[],
@@ -8200,6 +9174,10 @@ def _parser() -> argparse.ArgumentParser:
     reason_p.add_argument("--no-trace", action="store_true",
                           help="answer only, hide the trace")
     reason_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_partner_198(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: partner."""
     partner_p = sub.add_parser("partner", aliases=CLI_ALIASES["partner"],
                                help="Devon directly: ask, approve proposals, autonomy mode")
     partner_p.add_argument("partner_action", nargs="?", default="status",
@@ -8212,6 +9190,10 @@ def _parser() -> argparse.ArgumentParser:
     partner_p.add_argument("--chat", default="",
                            help="ask: chat key to journal under")
     partner_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_monitor_199(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: monitor."""
     monitor = sub.add_parser("monitor", aliases=CLI_ALIASES["monitor"],
                              help="watch files/URLs for changes")
     monitor.add_argument("action", nargs="?", default="status",
@@ -8229,6 +9211,10 @@ def _parser() -> argparse.ArgumentParser:
                          help="minimum seconds between alerts for this watch")
     monitor.add_argument("--watch", default="content", choices=["content", "size"])
     monitor.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_watch_200(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: watch."""
     watch = sub.add_parser("watch", aliases=CLI_ALIASES["watch"],
                            help="background watchers with smart alerts")
     watch.add_argument("action", nargs="?", default="list",
@@ -8248,6 +9234,10 @@ def _parser() -> argparse.ArgumentParser:
     watch.add_argument("--limit", type=int, default=50,
                        help="history/alert rows to show")
     watch.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_crack_201(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: crack."""
     crack = sub.add_parser("crack", aliases=CLI_ALIASES["crack"], help="Offline hash cracking (md5/sha1/sha256/…)")
     crack.add_argument("hashes", nargs="*", help="digest(s) to attack")
     crack.add_argument("--hash", default="", metavar="DIGEST",
@@ -8261,6 +9251,10 @@ def _parser() -> argparse.ArgumentParser:
     crack.add_argument("--words", default="", metavar="FILE",
                        help="extra wordlist file")
     crack.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_decode_202(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: decode."""
     decode = sub.add_parser("decode", aliases=CLI_ALIASES["decode"],
                             help="decode/identify encodings, chains, hashes")
     decode.add_argument("text", nargs="?", default="",
@@ -8274,6 +9268,10 @@ def _parser() -> argparse.ArgumentParser:
     decode.add_argument("--show", default="", metavar="ID",
                         help="print one stored decode report (JSON)")
     decode.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_music_203(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: music."""
     music = sub.add_parser("music", aliases=CLI_ALIASES["music"], help="Music player + generation")
     music.add_argument("action", nargs="?", default="styles",
                        choices=["styles", "compose", "songs", "soundfont",
@@ -8372,6 +9370,9 @@ def _parser() -> argparse.ArgumentParser:
                             "(auto also honours NM_LYRIC_VIDEO_RENDERER)")
     music.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_exec_204(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: exec."""
     exec_cmd = sub.add_parser("exec", aliases=CLI_ALIASES["exec"], help="run code in the sandbox")
     exec_cmd.add_argument("code", nargs="?", default="",
                           help="source to run (or: languages)")
@@ -8380,6 +9381,9 @@ def _parser() -> argparse.ArgumentParser:
     exec_cmd.add_argument("--file", default="", help="run a workspace file instead")
     exec_cmd.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_apps_205(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: apps."""
     apps = sub.add_parser("apps", aliases=CLI_ALIASES["apps"], help="build and manage local web apps")
     apps.add_argument("action", nargs="?", default="list",
                       choices=["build", "list", "info", "stacks", "serve",
@@ -8397,6 +9401,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="skip runtime verification")
     apps.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_build_206(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: build."""
     build_cmd = sub.add_parser("build", aliases=CLI_ALIASES["build"],
                                help="scaffold -> verify (-> deliver) a builder template project")
     bsub = build_cmd.add_subparsers(dest="build_action")
@@ -8435,7 +9442,9 @@ def _parser() -> argparse.ArgumentParser:
     b_deliver.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
-    # Web-game farming (craft-webgames round): same verbs as /webgame.
+
+def _build_cmd_webgame_207(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: webgame."""
     webgame_cmd = sub.add_parser(
         "webgame", aliases=CLI_ALIASES["webgame"],
         help="autonomous web-game farming (Lagos Life default)")
@@ -8451,8 +9460,9 @@ def _parser() -> argparse.ArgumentParser:
     webgame_cmd.add_argument("--json", action="store_true",
                              help="Output as JSON")
 
-    # Craft cooperative board (craft-webgames round): same verbs as
-    # /craft and the craft brain tool.
+
+def _build_cmd_craft_208(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: craft."""
     craft_cmd = sub.add_parser(
         "craft", aliases=CLI_ALIASES["craft"],
         help="the craft cooperative board: capability levels from "
@@ -8467,7 +9477,9 @@ def _parser() -> argparse.ArgumentParser:
     craft_cmd.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
-    # Connector commands
+
+def _build_cmd_connectors_209(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: connectors."""
     connectors = sub.add_parser("connectors", aliases=CLI_ALIASES["connectors"], help="Manage external service connectors")
     connectors.add_argument("action", nargs="?", default="list",
                            choices=["list", "status", "connect", "disconnect",
@@ -8493,7 +9505,9 @@ def _parser() -> argparse.ArgumentParser:
     connectors.add_argument("--category", default="",
                             help="Category filter (with 'list' action)")
 
-    # Integrations index — the integrations package's honest backend map
+
+def _build_cmd_integrations_210(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: integrations."""
     integrations = sub.add_parser("integrations", aliases=CLI_ALIASES["integrations"], help="Show the integrations index: email, calendar, smart home, twin, shopping, routines, voice, market, payments")
     integrations.add_argument("action", nargs="?", default="list",
                               choices=["list", "status", "email", "calendar",
@@ -8504,7 +9518,9 @@ def _parser() -> argparse.ArgumentParser:
     integrations.add_argument("--name", default="",
                               help="Integration name (with 'status' action)")
 
-    # Finance commands
+
+def _build_cmd_finance_211(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: finance."""
     finance = sub.add_parser("finance", aliases=CLI_ALIASES["finance"],
                              help="Bank account linking and transactions")
     finance.add_argument("action", nargs="?", default="status",
@@ -8514,20 +9530,26 @@ def _parser() -> argparse.ArgumentParser:
     finance.add_argument("--account-id", help="Account ID")
     finance.add_argument("--days", type=int, default=30, help="Transaction history days")
 
-    # Currency conversion (free keyless rates): nm fx 100 USD to NGN
+
+def _build_cmd_fx_212(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: fx."""
     fx = sub.add_parser("fx", aliases=CLI_ALIASES["fx"],
                         help="Convert currencies: nm fx 100 USD to NGN | nm fx USD NGN | nm fx list")
     fx.add_argument("task", nargs="*", default=[],
                     help="amount + currencies, e.g. 100 USD to NGN, or list")
 
-    # Native extensions command
+
+def _build_cmd_native_213(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: native."""
     native = sub.add_parser("native", aliases=CLI_ALIASES["native"], help="native kernels: status and build")
     native.add_argument("--build", action="store_true",
                         help="compile the C++ kernels when a compiler is present")
     native.add_argument("--benchmark", action="store_true",
                         help="time the vector-search kernel native vs pure Python and check agreement")
 
-        # Virtual cards commands
+
+def _build_cmd_cards_214(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: cards."""
     cards = sub.add_parser("cards", aliases=CLI_ALIASES["cards"], help="Virtual card management")
     cards.add_argument("action", nargs="?", default="list",
                       choices=["list", "create", "pause", "close", "status"],
@@ -8538,7 +9560,8 @@ def _parser() -> argparse.ArgumentParser:
     cards.add_argument("--merchant", help="Merchant name")
 
 
-    # Wave K commands: document engine, browser service, code workspace.
+def _build_cmd_doc_215(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: doc."""
     doc = sub.add_parser("doc", aliases=CLI_ALIASES["doc"],
         help="document engine: parse, convert, search documents",
         description=("nm doc parse <file> [--json]\n"
@@ -8589,6 +9612,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="contract: reply style (full|compact|triage)")
     doc.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_browse_216(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: browse."""
     browse = sub.add_parser("browse", aliases=CLI_ALIASES["browse"],
         help="browser service: sessions, tabs, forms, uploads, downloads, screenshots, proxies",
         description=("nm browse open <url> [--session S]\n"
@@ -8635,6 +9661,9 @@ def _parser() -> argparse.ArgumentParser:
     browse.add_argument("--insecure", action="store_true",
                         help="webnav: ignore TLS errors (sandbox MITM only)")
 
+
+def _build_cmd_repo_217(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: repo."""
     repo = sub.add_parser("repo", aliases=CLI_ALIASES["repo"],
         help="code workspace: branches, worktrees, patches, test/build",
         description=("nm repo status|branches|diff [ref]|log [n] [--root DIR]\\n"
@@ -8656,6 +9685,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="commit message / stash message")
     repo.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_wisdom_218(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: wisdom."""
     wisdom = sub.add_parser("wisdom", aliases=CLI_ALIASES["wisdom"],
         help="wisdom keeper: corpus, history, practice sessions",
         description=("nm wisdom status [--json]\n"
@@ -8720,6 +9752,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="oral verify: reject the draft instead of "
                              "approving it")
 
+
+def _build_cmd_datasci_219(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: datasci."""
     datasci = sub.add_parser("datasci", aliases=CLI_ALIASES["datasci"],
         help="data-science workspace: load, describe, query, plot",
         description=("nm datasci load <file> [--name N] [--overwrite]\n"
@@ -8774,6 +9809,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="export: csv|json|jsonl|xlsx (default: from path suffix)")
     datasci.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_plugin_220(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: plugin."""
     plugin = sub.add_parser("plugin", aliases=CLI_ALIASES["plugin"],
         help="plugin packages: install, list, enable/disable, run",
         description=("nm plugin install <path|url|zip>\n"
@@ -8788,6 +9826,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     plugin.add_argument("task", nargs="*", default=[], help="verb and arguments")
     plugin.add_argument("--json", action="store_true", help="Output as JSON")
+
+
+def _build_cmd_mesh_221(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: mesh."""
     mesh = sub.add_parser("mesh", aliases=CLI_ALIASES["mesh"],
         help="device mesh: nodes, presence, task dispatch",
         description=("nm mesh nodes [--json]\n"
@@ -8804,6 +9846,9 @@ def _parser() -> argparse.ArgumentParser:
     mesh.add_argument("task", nargs="*", default=[], help="verb and arguments")
     mesh.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_sync_222(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: sync."""
     sync = sub.add_parser("sync", aliases=CLI_ALIASES["sync"],
         help="multi-device sync: keys, status, push, pull",
         description=("nm sync status [--json]\n"
@@ -8820,6 +9865,9 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("--json", action="store_true", help="Output as JSON")
     sync.add_argument("--peer-db", default="", help="peer database path")
 
+
+def _build_cmd_ticket_223(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: ticket."""
     ticket = sub.add_parser("ticket", aliases=CLI_ALIASES["ticket"],
         help="ticket relay: Discord tickets as GitHub issues, both ways",
         description=("nm ticket list [--json]\n"
@@ -8833,19 +9881,27 @@ def _parser() -> argparse.ArgumentParser:
     ticket.add_argument("task", nargs="*", default=[], help="verb and arguments")
     ticket.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_failures_224(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: failures."""
     failures = sub.add_parser("failures", aliases=CLI_ALIASES["failures"],
         help="failures ledger: classified read, operator grading, re-fit",
         description=("nm failures list [--json]\n"
                      "nm failures grade <n|site> <real|noise> "
                      "[--grader NAME]\n"
                      "nm failures train [--json]\n"
-                     "nm failures grades [--json]"),
+                     "nm failures grades [--json]\n"
+                     "nm failures digest|targets|access|stale [--limit N] [--json]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     failures.add_argument("task", nargs="*", default=[],
                           help="verb and arguments")
     failures.add_argument("--json", action="store_true",
                           help="Output as JSON")
+
+
+def _build_cmd_menu_225(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: menu."""
     menu = sub.add_parser("menu", aliases=CLI_ALIASES["menu"],
         help="Telegram menu: sync the BotFather command list from the registry",
         description=("nm menu sync [--bot gated|personal|both] [--dry-run] [--json]\n"
@@ -8862,6 +9918,9 @@ def _parser() -> argparse.ArgumentParser:
     menu.add_argument("--dry-run", action="store_true",
                       help="build and validate the list without calling the API")
 
+
+def _build_cmd_search_226(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: search."""
     search = sub.add_parser("search", aliases=CLI_ALIASES["search"],
         help="universal federated search across memory, books, wisdom, docs, code, timeline",
         description=("nm search <query> [--source NAME]... [--type TYPE]...\n"
@@ -8894,6 +9953,8 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--json", action="store_true", help="Output as JSON")
 
 
+def _build_cmd_trigger_227(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: trigger."""
     trigger = sub.add_parser("trigger", aliases=CLI_ALIASES["trigger"],
         help="event-condition-action automation: triggers",
         description=("nm trigger add --name NAME --source SRC --action ACT [...]\n"
@@ -8959,7 +10020,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="history: max rows")
     trigger.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # R14: CLI mirror of /schedule (nomorals/agents/scheduler.py).
+
+def _build_cmd_schedule_228(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: schedule."""
     schedule = sub.add_parser("schedule", aliases=CLI_ALIASES["schedule"],
         help="cron-style jobs that run in-process: at / every / daily",
         description=("nm schedule list [--json]\n"
@@ -8979,7 +10042,9 @@ def _parser() -> argparse.ArgumentParser:
     schedule.add_argument("--dry-run", action="store_true",
                           help="with migrate: preview the move without writing")
 
-    # R14: CLI mirror of /db (database.py db_* tools).
+
+def _build_cmd_db_229(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: db."""
     db = sub.add_parser("db", aliases=CLI_ALIASES["db"],
         help="inspect the database: tables, schema, counts, or a query",
         description=("nm db tables [--json]\n"
@@ -8994,6 +10059,9 @@ def _parser() -> argparse.ArgumentParser:
                     help="counts: number of largest tables to show")
     db.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_storage_230(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: storage."""
     storage = sub.add_parser("storage", aliases=CLI_ALIASES["storage"],
         help="storage dashboard: DB/WAL, migrations, both backups, blobs, disk; check/vacuum/prune",
         description=("nm storage status [--json]   unified dashboard (read-only, never migrates)\n"
@@ -9009,8 +10077,9 @@ def _parser() -> argparse.ArgumentParser:
                          help="prune: count only, delete nothing")
     storage.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # R3-59: analytical queries over the live store (storage/analytics.py:
-    # DuckDB when installed, the SQLite passthrough otherwise).
+
+def _build_cmd_analytics_231(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: analytics."""
     analytics = sub.add_parser("analytics", aliases=CLI_ALIASES["analytics"],
         help="analytical queries over the store: status, tables, query, describe, sample, histogram, profile, export",
         description=("nm analytics status [--json]\n"
@@ -9038,6 +10107,9 @@ def _parser() -> argparse.ArgumentParser:
                            help="export: output path (default <home>/exports/...)")
     analytics.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_completion_232(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: completion."""
     completion = sub.add_parser(
         "completion", aliases=CLI_ALIASES["completion"],
         help="print shell completion scripts (bash/zsh/fish/powershell)",
@@ -9051,9 +10123,9 @@ def _parser() -> argparse.ArgumentParser:
                             choices=["bash", "zsh", "fish", "powershell"],
                             help="which shell's script to print (default: bash)")
 
-    # Tier 0 wiring: CLI mirrors of the /learn and /legal chat commands.
-    # Same controls as chat (learn/chat.py, legal/chat.py) — CLI and chat
-    # stay in sync by delegating to the same functions.
+
+def _build_cmd_learn_233(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: learn."""
     learn = sub.add_parser("learn", aliases=CLI_ALIASES["learn"],
         help="tutoring, flashcards, mastery, WAEC/JAMB; 'system' = Devon's own learning",
         description=("nm learn tutor [guide me] <topic> | answer <text> | hint | status | stop\n"
@@ -9068,6 +10140,9 @@ def _parser() -> argparse.ArgumentParser:
     learn.add_argument("task", nargs="*", default=[], help="verb and arguments")
     learn.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+def _build_cmd_legal_234(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: legal."""
     legal = sub.add_parser("legal", aliases=CLI_ALIASES["legal"],
         help="legal information, never legal advice",
         description=("nm legal contract review [tenancy|employment|freelance] <paste contract text>\n"
@@ -9083,11 +10158,9 @@ def _parser() -> argparse.ArgumentParser:
     legal.add_argument("task", nargs="*", default=[], help="verb and arguments")
     legal.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # Tier 0 wiring: CLI mirror of the /legacy chat command
-    # (legacy-hygiene). Same control as chat (legacy/control.py) — CLI
-    # and chat stay in sync by delegating to the same function. The
-    # sealed body travels only through the accounts vault; the watch
-    # never contacts the executor and never releases the sealed body.
+
+def _build_cmd_legacy_235(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: legacy."""
     legacy = sub.add_parser("legacy", aliases=CLI_ALIASES["legacy"],
         help="digital will — sealed, owner-only, with a dead-man's watch",
         description=("nm legacy show | create <owner> | <executor> [| contact | backup]\\n"
@@ -9099,10 +10172,9 @@ def _parser() -> argparse.ArgumentParser:
     legacy.add_argument("task", nargs="*", default=[], help="verb and arguments")
     legacy.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # Tier 0 wiring: CLI mirror of the /match chat command (doc 14 #3).
-    # Same control as chat (matching/chat.py) — CLI and chat stay in sync
-    # by delegating to the same function. Surface-first, as the doc names
-    # them: gigs | community | mentoring (mentoring is the learning surface).
+
+def _build_cmd_matching_236(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: matching."""
     matching = sub.add_parser("matching", aliases=CLI_ALIASES["matching"],
         help="curated daily picks + stable matching: gigs, community, mentoring",
         description=("nm matching gigs | community | mentoring — today's picks\\n"
@@ -9117,8 +10189,9 @@ def _parser() -> argparse.ArgumentParser:
     matching.add_argument("task", nargs="*", default=[], help="surface and/or verb and arguments")
     matching.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # Census #14 CLI parity: ledger/commerce/marketing/property delegate
-    # to the same package surfaces as chat + brain tools.
+
+def _build_cmd_ledger_237(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: ledger, commerce, marketing, property."""
     for _verb, _help, _desc in (
         ("ledger", "personal finance ledger (nm finance is bank linking)",
          "nm ledger status|log|income|summary|search|budget|insights|"
@@ -9140,7 +10213,9 @@ def _parser() -> argparse.ArgumentParser:
         _p.add_argument("--json", action="store_true",
                         help="Output as JSON")
 
-    # Immune wiring: CLI mirror of the /immune chat command.
+
+def _build_cmd_immune_238(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: immune."""
     immune = sub.add_parser("immune", aliases=CLI_ALIASES["immune"],
         help="defensive immune system (revoke-only, never acquire)",
         description=("nm immune status | scan <text> | antibodies list | add <pattern> <reason> | retire <id> <reason> | test <pattern>\n"
@@ -9153,8 +10228,9 @@ def _parser() -> argparse.ArgumentParser:
     immune.add_argument("task", nargs="*", default=[], help="verb and arguments")
     immune.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # Repair pipeline (doc 20 rungs 7–10): candidate patch → sandbox
-    # suite → canary → policy/owner-gated promotion with rollback.
+
+def _build_cmd_repair_239(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: repair."""
     repair = sub.add_parser("repair", aliases=CLI_ALIASES["repair"],
         help="repair pipeline: sandbox-tested, canaried, gated patch promotion",
         description=("nm repair run --incident <id> --patch <file.diff> [--probe \"<cmd>\"] [--producer <name>]\n"
@@ -9173,7 +10249,9 @@ def _parser() -> argparse.ArgumentParser:
     repair.add_argument("--config", default=None, help="config file for snapshot state")
     repair.add_argument("--json", action="store_true", help="Output as JSON")
 
-    # Impossible wiring: CLI mirror of the /impossible chat command.
+
+def _build_cmd_impossible_240(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: impossible."""
     impossible = sub.add_parser("impossible", aliases=CLI_ALIASES["impossible"],
         help="Impossible Made Possible — always-on conceive-and-solve",
         description=("nm impossible solve <problem> [--software] [--fetch-art] | status <id> | attempt <id> | dossier <id> | queue | charter | lattice | examples"),
@@ -9182,4 +10260,417 @@ def _parser() -> argparse.ArgumentParser:
     impossible.add_argument("task", nargs="*", default=[], help="verb and arguments")
     impossible.add_argument("--json", action="store_true", help="Output as JSON")
 
+
+_CHUNK_BUILDERS: tuple[tuple[tuple[str, ...], Any], ...] = (
+    (('doctor',), _build_cmd_doctor_0),
+    (('consent',), _build_cmd_consent_1),
+    (('bench',), _build_cmd_bench_2),
+    (('organs',), _build_cmd_organs_3),
+    (('config',), _build_cmd_config_4),
+    (('core',), _build_cmd_core_5),
+    (('context',), _build_cmd_context_6),
+    (('setup',), _build_cmd_setup_7),
+    (('brain',), _build_cmd_brain_8),
+    (('models',), _build_cmd_models_9),
+    (('data',), _build_cmd_data_10),
+    (('tools',), _build_cmd_tools_11),
+    (('ci',), _build_cmd_ci_12),
+    (('memory',), _build_cmd_memory_13),
+    (('owner',), _build_cmd_owner_14),
+    (('power',), _build_cmd_power_15),
+    (('pulse',), _build_cmd_pulse_16),
+    (('benchmark',), _build_cmd_benchmark_17),
+    (('run',), _build_cmd_run_18),
+    (('agent',), _build_cmd_agent_19),
+    (('ask',), _build_cmd_ask_20),
+    (('backup',), _build_cmd_backup_21),
+    (('snapshot',), _build_cmd_snapshot_22),
+    (('recover',), _build_cmd_recover_23),
+    (('update',), _build_cmd_update_24),
+    (('golden',), _build_cmd_golden_25),
+    (('missions',), _build_cmd_missions_26),
+    (('serve',), _build_cmd_serve_27),
+    (('tui',), _build_cmd_tui_28),
+    (('stream',), _build_cmd_stream_29),
+    (('anime',), _build_cmd_anime_30),
+    (('characters',), _build_cmd_characters_31),
+    (('shows',), _build_cmd_shows_32),
+    (('extensions',), _build_cmd_extensions_33),
+    (('publicface',), _build_cmd_publicface_34),
+    (('pulses',), _build_cmd_pulses_35),
+    (('queue',), _build_cmd_queue_36),
+    (('sent',), _build_cmd_sent_37),
+    (('commands',), _build_cmd_commands_38),
+    (('status',), _build_cmd_status_39),
+    (('sysprofile',), _build_cmd_sysprofile_40),
+    (('session',), _build_cmd_session_41),
+    (('chat',), _build_cmd_chat_42),
+    (('mind',), _build_cmd_mind_43),
+    (('zip',), _build_cmd_zip_44),
+    (('file',), _build_cmd_file_45),
+    (('deliver',), _build_cmd_deliver_46),
+    (('autonomy',), _build_cmd_autonomy_47),
+    (('cognition',), _build_cmd_cognition_48),
+    (('why',), _build_cmd_why_49),
+    (('agency',), _build_cmd_agency_50),
+    (('goal',), _build_cmd_goal_51),
+    (('idea',), _build_cmd_idea_52),
+    (('goals',), _build_cmd_goals_53),
+    (('mission',), _build_cmd_mission_54),
+    (('skill',), _build_cmd_skill_55),
+    (('control',), _build_cmd_control_56),
+    (('mcp',), _build_cmd_mcp_57),
+    (('project',), _build_cmd_project_58),
+    (('kg',), _build_cmd_kg_59),
+    (('simulate',), _build_cmd_simulate_60),
+    (('research-loop',), _build_cmd_research_loop_61),
+    (('arena-research',), _build_cmd_arena_research_62),
+    (('code',), _build_cmd_code_63),
+    (('graph',), _build_cmd_graph_64),
+    (('fleet',), _build_cmd_fleet_65),
+    (('trace',), _build_cmd_trace_66),
+    (('prompt',), _build_cmd_prompt_67),
+    (('media',), _build_cmd_media_68),
+    (('artist',), _build_cmd_artist_69),
+    (('trendops',), _build_cmd_trendops_70),
+    (('studio',), _build_cmd_studio_71),
+    (('account',), _build_cmd_account_72),
+    (('captcha',), _build_cmd_captcha_73),
+    (('fonts',), _build_cmd_fonts_74),
+    (('bet',), _build_cmd_bet_75),
+    (('apk',), _build_cmd_apk_76),
+    (('braineval',), _build_cmd_braineval_77),
+    (('sandbox',), _build_cmd_sandbox_78),
+    (('godtier',), _build_cmd_godtier_79),
+    (('verify-matrix',), _build_cmd_verify_matrix_80),
+    (('deep-eval',), _build_cmd_deep_eval_81),
+    (('wiki',), _build_cmd_wiki_82),
+    (('recruit',), _build_cmd_recruit_83),
+    (('re',), _build_cmd_re_84),
+    (('desk',), _build_cmd_desk_85),
+    (('health',), _build_cmd_health_86),
+    (('household',), _build_cmd_household_87),
+    (('family',), _build_cmd_family_88),
+    (('iddocs',), _build_cmd_iddocs_89),
+    (('life',), _build_cmd_life_90),
+    (('people',), _build_cmd_people_91),
+    (('prefs',), _build_cmd_prefs_92),
+    (('profile',), _build_cmd_profile_93),
+    (('decisions',), _build_cmd_decisions_94),
+    (('commitments',), _build_cmd_commitments_95),
+    (('markets',), _build_cmd_markets_96),
+    (('pattern',), _build_cmd_pattern_97),
+    (('pump',), _build_cmd_pump_98),
+    (('weather',), _build_cmd_weather_99),
+    (('scene',), _build_cmd_scene_100),
+    (('voice',), _build_cmd_voice_101),
+    (('mocap',), _build_cmd_mocap_102),
+    (('cloudcam',), _build_cmd_cloudcam_103),
+    (('show',), _build_cmd_show_104),
+    (('vtuber',), _build_cmd_vtuber_105),
+    (('sceneproject',), _build_cmd_sceneproject_106),
+    (('facemcap',), _build_cmd_facemcap_107),
+    (('facemesh',), _build_cmd_facemesh_108),
+    (('g2p',), _build_cmd_g2p_109),
+    (('sentence',), _build_cmd_sentence_110),
+    (('smarthome',), _build_cmd_smarthome_111),
+    (('installed',), _build_cmd_installed_112),
+    (('host',), _build_cmd_host_113),
+    (('os',), _build_cmd_os_114),
+    (('computer',), _build_cmd_computer_115),
+    (('game',), _build_cmd_game_116),
+    (('camwall',), _build_cmd_camwall_117),
+    (('env',), _build_cmd_env_118),
+    (('robot',), _build_cmd_robot_119),
+    (('inbox',), _build_cmd_inbox_120),
+    (('vision',), _build_cmd_vision_121),
+    (('imggen',), _build_cmd_imggen_122),
+    (('shorts',), _build_cmd_shorts_123),
+    (('animato',), _build_cmd_animato_124),
+    (('download',), _build_cmd_download_125),
+    (('video',), _build_cmd_video_126),
+    (('board',), _build_cmd_board_127),
+    (('director',), _build_cmd_director_128),
+    (('audio',), _build_cmd_audio_129),
+    (('room',), _build_cmd_room_130),
+    (('briefing',), _build_cmd_briefing_131),
+    (('outcomes',), _build_cmd_outcomes_132),
+    (('notify',), _build_cmd_notify_133),
+    (('offline',), _build_cmd_offline_134),
+    (('kinect',), _build_cmd_kinect_135),
+    (('hardware',), _build_cmd_hardware_136),
+    (('hubserver',), _build_cmd_hubserver_137),
+    (('av',), _build_cmd_av_138),
+    (('errors',), _build_cmd_errors_139),
+    (('heal',), _build_cmd_heal_140),
+    (('redteam',), _build_cmd_redteam_141),
+    (('airports',), _build_cmd_airports_142),
+    (('compute',), _build_cmd_compute_143),
+    (('soundtrack',), _build_cmd_soundtrack_144),
+    (('evidence',), _build_cmd_evidence_145),
+    (('devask',), _build_cmd_devask_146),
+    (('explain',), _build_cmd_explain_147),
+    (('regex',), _build_cmd_regex_148),
+    (('fmt',), _build_cmd_fmt_149),
+    (('consensus',), _build_cmd_consensus_150),
+    (('papergraph',), _build_cmd_papergraph_151),
+    (('visuals',), _build_cmd_visuals_152),
+    (('scholar',), _build_cmd_scholar_153),
+    (('readpaper',), _build_cmd_readpaper_154),
+    (('soundscape',), _build_cmd_soundscape_155),
+    (('flight',), _build_cmd_flight_156),
+    (('i18n',), _build_cmd_i18n_157),
+    (('location',), _build_cmd_location_158),
+    (('travel',), _build_cmd_travel_159),
+    (('breach',), _build_cmd_breach_160),
+    (('scam',), _build_cmd_scam_161),
+    (('engage',), _build_cmd_engage_162),
+    (('burn',), _build_cmd_burn_163),
+    (('focus',), _build_cmd_focus_164),
+    (('planning',), _build_cmd_planning_165),
+    (('workflow',), _build_cmd_workflow_166),
+    (('plan',), _build_cmd_plan_167),
+    (('museum',), _build_cmd_museum_168),
+    (('community',), _build_cmd_community_169),
+    (('groups',), _build_cmd_groups_170),
+    (('fed',), _build_cmd_fed_171),
+    (('fedban',), _build_cmd_fedban_172),
+    (('digest',), _build_cmd_digest_173),
+    (('timeline',), _build_cmd_timeline_174),
+    (('improve',), _build_cmd_improve_175),
+    (('trade',), _build_cmd_trade_176),
+    (('proxy',), _build_cmd_proxy_177),
+    (('sources',), _build_cmd_sources_178),
+    (('maps',), _build_cmd_maps_179),
+    (('swarm',), _build_cmd_swarm_180),
+    (('book',), _build_cmd_book_181),
+    (('books',), _build_cmd_books_182),
+    (('hub',), _build_cmd_hub_183),
+    (('cipher',), _build_cmd_cipher_184),
+    (('osint',), _build_cmd_osint_185),
+    (('sec',), _build_cmd_sec_186),
+    (('security',), _build_cmd_security_187),
+    (('structure',), _build_cmd_structure_188),
+    (('money',), _build_cmd_money_189),
+    (('arena',), _build_cmd_arena_190),
+    (('trial',), _build_cmd_trial_191),
+    (('train',), _build_cmd_train_192),
+    (('render',), _build_cmd_render_193),
+    (('help',), _build_cmd_help_194),
+    (('cookies',), _build_cmd_cookies_195),
+    (('workspace',), _build_cmd_workspace_196),
+    (('reason',), _build_cmd_reason_197),
+    (('partner',), _build_cmd_partner_198),
+    (('monitor',), _build_cmd_monitor_199),
+    (('watch',), _build_cmd_watch_200),
+    (('crack',), _build_cmd_crack_201),
+    (('decode',), _build_cmd_decode_202),
+    (('music',), _build_cmd_music_203),
+    (('exec',), _build_cmd_exec_204),
+    (('apps',), _build_cmd_apps_205),
+    (('build',), _build_cmd_build_206),
+    (('webgame',), _build_cmd_webgame_207),
+    (('craft',), _build_cmd_craft_208),
+    (('connectors',), _build_cmd_connectors_209),
+    (('integrations',), _build_cmd_integrations_210),
+    (('finance',), _build_cmd_finance_211),
+    (('fx',), _build_cmd_fx_212),
+    (('native',), _build_cmd_native_213),
+    (('cards',), _build_cmd_cards_214),
+    (('doc',), _build_cmd_doc_215),
+    (('browse',), _build_cmd_browse_216),
+    (('repo',), _build_cmd_repo_217),
+    (('wisdom',), _build_cmd_wisdom_218),
+    (('datasci',), _build_cmd_datasci_219),
+    (('plugin',), _build_cmd_plugin_220),
+    (('mesh',), _build_cmd_mesh_221),
+    (('sync',), _build_cmd_sync_222),
+    (('ticket',), _build_cmd_ticket_223),
+    (('failures',), _build_cmd_failures_224),
+    (('menu',), _build_cmd_menu_225),
+    (('search',), _build_cmd_search_226),
+    (('trigger',), _build_cmd_trigger_227),
+    (('schedule',), _build_cmd_schedule_228),
+    (('db',), _build_cmd_db_229),
+    (('storage',), _build_cmd_storage_230),
+    (('analytics',), _build_cmd_analytics_231),
+    (('completion',), _build_cmd_completion_232),
+    (('learn',), _build_cmd_learn_233),
+    (('legal',), _build_cmd_legal_234),
+    (('legacy',), _build_cmd_legacy_235),
+    (('matching',), _build_cmd_matching_236),
+    (('ledger', 'commerce', 'marketing', 'property'), _build_cmd_ledger_237),
+    (('immune',), _build_cmd_immune_238),
+    (('repair',), _build_cmd_repair_239),
+    (('impossible',), _build_cmd_impossible_240),
+)
+
+_COMMAND_COMPONENT: dict[str, tuple[int, ...]] = {'doctor': [0], 'consent': [1], 'bench': [2], 'organs': [3], 'config': [4], 'core': [5], 'context': [6], 'setup': [7], 'brain': [8], 'models': [9], 'data': [10], 'tools': [11], 'ci': [12], 'memory': [13], 'owner': [14], 'power': [15, 16], 'pulse': [15, 16], 'benchmark': [17], 'run': [18], 'agent': [19], 'ask': [20], 'backup': [21], 'snapshot': [22], 'recover': [23], 'update': [24], 'golden': [25], 'missions': [26], 'serve': [27], 'tui': [28], 'stream': [29], 'anime': [30], 'characters': [31], 'shows': [32], 'extensions': [33], 'publicface': [34], 'pulses': [35], 'queue': [36], 'sent': [37], 'commands': [38], 'status': [39], 'sysprofile': [40], 'session': [41], 'chat': [42], 'mind': [43], 'zip': [44], 'file': [45], 'deliver': [46], 'autonomy': [47], 'cognition': [48], 'why': [49], 'agency': [50], 'goal': [51], 'idea': [52], 'goals': [53], 'mission': [54], 'skill': [55], 'control': [56], 'mcp': [57], 'project': [58], 'kg': [59], 'simulate': [60], 'research-loop': [61], 'arena-research': [62], 'code': [63], 'graph': [64], 'fleet': [65], 'trace': [66], 'prompt': [67], 'media': [68], 'artist': [69], 'trendops': [70], 'studio': [71, 72], 'account': [71, 72], 'captcha': [73], 'fonts': [74], 'bet': [75], 'apk': [76, 84], 're': [76, 84], 'braineval': [77, 78], 'sandbox': [77, 78], 'godtier': [79], 'verify-matrix': [80], 'deep-eval': [81], 'wiki': [82], 'recruit': [83], 'desk': [85], 'health': [86], 'household': [87], 'family': [88], 'iddocs': [89], 'life': [90], 'people': [91], 'prefs': [92], 'profile': [93], 'decisions': [94], 'commitments': [95], 'markets': [96], 'pattern': [97], 'pump': [98], 'weather': [99], 'scene': [100], 'voice': [101], 'mocap': [102, 103], 'cloudcam': [102, 103], 'show': [104], 'vtuber': [105], 'sceneproject': [106], 'facemcap': [107], 'facemesh': [108], 'g2p': [109], 'sentence': [110], 'smarthome': [111], 'installed': [112], 'host': [113], 'os': [114], 'computer': [115], 'game': [116], 'camwall': [117], 'env': [118], 'robot': [119], 'inbox': [120], 'vision': [121], 'imggen': [122], 'shorts': [123], 'animato': [124], 'download': [125], 'video': [126], 'board': [127], 'director': [128], 'audio': [129], 'room': [130, 174], 'timeline': [130, 174], 'briefing': [131], 'outcomes': [132], 'notify': [133], 'offline': [134], 'kinect': [135], 'hardware': [136], 'hubserver': [137], 'av': [138], 'errors': [139], 'heal': [140], 'redteam': [141], 'airports': [142], 'compute': [143], 'soundtrack': [144], 'evidence': [145], 'devask': [146], 'explain': [147], 'regex': [148], 'fmt': [149], 'consensus': [150], 'papergraph': [151], 'visuals': [152], 'scholar': [153], 'readpaper': [154], 'soundscape': [155], 'flight': [156], 'i18n': [157], 'location': [158], 'travel': [159], 'breach': [160], 'scam': [161], 'engage': [162], 'burn': [163], 'focus': [164], 'planning': [165], 'workflow': [166], 'plan': [167], 'museum': [168], 'community': [169], 'groups': [170], 'fed': [171], 'fedban': [172], 'digest': [173], 'improve': [175], 'trade': [176], 'proxy': [177], 'sources': [178], 'maps': [179], 'swarm': [180], 'book': [181], 'books': [182], 'hub': [183], 'cipher': [184], 'osint': [185], 'sec': [186], 'security': [187], 'structure': [188, 189], 'money': [188, 189], 'arena': [190], 'trial': [191], 'train': [192], 'render': [193], 'help': [194], 'cookies': [195], 'workspace': [196], 'reason': [197], 'partner': [198], 'monitor': [199], 'watch': [200], 'crack': [201], 'decode': [202], 'music': [203], 'exec': [204], 'apps': [205], 'build': [206], 'webgame': [207], 'craft': [208], 'connectors': [209], 'integrations': [210], 'finance': [211], 'fx': [212], 'native': [213], 'cards': [214], 'doc': [215], 'browse': [216], 'repo': [217], 'wisdom': [218], 'datasci': [219], 'plugin': [220], 'mesh': [221], 'sync': [222], 'ticket': [223], 'failures': [224], 'menu': [225], 'search': [226], 'trigger': [227], 'schedule': [228], 'db': [229], 'storage': [230], 'analytics': [231], 'completion': [232], 'learn': [233], 'legal': [234], 'legacy': [235], 'matching': [236], 'ledger': [237], 'commerce': [237], 'marketing': [237], 'property': [237], 'immune': [238], 'repair': [239], 'impossible': [240]}
+
+
+# ── lazy-tree infrastructure ──────────────────────────────────────────
+
+_ALIAS_TO_COMMAND: dict[str, str] = {
+    alias: name
+    for name, aliases, _help in _COMMAND_INDEX
+    for alias in (name, *aliases)
+}
+
+
+def command_index() -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """(command, aliases, help) for every top-level command, in order.
+
+    The cheap census: no subparser tree is built to answer this.
+    """
+    return _COMMAND_INDEX
+
+
+def _base_parser() -> tuple[argparse.ArgumentParser, Any]:
+    """Top-level parser + subparsers action, global options only."""
+    parser = argparse.ArgumentParser(
+        prog="nm", description="NoMorals Core — self-hosted multi-agent AI substrate.",
+        epilog=("exit codes: 0 ok · 1 command failed · 2 usage error · "
+                "130 interrupted"),
+    )
+    parser.add_argument("--version", action="version", version=f"nomorals {__version__}")
+    parser.add_argument("--config", help="path to a TOML config file")
+    parser.add_argument("--log-level", default=None,
+                        help="log level (default: log.level from config)")
+    parser.add_argument("--json", action="store_true", help="emit JSON instead of prose")
+    parser.add_argument("--no-color", action="store_true",
+                        help="disable colored/styled output (also: NO_COLOR=1)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    return parser, sub
+
+
+def _parser() -> argparse.ArgumentParser:
+    """The full argparse tree: every command builder, in order.
+
+    Census surfaces (meta, completion, help-sync) use this; the boot
+    path uses :func:`parse_cli_args`, which materialises only the
+    chosen command.  Both produce identical parses.
+    """
+    parser, sub = _base_parser()
+    shared: dict[str, Any] = {}
+    for _cmds, builder in _CHUNK_BUILDERS:
+        builder(sub, shared)
     return parser
+
+
+def _shallow_parser() -> argparse.ArgumentParser:
+    """Index-only parser: identical top-level help / version / unknown
+    -command error to the full tree, at a fraction of the build cost.
+    Placeholders carry name+aliases+help and no arguments — never
+    used to parse a real command's arguments."""
+    parser, sub = _base_parser()
+    for name, aliases, help_text in _COMMAND_INDEX:
+        sub.add_parser(name, aliases=list(aliases), help=help_text)
+    return parser
+
+
+def _lazy_parser(command: str) -> argparse.ArgumentParser:
+    """Shallow placeholders + the chosen command's real builder(s).
+
+    Interleaved sibling builders (a later chunk adding subcommands
+    to an earlier command) materialise together as one component, in
+    original order, sharing the cross-chunk namespace exactly as the
+    monolith did.
+    """
+    parser, sub = _base_parser()
+    placeholders: dict[str, Any] = {}
+    for name, aliases, help_text in _COMMAND_INDEX:
+        placeholders[name] = sub.add_parser(
+            name, aliases=list(aliases), help=help_text)
+    component = _COMMAND_COMPONENT[command]
+    materialised = {cmd for i in component
+                    for cmd in _CHUNK_BUILDERS[i][0]}
+    # Remove placeholders the real builders will replace, so help /
+    # choice listings never show a command twice.
+    sub._choices_actions = [  # noqa: SLF001 - argparse internals
+        action for action in sub._choices_actions  # noqa: SLF001
+        if action.dest not in materialised]
+    for name in materialised:
+        placeholder = placeholders[name]
+        for key in [k for k, v in sub.choices.items()
+                    if v is placeholder]:
+            del sub.choices[key]
+    shared: dict[str, Any] = {}
+    for i in component:
+        _CHUNK_BUILDERS[i][1](sub, shared)
+    # Restore index order (materialised commands were re-added last):
+    # usage/error choice listings and help order must match the full
+    # tree byte for byte.
+    sub.choices = {
+        key: sub.choices[key]
+        for name, aliases, _help in _COMMAND_INDEX
+        for key in (name, *aliases)}
+    actions = {action.dest: action
+               for action in sub._choices_actions}  # noqa: SLF001
+    sub._choices_actions = [  # noqa: SLF001
+        actions[name] for name, _aliases, _help in _COMMAND_INDEX]
+    return parser
+
+
+# Global options that may precede the command token.  argparse's
+# allow_abbrev makes unambiguous prefixes legal (--vers, --jso, …);
+# every global has a distinct first letter, so prefix matching is
+# exact.  Anything the scan cannot classify falls back to the full
+# tree, whose error text is then definitionally identical.
+_GLOBAL_VALUE_OPTS = ("--config", "--log-level")
+_GLOBAL_FLAG_OPTS = ("--help", "--version", "--json", "--no-color")
+_GLOBAL_OPTS = _GLOBAL_VALUE_OPTS + _GLOBAL_FLAG_OPTS
+
+
+def _match_global(token: str) -> str | None:
+    name = token.split("=", 1)[0]
+    if name in _GLOBAL_OPTS:
+        return name
+    matches = [opt for opt in _GLOBAL_OPTS if opt.startswith(name)]
+    return matches[0] if len(matches) == 1 and len(name) > 2 else None
+
+
+def _scan_command(argv: Sequence[str]) -> str | None:
+    """The canonical command token in ``argv``, or None when the
+    shallow parser should handle it (help/version/no command/unknown
+    command) — or the sentinel ``""`` when only the full tree can
+    classify it (unknown global flag, ``--``, …)."""
+    i = 0
+    while i < len(argv):
+        token = str(argv[i])
+        if token in ("-h", "--help") or _match_global(token) in (
+                "--help", "--version"):
+            return None  # shallow prints identical help/version
+        if token.startswith("--"):
+            matched = _match_global(token)
+            if matched is None:
+                return ""
+            if matched in _GLOBAL_VALUE_OPTS and "=" not in token:
+                i += 2  # option + its value
+                continue
+            i += 1
+            continue
+        if token.startswith("-") and token != "-":
+            return ""  # unknown short flag: full tree errors
+        # First positional token is the command (known or unknown).
+        return _ALIAS_TO_COMMAND.get(token)
+    return None
+
+
+def parse_cli_args(argv: Sequence[str] | None = None
+                   ) -> argparse.Namespace:
+    """Parse ``nm`` arguments on the fast boot path.
+
+    Help/version/unknown/no-command go through the shallow index
+    parser; a known command materialises only its own builder
+    component.  Namespace, help text, error text and exit codes are
+    identical to ``_parser().parse_args(argv)`` (proven in tests);
+    only the build cost changes.  No command or capability is
+    removed — the full tree remains one ``_parser()`` call away.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    command = _scan_command(args)
+    if command == "":
+        return _parser().parse_args(args)
+    if command is None:
+        return _shallow_parser().parse_args(args)
+    return _lazy_parser(command).parse_args(args)

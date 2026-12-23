@@ -664,10 +664,15 @@ class ManCorpus:
         if not command:
             return None, None
         try:
+            # Escape LIKE wildcards: a flag containing % or _ must
+            # match literally, not as a pattern.
+            escaped = (flag.replace("\\", "\\\\")
+                       .replace("%", "\\%").replace("_", "\\_"))
             rows = self._db.query(
                 f'SELECT "name", "section", "options_json" FROM '
-                f'"{_MAN_PAGES_TABLE}" WHERE "options_json" LIKE ?',
-                (f'%"{flag}":%',))
+                f'"{_MAN_PAGES_TABLE}" WHERE "options_json" LIKE ? '
+                f"ESCAPE '\\'",
+                (f'%"{escaped}":%',))
         except Exception:  # noqa: BLE001 — lookup is a miss
             return None, None
         best: tuple[str, dict[str, Any]] | None = None
@@ -700,20 +705,52 @@ class ManCorpus:
         Returns ``{pages, options, skipped, errors}``. Never raises:
         an unreadable page or root is counted, not fatal.
         """
-        roots = list(man_roots) if man_roots else list(_DEFAULT_MAN_ROOTS)
+        # Path roots are natural for callers; stats/meta are JSON, so
+        # normalise to str up front (a Path root used to crash ingest
+        # in _set_meta after the pages were already stored).
+        roots = [str(r) for r in man_roots] if man_roots \
+            else list(_DEFAULT_MAN_ROOTS)
         stats: dict[str, Any] = {"pages": 0, "options": 0, "skipped": 0,
                                  "errors": [], "roots": roots}
+        # Parse in parallel OUTSIDE the write transaction: the old
+        # ingest parsed every page serially while holding the DB
+        # transaction, blocking every corpus reader behind it.
+        candidates: list[tuple[Path, int, float, int]] = []
+        for root in roots:
+            self._collect_candidates(root, force, stats, candidates)
+        parsed: list[tuple[Any, float, int]] = []
+        if candidates:
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _parse(item: tuple[Path, int, float, int]):
+                path, _section, mtime, size = item
+                return path, parse_man_page_file(path), mtime, size
+
+            width = min(16, max(2, len(candidates)))
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="nm-man-ingest") as pool:
+                for path, page, mtime, size in pool.map(_parse,
+                                                        candidates):
+                    if page is None:
+                        stats["errors"].append(f"unreadable: {path}")
+                    else:
+                        parsed.append((page, mtime, size))
         with self._db.transaction():
-            for root in roots:
-                self._ingest_root(root, force, stats)
+            for page, mtime, size in parsed:
+                self._store(page, mtime, size)
+                stats["pages"] += 1
+                stats["options"] += len(page.options)
         self._set_meta("last_ingest", str(time.time()))
         self._set_meta("roots", json.dumps(roots))
         with contextlib.suppress(Exception):  # noqa: BLE001 — best-effort
             self._fts.optimize()
         return stats
 
-    def _ingest_root(self, root: str | Path, force: bool,
-                     stats: dict[str, Any]) -> None:
+    def _collect_candidates(
+            self, root: str | Path, force: bool,
+            stats: dict[str, Any],
+            candidates: list[tuple[Path, int, float, int]]) -> None:
         root_path = Path(root)
         if not root_path.is_dir():
             return
@@ -741,13 +778,8 @@ class ManCorpus:
                             and int(row["size"]) == stat.st_size):
                         stats["skipped"] += 1
                         continue
-                page = parse_man_page_file(path)
-                if page is None:
-                    stats["errors"].append(f"unreadable: {path}")
-                    continue
-                self._store(page, stat.st_mtime, stat.st_size)
-                stats["pages"] += 1
-                stats["options"] += len(page.options)
+                candidates.append(
+                    (path, section, stat.st_mtime, stat.st_size))
 
     def _store(self, page: ManPage, mtime: float, size: int) -> None:
         rowid = self._db.scalar(
@@ -828,14 +860,23 @@ class ManCorpus:
             f'SELECT COUNT(*) FROM "{_MAN_PAGES_TABLE}"', default=0))
         options = 0
         try:
-            for row in self._db.query(
-                    f'SELECT "options_json" FROM "{_MAN_PAGES_TABLE}"'):
-                try:
-                    options += len(json.loads(row["options_json"] or "{}"))
-                except (ValueError, TypeError):
-                    continue
-        except Exception:  # noqa: BLE001 — status never raises
-            pass
+            # Count in SQL instead of loading every options_json blob
+            # into Python on each status call.
+            options = int(self._db.scalar(
+                f'SELECT COALESCE(SUM((SELECT COUNT(*) FROM '
+                f'json_each("{_MAN_PAGES_TABLE}"."options_json"))), 0) '
+                f'FROM "{_MAN_PAGES_TABLE}"', default=0))
+        except Exception:  # noqa: BLE001 — json1 absent: python count
+            try:
+                for row in self._db.query(
+                        f'SELECT "options_json" FROM "{_MAN_PAGES_TABLE}"'):
+                    try:
+                        options += len(
+                            json.loads(row["options_json"] or "{}"))
+                    except (ValueError, TypeError):
+                        continue
+            except Exception:  # noqa: BLE001 — status never raises
+                pass
         roots_raw = self._get_meta("roots")
         try:
             roots = json.loads(roots_raw) if roots_raw else []

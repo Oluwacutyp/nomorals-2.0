@@ -209,13 +209,46 @@ class FamilyRegistry:
         return sorted(self._tools)
 
     def call(self, name: str, **kwargs: Any) -> Any:
-        """Dispatch one tool. Unknown name → LookupError. Denied → raises."""
-        spec = self._tools.get(name)
-        if spec is None:
-            raise LookupError(f"no such family tool {name!r}: denied")
-        if not is_family_capability(spec.capability):
-            raise PermissionError(f"tool {name} capability denied")
-        return spec.fn(**kwargs)
+        """Dispatch one tool. Unknown name → LookupError. Denied → raises.
+
+        Every outcome records into department learning through
+        ``department.record_outcome`` — counts and error types only,
+        never actor/item ids or content; denied calls record the
+        access-path slice, never success or incompetence. Learning
+        is fail-open: it can never break or widen a family call.
+        """
+        started = time.perf_counter()
+        try:
+            spec = self._tools.get(name)
+            if spec is None:
+                raise LookupError(f"no such family tool {name!r}: denied")
+            if not is_family_capability(spec.capability):
+                raise PermissionError(f"tool {name} capability denied")
+            result = spec.fn(**kwargs)
+        except (PermissionError, LookupError) as exc:
+            self._learn(name, False, status="denied",
+                        error_type=type(exc).__name__, started=started)
+            raise
+        except Exception as exc:
+            self._learn(name, False, error_type=type(exc).__name__,
+                        started=started)
+            raise
+        self._learn(name, True, count=1, started=started)
+        return result
+
+    @staticmethod
+    def _learn(action: str, success: bool, *, started: float,
+               count: int | None = None, status: str | None = None,
+               error_type: str = "") -> None:
+        try:
+            from .department import record_outcome
+
+            record_outcome(action, success, count=count,
+                           status=status, error_type=error_type,
+                           latency_ms=(time.perf_counter() - started)
+                           * 1000)
+        except Exception:  # noqa: BLE001 — learning never breaks family
+            pass
 
 
 def family_registry(root: Path | str | None = None) -> FamilyRegistry:

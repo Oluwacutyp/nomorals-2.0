@@ -558,6 +558,13 @@ def apply_patch(diff_text: str, *, dry_run: bool = True,
                 results.append({"path": target, "status": status, "ok": False,
                                 "error": error, "fuzzy": False})
                 continue
+            # Cumulative: a later section for the same target must
+            # apply on top of this one, in dry-run and real alike.
+            # The old snapshot applied every section to the ORIGINAL
+            # text, so the last section silently overwrote earlier
+            # ones (and dry-run disagreed with the real apply).
+            current[section.rename_to] = new_text
+            current[section.rename_from] = None
             if not dry_run:
                 try:
                     dest = _refuse_escape(base, section.rename_to)
@@ -577,11 +584,13 @@ def apply_patch(diff_text: str, *, dry_run: bool = True,
                             "rename_from": section.rename_from})
             continue
         new_text, was_fuzzy, error = _apply_section_text(
-            section.text, target, current[target], fuzz=fuzz, label=target)
+            section.text, target, current.get(target), fuzz=fuzz,
+            label=target)
         if error:
             results.append({"path": target, "status": status, "ok": False,
                             "error": error, "fuzzy": False})
             continue
+        current[target] = new_text  # cumulative, see rename branch
         if not dry_run:
             try:
                 dest = _refuse_escape(base, target)
@@ -598,6 +607,16 @@ def apply_patch(diff_text: str, *, dry_run: bool = True,
                 continue
         results.append({"path": target, "status": status, "ok": True,
                         "error": "", "fuzzy": was_fuzzy})
+    try:
+        from .department import record_codews_outcome
+
+        ok_count = sum(1 for r in results if r["ok"])
+        record_codews_outcome(
+            "apply_patch", ok_count == len(results),
+            detail=f"dry_run={dry_run} ok={ok_count}/{len(results)}",
+            status=None if ok_count == len(results) else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
     if not dry_run:
         patched_count = sum(1 for r in results if r["ok"])
         failed = len(results) - patched_count
@@ -945,6 +964,11 @@ def apply_edit_blocks(text: str, *, dry_run: bool = True,
     if not blocks:
         raise WorkspaceError("no SEARCH/REPLACE blocks found in text")
     results: list[dict[str, Any]] = []
+    # Cumulative per-file state: block 2 for a file applies on top of
+    # block 1 in dry-run exactly as in the real apply. The old code
+    # re-read the original file per block, so a dry-run could fail a
+    # sequence that would succeed (and pass one that would not).
+    pending: dict[str, str | None] = {}
     for block in blocks:
         path = block["path"]
         if not path:
@@ -957,13 +981,16 @@ def apply_edit_blocks(text: str, *, dry_run: bool = True,
             results.append({"path": path, "ok": False, "strategy": "",
                             "error": str(exc)})
             continue
-        current = dest.read_text(encoding="utf-8") if dest.is_file() else None
+        if path not in pending:
+            pending[path] = (dest.read_text(encoding="utf-8")
+                             if dest.is_file() else None)
         new_text, strategy, error = _apply_one_block(
-            path, block["search"], block["replace"], current)
+            path, block["search"], block["replace"], pending[path])
         if error:
             results.append({"path": path, "ok": False, "strategy": "",
                             "error": error})
             continue
+        pending[path] = new_text
         if not dry_run:
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -974,6 +1001,16 @@ def apply_edit_blocks(text: str, *, dry_run: bool = True,
                 continue
         results.append({"path": path, "ok": True, "strategy": strategy,
                         "error": ""})
+    try:
+        from .department import record_codews_outcome
+
+        ok_count = sum(1 for r in results if r["ok"])
+        record_codews_outcome(
+            "apply_edit_blocks", ok_count == len(results),
+            detail=f"dry_run={dry_run} ok={ok_count}/{len(results)}",
+            status=None if ok_count == len(results) else "errored")
+    except Exception:  # noqa: BLE001 - learning fail-open
+        pass
     if not dry_run:
         _emit("codews.edit_blocks.applied", {
             "root": str(base),

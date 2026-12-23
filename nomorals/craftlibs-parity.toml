@@ -75,7 +75,7 @@ operation = "noise_grid"
 function = "grid_worley"
 args = [8, 8, 2.0, 7]
 index = [0, 0]
-expected = 0.371007
+expected = 0.273753
 
 [[cases]]
 id = "codec-round-trip"

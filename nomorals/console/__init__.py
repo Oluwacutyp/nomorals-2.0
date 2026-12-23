@@ -101,9 +101,16 @@ from .widgets import (
 )
 
 _LAZY_GODCONSOLE = {"EventBuffer", "GodConsole", "InputLine"}
+_LAZY_DEPARTMENT = {"department"}
 
 
 def __getattr__(name: str):  # PEP 562 — lazy fullscreen console
+    if name in _LAZY_DEPARTMENT:
+        import importlib
+
+        _department = importlib.import_module(".department", __name__)
+        globals()[name] = _department
+        return _department
     if name in _LAZY_GODCONSOLE:
         from .godconsole import EventBuffer as _EventBuffer
         from .godconsole import GodConsole as _GodConsole
@@ -125,6 +132,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "department",
     "AVATAR",
     "AVATAR_STYLES",
     "AlertPolicy",

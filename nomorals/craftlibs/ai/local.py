@@ -12,6 +12,8 @@ engine lives, and what it answers through.
 
 from __future__ import annotations
 
+import threading
+
 import json
 
 from .capability import CapabilityId
@@ -96,6 +98,7 @@ class LocalMotionProvider(Provider):
         ]
         self._jobs: dict[str, dict] = {}
         self._next = 0
+        self._lock = threading.RLock()
 
     def models(self) -> list:
         return list(self._models)
@@ -107,6 +110,10 @@ class LocalMotionProvider(Provider):
                 "max_outputs": spec.max_outputs if spec else 1}
 
     def submit(self, model, request: Request) -> str:
+        with self._lock:
+            return self._submit_locked(model, request)
+
+    def _submit_locked(self, model, request: Request) -> str:
         from .error import AiError
         info = self._model_for(model)
         if info is None:
@@ -131,6 +138,10 @@ class LocalMotionProvider(Provider):
         return job_id
 
     def poll(self, job_id: str) -> dict:
+        with self._lock:
+            return self._poll_locked(job_id)
+
+    def _poll_locked(self, job_id: str) -> dict:
         from .error import AiError
         job = self._jobs.get(job_id)
         if job is None:
@@ -152,6 +163,10 @@ class LocalMotionProvider(Provider):
             .to_dict()
 
     def cancel(self, job_id: str) -> None:
+        with self._lock:
+            self._cancel_locked(job_id)
+
+    def _cancel_locked(self, job_id: str) -> None:
         from .error import AiError
         if job_id not in self._jobs:
             raise AiError.invalid(f"unknown job {job_id}")

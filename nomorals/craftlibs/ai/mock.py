@@ -15,6 +15,8 @@ return the same state with no events.
 
 from __future__ import annotations
 
+import threading
+
 from .error import AiError
 from .job import JobSnapshot, JobState
 from .payload import Limits, Payload
@@ -32,6 +34,9 @@ class MockProvider(Provider):
         self._script = dict(script or {})
         self._jobs: dict[str, dict] = {}
         self._next = 0
+        # Lane-parallel submitters/pollers share one provider:
+        # job ids and per-job poll state must not race.
+        self._lock = threading.RLock()
 
     def models(self) -> list:
         return list(self._models)
@@ -43,6 +48,10 @@ class MockProvider(Provider):
                 "max_outputs": spec.max_outputs if spec else 1}
 
     def submit(self, model, request) -> str:
+        with self._lock:
+            return self._submit_locked(model, request)
+
+    def _submit_locked(self, model, request) -> str:
         info = self._model_for(model)
         if info is None:
             raise AiError.invalid(f"unknown model {self._model_id(model)}")
@@ -60,6 +69,10 @@ class MockProvider(Provider):
         return job_id
 
     def poll(self, job_id: str) -> dict:
+        with self._lock:
+            return self._poll_locked(job_id)
+
+    def _poll_locked(self, job_id: str) -> dict:
         job = self._jobs.get(job_id)
         if job is None:
             raise AiError.invalid(f"unknown job {job_id}")
@@ -102,6 +115,10 @@ class MockProvider(Provider):
         return JobSnapshot(state, events).to_dict()
 
     def cancel(self, job_id: str) -> None:
+        with self._lock:
+            self._cancel_locked(job_id)
+
+    def _cancel_locked(self, job_id: str) -> None:
         job = self._jobs.get(job_id)
         if job is None:
             raise AiError.invalid(f"unknown job {job_id}")

@@ -87,3 +87,26 @@ __all__ = [
     "detect_stack",
     "parse_junit_xml",
 ]
+
+
+# -- department corporation surface (lazy: importing the package
+# must stay cheap; the lanes/learning organ loads on first use) --
+_DEPARTMENT_NAMES = (
+    "CAPABILITIES", "SPECIALISTS", "TOOL_SPEC", "CodewsPipeline",
+    "batch_jobs", "capability_matrix", "department_status",
+    "doctor", "health", "learning_stats", "metrics",
+    "codews_sizing", "qa_self_check", "record_codews_outcome",
+    "run_codews_department", "run_job", "self_test",
+    "specialist_registry", "speed_proof", "synthetic_jobs",
+    "workspace_snapshot",
+)
+__all__ += list(_DEPARTMENT_NAMES)
+
+
+def __getattr__(name: str):
+    """Lazy department surface (PEP 562)."""
+    if name in _DEPARTMENT_NAMES:
+        from . import department as _department
+
+        return getattr(_department, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
