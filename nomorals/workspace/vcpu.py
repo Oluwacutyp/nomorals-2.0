@@ -38,7 +38,8 @@ from typing import Any
 
 from ..core.limits import register_cap
 
-__all__ = ["VirtualCPU", "VcpuStatus"]
+__all__ = ["VirtualCPU", "VcpuStatus", "KINDS", "OWNER_PRIORITY",
+           "aging_interval_s", "max_restarts"]
 
 
 class VcpuStatus:
@@ -75,6 +76,39 @@ def max_restarts() -> int:
                                          "3") or 0))
     except ValueError:
         return MAX_RESTARTS
+
+
+#: Priority at/above which work is owner-interactive: it may use the
+#: reserved tail of the queue (and overflow past ``max_queue``) so a
+#: saturated background backlog can never make the owner wait behind
+#: backpressure.  Background work is admitted only up to
+#: ``max_queue - reserve``; the reserve is scheduling, not capability
+#: — background work still runs, it just cannot occupy the last slots.
+OWNER_PRIORITY = 10
+#: Seconds of queue wait that earn +1 effective priority (aging).
+#: Without aging a steady stream of priority-1 work starves a
+#: priority-0 task forever; with it every queued task's effective
+#: priority climbs until it runs.  0 via env disables aging (owner
+#: choice).  Read at pick time so it takes effect without restart.
+def aging_interval_s() -> float:
+    try:
+        return max(0.0, float(os.environ.get(
+            "NM_WORKSPACE_AGING_INTERVAL_S", "5") or 0))
+    except ValueError:
+        return 5.0
+
+
+def _effective_priority(item: "_WorkItem", now: float) -> float:
+    interval = aging_interval_s()
+    if interval <= 0:
+        return float(item.priority)
+    waited = max(0.0, now - item.submitted_at)
+    # Aging is capped below the owner band: aged background work
+    # overtakes fresher background work, never owner-interactive work.
+    if item.priority >= OWNER_PRIORITY:
+        return float(item.priority) + waited / interval
+    return min(float(OWNER_PRIORITY - 1),
+               float(item.priority) + waited / interval)
 
 
 @dataclass
@@ -118,6 +152,8 @@ class VirtualCPU:
         self._last_error = ""
         self._current_task = ""          # name of the running task, if any
         self._orphans = 0               # timed-out tasks still running detached
+        self._incarnation_tasks = 0     # completions by THIS worker thread
+        self._generation = 0            # bumped on every (re)start
 
         # resource awareness
         self._busy_seconds = 0.0
@@ -150,15 +186,31 @@ class VirtualCPU:
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> "VirtualCPU":
         with self._cond:
-            if self.status == VcpuStatus.OFFLINE and self._thread is not None \
-                    and self._thread.is_alive():
+            if self._thread is not None and self._thread.is_alive() \
+                    and not self._stop \
+                    and self.status != VcpuStatus.ERROR \
+                    and threading.current_thread() is not self._thread:
                 return self
+            # (The worker thread itself calling start() is the crash-
+            # restart / rebirth path: it spawns its replacement, then
+            # exits — generation check stops it taking new work.)
+            # A previous thread may still be finishing a long task
+            # after stop() timed out: it belongs to an old generation
+            # and exits when its task ends (it checks its generation
+            # before taking new work), so starting a fresh generation
+            # here never double-runs the queue and never strands the
+            # core offline-but-alive.
             self._stop = False
+            self._generation += 1
+            generation = self._generation
+            self._incarnation_tasks = 0
             self._window_start = time.monotonic()
             self._thread = threading.Thread(
-                target=self._run, name=f"nm-{self.name}", daemon=True)
+                target=self._run, args=(generation,),
+                name=f"nm-{self.name}", daemon=True)
             self.status = VcpuStatus.IDLE
             self._thread.start()
+            self._cond.notify_all()
         return self
 
     def stop(self, *, drain: bool = False, timeout: float = 5.0) -> None:
@@ -176,7 +228,16 @@ class VirtualCPU:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=timeout)
         with self._lock:
-            self.status = VcpuStatus.OFFLINE
+            # Honest status: a thread still running a long task past
+            # the join timeout is not "offline" — it is error/stuck
+            # until it exits, and start() can still revive the core
+            # with a fresh generation.
+            if thread is None or not thread.is_alive():
+                self.status = VcpuStatus.OFFLINE
+            elif self._thread is thread:
+                self.status = VcpuStatus.ERROR
+                self._last_error = (
+                    "stop timed out with a task still running")
 
     def drain(self) -> int:
         """Run everything currently queued, inline on the calling thread.
@@ -187,7 +248,15 @@ class VirtualCPU:
             with self._cond:
                 if not self._queue:
                     return n
-                item = heapq.heappop(self._queue)[2]
+                now = time.time()
+                best = min(range(len(self._queue)),
+                           key=lambda i: (
+                               -_effective_priority(self._queue[i][2], now),
+                               self._queue[i][2].submitted_at,
+                               self._queue[i][1]))
+                item = self._queue.pop(best)[2]
+                heapq.heapify(self._queue)
+                self._cond.notify_all()
             self._execute(item)
             n += 1
 
@@ -210,9 +279,9 @@ class VirtualCPU:
             n = len(self._queue)
             for entry in self._queue:
                 item = entry[2]
-                if not item.future.done():
-                    item.future.set_exception(
-                        RuntimeError(f"aborted on {self.name}"))
+                self._set_exception(
+                    item.future,
+                    RuntimeError(f"aborted on {self.name}"))
             self._queue.clear()
             with self._lock:
                 self.stats["tasks_aborted"] += n
@@ -222,7 +291,9 @@ class VirtualCPU:
     # ── work ─────────────────────────────────────────────────────────────────
     def submit(self, fn: Callable[..., Any], *args: Any,
                priority: int = 0, name: str = "",
-               timeout: float = 0.0, **kwargs: Any) -> Future:
+               timeout: float = 0.0,
+               admission_timeout: float | None = None,
+               **kwargs: Any) -> Future:
         """Queue a task.  Returns a standard Future (result or exception).
 
         ``name`` labels the task for observability (visible in
@@ -246,12 +317,30 @@ class VirtualCPU:
         with self._cond:
             if self.status == VcpuStatus.OFFLINE:
                 raise RuntimeError(f"VCPU {self.name} went offline")
-            deadline = time.monotonic() + max(1.0, self.max_queue * 0.5)
-            while len(self._queue) >= self.max_queue:
-                if not self._cond.wait(timeout=0.25):
+            # Owner reserve: background work may fill all but the
+            # reserved tail; owner-interactive work (priority >=
+            # OWNER_PRIORITY) is admitted immediately even past
+            # max_queue — the owner never waits behind backpressure.
+            reserve = max(1, self.max_queue // 16) \
+                if self.max_queue > 1 else 0
+            limit = self.max_queue if item.priority >= OWNER_PRIORITY \
+                else max(1, self.max_queue - reserve)
+            deadline = time.monotonic() + (
+                max(0.0, float(admission_timeout))
+                if admission_timeout is not None
+                else max(1.0, self.max_queue * 0.5))
+            while len(self._queue) >= limit \
+                    and item.priority < OWNER_PRIORITY:
+                if self._stop or self.status == VcpuStatus.OFFLINE:
+                    raise RuntimeError(
+                        f"VCPU {self.name} went offline while queued "
+                        "for admission")
+                if not self._cond.wait(timeout=min(0.25, max(0.01, deadline - time.monotonic()))):
                     if time.monotonic() >= deadline:
                         raise RuntimeError(
                             f"VCPU {self.name} queue full (backpressure)")
+            if self._stop or self.status == VcpuStatus.OFFLINE:
+                raise RuntimeError(f"VCPU {self.name} went offline")
             heapq.heappush(self._queue, (-item.priority, item.seq, item))
             with self._lock:
                 self.stats["tasks_queued"] += 1
@@ -267,21 +356,39 @@ class VirtualCPU:
         ``fn`` plus optional ``args``/``kwargs``/``priority``/``name``/
         ``timeout`` keys.  Returns the Futures in order.
         """
+        # Validate EVERY spec before queueing ANY: a bad spec midway
+        # must not leave earlier items queued with their futures lost
+        # to the caller (partial batch = silent work).
+        parsed: list[tuple] = []
+        for spec in items:
+            if isinstance(spec, dict):
+                if "fn" not in spec or not callable(spec["fn"]):
+                    raise ValueError(
+                        f"submit_many spec needs a callable 'fn': {spec!r}")
+                parsed.append((spec["fn"], tuple(spec.get("args", ())),
+                               dict(spec.get("kwargs", {})),
+                               int(spec.get("priority", 0)),
+                               str(spec.get("name", "")),
+                               float(spec.get("timeout", 0.0) or 0.0)))
+            else:
+                fn, *args = spec
+                if not callable(fn):
+                    raise ValueError(
+                        f"submit_many spec is not callable: {spec!r}")
+                parsed.append((fn, tuple(args), {}, 0, "", 0.0))
         futures: list[Future] = []
         with self._cond:
-            if self.status == VcpuStatus.OFFLINE:
+            if self.status == VcpuStatus.OFFLINE or self._stop:
                 raise RuntimeError(f"VCPU {self.name} is offline")
-            for spec in items:
-                if isinstance(spec, dict):
-                    fn = spec["fn"]
-                    args = tuple(spec.get("args", ()))
-                    kwargs = dict(spec.get("kwargs", {}))
-                    priority = int(spec.get("priority", 0))
-                    name = str(spec.get("name", ""))
-                    timeout = float(spec.get("timeout", 0.0) or 0.0)
-                else:
-                    fn, *args = spec
-                    kwargs, priority, name, timeout = {}, 0, "", 0.0
+            owner_batch = any(pr >= OWNER_PRIORITY
+                              for _f, _a, _k, pr, _n, _t in parsed)
+            if not owner_batch and \
+                    len(self._queue) + len(parsed) > self.max_queue:
+                raise RuntimeError(
+                    f"VCPU {self.name} queue full (backpressure): "
+                    f"batch of {len(parsed)} would exceed "
+                    f"max_queue={self.max_queue}; nothing queued")
+            for fn, args, kwargs, priority, name, timeout in parsed:
                 future: Future = Future()
                 item = _WorkItem(
                     seq=next(self._seq), priority=priority, fn=fn,
@@ -314,8 +421,14 @@ class VirtualCPU:
             with second._cond:
                 if other.status == VcpuStatus.OFFLINE or not other._queue:
                     return 0
+                if self.status in (VcpuStatus.OFFLINE, VcpuStatus.ERROR) \
+                        or self._stop:
+                    return 0  # stealing into a dead core strands work
+                room = self.max_queue - len(self._queue)
+                if room <= 0:
+                    return 0
                 n = max_n if max_n > 0 else max(1, len(other._queue) // 2)
-                n = min(n, len(other._queue))
+                n = min(n, len(other._queue), room)
                 # cold end = lowest priority, oldest seq = heap-largest
                 cold = heapq.nlargest(n, other._queue)
                 cold_ids = {id(entry[2]) for entry in cold}
@@ -388,11 +501,11 @@ class VirtualCPU:
                 "mean_ms": round(sum(ds) / len(ds) * 1000, 2)}
 
     # ── the worker loop ──────────────────────────────────────────────────────
-    def _run(self) -> None:
+    def _run(self, generation: int = 0) -> None:
         while True:
             with self._cond:
                 while True:
-                    if self._stop:
+                    if self._stop or generation != self._generation:
                         self.status = VcpuStatus.OFFLINE
                         return
                     if self._queue and not self._pause:
@@ -403,7 +516,19 @@ class VirtualCPU:
                         self.status = VcpuStatus.IDLE
                     if not self._cond.wait(timeout=0.5):
                         continue
-                item = heapq.heappop(self._queue)[2]
+                # Aging-aware pick: effective priority climbs with
+                # wait, so no queued task starves behind a steady
+                # higher-priority stream.  Queue is bounded, the
+                # scan is cheap, and FIFO breaks effective ties.
+                now = time.time()
+                best = min(range(len(self._queue)),
+                           key=lambda i: (
+                               -_effective_priority(self._queue[i][2], now),
+                               self._queue[i][2].submitted_at,
+                               self._queue[i][1]))
+                item = self._queue.pop(best)[2]
+                heapq.heapify(self._queue)
+                self._cond.notify_all()  # admission waiters: room freed
             self.status = VcpuStatus.BUSY
             try:
                 self._execute(item)
@@ -427,15 +552,36 @@ class VirtualCPU:
             # Celery-style rebirth: retire this worker thread after
             # max_tasks completions so slow leaks die with it.  Queued
             # work is untouched — the replacement thread picks it up.
-            if self.max_tasks and not self._stop:
+            if self.max_tasks and not self._stop \
+                    and generation == self._generation:
                 with self._lock:
-                    done = (self.stats["tasks_run"]
-                            + self.stats["tasks_failed"])
+                    self._incarnation_tasks += 1
+                    done = self._incarnation_tasks
                 if done >= self.max_tasks:
                     with self._lock:
                         self.stats["rebirths"] += 1
                     self.start()   # spawns the replacement thread
                     return         # ...and this one exits
+
+    @staticmethod
+    def _set_exception(future: Future, exc: BaseException) -> None:
+        """Resolve a future with an exception, cancellation-safe: a
+        future cancelled while its task ran must not raise
+        InvalidStateError into the worker (that used to crash the
+        core and burn a restart for a caller-side cancel)."""
+        try:
+            if not future.done():
+                future.set_exception(exc)
+        except Exception:  # noqa: BLE001 - cancelled concurrently
+            pass
+
+    @staticmethod
+    def _set_result(future: Future, result: Any) -> None:
+        try:
+            if not future.done():
+                future.set_result(result)
+        except Exception:  # noqa: BLE001 - cancelled concurrently
+            pass
 
     def _execute(self, item: _WorkItem) -> None:
         """Run one item with the task error kept on its Future only.
@@ -446,6 +592,13 @@ class VirtualCPU:
         kill threads, so this is a *soft* limit, honestly reported via
         ``stats["tasks_timed_out"]`` and the ``orphan_threads`` count.
         """
+        # Cancellation gate BEFORE any side effect: a task cancelled
+        # while queued never runs.  set_running_or_notify_cancel is
+        # the atomic claim; False means the caller cancelled it.
+        if not item.future.set_running_or_notify_cancel():
+            with self._lock:
+                self.stats["tasks_aborted"] += 1
+            return
         self._current_task = item.name
         try:
             if item.timeout > 0:
@@ -456,28 +609,30 @@ class VirtualCPU:
             self._current_task = ""
 
     def _execute_inline(self, item: _WorkItem) -> None:
-        waited = time.time() - item.submitted_at
+        waited = max(0.0, time.time() - item.submitted_at)
+        with self._lock:
+            self.stats["queue_wait_seconds"] += waited
         started = time.perf_counter()
         try:
             result = item.fn(*item.args, **item.kwargs)
         except BaseException as exc:  # noqa: BLE001
-            item.future.set_exception(exc)
+            self._set_exception(item.future, exc)
             with self._lock:
                 self.stats["tasks_failed"] += 1
                 self.stats["task_seconds"] += time.perf_counter() - started
                 self._note_work(time.perf_counter() - started, waited)
             _log_task_error(self.name, item, exc)
             return
-        if not item.future.set_running_or_notify_cancel():
-            return
-        item.future.set_result(result)
+        self._set_result(item.future, result)
         with self._lock:
             self.stats["tasks_run"] += 1
             self.stats["task_seconds"] += time.perf_counter() - started
             self._note_work(time.perf_counter() - started, waited)
 
     def _execute_with_timeout(self, item: _WorkItem) -> None:
-        waited = time.time() - item.submitted_at
+        waited = max(0.0, time.time() - item.submitted_at)
+        with self._lock:
+            self.stats["queue_wait_seconds"] += waited
         started = time.perf_counter()
         box: dict[str, Any] = {}
 
@@ -500,8 +655,8 @@ class VirtualCPU:
                 self.stats["task_seconds"] += elapsed
                 self._note_work(elapsed, waited)
                 self._orphans += 1
-            if item.future.set_running_or_notify_cancel():
-                item.future.set_exception(TimeoutError(
+            if True:
+                self._set_exception(item.future, TimeoutError(
                     f"task {item.name or 'unnamed'} on {self.name} exceeded "
                     f"{item.timeout:.1f}s (soft timeout — still running "
                     "detached)"))
@@ -510,16 +665,14 @@ class VirtualCPU:
             return
         if "error" in box:
             exc = box["error"]
-            item.future.set_exception(exc)
+            self._set_exception(item.future, exc)
             with self._lock:
                 self.stats["tasks_failed"] += 1
                 self.stats["task_seconds"] += elapsed
                 self._note_work(elapsed, waited)
             _log_task_error(self.name, item, exc)
             return
-        if not item.future.set_running_or_notify_cancel():
-            return
-        item.future.set_result(box.get("result"))
+        self._set_result(item.future, box.get("result"))
         with self._lock:
             self.stats["tasks_run"] += 1
             self.stats["task_seconds"] += elapsed

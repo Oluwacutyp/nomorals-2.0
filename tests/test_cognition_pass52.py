@@ -48,6 +48,11 @@ def _boom():
     raise KeyBoom("KeyError: 'api_key'")
 
 
+def _all_caps():
+    from nomorals.core.policy import CapabilitySet
+    return CapabilitySet.all()
+
+
 def _registry_with_boom(context):
     from nomorals.tools.registry import ToolRegistry
 
@@ -57,7 +62,7 @@ def _registry_with_boom(context):
     # public tool) — the failure-ledger behaviour under test does not
     # depend on the capability value.
     reg.register("boom_tool", description="always fails",
-                 capability="none",
+                 capability="db.read",
                  annotations={"read_only": True})(_boom)
     return reg
 
@@ -68,7 +73,7 @@ class RegistryLedgerAttributionTests(unittest.TestCase):
 
         ctx = _ctx()
         reg = _registry_with_boom(ctx)
-        result = reg.call("boom_tool", actor="chat:test")
+        result = reg.call("boom_tool", actor="chat:test", capabilities=_all_caps())
         self.assertFalse(result.ok)
         rows = ctx.db.query("SELECT * FROM failures")
         self.assertEqual(len(rows), 1)
@@ -85,7 +90,7 @@ class RegistryLedgerAttributionTests(unittest.TestCase):
         ctx = _ctx(improvement=SimpleNamespace(mode="approval"))
         reg = _registry_with_boom(ctx)
         for _ in range(3):
-            reg.call("boom_tool", actor="chat:test")
+            reg.call("boom_tool", actor="chat:test", capabilities=_all_caps())
         candidates = SkillEvolutionLoop(ctx).detect()
         by_skill = {c["skill"]: c["count"] for c in candidates}
         self.assertEqual(by_skill.get("boom_tool"), 3)
@@ -97,7 +102,7 @@ class LearnFromLedgerTests(unittest.TestCase):
 
         ctx = _ctx()
         reg = _registry_with_boom(ctx)
-        reg.call("boom_tool", actor="chat:test")
+        reg.call("boom_tool", actor="chat:test", capabilities=_all_caps())
         cases = FailureAnalyzer(ctx).collect(limit=10)
         tool_cases = [c for c in cases if c.source == "tool"]
         self.assertEqual(len(tool_cases), 1)
@@ -109,7 +114,7 @@ class LearnFromLedgerTests(unittest.TestCase):
 
         ctx = _ctx()
         reg = _registry_with_boom(ctx)
-        reg.call("boom_tool", actor="chat:test")
+        reg.call("boom_tool", actor="chat:test", capabilities=_all_caps())
         analyzer = FailureAnalyzer(ctx)
         self.assertEqual(analyzer.learn_from_all(limit=10), 1)
         lessons = ctx.db.query("SELECT * FROM lessons")
@@ -145,7 +150,7 @@ class UsefulnessHonestyTests(unittest.TestCase):
         ctx = _ctx()
         analyzer = self._lesson_and_surfacing(ctx)
         reg = _registry_with_boom(ctx)
-        reg.call("boom_tool", actor="chat:test")  # the failure recurs
+        reg.call("boom_tool", actor="chat:test", capabilities=_all_caps())  # the failure recurs
         stats = analyzer.evaluate_usefulness(window_days=0.0)
         self.assertEqual(stats["evaluated"], 1)
         lesson = analyzer.recent(limit=1)[0]

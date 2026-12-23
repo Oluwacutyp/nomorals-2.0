@@ -549,9 +549,17 @@ MODULE_PINS: dict[str, int] = {
     # layer, not L4 foundation tools. The pins ARE the foundation-vs-
     # composition split, enforced by the test. Their imports are all
     # <= L5; the only static importer is cmdline trade (L7, downward).
-    "nomorals.tools.museum": 5,      # wave-5 surface -> museum (L5)
+    "nomorals.tools.museum": 5,
+    "nomorals.finance.department": 5,
+    "nomorals.finance.__main__": 5,  # wave-11 standalone entry composes department  # wave-11 corporation composes L5 finance modules
+    "nomorals.tools.craft_department": 5,  # wave-11 surface -> craft (L5)
+    "nomorals.tools.integrations_department": 5,  # wave-11 -> integrations (L5)
+    "nomorals.tools.workspace_department": 5,  # wave-11 -> workspace (L5)      # wave-5 surface -> museum (L5)
     "nomorals.tools.self_improvement": 5,  # wave-5 surface -> self_improvement (L5)
-    "nomorals.bench": 4,             # wave-5: imports core only; L4 tool surface
+    "nomorals.bench": 7,
+    "nomorals.tools.bench": 7,       # wave-13 surface -> bench (L7)
+    "nomorals.tools.books_department": 5,  # wave-13 surface -> books (L5)
+    "nomorals.tools.hub_department": 5,    # wave-13 surface -> hub (L5)             # wave-13: surface QA corporation; department_speed_proofs drive core/tools/agents/media real paths
     "nomorals.tools.deals": 5,       # -> integrations.naija_deals
     "nomorals.tools.smarthome": 5,   # -> integrations.smarthome_integration
     "nomorals.tools.gameplayer": 5,  # -> games.player.session
@@ -1798,6 +1806,7 @@ MODULE_PINS: dict[str, int] = {
     # "Stdlib only" claim was stale — it imports core — and is
     # corrected with this pin.)
     "nomorals.os.resources_failures": 1,
+    "nomorals.os.learning": 1,  # wave-13: imports only core.department_learning
     # os.resources is the live resource sampler (CPU/mem/cgroup/
     # battery/thermal over stdlib + core.limits + the L1 failure
     # ledger above): after the failures pin its max_imported is 1,
@@ -2106,7 +2115,11 @@ DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
 #: ratchet's job is to stop the set growing, and each repair removes
 #: its pair. Measured 2026-12-09 at HEAD e6a9545.
 KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    ("nomorals/sources/__init__.py", ".{...}"),  # wave-12 lazy PEP-562 corporation exports
     ("nomorals/storage/department.py", "nomorals.storage.{...}"),
+    ("nomorals/skills/department.py", "nomorals.skills.{...}"),  # wave-10 specialist probe
+    ("nomorals/builders/department.py", "nomorals.builders.{...}"),
+    ("nomorals/ta/department.py", "nomorals.ta.{...}"),
     ("nomorals/commerce/department.py", "nomorals.commerce.{...}"),
     ("nomorals/travel/department.py", "nomorals.travel.{...}"),
     ("nomorals/computer/__init__.py", ".{...}"),

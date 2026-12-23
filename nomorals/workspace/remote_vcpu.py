@@ -128,8 +128,12 @@ class RemoteFarm:
     :meth:`register` to execute on the actual host.
     """
 
-    def __init__(self, *, local_workers: int = 1,
+    def __init__(self, *, local_workers: int = 0,
                  fallback_local: bool = True) -> None:
+        # local_workers=0 = auto: sized to the machine (a 1-thread
+        # local fallback serialised every fallback behind one slow
+        # task).  Explicit values win; capability is identical at
+        # every size, only scheduling width adapts.
         self.fallback_local = bool(fallback_local)
         self._workers: dict[str, RemoteWorker] = {}
         self._runners: dict[str, Callable[..., Any]] = {}
@@ -152,10 +156,25 @@ class RemoteFarm:
         }
         # The local slot is always present — the fallback target and the
         # worker of last resort when no remote covers the capability.
+        if int(local_workers or 0) > 0:
+            local_n = int(local_workers)
+        else:
+            import os
+            local_n = max(4, min(32, (os.cpu_count() or 4) * 2))
+        self.local_workers = local_n
         self._local_pool = ThreadPoolExecutor(
-            max_workers=max(1, int(local_workers)),
+            max_workers=local_n,
             thread_name_prefix="remote-farm-local")
+        self._shutdown = False
         self._local_inflight = 0
+
+    @staticmethod
+    def _resolve(future: Future, result: "RemoteResult") -> None:
+        try:
+            if not future.done():
+                future.set_result(result)
+        except Exception:  # noqa: BLE001 - cancelled concurrently
+            pass
 
     # ── registration ────────────────────────────────────────────────────
 
@@ -163,16 +182,24 @@ class RemoteFarm:
                  *, runner: Callable[..., Any] | None = None) -> None:
         """Add (or replace) a worker. ``runner`` is the transport; when
         omitted the worker runs in its own local thread pool."""
+        old_pool = None
         with self._lock:
             self._workers[worker.name] = worker
             self._inflight.setdefault(worker.name, 0)
             if runner is not None:
                 self._runners[worker.name] = runner
             else:
-                pool = ThreadPoolExecutor(
-                    max_workers=max(1, int(worker.max_concurrent)),
-                    thread_name_prefix=f"remote-farm-{worker.name}")
-                self._pools[worker.name] = pool
+                self._runners.pop(worker.name, None)
+            # Every worker gets a bounded pool — transport runners
+            # included.  Before, a runner executed on an unbounded
+            # thread-per-submit, so max_concurrent was fiction for
+            # exactly the real remote workers it describes.
+            old_pool = self._pools.get(worker.name)
+            self._pools[worker.name] = ThreadPoolExecutor(
+                max_workers=max(1, int(worker.max_concurrent)),
+                thread_name_prefix=f"remote-farm-{worker.name}")
+        if old_pool is not None:
+            old_pool.shutdown(wait=False, cancel_futures=True)
 
     def unregister(self, name: str) -> bool:
         with self._lock:
@@ -245,66 +272,99 @@ class RemoteFarm:
         if worker is None:
             self._run_local(future, fn, args, kwargs, route="local")
             return future
-        self._run_remote(future, worker, fn, args, kwargs)
+        # Reserve at submit time, not when a dispatch thread happens
+        # to run: otherwise a burst all picks the same "idle" worker
+        # before any inflight count moves (herd), and load accounting
+        # lies exactly under saturation.
+        with self._lock:
+            self._inflight[worker.name] = \
+                self._inflight.get(worker.name, 0) + 1
+        self._run_remote(future, worker, fn, args, kwargs, reserved=True)
         return future
 
     def _run_remote(self, future: Future, worker: RemoteWorker,
                     fn: Callable[..., Any], args: tuple,
-                    kwargs: dict) -> None:
-        def _do() -> None:
-            started = time.perf_counter()
+                    kwargs: dict, *, reserved: bool = False) -> None:
+        if not reserved:
             with self._lock:
                 self._inflight[worker.name] = \
                     self._inflight.get(worker.name, 0) + 1
-            try:
-                runner = self._runners.get(worker.name)
-                if runner is not None:
-                    result = runner(fn, args, kwargs)
-                else:
-                    pool = self._pools[worker.name]
-                    result = pool.submit(fn, *args, **kwargs).result()
-            except Exception as exc:  # noqa: BLE001 — fallback path below
+        def _do() -> Any:
+            runner = self._runners.get(worker.name)
+            if runner is not None:
+                return runner(fn, args, kwargs)
+            return fn(*args, **kwargs)
+        started = time.perf_counter()
+        pool = self._pools.get(worker.name)
+        if pool is None:  # unregistered between pick and dispatch
+            with self._lock:
+                self._inflight[worker.name] = max(
+                    0, self._inflight.get(worker.name, 1) - 1)
+                self.stats["remote_failures"] += 1
+            if self.fallback_local:
                 with self._lock:
-                    self._inflight[worker.name] -= 1
+                    self.stats["local_fallback"] += 1
+                self._run_local(future, fn, args, kwargs,
+                                route="local-fallback",
+                                fallback_error="worker unregistered")
+            else:
+                self._resolve(future, RemoteResult(
+                    worker=worker.name, host=worker.host, route="remote",
+                    error="worker unregistered before dispatch",
+                    duration_s=time.perf_counter() - started))
+            return
+        def _done(pool_future: Future) -> None:
+            try:
+                result = pool_future.result()
+            except BaseException as exc:  # noqa: BLE001 - fallback path
+                with self._lock:
+                    self._inflight[worker.name] = max(
+                        0, self._inflight.get(worker.name, 1) - 1)
                     self.stats["remote_failures"] += 1
-                if self.fallback_local:
+                if self.fallback_local and not future.cancelled():
                     with self._lock:
                         self.stats["local_fallback"] += 1
                     self._run_local(future, fn, args, kwargs,
                                     route="local-fallback",
                                     fallback_error=str(exc))
                     return
-                future.set_result(RemoteResult(
-                    worker=worker.name, host=worker.host,
-                    route="remote", error=f"{type(exc).__name__}: {exc}",
+                self._resolve(future, RemoteResult(
+                    worker=worker.name, host=worker.host, route="remote",
+                    error=f"{type(exc).__name__}: {exc}",
                     duration_s=time.perf_counter() - started))
                 return
             with self._lock:
-                self._inflight[worker.name] -= 1
+                self._inflight[worker.name] = max(
+                    0, self._inflight.get(worker.name, 1) - 1)
                 self.stats["remote_ok"] += 1
-            future.set_result(RemoteResult(
+            self._resolve(future, RemoteResult(
                 result=result, worker=worker.name, host=worker.host,
                 route="remote",
                 duration_s=time.perf_counter() - started))
-
-        threading.Thread(target=_do,
-                         name=f"remote-farm-dispatch-{worker.name}",
-                         daemon=True).start()
+        try:
+            pool.submit(_do).add_done_callback(_done)
+        except RuntimeError as exc:  # pool shut down
+            with self._lock:
+                self._inflight[worker.name] = max(
+                    0, self._inflight.get(worker.name, 1) - 1)
+            self._resolve(future, RemoteResult(
+                worker=worker.name, host=worker.host, route="remote",
+                error=f"{type(exc).__name__}: {exc}",
+                duration_s=time.perf_counter() - started))
 
     def _run_local(self, future: Future, fn: Callable[..., Any],
                    args: tuple, kwargs: dict, *, route: str,
                    fallback_error: str = "") -> None:
-        def _do() -> None:
-            started = time.perf_counter()
+        started = time.perf_counter()
+        with self._lock:
+            self._local_inflight += 1
+        def _done(pool_future: Future) -> None:
             with self._lock:
-                self._local_inflight += 1
+                self._local_inflight = max(0, self._local_inflight - 1)
             try:
-                result = self._local_pool.submit(
-                    fn, *args, **kwargs).result()
-            except Exception as exc:  # noqa: BLE001 — reported on result
-                with self._lock:
-                    self._local_inflight -= 1
-                future.set_result(RemoteResult(
+                result = pool_future.result()
+            except BaseException as exc:  # noqa: BLE001 - reported
+                self._resolve(future, RemoteResult(
                     worker="local", host="local", route=route,
                     fallback=(route == "local-fallback"),
                     error=(fallback_error + " | " if fallback_error else "")
@@ -312,16 +372,23 @@ class RemoteFarm:
                     duration_s=time.perf_counter() - started))
                 return
             with self._lock:
-                self._local_inflight -= 1
                 self.stats["local_ok"] += 1
-            future.set_result(RemoteResult(
+            self._resolve(future, RemoteResult(
                 result=result, worker="local", host="local", route=route,
                 fallback=(route == "local-fallback"),
                 error=fallback_error,
                 duration_s=time.perf_counter() - started))
-
-        threading.Thread(target=_do, name="remote-farm-dispatch-local",
-                         daemon=True).start()
+        try:
+            self._local_pool.submit(fn, *args, **kwargs) \
+                .add_done_callback(_done)
+        except RuntimeError as exc:  # pool shut down: honest result
+            with self._lock:
+                self._local_inflight = max(0, self._local_inflight - 1)
+            self._resolve(future, RemoteResult(
+                worker="local", host="local", route=route,
+                fallback=(route == "local-fallback"),
+                error=f"{type(exc).__name__}: {exc}",
+                duration_s=time.perf_counter() - started))
 
     def register_envelope_runner(self, name: str,
                                  runner: Callable[..., Any]) -> None:
@@ -358,18 +425,23 @@ class RemoteFarm:
         if worker is None:
             self._run_envelope_local(future, envelope)
             return future
-        self._run_envelope_remote(future, worker, envelope)
+        with self._lock:
+            self._inflight[worker.name] = \
+                self._inflight.get(worker.name, 0) + 1
+        self._run_envelope_remote(future, worker, envelope, reserved=True)
         return future
 
     def _run_envelope_remote(self, future: Future, worker: RemoteWorker,
-                             envelope: Any) -> None:
+                             envelope: Any, *,
+                             reserved: bool = False) -> None:
         from .spawn import execute_envelope
-
-        def _do() -> None:
-            started = time.perf_counter()
+        if not reserved:
             with self._lock:
                 self._inflight[worker.name] = \
                     self._inflight.get(worker.name, 0) + 1
+
+        def _do() -> None:
+            started = time.perf_counter()
             runner = self._envelope_runners.get(worker.name)
             try:
                 if runner is not None:
@@ -378,9 +450,9 @@ class RemoteFarm:
                     outcome = execute_envelope(envelope)
                     route = "local"
                     with self._lock:
-                        self._inflight[worker.name] -= 1
+                        self._inflight[worker.name] = max(0, self._inflight.get(worker.name, 1) - 1)
                         self.stats["local_ok"] += 1
-                    future.set_result(RemoteResult(
+                    self._resolve(future, RemoteResult(
                         result=outcome.get("result"), worker=worker.name,
                         host=worker.host, route=route,
                         error="" if outcome.get("ok") else str(outcome.get("error") or ""),
@@ -389,7 +461,7 @@ class RemoteFarm:
                 route = "remote"
             except Exception as exc:  # noqa: BLE001 — fallback path below
                 with self._lock:
-                    self._inflight[worker.name] -= 1
+                    self._inflight[worker.name] = max(0, self._inflight.get(worker.name, 1) - 1)
                     self.stats["remote_failures"] += 1
                 if self.fallback_local:
                     with self._lock:
@@ -398,25 +470,32 @@ class RemoteFarm:
                         future, envelope, route="local-fallback",
                         fallback_error=str(exc))
                     return
-                future.set_result(RemoteResult(
+                self._resolve(future, RemoteResult(
                     worker=worker.name, host=worker.host, route="remote",
                     error=f"{type(exc).__name__}: {exc}",
                     duration_s=time.perf_counter() - started))
                 return
             with self._lock:
-                self._inflight[worker.name] -= 1
+                self._inflight[worker.name] = max(0, self._inflight.get(worker.name, 1) - 1)
                 self.stats["remote_ok"] += 1
             if isinstance(outcome, dict) and not outcome.get("ok", True):
-                future.set_result(RemoteResult(
+                self._resolve(future, RemoteResult(
                     result=None, worker=worker.name, host=worker.host,
                     route=route, error=str(outcome.get("error") or ""),
                     duration_s=time.perf_counter() - started))
                 return
-            future.set_result(RemoteResult(
+            self._resolve(future, RemoteResult(
                 result=outcome.get("result") if isinstance(outcome, dict) else outcome,
                 worker=worker.name, host=worker.host, route=route,
                 duration_s=time.perf_counter() - started))
 
+        pool = self._pools.get(worker.name)
+        if pool is not None:
+            try:
+                pool.submit(_do)
+                return
+            except RuntimeError:
+                pass
         threading.Thread(target=_do,
                          name=f"remote-farm-envelope-{worker.name}",
                          daemon=True).start()
@@ -435,7 +514,7 @@ class RemoteFarm:
             except Exception as exc:  # noqa: BLE001 - reported on result
                 with self._lock:
                     self._local_inflight -= 1
-                future.set_result(RemoteResult(
+                self._resolve(future, RemoteResult(
                     worker="local", host="local", route=route,
                     fallback=(route == "local-fallback"),
                     error=(fallback_error + " | " if fallback_error else "")
@@ -450,15 +529,19 @@ class RemoteFarm:
                 err = fallback_error
             if not outcome.get("ok", True):
                 err = (err + " | " if err else "") + str(outcome.get("error") or "")
-            future.set_result(RemoteResult(
+            self._resolve(future, RemoteResult(
                 result=outcome.get("result") if isinstance(outcome, dict) else outcome,
                 worker="local", host="local", route=route,
                 fallback=(route == "local-fallback"),
                 error=err,
                 duration_s=time.perf_counter() - started))
 
-        threading.Thread(target=_do, name="remote-farm-envelope-local",
-                         daemon=True).start()
+        try:
+            self._local_pool.submit(_do)
+        except RuntimeError:
+            threading.Thread(target=_do,
+                             name="remote-farm-envelope-local",
+                             daemon=True).start()
 
     # ── reporting ───────────────────────────────────────────────────────
 
@@ -473,6 +556,7 @@ class RemoteFarm:
             }
 
     def shutdown(self, *, wait: bool = False) -> None:
+        self._shutdown = True
         """Stop the pools. ``wait=False`` (default) returns immediately;
         in-flight work already handed to a pool still completes."""
         self._local_pool.shutdown(wait=wait, cancel_futures=True)

@@ -1129,7 +1129,8 @@ class RoomManager:
     # -- tick: between-chat continuity ---------------------------------------------------
     def tick(self, *, executor: Any = None,
              goal_system: Any = None, project_manager: Any = None,
-             max_steps_per_tick: int = 3) -> dict[str, Any]:
+             max_steps_per_tick: int = 3,
+             workers: int = 4) -> dict[str, Any]:
         """Advance each active room's linked goal/project by one tick.
 
         Respects per-room ``max_steps_per_tick`` (default 3).  Rooms with
@@ -1148,31 +1149,43 @@ class RoomManager:
                  "error": "room store unavailable: room list could "
                           "not be read"})
             return summary
-        for room in active:
+        # Rooms advance in parallel (workers=0 = unlimited, 1 =
+        # serial): one room's slow goal step must not block every
+        # other room's tick.  Summary order stays the room order.
+        def _one(room: Room) -> tuple[str, dict[str, Any]]:
             slug = room.slug
             try:
                 if room.blockers:
-                    summary["skipped"].append(
-                        {"slug": slug,
-                         "reason": f"blocked: {room.blockers[0][:120]}"})
-                    continue
+                    return "skipped", {
+                        "slug": slug,
+                        "reason": f"blocked: {room.blockers[0][:120]}"}
                 if room.dirty:
                     with self._lock:
                         fresh = self.get(slug) or room
                         self._reconcile_dirty(fresh)
                         self._persist(fresh)
-                    summary["reconciled"].append({"slug": slug})
-                    continue
+                    return "reconciled", {"slug": slug}
                 steps = self._advance_linked(
                     room, executor=executor, goal_system=goal_system,
                     project_manager=project_manager,
                     max_steps=max_steps_per_tick)
-                summary["advanced"].append({"slug": slug, "steps": steps})
-            except Exception as exc:  # noqa: BLE001 — one room never kills tick
+                return "advanced", {"slug": slug, "steps": steps}
+            except Exception as exc:  # noqa: BLE001 - one room never kills tick
                 _log.warning("room tick failed for %s: %s", slug, exc)
-                summary["errors"].append({"slug": slug,
-                                          "error": f"{type(exc).__name__}: "
-                                                   f"{exc}"[:200]})
+                return "errors", {
+                    "slug": slug,
+                    "error": f"{type(exc).__name__}: {exc}"[:200]}
+        width = len(active) if workers == 0 else max(1, int(workers))
+        if width <= 1 or len(active) <= 1:
+            outcomes = [_one(room) for room in active]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=min(width, len(active)),
+                    thread_name_prefix="nm-rooms-tick") as pool:
+                outcomes = list(pool.map(_one, active))
+        for bucket, entry in outcomes:
+            summary[bucket].append(entry)
         return summary
 
     def _advance_linked(self, room: Room, *, executor: Any,

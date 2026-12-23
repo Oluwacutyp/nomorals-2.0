@@ -268,7 +268,7 @@ def test_trajectory_export_import_roundtrip(tmp_path):
 
     store2 = make_store(tmp_path, "fresh.db")
     got = store2.import_json(path)
-    assert got == {"trajectories": 5, "rules": 1}
+    assert got == {"trajectories": 5, "rules": 1, "skipped": 0}
     assert store2.success_rate("chat", "general", model_id="m1") > 0.99
     assert len(store2.failure_clusters("chat")) == 1
     assert store2.failure_clusters("chat")[0]["error_signature"] == "err-group"

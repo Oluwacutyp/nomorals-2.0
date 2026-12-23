@@ -95,7 +95,12 @@ from __future__ import annotations
 #: 1150 after wave-10 department surfaces (sync, backup,
 #: system_profile, skills, ta, builders, partner_core; measured
 #: live 2026-12-22: 1150 tools, 0 failed modules).
-TOOL_CENSUS = 1150
+#: 1159 after wave-11 department surfaces (finance, music, audio,
+#: media_edit, craft, cognition, integrations, workspace, browser;
+#: measured live 2026-12-22: 1159 tools, 0 failed modules).
+#: 1170 after wave-13 department surfaces (books, assets, meta, hub;
+#: measured live 2026-12-22: 1170 tools, 0 failed modules).
+TOOL_CENSUS = 1170
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise

@@ -1128,7 +1128,10 @@ class LocalProcessPool:
             for _ in range(n - current):
                 self._spawn_one()
         elif n < current:
-            victims = sorted(self._workers)[:current - n]
+            with self._lock:
+                busy = {i.worker_id for i in self._inflight.values()}
+                victims = sorted(self._workers,
+                                 key=lambda w: (w in busy, w))[:current - n]
             for wid in victims:
                 self._retire(wid)
         return len(self._workers)
@@ -1143,6 +1146,12 @@ class LocalProcessPool:
         with self._lock:
             proc = self._workers.pop(worker_id, None)
             self._heartbeats.pop(worker_id, None)
+            affected = [i for i in self._inflight.values()
+                        if i.worker_id == worker_id]
+        # A retired worker's in-flight envelope is re-queued, never
+        # stranded (the watchdog only watches registered workers).
+        for inflight in affected:
+            self._requeue(inflight, "worker retired")
         if proc is not None:
             try:
                 proc.terminate()
@@ -1182,20 +1191,40 @@ class LocalProcessPool:
         return future
 
     def _dispatch_queued(self) -> None:
-        with self._lock:
-            queued = self._queued
-            self._queued = []
-        for envelope in queued:
+        """Hand queued envelopes to worker processes, priority-first.
+
+        Only as many envelopes as there are workers are pushed into
+        the multiprocessing queue; the rest stay in the parent where
+        ordering is still ours to choose.  (Pushing everything into
+        the mp FIFO made envelope priority — owner work included —
+        meaningless: order was frozen at submit time.)  Effective
+        priority ages with wait so background envelopes cannot
+        starve behind a steady owner stream; aged background work
+        is capped below the owner band.
+        """
+        while True:
             with self._lock:
+                if not self._queued or self._stop:
+                    return
+                capacity = max(1, len(self._workers)) - len(self._inflight)
+                if capacity <= 0:
+                    return
+                now = time.time()
+                def eff(env: TaskEnvelope) -> float:
+                    aged = env.priority + max(
+                        0.0, now - env.created_at) / 5.0
+                    return aged if env.priority >= 10 else min(9.0, aged)
+                self._queued.sort(key=lambda e: (-eff(e), e.created_at))
+                envelope = self._queued.pop(0)
                 future = self._futures.get(envelope.task_id)
-                if future is not None and envelope.task_id not in self._inflight:
-                    # Tracked from dispatch so the watchdog can see the
-                    # task (and its stall clock) even before a worker
-                    # reports "started"; the "started" message refines
-                    # worker_id/started_at.
-                    self._inflight[envelope.task_id] = _Inflight(
-                        envelope=envelope, future=future, worker_id="",
-                        started_at=time.time())
+                if future is None or envelope.task_id in self._inflight:
+                    continue
+                if future.cancelled():
+                    self._futures.pop(envelope.task_id, None)
+                    continue
+                self._inflight[envelope.task_id] = _Inflight(
+                    envelope=envelope, future=future, worker_id="",
+                    started_at=time.time())
             try:
                 self._task_q.put(envelope.to_dict(), timeout=5.0)
             except Exception as exc:  # noqa: BLE001 - re-queue, never drop
@@ -1203,6 +1232,7 @@ class LocalProcessPool:
                     self._inflight.pop(envelope.task_id, None)
                     self._queued.append(envelope)
                 _record_failure("workspace.vcpu_spawn.dispatch", exc)
+                return
 
     # ── result reader ───────────────────────────────────────────────
     def _reader_loop(self) -> None:
@@ -1253,8 +1283,12 @@ class LocalProcessPool:
                 self.stats["completed"] += 1
             else:
                 self.stats["failed"] += 1
-        if not future.done():
-            future.set_result(outcome)
+        if future is not None and not future.done():
+            try:
+                future.set_result(outcome)
+            except Exception:  # noqa: BLE001 - cancelled concurrently
+                pass
+        self._dispatch_queued()  # a worker freed: next envelope goes
 
     # ── watchdog (pump-watchdog pattern, for processes) ─────────────
     def _watchdog_loop(self) -> None:
@@ -1381,6 +1415,7 @@ class LocalProcessPool:
             with self._lock:
                 self._queued.append(envelope2)
             _record_failure("workspace.vcpu_spawn.requeue", exc)
+            self._dispatch_queued()
 
     # ── reporting / shutdown ────────────────────────────────────────
     def status(self) -> dict[str, Any]:
@@ -1403,6 +1438,10 @@ class LocalProcessPool:
             queued = self._queued
             self._queued = []
         # queued-but-unstarted envelopes fail honestly, never vanish.
+        with self._lock:
+            inflight = list(self._inflight.values())
+            self._inflight.clear()
+        queued = queued + [i.envelope for i in inflight]
         for envelope in queued:
             future = self._futures.pop(envelope.task_id, None)
             if future is not None and not future.done():
@@ -1905,6 +1944,14 @@ class BoxFarm:
 
 # ── ConversationRouter ────────────────────────────────────────────────────
 
+class _AdmissionFailure(Exception):
+    """Internal: the farm refused the turn before it ran (retryable)."""
+
+
+class _TurnCancelled(Exception):
+    """Internal: turn cancelled while queued; never executed."""
+
+
 class ConversationRouter:
     """Route chat turns to farm workers with capacity.
 
@@ -2020,9 +2067,14 @@ class ConversationRouter:
                 "kind": str(kind or (
                     "command" if command else "text")),
                 "coalesce": bool(coalesce),
-                "enqueued_at": time.time(), "attempts": 0}
+                "enqueued_at": time.time(), "attempts": 0,
+                "_started": False, "_overtaken": 0}
         lane = self._lane_key(chat_key, sender)
         with self._lock:
+            if self._stop:
+                raise RuntimeError(
+                    "ConversationRouter is shut down — turn refused, "
+                    "not queued to a dead router")
             self._stats["submitted"] += 1
             self._queues.setdefault(lane, []).append(turn)
             active = self._active.get(lane, False)
@@ -2057,6 +2109,11 @@ class ConversationRouter:
         head = turns[0]
         if not chat_overtake_enabled():
             return head
+        # Bounded means bounded: after 3 overtakes the head runs
+        # next no matter how many cheap commands queue behind it —
+        # otherwise a command stream starves the head turn forever.
+        if int(head.get("_overtaken") or 0) >= 3:
+            return head
         if head.get("command") and (head.get("owner") or head.get("cheap")):
             return head
         for turn in turns[1:]:
@@ -2066,6 +2123,7 @@ class ConversationRouter:
                 # Called with the router lock held (from _kick's loop).
                 self._stats["overtakes"] += 1
                 self._stats["starved_avoided"] += 1
+                head["_overtaken"] = int(head.get("_overtaken") or 0) + 1
                 try:
                     metrics = self.metrics or spawn_metrics()
                     metrics.incr("vcpu_spawn_turn_overtakes_total", 1)
@@ -2203,10 +2261,27 @@ class ConversationRouter:
                         turn["args"] = (
                             [t["args"][0] for t in [turn, *followers]],)
                 with self._lock:
+                    turn["_started"] = True
                     self._lane_started[lane] = (
                         str(turn.get("kind") or ""), time.time())
                 try:
+                    if turn["future"].cancelled():
+                        # Cancelled while queued: never execute its
+                        # side effects.  Followers were not answered
+                        # by this turn, so they re-queue below via
+                        # the failure path shape.
+                        raise _TurnCancelled()
                     self._execute_turn(turn)
+                except _TurnCancelled:
+                    with self._lock:
+                        self._stats["cancelled"] = \
+                            self._stats.get("cancelled", 0) + 1
+                    followers = turn.pop("_batch_followers", [])
+                    if followers:
+                        with self._lock:
+                            queue = self._queues.setdefault(lane, [])
+                            for follower in reversed(followers):
+                                queue.insert(0, follower)
                 except Exception as exc:  # noqa: BLE001 - turn failure is data
                     _record_failure("workspace.vcpu_spawn.router", exc)
                     _record_error(exc, {"chat_key": lane[0]})
@@ -2251,10 +2326,17 @@ class ConversationRouter:
                          daemon=True).start()
 
     def _execute_turn(self, turn: dict[str, Any]) -> None:
-        """Run one turn on the farm and resolve its Future.  On a
-        farm-submit failure (queue full) the turn is retried a few
-        times with backoff, then fails honestly — recorded, never
-        silently dropped, and the *next* turn for the chat still runs."""
+        """Run one turn on the farm and resolve its Future.
+
+        Retry discipline (exactly-once where it matters): only a
+        PRE-EXECUTION admission failure (farm queue full / no worker
+        — the turn provably never ran) is retried with backoff.  A
+        turn whose function ran and raised, or timed out with the
+        work possibly still running detached, is NEVER re-executed:
+        re-running it would duplicate its side effects (a message
+        sent twice, a payment made twice).  It fails honestly once,
+        recorded, and the next turn for the chat still runs.
+        """
         waited = time.time() - turn["enqueued_at"]
         started = time.perf_counter()
         last_exc: Exception | None = None
@@ -2266,14 +2348,14 @@ class ConversationRouter:
                 else:
                     result = self._run_callable(turn)
                 break
-            except Exception as exc:  # noqa: BLE001 - retry, then fail
-                last_exc = exc
+            except _AdmissionFailure as exc:
+                last_exc = exc.__cause__ or exc  # type: ignore[assignment]
                 if attempt < 3:
                     with self._lock:
                         self._stats["requeued"] += 1
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                raise
+                raise last_exc  # type: ignore[misc]
         else:  # pragma: no cover - loop always breaks or raises
             raise RuntimeError("unreachable")
         elapsed = time.perf_counter() - started
@@ -2316,10 +2398,16 @@ class ConversationRouter:
     def _run_callable(self, turn: dict[str, Any]) -> Any:
         fn = turn["fn"]
         if self.workspace is not None:
-            _name, fut = self.workspace.submit(
-                fn, *turn["args"], affinity="balanced",
-                priority=turn["priority"], name=f"chat:{turn['chat_key'][:16]}",
-                timeout=turn["timeout"])
+            try:
+                _name, fut = self.workspace.submit(
+                    fn, *turn["args"], affinity="balanced",
+                    priority=turn["priority"],
+                    name=f"chat:{turn['chat_key'][:16]}",
+                    timeout=turn["timeout"])
+            except Exception as exc:  # noqa: BLE001 - never ran: retryable
+                raise _AdmissionFailure(str(exc)) from exc
+            # From here the turn may run: its result/exception/timeout
+            # is final, never retried (see _execute_turn).
             return fut.result(timeout=(turn["timeout"] or None) or None)
         # No farm: run inline on the router thread (tests / degraded mode).
         return fn(*turn["args"], **turn["kwargs"])
@@ -2327,7 +2415,10 @@ class ConversationRouter:
     def _run_envelope(self, turn: dict[str, Any]) -> Any:
         if self.box_farm is None:
             raise RuntimeError("no BoxFarm configured for envelope turns")
-        fut = self.box_farm.submit_envelope(turn["envelope"])
+        try:
+            fut = self.box_farm.submit_envelope(turn["envelope"])
+        except Exception as exc:  # noqa: BLE001 - never ran: retryable
+            raise _AdmissionFailure(str(exc)) from exc
         timeout = turn["timeout"] or None
         return fut.result(timeout=timeout)
 
@@ -2354,12 +2445,34 @@ class ConversationRouter:
             }
 
     def shutdown(self) -> None:
+        """Refuse new turns; fail queued-but-unstarted turns honestly;
+        a turn already running is left to finish and resolve its own
+        future (failing it here would lie about work in flight)."""
         self._stop = True
         with self._lock:
             for turns in self._queues.values():
                 for turn in turns:
+                    if turn.get("_started"):
+                        continue
                     if not turn["future"].done():
-                        turn["future"].set_exception(RuntimeError(
-                            "ConversationRouter shut down before the turn ran"))
-            self._queues.clear()
-            self._active.clear()
+                        try:
+                            turn["future"].set_exception(RuntimeError(
+                                "ConversationRouter shut down before "
+                                "the turn ran"))
+                        except Exception:  # noqa: BLE001 - cancelled race
+                            pass
+                    for follower in turn.get("_batch_followers", []):
+                        fut = follower.get("future")
+                        if fut is not None and not fut.done():
+                            try:
+                                fut.set_exception(RuntimeError(
+                                    "ConversationRouter shut down "
+                                    "before the turn ran"))
+                            except Exception:  # noqa: BLE001
+                                pass
+            # Keep started turns tracked until their dispatcher
+            # removes them; drop only unstarted queues.
+            self._queues = {
+                lane: [t for t in turns if t.get("_started")]
+                for lane, turns in self._queues.items()}
+            self._queues = {k: v for k, v in self._queues.items() if v}

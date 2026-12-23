@@ -41,6 +41,16 @@ LEDGERS = [
 ]
 
 
+def _flush(mod):
+    # Wave 13: the museum ledger persists on a coalescing writer
+    # lane (recording never waits on disk); flush() is its explicit
+    # durability barrier.  The books ledger is still write-through
+    # and has no flush — disk assertions flush whichever applies.
+    flush = getattr(mod, "flush", None)
+    if flush is not None:
+        flush(timeout=10.0)  # barrier; False = save failed, kept in memory
+
+
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
@@ -206,6 +216,7 @@ def test_ledger_record_home_resolution_failure_degrades_to_memory(mod, ns, empty
     with patch("os.path.expanduser", side_effect=OSError("no home")):
         before = fs.write_failures()
         mod.record_failure("no-home", ValueError("boom"))
+        _flush(mod)
         assert mod.failure_count() == 1
         assert [f.site for f in mod.recent_failures()] == ["no-home"]
         assert fs.write_failures() > before
@@ -231,6 +242,7 @@ def test_ledger_api_record_recent_count_clear_format(mod, ns, empty):
 @pytest.mark.parametrize("mod,ns,empty", LEDGERS)
 def test_ledger_record_and_clear_hit_disk(mod, ns, empty):
     mod.record_failure(f"{ns}.disk", ValueError("boom"))
+    _flush(mod)
     entries, total = fs.Store(ns).load()
     assert total == 1 and entries[0]["site"] == f"{ns}.disk"
     mod.clear_failures()
@@ -270,6 +282,7 @@ def test_ledger_concurrent_records_no_loss_beyond_cap(mod, ns, empty, monkeypatc
     assert errors == []
     assert mod.failure_count() == 400
     assert len(mod.recent_failures(1000)) == 200
+    _flush(mod)
     entries, total = mod._store.load()
     assert len(entries) == 200
     assert total == 400

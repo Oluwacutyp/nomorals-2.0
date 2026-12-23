@@ -431,7 +431,8 @@ def test_tool_annotations_and_titles(mcp_server) -> None:
     by_name = {t["name"]: t for t in tools}
     assert by_name["memory_query"]["annotations"]["readOnlyHint"] is True
     assert by_name["memory_query"]["annotations"]["openWorldHint"] is False
-    assert by_name["memory_write"]["annotations"]["destructiveHint"] is True
+    # ADD-only memory write never deletes: not destructive.
+    assert by_name["memory_write"]["annotations"]["destructiveHint"] is False
     assert by_name["tool_call"]["annotations"]["openWorldHint"] is True
     assert by_name["research_run"]["annotations"]["readOnlyHint"] is True
     assert all(t.get("title") for t in tools)
@@ -625,7 +626,7 @@ def test_initialize_records_client_caps_and_mcp_caps() -> None:
         }),
         lambda n: None)
     caps = resp["result"]["agentCapabilities"]
-    assert caps["mcpCapabilities"] == {"http": False, "sse": False}
+    assert caps["mcpCapabilities"] == {"http": True, "sse": False}
     assert srv.client_capabilities["terminal"] is True
 
 
@@ -633,7 +634,8 @@ def test_session_new_emits_available_commands() -> None:
     registry = ToolRegistry()
 
     @registry.register("safe_read", description="reads things",
-                       capability="")
+                       capability="none",
+                       annotations={"read_only": True})
     def _safe() -> str:
         return "ok"
 
@@ -659,7 +661,8 @@ def test_prompt_emits_plan_and_typed_tool_call(monkeypatch) -> None:
     registry = ToolRegistry()
 
     @registry.register("read_notes", description="reads notes",
-                       capability="")
+                       capability=Capability.MEM_READ,
+                       annotations={"read_only": True})
     def _read(path: str = "") -> str:
         return "notes!"
 

@@ -62,6 +62,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agents.scheduler import Scheduler
+from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
 
@@ -303,6 +304,10 @@ INLINE_RUNTIME_BINDINGS = {
     # ensure_consolidation_job (tool "memory", action "consolidate").
     "cognitive loop": ("autonomy", {"action": "tick"}),
     "monitor tick": ("monitor", {"action": "tick"}),
+    # social/drafts.py schedule_post arms a one-shot __draft_post__
+    # job per draft (tool-created class, like proxy_refresh).
+    "draft post (one-shot)": (
+        "__draft_post__", {"draft_id": "probe", "platforms": []}),
 }
 
 
@@ -349,7 +354,26 @@ def _collect_ensure_bindings(ctx, sched):
     from nomorals.media.explore.jobs import ensure_explore_jobs
     from nomorals.media.source_jobs import ensure_source_health_jobs
     from nomorals.memory.cadence import ensure_consolidation_job
+    from nomorals.agents.improvement import ensure_braineval_job
     from nomorals.agents.motivation import ensure_motivation_jobs
+    from nomorals.missions.golden import (
+        ensure_golden_job, ensure_mission_health_job)
+    from nomorals.tools.models_provision import ensure_provisioning_job
+    # Wave-12E second layer: variable-tool registrars that landed
+    # after the contract; executed here so their bindings are
+    # bind-checked like every other family, not waived.
+    from nomorals.agents.cognition import ensure_cognitive_loop_job
+    from nomorals.books.jobs import ensure_story_jobs
+    from nomorals.learn.jobs import ensure_learn_due_job
+    from nomorals.legacy.jobs import ensure_legacy_watch_job
+    from nomorals.legal.jobs import ensure_legal_jobs
+    from nomorals.marketing.jobs import ensure_marketing_jobs
+    from nomorals.power.jobs import ensure_power_tick_job
+    from nomorals.storage.health import ensure_housekeeping_job
+    from nomorals.sync.jobs import ensure_sync_job
+    from nomorals.tools.autonomy import ensure_organ_bus_drain_job
+    from nomorals.travel.watchers import (
+        ensure_schedule as ensure_price_watch_schedule)
     from nomorals.missions.render_driver import ensure_render_tick_job
     from nomorals.shows.scheduling import ensure_show_schedule_job
     from nomorals.social.chat.group_backup import ensure_group_backup_job
@@ -416,6 +440,29 @@ def _collect_ensure_bindings(ctx, sched):
         ("group digest tick", lambda: ensure_group_digest_job(sched)),
         ("continual update tick",
          lambda: ensure_continual_update_job(sched)),
+        # Wave-12E classification: these four registrars landed after
+        # the contract was written and were never enumerated, which
+        # is the whole pre-existing failure — the bindings themselves
+        # bind (cognition actions braineval_feed/golden_run/
+        # mission_health, __provisioning_tick__ ()). Executing the
+        # real ensure functions keeps them bind-checked, not waived.
+        ("braineval feed", lambda: ensure_braineval_job(sched)),
+        ("golden missions", lambda: ensure_golden_job(sched)),
+        ("mission health", lambda: ensure_mission_health_job(sched)),
+        ("provisioning health", lambda: ensure_provisioning_job(sched)),
+        ("cognitive loop job",
+         lambda: ensure_cognitive_loop_job(ctx, sched, force=True)),
+        ("story jobs", lambda: ensure_story_jobs(sched)),
+        ("learn due", lambda: ensure_learn_due_job(sched)),
+        ("legacy watch", lambda: ensure_legacy_watch_job(sched)),
+        ("legal jobs", lambda: ensure_legal_jobs(sched)),
+        ("marketing jobs", lambda: ensure_marketing_jobs(sched)),
+        ("power tick", lambda: ensure_power_tick_job(sched)),
+        ("storage housekeeping",
+         lambda: ensure_housekeeping_job(ctx, scheduler=sched)),
+        ("sync tick", lambda: ensure_sync_job(sched)),
+        ("organ bus drain", lambda: ensure_organ_bus_drain_job(sched)),
+        ("price watch", lambda: ensure_price_watch_schedule(sched)),
     ]
     errors = {}
     for label, fn in calls:
@@ -484,31 +531,27 @@ def test_every_builtin_job_tool_binding_binds(tmp_path):
 #: functions / the inline table above. A NEW file appearing here fails
 #: the guard until a human classifies its registration.
 _VARIABLE_TOOL_FILES = {
-    "agency/wiring.py",          # {"tool": AGENCY_SHIFT_TOOL}
-    "agents/modes.py",           # {"tool": AGENT_MODES_TICK_TOOL}
-    "agents/skill_evolution.py",  # loop over (name, spec, tool, args)
-    "immune/wiring.py",          # {"tool": IMMUNE_SAMPLER_TOOL}
-    "agents/partner/runtime.py",  # organ-tick loop {"tool": _tool}
-    "agents/delegation_manager.py",  # {"tool": DELEGATION_TOOL}
-    "agents/group_rhythm.py",    # {"tool": RHYTHM_TOOL}
-    "agents/offline_host.py",    # {"tool": OFFLINE_SYNC_TOOL}
-    "agents/swarm_board.py",     # {"tool": SWARM_BOARD_TOOL}
-    "agents/watcher.py",         # {"tool": WATCH_LOOP_TOOL}
-    "agents/workflow/runner.py",  # {"tool": WORKFLOW_TOOL}
-    "autonomy/unified.py",       # {"tool": UNIFIED_SCHEDULER_TOOL}
-    "backup/jobs.py",            # loop over specs {"tool": tool}
-    "cognition/calibration_loop.py",  # {"tool": CALIBRATION_LOOP_TOOL}
-    "cognition/failure_loop.py",  # {"tool": FAILURE_LOOP_TOOL}
-    "commerce/dunning.py",         # {"tool": DUNNING_TOOL}
-    "community/digest.py",       # {"tool": RITUAL_TOOL}
-    "games/tournaments_seasons.py",  # {"tool": SEASON_TOOL}
-    "health/drift.py",           # {"tool": DRIFT_TOOL}
-    "missions/render_driver.py",  # {"tool": RENDER_TOOL}
-    "shows/scheduling.py",       # {"tool": SHOW_SCHEDULE_TOOL}
-    "social/chat/group_backup.py",  # {"tool": BACKUP_TOOL}
-    "social/chat/group_roster_diff.py",  # {"tool": ROSTER_DIFF_TOOL}
-    "social/chat/whatsapp_digest.py",  # {"tool": DIGEST_TOOL}
-    "training/continual_driver.py",  # {"tool": CONTINUAL_TOOL}
+    # Wave-12E reclassification: the AST guard sees only scheduler
+    # .add(...) calls whose payload dict is a direct argument. The
+    # 24 files formerly listed here refactored to helper-built
+    # payloads (invisible to the guard) — they remain covered by
+    # executing their ensure functions in the enumeration above.
+    # These 12 are the variable-tool registrations the guard can
+    # still see; each is likewise executed in the enumeration
+    # (social/drafts via the inline table). A NEW file appearing
+    # here fails the guard until classified.
+    "agents/cognition.py",       # {"tool": COGNITIVE_LOOP_TOOL}
+    "books/jobs.py",             # {"tool": entry.get("tool") or ...}
+    "learn/jobs.py",             # {"tool": LEARN_DUE_TOOL}
+    "legacy/jobs.py",            # {"tool": LEGACY_WATCH_TOOL}
+    "legal/jobs.py",             # loop {"tool": tool}
+    "marketing/jobs.py",         # job-def dicts {"tool": *_TICK_TOOL}
+    "power/jobs.py",             # {"tool": POWER_TOOL}
+    "social/drafts.py",          # {"tool": DRAFT_POST_TOOL}
+    "storage/health.py",         # {"tool": HOUSEKEEPING_TOOL}
+    "sync/jobs.py",              # {"tool": SYNC_TOOL}
+    "tools/autonomy.py",         # {"tool": ORGAN_BUS_DRAIN_TOOL}
+    "travel/watchers.py",        # {"tool": PRICE_WATCH_TOOL}
 }
 
 
@@ -556,6 +599,9 @@ def test_literal_job_payloads_are_wellformed_and_covered(tmp_path):
     covered_tools |= {tool for tool, _ in INLINE_RUNTIME_BINDINGS.values()}
     covered_tools.add("proxy_refresh")  # created by the proxy_schedule
     # tool, verified end-to-end in test_proxy_schedule_job_payload below
+    covered_tools.add("novel_write")  # created by the novel_cadence
+    # tool, verified end-to-end in
+    # test_novel_cadence_job_payload_binds below
 
     problems = []
     variable_files = set()
@@ -583,9 +629,33 @@ def test_proxy_schedule_job_payload_nests_its_args(tmp_path):
     # must sit under "args" where _run_tool looks for it.
     ctx = _ctx(tmp_path)
     registry = ctx.tools
+    # Scheduler call shape: _run_tool passes CapabilitySet.all();
+    # a bare call is deny-closed for sys.config (wave-12E root
+    # cause of this test's second pre-existing failure).
     outcome = registry.call("proxy_schedule", enabled="true",
-                            every_minutes="30")
+                            every_minutes="30",
+                            capabilities=CapabilitySet.all())
     assert outcome.ok, getattr(outcome.error, "message", outcome.error)
     payload = _payload(ctx, "proxy_refresh")
     assert payload == {"tool": "proxy_refresh",
                        "args": {"limit": "150"}}, payload
+
+
+def test_novel_cadence_job_payload_binds(tmp_path):
+    # The novel_cadence TOOL creates the novel_write job (books/
+    # tools.py, re-registered at boot by books/jobs.py): its payload
+    # must sit under "args" and bind novel_write(slug, n=...) — the
+    # same tool-created-job class as proxy_refresh above.
+    ctx = _ctx(tmp_path)
+    sched = _sched(ctx)
+    ctx.scheduler = sched
+    outcome = ctx.tools.call("novel_cadence", slug="wave12e-probe",
+                             cadence="daily",
+                             capabilities=CapabilitySet.all())
+    assert outcome.ok, getattr(outcome.error, "message", outcome.error)
+    payload = _payload(ctx, "novel cadence wave12e-probe")
+    assert payload == {"tool": "novel_write",
+                       "args": {"slug": "wave12e-probe", "n": 1}}, payload
+    spec = ctx.tools._tools.get("novel_write")
+    assert spec is not None
+    inspect.signature(spec.fn).bind(**payload["args"])
