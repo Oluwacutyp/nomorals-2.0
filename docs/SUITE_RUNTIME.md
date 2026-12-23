@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-19 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,765 (`tests/test_*.py`)
-- **Test functions:** 56,775 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-20 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,771 (`tests/test_*.py`)
+- **Test functions:** 56,874 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,564,414 non-blank, non-comment lines across 6,633 files (1,709,566 lines in `nomorals/` across 3,829 files)
+- **Python in repo:** 2,570,548 non-blank, non-comment lines across 6,642 files (1,712,811 lines in `nomorals/` across 3,830 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -410,3 +410,140 @@ Adjacent full files (`test_edit_engine_failures`,
 Next: B/D/A queues above, census re-derivation by the integrator,
 then the owed full sharded run. Until it lands here executed ==
 collected with zero failures/errors: **not green, not claimed green.**
+
+## Wave-20 — sharded runner + partial campaign (2026-12-23, builder B)
+
+Status: **NOT GREEN — campaign INCOMPLETE, 81 failures in the executed
+slice.** No green claim. The full sharded run (CR-14) is still owed;
+what wave-20 adds is the resumable runner that makes it a campaign
+instead of a single fragile process, plus the first recorded slice
+through it on a clean snapshot.
+
+### Runner: `scripts/suite_shards.py`
+
+Deterministic weighted file sharding (weight = `def test_` count,
+LPT assignment, path tie-break), chunked resumable execution
+(per-chunk junit + log + summary JSON written as each chunk finishes;
+`--resume` never re-runs a finished chunk and refuses a changed
+plan), scrubbed per-shard env (`env -i` shape: HOME/NM_HOME/TMPDIR/
+XDG under the campaign dir, venv-first PATH, `PYTHONHASHSEED=0`,
+single-thread BLAS, no credentials, no `NM_RUN_INTEGRATION`),
+faulthandler stack dumps at half the chunk timeout so a hung test
+names itself, `--recompute-summaries` to re-derive counts from
+recorded junit/log artifacts after a parser fix, and a verdict that
+is `GREEN` only when complete with zero failures/errors
+(`COMPLETE-NOT-GREEN` / `INCOMPLETE` otherwise; exit 0/1/2).
+Counts count junit testcase *elements*, not testsuite attributes —
+pytest folds unittest subtests into the attributes (measured:
+`tests="573"` for 527 testcases = 527 collected), which would
+inflate executed past collected. Repo `addopts=-q` is neutralized
+(`-o addopts=`) so the runner's own `-q` does not stack into `-qq`
+and suppress the terminal summary. Contract pinned by
+`tests/test_wave20_suite_shards.py` (9 tests).
+
+Plan at base `5e3771cd`: 2,765 files, total weight 56,775, shard
+weights 14,194 / 14,194 / 14,194 / 14,193 (691/691/692/691 files),
+112 chunks at `--chunk-files 25` (28 per shard, ~508 weight each,
+weight-balanced within the shard so early chunks sample the whole
+alphabet, files sorted inside a chunk).
+
+### Campaign record
+
+Clean snapshot: `git worktree add --detach ~/workspace/nomorals-suite-w20
+5e3771cd`; artifacts in `~/workspace/suite-runs-w20/campaign/`
+(`plan.json`, `campaign.json`, `failures.json`, per-chunk
+`*.log`/`*.junit.xml`/`*.summary.json`), runner logs
+`~/workspace/suite-runs-w20/campaign-run.log` and
+`campaign-resume.log`. Python 3.12.3, venv
+`~/workspace/nomorals-sandbox/venv`, 4 shard processes in parallel
+on this 1.5-CPU cell.
+
+- Run 1: 2026-12-23 13:20:40 UTC, `--chunk-timeout 1200
+  --deadline-seconds 2700`. **Killed at ~13:56 UTC by a service
+  restart** (SIGTERM, 2,104 s in) — in-flight chunks lost, finished
+  chunks preserved exactly as designed.
+- Run 2 (resume): `--resume --chunk-timeout 700
+  --deadline-seconds 600`, wall 700 s, exit 2. Finished chunks
+  reused verbatim; timeout chunks retried with faulthandler dumps.
+- Recorded totals (7 of 112 chunks done, 166 of 2,765 files,
+  weight 3,555 of 56,775): **collected 3,642 = executed 3,642,
+  passed 3,503, failed 81, errors 0, skipped 58** (2.2% failure
+  rate in the slice). Per chunk: shard0-chunk000 527/499/6/22
+  (695 s), shard0-chunk001 512/484/23/5 (464 s),
+  shard1-chunk001 516/511/4/1 (570 s), shard3-chunk000
+  537/501/20/16 (1,017 s), shard3-chunk001 514/502/5/7 (342 s),
+  shard3-chunk002 515/498/14/3 (514 s), shard3-chunk003
+  521/508/9/4 (697 s) — executed/passed/failed/skipped.
+- **Timeout chunks (no counts, never counted as executed):**
+  shard1-chunk000 and shard2-chunk000 timed out at 1,200 s in run 1
+  and again at 700 s on resume; shard0-chunk002 timed out at 700 s
+  on resume. Shard2's faulthandler dump shows ~100 threads parked
+  in `nomorals/storage/db.py` `_agent_run`/`_stmt_watchdog` waits —
+  very slow DB-agent tests early in that chunk (agency_sourcehealth
+  / aws_connector / braindispatch_census / decoder_rework area),
+  not a proven deadlock. These chunks need either a longer chunk
+  timeout on an unthrottled box or per-file bisection; on this cell
+  a full campaign is multi-hour (the 7 done chunks alone sum
+  4,298 chunk-seconds for 6.3% of total weight, before timeout
+  waste). CI remains the realistic full-run venue; locally, resume
+  the same campaign dir:
+
+```bash
+python3 scripts/suite_shards.py \
+  --root <clean-worktree> --python <venv>/bin/python \
+  --out ~/workspace/suite-runs-w20/campaign \
+  --shards 4 --parallel 4 --chunk-files 25 \
+  --chunk-timeout 1800 --resume
+```
+
+### Failure triage (81) and fixes landed by builder B (22)
+
+Fixed and re-run green in the main tree under isolated env
+(batch 1: 82 passed; batch 2: 121 passed, 6 skipped; reachability
+alone after its second shape: 3 passed):
+
+- **Source candidates (9)** — `mp3.pm` graduated into the seed
+  registry, so candidate-intake tests now use an unregistered host
+  and pin `mp3.pm` as already-registered.
+- **Cutyp legacy (2)** — arena text renders through the chat design
+  system's styled unicode; assertions fold NFKC/curly apostrophes
+  instead of asserting plain substrings.
+- **Reachability (2)** — `library.json` with `library: false` is an
+  explicit wired declaration (commitments/decisions/focus/planning
+  `wired`, scam `reason`): it earns no library exemption and the
+  orphan check still requires real callers; `media/directed/
+  kaggle_kernel` (kernel template data for `kaggle_gpu`) got a
+  truthful library marker with reason.
+- **Archives bundle (1)** — real bug: `bundle.py` raised undefined
+  `_BombError` on budget trips. The class now lives in `bundle.py`
+  (lower layer) and `core.py` imports it; one class, no cycle.
+- **Groq capabilities (1)** — exact-set pin updated for `tools` +
+  `stream`; `embed` still asserted absent.
+- **Core env-file (1)** — test opts into `NM_LOAD_CWD_ENV=1` per the
+  home-`.env`-first boot contract instead of assuming cwd loading.
+- **Optional sklearn (6)** — gradboost training tests
+  (failure_classifier ×4, narration_specialist ×2) skip when the
+  optional `ta` extra (scikit-learn) is absent from the venv and
+  run where present; the product correctly reports `unavailable`.
+
+Remaining queue (59) by owner — reported, not edited by B:
+capability/policy contract (`actor 'system'`/`'alice'` lacks
+net.out/fs.write/finance/model.call/db.read — pass92 ×2,
+video_defects ×2, d1921t2 ×2, pass85, core_infra_pass40 ×3,
+marketdesk; tools/policy), missions_f2 notifier/stall pushes ×11
+(agents), deckcraft ×4 + pdfcraft ×6 + craftlauncher (tools,
+`NoneType` subscript / attribution), w85c gating ×3 + partner_style
++ group_p5 + d15 producer census (agents/partner), reply_keyboard
+×3 + skill_learn_buttons ×2 (social/chat — Home row / fallback
+buttons vs pinned expectations), pass7 alert discipline ×3
+(publish tiers), slice42 lease_needs `games_stat_points` ×3
+(tools), research_loop scheduler ×1, leads chat ×1, and
+unassigned singles: stat_points deferred-XP (449 != 59),
+groups_tier3 scavenger, voice error-scan E103/E104 ×13 sites,
+videogen_html_real detection ×2 (Chromium under the real HOME is
+invisible to the isolated HOME; detection tests fail by design),
+wave5 parallel-probe timing (flaky under 4-process contention:
+parallel 1.15 s vs serial 1.02 s).
+
+Until a campaign lands here complete with executed == collected
+and zero failures/errors: **not green, not claimed green.**

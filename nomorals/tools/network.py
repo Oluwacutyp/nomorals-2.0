@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from typing import Any, Callable
 
 from ..core.errors import ToolError
@@ -307,6 +308,7 @@ def _assert_scannable(target: str, allowed_targets: str) -> list[str]:
 # ── port probing ─────────────────────────────────────────────────────────────
 
 
+@work_kind("io")
 def tcp_probe(host: str, port: int, timeout: float = 1.5, banner: bool = False) -> str:
     """'open' | 'closed' | 'filtered' (connect-scan semantics).
 
@@ -561,7 +563,7 @@ def register(registry: Any) -> None:
 
         started = time.monotonic()
         host = ips[0]
-        with ThreadPoolExecutor(max_workers=48, thread_name_prefix="scan") as pool:
+        with ThreadPoolExecutor(max_workers=48, thread_name_prefix="scan", work_kind="io") as pool:  # tcp probes
             futures = {port: pool.submit(tcp_probe, host, port, timeout, use_banner)
                        for port in port_list}
             outcomes = {port: fut.result() for port, fut in futures.items()}

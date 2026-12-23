@@ -59,6 +59,14 @@ _BUNDLE_TAR_WRITE = {"tar": "w", "tar.gz": "w:gz",
 _BUNDLE_CONTAINERS = ("zip", "tar", "tar.gz", "tar.bz2", "tar.xz")
 
 
+class _BombError(ToolError):
+    """A bomb-budget trip inside extraction/read. Always a whole
+    refusal — even from a nested level, a bomb is a bomb at any
+    depth — so callers re-raise it instead of folding it into a
+    per-archive error note. Defined here (the lower layer) and
+    imported by .core; bundle must never import core (cycle)."""
+
+
 def bundle_manifest(members: Any, *, created_by: str, kind: str = "",
                     created_at: float | None = None,
                     extra: dict[str, Any] | None = None

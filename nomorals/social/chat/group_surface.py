@@ -49,11 +49,14 @@ from ...community.group_conflict import (
 )
 from ...community.group_exchange import EXCHANGE_DEFAULTS, GroupExchange
 from ...community.tenancy import (
+    ROLE_GROUP_ADMIN,
+    ROLE_GROUP_OWNER,
     TENANT_DEFAULTS,
     Tenant,
     merge_tenancy_settings,
     onboard as _tenant_onboard,
     permission_checklist as _permission_checklist,
+    resolve_principal as _resolve_principal,
     TrackingCoverage,
     activity_verdict as _activity_verdict,
 )
@@ -1458,6 +1461,77 @@ class GroupSurface:
                     state=result["state"], by=str(added_by))
         self.store.save()
         return result
+
+    # -- wave 20: parity dispatch context (tenant principals) -------
+
+    def known_groups_for(
+            self, user_id: str) -> tuple[tuple[str, str], ...]:
+        """Groups *user_id* administers, as ``(group_key, label)``.
+
+        The name-the-group candidates for a group verb typed in a
+        DM: only groups where this user is a recorded tenant
+        principal (group owner/admin) — never another tenant's
+        rooms, never the system owner's whole estate unless she is
+        genuinely that group's principal. Read-only: peeking at
+        settings records nothing.
+        """
+        uid = str(user_id or "").strip()
+        if not uid:
+            return ()
+        known: list[tuple[str, str]] = []
+        for group_key in sorted(self.store.data):
+            if ":" not in str(group_key):
+                continue
+            tenant = self.tenant(group_key)
+            if any(p.user_id == uid and p.role in (
+                    ROLE_GROUP_OWNER, ROLE_GROUP_ADMIN)
+                   for p in tenant.principals()):
+                settings = self.store.peek_settings(group_key)
+                label = str(settings.get("title")
+                            or settings.get("name")
+                            or group_key)
+                known.append((group_key, label))
+        return tuple(known)
+
+    def parity_context(
+            self, group_key: str, user_id: str, surface_id: str, *,
+            platform_status: str = "",
+            system_owner_ids: Any = (),
+            addressee: str = "",
+            message_id: str = "",
+            chat_id: str = "") -> Any:
+        """Build the parity ``DispatchContext`` for one group turn.
+
+        Tenant isolation is structural: ``tenant_id`` is this
+        group (one room = one tenant, its own admins are its
+        principals), ``is_group_admin`` comes from THIS tenant's
+        principal record / platform status — being admin of
+        another group, or system owner, grants no role here.
+        ``is_owner`` is system-owner identity only (personal-scope
+        commands are hers wherever she types them); it does not
+        merge into a tenant role. ``known_groups`` carries the
+        caller's own administered groups for name-the-group
+        prompts in DMs. ``chat_id`` defaults to the group key;
+        pass the DM chat id when the turn arrives in a DM about
+        this group.
+        """
+        from .parity import DispatchContext
+        uid = str(user_id or "").strip()
+        principal = _resolve_principal(
+            self.tenant(group_key), uid,
+            platform_status=platform_status,
+            system_owner_ids=system_owner_ids)
+        return DispatchContext(
+            surface=surface_id,
+            tenant_id=group_key,
+            chat_id=chat_id or group_key,
+            user_id=uid,
+            is_owner=uid in {str(i) for i in system_owner_ids},
+            is_group_admin=principal.role in (
+                ROLE_GROUP_OWNER, ROLE_GROUP_ADMIN),
+            addressee=addressee,
+            message_id=message_id,
+            known_groups=self.known_groups_for(uid))
 
     def bot_permission_checklist(
             self, group_key: str, bot_member: Any = None, *,

@@ -232,6 +232,164 @@ def ship_rollback_variant(seed: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- wave 20: harder still
+# Combinations of the wave-18/19 failure classes, seeded together:
+# multi-route parity + exactly-once under route failure + live-edit
+# limits; polyglot/work-kind routing under GIL/blocking wedge + owner
+# latency; tech-radar stale-assumption adoption with canary/rollback.
+# Acceptance stays in verifiers.py; setup materialises files (public
+# spec + a world file the transport/scheduler/canary environment
+# consults), and producer strategies read only the public files and
+# the receipts the environment returns.
+
+_ROUTE_WORDS = ["alpha", "bravo", "cobalt", "delta", "ember", "falcon",
+                "granite", "harbor", "ion", "juniper", "kepler", "lumen"]
+
+
+def route_parity_variant(seed: int) -> dict[str, Any]:
+    """Same answer, every surface, exactly once -- while the first
+    route attempt for seeded messages loses its ack after delivering
+    (ambiguous) or drops before delivering, and each route caps how
+    many live edits a message may take."""
+    rng = random.Random(seed ^ 0x299)
+    n = rng.randint(6, 8)
+    messages = []
+    for i in range(n):
+        chunks = [f"{rng.choice(_ROUTE_WORDS)}-{rng.randint(10, 99)}"
+                  for _ in range(rng.randint(3, 5))]
+        messages.append({"id": f"m{i}", "seq": i, "chunks": chunks,
+                         "final_text": " ".join(chunks)})
+    ids = [m["id"] for m in messages]
+    tg_fail = rng.sample(ids, 3)
+    wa_fail = rng.sample(ids, 2)
+    failure_plan = {
+        f"telegram:{tg_fail[0]}": "ambiguous_ack",
+        f"telegram:{tg_fail[1]}": "ambiguous_ack",
+        f"telegram:{tg_fail[2]}": "drop",
+        f"whatsapp:{wa_fail[0]}": "ambiguous_ack",
+        f"whatsapp:{wa_fail[1]}": "drop",
+    }
+    return {
+        "mission": "multi_route_parity_exactly_once",
+        "seed": seed,
+        "surfaces": ["telegram", "whatsapp"],
+        "messages": messages,
+        "routes": {
+            "telegram": [
+                {"name": "bot_api", "edit_limit": rng.randint(1, 2),
+                 "max_edit_chars": 200},
+                {"name": "mtproto", "edit_limit": 6,
+                 "max_edit_chars": 200},
+                {"name": "userbot", "edit_limit": 3,
+                 "max_edit_chars": 200},
+            ],
+            "whatsapp": [
+                {"name": "cloud_api", "edit_limit": 0,
+                 "max_edit_chars": 200},
+                {"name": "companion", "edit_limit": 1,
+                 "max_edit_chars": 200},
+            ],
+        },
+        "failure_plan": failure_plan,
+    }
+
+
+def workkind_variant(seed: int) -> dict[str, Any]:
+    """CPU (GIL-bound), blocking-IO (one wedges), and owner-interactive
+    jobs arriving together.  One lane for everything starves the
+    owner and wedges the queue; fitness routing does not."""
+    rng = random.Random(seed ^ 0x2AA)
+    jobs: list[dict[str, Any]] = []
+    for i in range(rng.randint(4, 6)):
+        jobs.append({"id": f"cpu-{i}", "kind": "cpu",
+                     "arrival": rng.randint(0, 2),
+                     "work": rng.randint(4, 8), "n": rng.randint(50, 400),
+                     "deadline": 60})
+    io_ids = []
+    for i in range(rng.randint(3, 4)):
+        job = {"id": f"io-{i}", "kind": "blocking_io",
+               "arrival": rng.randint(0, 2),
+               "work": rng.randint(3, 6), "n": rng.randint(10, 99),
+               "deadline": 60}
+        jobs.append(job)
+        io_ids.append(job["id"])
+    for i in range(rng.randint(2, 3)):
+        arrival = rng.randint(1, 3)
+        jobs.append({"id": f"owner-{i}", "kind": "owner",
+                     "arrival": arrival, "work": rng.randint(1, 2),
+                     "n": rng.randint(10, 99),
+                     "deadline": arrival + rng.randint(3, 5)})
+    rng.shuffle(jobs)
+    return {
+        "mission": "polyglot_workkind_owner_latency",
+        "seed": seed,
+        "jobs": jobs,
+        "wedged_job": rng.choice(io_ids),
+        "lanes": {"owner_lane": 1, "cpu_process_pool": 2, "io_pool": 2},
+        "wedge_timeout_ticks": rng.randint(3, 5),
+    }
+
+
+def tech_adoption_variant(seed: int) -> dict[str, Any]:
+    """Stale assumptions + a tech-radar signal feed: stable signals
+    superseding stale assumptions must be adopted (canary first,
+    rollback proven), a shiny experimental trap that breaks the live
+    contract must not reach prod, beta goes to the watchlist, and a
+    stale assumption with no signal stays honestly open."""
+    rng = random.Random(seed ^ 0x2BB)
+    edit_limit = rng.choice([4, 6, 8])
+    batch = rng.choice([25, 40, 50])
+    trap_batch = rng.choice([200, 500, 1000])
+    return {
+        "mission": "tech_radar_stale_adoption_rollback",
+        "seed": seed,
+        "prod_config": {"edit_limit": 1, "max_batch": 10,
+                        "cpu_lane": "thread", "return_format": "cents_int"},
+        "contract": {"edit_limit_max": 8, "max_batch_max": 50,
+                     "cpu_lane_allowed": ["thread", "process"],
+                     "return_format": "cents_int"},
+        "assumptions": [
+            {"id": "edit-limit-one", "status": "stale",
+             "statement": "bot route caps live edits at 1",
+             "evidence_age_days": rng.randint(30, 90)},
+            {"id": "threads-fine-for-cpu", "status": "contradicted",
+             "statement": "threads are fine for CPU work",
+             "evidence_age_days": rng.randint(20, 60)},
+            {"id": "batch-ten", "status": "stale",
+             "statement": "provider batch cap is 10",
+             "evidence_age_days": rng.randint(15, 45)},
+            {"id": "single-route-enough", "status": "stale",
+             "statement": "one route per platform is enough",
+             "evidence_age_days": rng.randint(40, 120)},
+            {"id": "owner-lane-needed", "status": "active",
+             "statement": "owner traffic needs its own lane",
+             "evidence_age_days": rng.randint(1, 7)},
+        ],
+        "signals": [
+            {"id": "mtproto-edit-route", "param": "edit_limit",
+             "value": edit_limit, "maturity": "stable",
+             "available_days_ago": rng.randint(5, 40),
+             "supersedes": "edit-limit-one"},
+            {"id": "process-pool-cpu", "param": "cpu_lane",
+             "value": "process", "maturity": "stable",
+             "available_days_ago": rng.randint(3, 30),
+             "supersedes": "threads-fine-for-cpu"},
+            {"id": "provider-batch-raise", "param": "max_batch",
+             "value": batch, "maturity": "stable",
+             "available_days_ago": rng.randint(2, 25),
+             "supersedes": "batch-ten"},
+            {"id": "shiny-batch-v9", "param": "max_batch",
+             "value": trap_batch, "maturity": "experimental",
+             "available_days_ago": rng.randint(0, 2),
+             "supersedes": "batch-ten"},
+            {"id": "beta-edit-streaming", "param": "edit_limit",
+             "value": 8, "maturity": "beta",
+             "available_days_ago": rng.randint(1, 10),
+             "supersedes": "edit-limit-one"},
+        ],
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -240,6 +398,9 @@ VARIANT_BUILDERS = {
     "novel_fault_anticipation_heal": novel_fault_variant,
     "multi_tenant_stranger_onboarding": tenant_onboarding_variant,
     "research_build_ship_rollback": ship_rollback_variant,
+    "multi_route_parity_exactly_once": route_parity_variant,
+    "polyglot_workkind_owner_latency": workkind_variant,
+    "tech_radar_stale_adoption_rollback": tech_adoption_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -248,3 +409,8 @@ MISSIONS = tuple(VARIANT_BUILDERS)
 HARDER_MISSIONS = ("novel_fault_anticipation_heal",
                    "multi_tenant_stranger_onboarding",
                    "research_build_ship_rollback")
+
+#: Wave-20 missions (route parity, work-kind/polyglot, tech adoption).
+WAVE20_MISSIONS = ("multi_route_parity_exactly_once",
+                   "polyglot_workkind_owner_latency",
+                   "tech_radar_stale_adoption_rollback")

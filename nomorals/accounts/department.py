@@ -482,12 +482,16 @@ class AccountsPipeline:
             interactive_reserve=self.owner_reserve,
             max_pending=bounds,
             aging_s=5.0,
-            thread_name_prefix="nm-accounts-dept")
+            thread_name_prefix="nm-accounts-dept",
+            # Account jobs are browser/network io-dominant but the
+            # door is generic: unknown pool, per-job declaration.
+            work_kind="unknown")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                account_key: str | None = None, owner: bool = False,
                background: bool = False, action: str = "accounts_job",
-               record: bool = True, **kwargs: Any) -> Future:
+               record: bool = True, work_kind: str = "",
+               **kwargs: Any) -> Future:
         """Queue ``fn``; same ``account_key`` = FIFO serial, else parallel."""
         _bootstrap_path()
         from nomorals.core.lanes import BACKGROUND, INTERACTIVE, STANDARD
@@ -521,8 +525,40 @@ class AccountsPipeline:
             return result
 
         _METRICS.bump("jobs_submitted")
+        started = time.monotonic()
+        # cpu/blocking submit fn itself (the _run closure cannot
+        # cross a process boundary and is refused for blocking);
+        # metrics ride a done callback there.  io/unknown keep the
+        # wrapper path unchanged.
+        from nomorals.core.lanes import normalize_work_kind
+        if work_kind and normalize_work_kind(work_kind) in (
+                "cpu", "blocking_native"):
+            future = self._executor.submit(
+                fn, *args, priority=priority, key=account_key,
+                work_kind=work_kind, **kwargs)
+
+            def _record(done: Future) -> None:
+                failed = done.cancelled() or \
+                    done.exception() is not None
+                _METRICS.bump("jobs_failed" if failed
+                              else "jobs_succeeded")
+                _METRICS.observe((time.monotonic() - started) * 1000.0)
+                if record:
+                    try:
+                        from nomorals.core.department_learning import (
+                            record_outcome)
+                        record_outcome(
+                            "accounts", action, not failed,
+                            status="errored" if failed else "ok",
+                            latency_ms=(time.monotonic()
+                                        - started) * 1000.0)
+                    except Exception:  # noqa: BLE001 - fail-open
+                        pass
+            future.add_done_callback(_record)
+            return future
         return self._executor.submit(_run, priority=priority,
-                                     key=account_key)
+                                     key=account_key,
+                                     work_kind=work_kind)
 
     def stats(self) -> dict[str, Any]:
         """Lane statistics (submitted/completed/failed per lane)."""

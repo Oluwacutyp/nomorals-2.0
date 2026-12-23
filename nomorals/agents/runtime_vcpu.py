@@ -120,6 +120,10 @@ class RuntimeVCPUAdapter:
         else:
             self._farm = self._build_farm(farm_factory, effective)
         if self._farm is None:
+            # Stdlib fallback door: arbitrary fn, honest unknown.
+            # Declared cpu/blocking still routes via BorrowFarm in
+            # submit() before ever reaching this pool.
+            self._fallback_work_kind = "unknown"
             self._fallback = cf.ThreadPoolExecutor(
                 max_workers=max(1, effective),
                 thread_name_prefix="nm-runtime-vcpu-fallback",
@@ -243,10 +247,19 @@ class RuntimeVCPUAdapter:
         # Wave 17: explicit cpu/blocking_native work routes by
         # physics (process pool / mesh / sacrificial process via
         # BorrowFarm), not onto lane threads that cannot scale it.
+        # Explicit kind wins; otherwise the callable's own
+        # declaration routes (wave 20: declared hot callables must
+        # not need a per-call-site repeat to take effect).
+        if not work_kind:
+            from ..core.lanes import declared_work_kind
+            work_kind = declared_work_kind(fn)
         if work_kind:
             from ..core.lanes import classify_work
             classification = classify_work(fn, explicit=work_kind)
-            if classification["routes"]:
+            # Only off-lane physics borrows: io's route is the lane
+            # itself (wave 19 root fix — explicit io must never be
+            # shipped to a peer/sacrificial process).
+            if classification["off_lane"]:
                 with self._lock:
                     self.stats["submitted"] += 1
                     self.stats["farm_tasks"] += 1
@@ -255,6 +268,8 @@ class RuntimeVCPUAdapter:
                     timeout_s=timeout or 30.0,
                     label=name or getattr(fn, "__name__", ""),
                     **kwargs)
+        if work_kind == "io" and affinity == "balanced":
+            affinity = "io"  # lane physics hint for the farm picker
         with self._lock:
             self.stats["submitted"] += 1
         if self._farm is not None:
@@ -291,9 +306,23 @@ class RuntimeVCPUAdapter:
             name = kwargs.pop("name", "")
             timeout = kwargs.pop("timeout", 0.0)
             vcpu = kwargs.pop("vcpu", "")
+            work_kind = kwargs.pop("work_kind", "")
             if affinity not in KINDS:
                 raise ValueError(
                     f"unknown affinity {affinity!r}; expected {KINDS}")
+            if not work_kind:
+                from ..core.lanes import declared_work_kind
+                work_kind = declared_work_kind(fn)
+            if work_kind in ("cpu", "blocking_native",
+                             "blocking", "native", "ffi"):
+                # Off-lane physics has no VCPU name; say so honestly
+                # instead of faking one.
+                return "routed", self.submit(
+                    fn, *args, affinity=affinity, priority=priority,
+                    name=name, timeout=timeout, vcpu=vcpu,
+                    work_kind=work_kind, **kwargs)
+            if work_kind == "io" and affinity == "balanced":
+                affinity = "io"
             with self._lock:
                 self.stats["submitted"] += 1
                 self.stats["farm_tasks"] += 1
@@ -312,9 +341,15 @@ class RuntimeVCPUAdapter:
         *,
         affinity: str = "balanced",
         priority: int = 0,
+        work_kind: str = "",
     ) -> list[cf.Future]:
-        """Submit ``fn(x)`` for every item. Returns Futures in order."""
-        return [self.submit(fn, x, affinity=affinity, priority=priority)
+        """Submit ``fn(x)`` for every item. Returns Futures in order.
+
+        ``work_kind=`` declares the batch's physics (io/cpu/
+        blocking_native/unknown); empty uses the callable's own
+        declaration, else honest unknown."""
+        return [self.submit(fn, x, affinity=affinity,
+                            priority=priority, work_kind=work_kind)
                 for x in items]
 
 
@@ -384,6 +419,9 @@ class RuntimeVCPUAdapter:
         owner/interactive prefixes take the reserved owner lane."""
         from ..core.farm_executor import FarmThreadPoolExecutor
         kwargs.setdefault("farm", self.virtual_farm)
+        # Generic door: honest unknown unless the department
+        # declares its pool physics (work_kind="io"/"cpu"/...).
+        kwargs.setdefault("work_kind", "unknown")
         return FarmThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix=thread_name_prefix, **kwargs)
@@ -399,6 +437,7 @@ class RuntimeVCPUAdapter:
         department back out to private threads."""
         from ..core.lanes import PriorityLaneExecutor
         kwargs.setdefault("farm", self.virtual_farm)
+        kwargs.setdefault("work_kind", "unknown")
         return PriorityLaneExecutor(department=department, **kwargs)
 
     def register_default_idle_jobs(

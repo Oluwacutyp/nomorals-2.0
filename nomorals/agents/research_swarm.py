@@ -49,6 +49,7 @@ import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -476,6 +477,7 @@ class ResearchSwarm:
         return [a for a in out if 3 <= len(a) <= 80][: self.workers]
 
     # ── one worker ─────────────────────────────────────────────────────────
+    @work_kind("io")
     def _research_angle(self, angle: str, worker_index: int,
                         domain: str = "") -> dict[str, Any]:
         started = time.time()
@@ -752,7 +754,8 @@ class ResearchSwarm:
         """
         results: dict[int, dict[str, Any]] = {}
         with ThreadPoolExecutor(max_workers=self.workers,
-                                thread_name_prefix="research-swarm") as pool:
+                                thread_name_prefix="research-swarm",
+                work_kind="io") as pool:  # search/fetch bound
             futures = {
                 pool.submit(
                     self._research_angle, angle, i,

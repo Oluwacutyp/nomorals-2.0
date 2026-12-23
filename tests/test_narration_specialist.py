@@ -12,7 +12,10 @@ smoke proves the wiring, never a number.
 
 from __future__ import annotations
 
+import importlib.util
 import random
+
+import pytest
 
 from nomorals.games.narration_learn import (
     NARRATION_FEATURES,
@@ -113,6 +116,9 @@ def _graded_rows(n=80, seed=SEED):
     return rows
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_fit_trains_when_signal_beats_hand_weights(tmp_path):
     outcome = fit_narration_scorer(_graded_rows(),
                                    store=ModelStore(tmp_path / "models"))
@@ -217,6 +223,9 @@ def test_narrate_picks_scored_best_and_journals(tmp_path, monkeypatch):
     assert last["grade"] is None  # ungraded until a grade lands
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_narrate_fitted_model_picks_line(tmp_path, monkeypatch):
     from nomorals.games.gamemaster import GameMaster
 

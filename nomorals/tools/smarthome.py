@@ -258,7 +258,7 @@ def smarthome_sync(action: str, **kwargs: Any) -> dict[str, Any]:
         loop = None
     if loop is not None:
         import concurrent.futures
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=1, work_kind="io") as pool:  # device/network calls
             return pool.submit(
                 asyncio.run, smarthome(action, **kwargs)).result()
     return asyncio.run(smarthome(action, **kwargs))

@@ -48,16 +48,18 @@ is still owed per surface.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from enum import Enum
 from typing import Any, Callable, Iterable, Mapping
 
 from . import control as _control
 from .platform_limits import for_platform
+from .route_router import InMemoryDedupeLedger, RouteResult
 
 __all__ = [
     "Verdict",
@@ -95,6 +97,10 @@ __all__ = [
     "remedy_kind",
     "remedy_status",
     "gap_report",
+    # wave 20: remedies wired into dispatch/send
+    "cell_for",
+    "status_redirect_message",
+    "REMEDY_KINDS",
 ]
 
 
@@ -933,14 +939,34 @@ class DispatchContext:
     is_owner: bool = False
     is_group_admin: bool = False
     addressee: str = ""
+    #: Platform message id of the inbound message. Exactly-once
+    #: remedy delivery (private lane / host card / room parts) is
+    #: deduped on it; without it each dispatch is a fresh send —
+    #: never a false dedupe of a legitimately repeated command.
+    message_id: str = ""
+    #: Groups this user administers, ``(group_key, label)`` — the
+    #: name-the-group candidates when a group command arrives in a
+    #: DM. Tenant-scoped by construction: only the caller's own
+    #: groups may be offered, and completion re-checks membership.
+    known_groups: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         surface_by_id(self.surface)  # unknown surface = wiring bug
-        for name in ("tenant_id", "chat_id", "user_id", "addressee"):
+        for name in ("tenant_id", "chat_id", "user_id", "addressee",
+                     "message_id"):
             object.__setattr__(
                 self, name, str(getattr(self, name) or "").strip())
         object.__setattr__(self, "addressee",
                            self.addressee.lower().lstrip("@"))
+        groups: list[tuple[str, str]] = []
+        for entry in self.known_groups or ():
+            if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+                key, label = str(entry[0]).strip(), str(entry[1]).strip()
+            else:
+                key = label = str(entry).strip()
+            if key and (key, label or key) not in groups:
+                groups.append((key, label or key))
+        object.__setattr__(self, "known_groups", tuple(groups))
 
     @property
     def pending_key(self) -> tuple[str, str, str, str] | None:
@@ -957,10 +983,16 @@ class ArmedPending:
 
     key: tuple[str, str, str, str]
     command: str
-    kind: str = "input"            # input | pick
+    kind: str = "input"            # input | pick | group
     pending: Any = None            # control.PendingInput for input
     choices: tuple[str, ...] = ()  # declared choices for input
     actions: tuple[tuple[str, str], ...] = ()  # (label, command)
+    #: name-the-group capture: the original invocation, re-dispatched
+    #: whole once the group is named, with the target group as the
+    #: tenant/chat — the handler acts on the named room, never a
+    #: guessed one. ``group_choices`` are (group_key, label).
+    original: str = ""
+    group_choices: tuple[tuple[str, str], ...] = ()
     prompt: str = ""
     armed_at: float = 0.0
     expires_at: float = 0.0        # 0 = never expires
@@ -1003,7 +1035,9 @@ class PendingCaptureStore:
     def arm(self, ctx: DispatchContext, *, command: str,
             pending: Any = None, choices: Iterable[str] = (),
             actions: Iterable[tuple[str, str]] = (),
-            prompt: str = "") -> bool:
+            prompt: str = "", entry_kind: str = "",
+            original: str = "",
+            group_choices: Iterable[tuple[str, str]] = ()) -> bool:
         """Arm a capture for *ctx*; False when identity is incomplete
         (the prompt text still went out — the user retypes whole)."""
         key = ctx.pending_key
@@ -1012,11 +1046,16 @@ class PendingCaptureStore:
         now = self._clock()
         entry = ArmedPending(
             key=key, command=str(command or "").lstrip("/").lower(),
-            kind="pick" if actions and pending is None else "input",
+            kind=entry_kind or (
+                "pick" if actions and pending is None else "input"),
             pending=pending,
             choices=tuple(str(c) for c in choices if str(c).strip()),
             actions=tuple((str(label), str(cmd))
                           for label, cmd in actions if str(cmd).strip()),
+            original=str(original or ""),
+            group_choices=tuple(
+                (str(k), str(label)) for k, label in group_choices
+                if str(k).strip()),
             prompt=str(prompt or ""), armed_at=now,
             expires_at=(now + self._ttl) if self._ttl else 0.0)
         with self._lock:
@@ -1207,6 +1246,58 @@ def private_lane_pointer(command: str) -> str:
             "check your DM / self-chat.")
 
 
+#: Every degraded/platform remedy mechanism the dispatcher knows.
+REMEDY_KINDS: frozenset[str] = frozenset({
+    "private_lane_pointer", "numbered_picks", "lossless_chunking",
+    "spoken_summary_plus_card", "name_the_group", "status_redirect",
+    "platform_redirect", "wire_handler", "named_remedy",
+})
+
+#: Status kinds managed from a chat, not inside the status viewer
+#: (the 3 degraded whatsapp-status cells).
+_STATUS_MANAGED_KINDS: frozenset[str] = frozenset({
+    "statusaud", "statusreact", "statusviewers"})
+
+#: Status kinds whose home IS the status surface (works there).
+_STATUS_HOME_KINDS: frozenset[str] = frozenset({
+    "poststatus", "gstatus", "chanstory"})
+
+
+def status_redirect_message(command: str) -> str:
+    """The honest status-tray redirect, as the actual reply.
+
+    The tray accepts no typed commands and a status reply arrives
+    as a DM, so the dispatcher answers with where the command DOES
+    run — and does not run it here or pretend it ran.
+    """
+    kind = str(command or "").lstrip("/").lower() or "help"
+    if kind in _STATUS_MANAGED_KINDS:
+        return (f"/{kind} is managed from a chat, not inside the "
+                f"status viewer — run /{kind} in your WhatsApp "
+                "self-chat and the answer lands there.")
+    return (f"the status tray can't take typed commands, so "
+            f"/{kind} didn't run here. Send /{kind} as a DM or in "
+            "your self-chat — it runs there, with the status "
+            "quoted as context if you reply to one.")
+
+
+_SPEC_CACHE: dict[str, Any] = {"kinds": None, "specs": {}}
+
+
+def cell_for(command: str, surface: str) -> Cell | None:
+    """The declared parity cell for one command x surface, or None
+    for a kind outside the catalog (unknown slash)."""
+    kinds = tuple(_control.CONTROL_COMMANDS)
+    if _SPEC_CACHE["kinds"] != kinds:
+        _SPEC_CACHE["kinds"] = kinds
+        _SPEC_CACHE["specs"] = {s.kind: s for s in command_catalog()}
+    spec = _SPEC_CACHE["specs"].get(
+        str(command or "").lstrip("/").lower())
+    if spec is None:
+        return None
+    return _verdict_for(spec, surface_by_id(surface))
+
+
 @dataclass(frozen=True)
 class GapGroup:
     remedy_kind: str
@@ -1243,13 +1334,29 @@ def remedy_kind(cell: Cell) -> str:
 
 
 def remedy_status(cell: Cell) -> str:
-    """Honest state of the remedy: platform truth, shipped
-    machinery awaiting runtime wiring, or a gap Devon owns."""
+    """Honest state of the remedy.
+
+    Wave 20 wired every degraded remedy into the dispatcher/send
+    path itself (private-lane delivery, numbered picks, lossless
+    chunking, spoken summary + host card, name-the-group prompt,
+    status redirect — proven end-to-end on synthetic surfaces in
+    tests/test_wave20_parity_remedies.py), so degraded cells move
+    from ``machinery-shipped-wiring-owed`` to
+    ``machinery-wired-live-owed``: the remaining debt is the
+    runtime seam (injecting the real senders) plus live per-surface
+    probes, NOT the mechanism. Verdicts stay ``degraded`` — the
+    shape is still degraded (the reply leaves the room, numbers
+    stand in for buttons, the catalog arrives in parts) even when
+    the remedy works perfectly; reclassifying to ``works`` would
+    lie about the shape. Platform-limited cells keep
+    ``platform-truth-redirect`` (the dispatcher now enforces the
+    redirect in words, but the platform limit itself is truth).
+    """
     if cell.verdict is Verdict.PLATFORM_LIMITED:
         return "platform-truth-redirect"
     if cell.verdict is Verdict.MISSING:
         return "gap-owned"
-    return "machinery-shipped-wiring-owed"
+    return "machinery-wired-live-owed"
 
 
 def gap_report(matrix: ParityMatrix | None = None) -> tuple[GapGroup, ...]:
@@ -1294,6 +1401,17 @@ class DispatchOutcome:
     pending_cancelled: bool = False
     pending_expired: bool = False
     detail: str = ""
+    # wave 20 remedy wiring (defaults keep wave-19 outcomes intact)
+    remedy_kind: str = ""          # remedy mechanism for this cell
+    remedy_applied: bool = False   # remedy actually delivered here
+    private_delivered: bool = False  # full reply landed privately
+    card_delivered: bool = False   # full card landed in host chat
+    deduped: bool = False          # exactly-once: already delivered
+    parts: tuple[str, ...] = ()    # room text, lossless-chunked
+    spoken_text: str = ""          # voice short form (reply speaks)
+    card_text: str = ""            # full text behind a spoken form
+    target_group: str = ""         # named group a command ran for
+    delivered_room: bool = False   # room_sender landed the reply
 
     @property
     def text(self) -> str:
@@ -1313,6 +1431,26 @@ class ParityDispatcher:
     or owner; the handler still owns the actual denial reply).
     ``on_silence(ctx, command, reason)`` journals guard firings;
     its failures never eat a reply.
+
+    Wave 20 remedy senders (all optional, injected — the runtime
+    seam): ``private_sender(ctx, text, dedupe_key)`` delivers a
+    personal reply to the caller's private lane;
+    ``card_sender(ctx, text, dedupe_key)`` delivers the full card
+    to a voice host chat; ``room_sender(ctx, text, dedupe_key)``
+    delivers the final room text (lossless-chunked) itself, in
+    which case ``outcome.reply`` comes back empty and
+    ``delivered_room`` attests it — the caller must not re-send.
+    A sender returns True / a message-id string / a
+    SendOutcome-or-RouteResult-shaped object; False is a
+    definitive failure, an exception or ``delivery_unknown`` is
+    ambiguity (parked uncertain, never resent blind).
+    ``RouteRouter.sender(request_factory)`` builds one from the
+    multi-route router. Without a sender the remedy is still
+    computed (parts / spoken form / pointer shape named in
+    ``detail``) but ``remedy_applied`` stays False — truthful,
+    never describe-and-drop. ``dedupe_ledger`` is the
+    exactly-once store for remedy deliveries (durable option:
+    ``route_router.SqliteDedupeLedger``).
     """
 
     def __init__(
@@ -1327,6 +1465,13 @@ class ParityDispatcher:
         on_silence: Callable[[DispatchContext, str, str], None]
         | None = None,
         unknown_slash_fallback: bool = True,
+        private_sender: Callable[[DispatchContext, str, str], Any]
+        | None = None,
+        card_sender: Callable[[DispatchContext, str, str], Any]
+        | None = None,
+        room_sender: Callable[[DispatchContext, str, str], Any]
+        | None = None,
+        dedupe_ledger: Any = None,
     ) -> None:
         self._handler = handler
         # NB: an empty store is falsy via __len__; test identity.
@@ -1338,22 +1483,29 @@ class ParityDispatcher:
         self._ack_probe = ack_probe
         self._on_silence = on_silence
         self._unknown_slash_fallback = unknown_slash_fallback
+        self._private_sender = private_sender
+        self._card_sender = card_sender
+        self._room_sender = room_sender
+        self._dedupe = dedupe_ledger if dedupe_ledger is not None \
+            else InMemoryDedupeLedger()
 
     def handle(self, text: str, ctx: DispatchContext) -> DispatchOutcome:
         body = str(text or "")
         stripped = body.strip()
         inspection = self.pending.inspect(ctx)
         if inspection.status == "expired" and inspection.entry:
-            return self._handle_expired(body, stripped, ctx,
-                                        inspection.entry)
-        if inspection.status == "armed" and inspection.entry:
+            outcome = self._handle_expired(body, stripped, ctx,
+                                           inspection.entry)
+        elif inspection.status == "armed" and inspection.entry:
             outcome = self._handle_armed(body, stripped, ctx,
                                          inspection.entry)
-            if outcome is not None:
-                return outcome
-            # Armed entry was cleared and the message is a fresh
-            # command / ordinary chat: fall through to dispatch it.
-        return self._dispatch(body, ctx)
+            if outcome is None:
+                # Armed entry was cleared and the message is a
+                # fresh command / ordinary chat: dispatch it.
+                outcome = self._dispatch(body, ctx)
+        else:
+            outcome = self._dispatch(body, ctx)
+        return self._deliver_room(outcome, body, ctx)
 
     # -- armed captures ------------------------------------------------
 
@@ -1407,6 +1559,8 @@ class ParityDispatcher:
                 "missing part, or 'cancel'.",
                 command=entry.command, surface=ctx.surface,
                 pending_armed=True, detail="blank answer re-prompted")
+        if entry.kind == "group":
+            return self._complete_group(entry, stripped, ctx)
         if entry.kind == "pick":
             command = resolve_numbered_pick(stripped, entry.actions)
             if command is None:
@@ -1473,8 +1627,8 @@ class ParityDispatcher:
 
     # -- core dispatch ---------------------------------------------------
 
-    def _dispatch(self, body: str, ctx: DispatchContext
-                  ) -> DispatchOutcome:
+    def _dispatch(self, body: str, ctx: DispatchContext,
+                  *, group_resolved: str = "") -> DispatchOutcome:
         stripped = body.strip()
         parsed = _control.parse_control(body) if stripped else None
         if parsed is not None and parsed.addressee and ctx.addressee \
@@ -1485,11 +1639,45 @@ class ParityDispatcher:
                 reply="", command=parsed.kind, surface=ctx.surface,
                 stood_down=True,
                 detail=f"addressed to @{parsed.addressee}")
+        # Status tray: no typed-command intake. Status-home kinds
+        # run; everything else gets the honest redirect in words
+        # and does NOT run here (never fake an in-tray execution).
+        if ctx.surface == "whatsapp-status" and stripped.startswith("/"):
+            kind = parsed.kind if parsed is not None \
+                and parsed.kind != "error" else self._slash_word(stripped)
+            if kind not in _STATUS_HOME_KINDS:
+                return DispatchOutcome(
+                    reply=status_redirect_message(kind),
+                    command=kind, surface=ctx.surface,
+                    remedy_kind="status_redirect",
+                    remedy_applied=True,
+                    detail="status tray has no command intake; "
+                           "redirected, not run")
         if parsed is None:
             return self._dispatch_unparsed(body, stripped, ctx)
         if parsed.kind == "error" and parsed.usage_error is not None:
+            # A group verb naming its group in the body can parse
+            # as a usage error (zero-arity /locks Alpha Crew): the
+            # named group is the remedy, not a usage failure.
+            named = self._named_group_in_body(
+                body, ctx, parsed.usage_error.command)
+            if named is not None:
+                group_key, cleaned = named
+                target = _dc_replace(ctx, tenant_id=group_key,
+                                     chat_id=group_key)
+                return self._dispatch(cleaned, target,
+                                      group_resolved=group_key)
             return self._dispatch_usage_error(body, ctx, parsed)
-        return self._dispatch_command(body, ctx, parsed.kind)
+        # Name-the-group: a group verb in a DM must name its room.
+        if not group_resolved:
+            named = self._name_the_group(body, ctx, parsed.kind)
+            if named is not None:
+                return named
+        outcome = self._dispatch_command(body, ctx, parsed.kind)
+        if group_resolved:
+            outcome = self._with(outcome,
+                                 target_group=group_resolved)
+        return self._apply_remedies(outcome, body, ctx)
 
     def _dispatch_unparsed(self, body: str, stripped: str,
                            ctx: DispatchContext) -> DispatchOutcome:
@@ -1617,6 +1805,402 @@ class ParityDispatcher:
         return DispatchOutcome(
             reply=reply, command=kind, surface=ctx.surface,
             pending_armed=armed)
+
+    # -- wave 20: degraded remedies wired into dispatch/send ---------
+
+    def _named_group_in_body(
+            self, body: str, ctx: DispatchContext,
+            kind: str) -> tuple[str, str] | None:
+        """``(group_key, body-without-the-name)`` when *body* names
+        one of the caller's own groups for a name-the-group cell."""
+        cell = cell_for(kind, ctx.surface)
+        if cell is None or remedy_kind(cell) != "name_the_group":
+            return None
+        lowered = body.lower()
+        for group_key, label in ctx.known_groups:
+            for needle in (group_key, label):
+                if needle and needle.lower() in lowered:
+                    start = lowered.index(needle.lower())
+                    cleaned = (body[:start]
+                               + body[start + len(needle):])
+                    cleaned = " ".join(cleaned.split()) or f"/{kind}"
+                    return group_key, cleaned
+        return None
+
+    def _name_the_group(self, body: str, ctx: DispatchContext,
+                        kind: str) -> DispatchOutcome | None:
+        """Intercept a group verb in a DM until its group is named.
+
+        Returns None to dispatch normally (not a name-the-group
+        cell, or a caller with no grant — the handler's honest
+        denial owns that). A body that already names one of the
+        caller's groups dispatches retargeted at that tenant; a
+        body that names none prompts (numbered picks over the
+        caller's own groups, or free-text naming) and arms the
+        capture — the handler never runs against a guessed room.
+        """
+        cell = cell_for(kind, ctx.surface)
+        if cell is None or remedy_kind(cell) != "name_the_group":
+            return None
+        if not (ctx.known_groups or ctx.is_owner
+                or ctx.is_group_admin):
+            return None  # no grant: handler denial, no prompt leak
+        named = self._named_group_in_body(body, ctx, kind)
+        if named is not None:
+            group_key, _cleaned = named
+            target = _dc_replace(ctx, tenant_id=group_key,
+                                 chat_id=group_key)
+            return self._dispatch(body, target,
+                                  group_resolved=group_key)
+        if ctx.known_groups:
+            prompt = (
+                f"/{kind} acts on a group, and this is a DM — "
+                "which group?\n"
+                + render_numbered_picks(
+                    [(label, group_key)
+                     for group_key, label in ctx.known_groups]))
+        else:
+            prompt = (
+                f"/{kind} acts on a group, and this is a DM — "
+                "reply with the group's name or id and I'll run "
+                f"/{kind} for that group, or run it in the group "
+                "itself. I won't guess a room.")
+        armed = self.pending.arm(
+            ctx, command=kind, entry_kind="group", original=body,
+            group_choices=ctx.known_groups, prompt=prompt)
+        if not armed:
+            prompt += ("\n(I can't hold that prompt here without "
+                       f"your full identity — send /{kind} in the "
+                       "group, or name the group in the command.)")
+        return DispatchOutcome(
+            reply=prompt, command=kind, surface=ctx.surface,
+            pending_armed=armed, remedy_kind="name_the_group",
+            remedy_applied=armed,
+            detail="group verb in a DM; awaiting the named group")
+
+    def _complete_group(self, entry: ArmedPending, answer: str,
+                        ctx: DispatchContext) -> DispatchOutcome:
+        """Complete a name-the-group capture and run the original
+        invocation against the named tenant — grant re-checked
+        against the caller's CURRENT known groups, so a revoked
+        adminship (or another tenant's group) never runs."""
+        group_key = ""
+        label = ""
+        picked = resolve_numbered_pick(
+            answer, [(lbl, key) for key, lbl in entry.group_choices])
+        if picked is not None:
+            group_key = picked
+            label = next((lbl for key, lbl in entry.group_choices
+                          if key == picked), picked)
+        else:
+            for key, lbl in entry.group_choices:
+                if answer.lower() in (key.lower(), lbl.lower()):
+                    group_key, label = key, lbl
+                    break
+        if not group_key and not entry.group_choices:
+            # Free-text naming (owner/admin with no candidate list):
+            # the named text is the group identity; the handler
+            # still validates the grant for that room.
+            group_key = label = answer
+        if not group_key:
+            attempts = self.pending.record_attempt(ctx)
+            if attempts >= self.pending.max_attempts:
+                self.pending.discard(ctx)
+                return DispatchOutcome(
+                    reply=(f"I still don't have a group for "
+                           f"/{entry.command}, so I cancelled it — "
+                           "nothing ran in any group."),
+                    command=entry.command, surface=ctx.surface,
+                    pending_cancelled=True,
+                    remedy_kind="name_the_group",
+                    detail="group naming attempts exhausted")
+            return DispatchOutcome(
+                reply=(f"'{answer}' isn't one of your groups for "
+                       f"/{entry.command}.\n"
+                       + render_numbered_picks(
+                           [(lbl, key) for key, lbl
+                            in entry.group_choices])),
+                command=entry.command, surface=ctx.surface,
+                pending_armed=True, remedy_kind="name_the_group",
+                detail="named group not among caller's groups")
+        if entry.group_choices and group_key not in {
+                key for key, _lbl in ctx.known_groups} \
+                and not ctx.is_owner:
+            self.pending.discard(ctx)
+            return DispatchOutcome(
+                reply=(f"you're not an admin of {label} anymore, "
+                       f"so /{entry.command} didn't run there."),
+                command=entry.command, surface=ctx.surface,
+                pending_cancelled=True, remedy_kind="name_the_group",
+                detail="group grant no longer held at completion")
+        self.pending.discard(ctx)
+        target = _dc_replace(ctx, tenant_id=group_key,
+                             chat_id=group_key)
+        outcome = self._dispatch(entry.original, target,
+                                 group_resolved=group_key)
+        return self._with(
+            outcome, pending_completed=entry.original,
+            remedy_kind=outcome.remedy_kind or "name_the_group",
+            remedy_applied=True)
+
+    def _dedupe_key(self, lane: str, ctx: DispatchContext,
+                    command: str, text: str) -> str | None:
+        """Tenant-scoped exactly-once key, or None when the inbound
+        message has no id (each dispatch is then a fresh send)."""
+        if not ctx.message_id:
+            return None
+        digest = hashlib.sha256(
+            "\x1f".join((ctx.tenant_id, ctx.surface, ctx.chat_id,
+                         ctx.user_id, ctx.message_id, command,
+                         hashlib.sha256(
+                             text.encode()).hexdigest())
+                        ).encode()).hexdigest()[:32]
+        return f"parity:{lane}:{digest}"
+
+    def _send_deduped(self, sender: Callable, lane: str,
+                      ctx: DispatchContext, command: str,
+                      text: str) -> tuple[str, str]:
+        """One exactly-once remedy delivery.
+
+        Returns ``(state, detail)``: ``delivered`` / ``deduped`` /
+        ``uncertain`` / ``failed``. A done key never resends; an
+        in-flight/uncertain key never resends either (ambiguity
+        parks, reconciliation is owed); a definitive failure
+        releases the key so a corrected retry may proceed.
+        """
+        key = self._dedupe_key(lane, ctx, command, text)
+        if key is not None:
+            claim = self._dedupe.claim(key)
+            if claim == "done":
+                return "deduped", "already delivered (dedupe key)"
+            if claim in ("in_flight", "uncertain"):
+                return "uncertain", (
+                    f"a previous {lane} delivery is {claim}; "
+                    "not resending blind")
+        try:
+            verdict = sender(ctx, text, key or "")
+        except Exception as exc:  # noqa: BLE001 - classified below
+            if getattr(exc, "delivery_unknown", True):
+                if key is not None:
+                    self._dedupe.park_uncertain(
+                        key, RouteResult(ok=False, uncertain=True,
+                                         error=type(exc).__name__))
+                return "uncertain", (
+                    f"{lane} sender raised {type(exc).__name__}; "
+                    "delivery unknown, parked uncertain")
+            if key is not None:
+                self._dedupe.release(key)
+            return "failed", f"{lane} sender refused definitively"
+        ok, unknown, message_id = self._sender_verdict(verdict)
+        if ok:
+            if key is not None:
+                self._dedupe.complete(
+                    key, RouteResult(ok=True, message_id=message_id))
+            return "delivered", f"{lane} delivery landed"
+        if unknown:
+            if key is not None:
+                self._dedupe.park_uncertain(
+                    key, RouteResult(ok=False, uncertain=True,
+                                     message_id=message_id))
+            return "uncertain", (
+                f"{lane} delivery unknown; parked uncertain, "
+                "not resent")
+        if key is not None:
+            self._dedupe.release(key)
+        return "failed", f"{lane} delivery failed definitively"
+
+    @staticmethod
+    def _sender_verdict(verdict: Any) -> tuple[bool, bool, str]:
+        """Normalize a sender return: (ok, delivery_unknown, id)."""
+        if verdict is True:
+            return True, False, ""
+        if verdict is False or verdict is None:
+            return False, False, ""
+        if isinstance(verdict, str):
+            return bool(verdict), False, verdict
+        ok = bool(getattr(verdict, "ok", False))
+        unknown = bool(getattr(verdict, "delivery_unknown", False)
+                       or getattr(verdict, "uncertain", False))
+        return ok, unknown and not ok, str(
+            getattr(verdict, "message_id", "") or "")
+
+    def _apply_remedies(self, outcome: DispatchOutcome, body: str,
+                        ctx: DispatchContext) -> DispatchOutcome:
+        """Apply the cell's degraded remedy to a command outcome.
+
+        Order: numbered picks (declared actions on a button-less /
+        overflow surface) -> private lane (personal reply leaves
+        the room, pointer stays) -> spoken summary + host card
+        (voice). Chunking of the final room text happens in
+        :meth:`_deliver_room`. A remedy with no sender wired is
+        named in ``detail`` with ``remedy_applied=False`` and the
+        full reply is preserved — never describe-and-drop.
+        """
+        kind = outcome.command
+        text = outcome.text
+        if not kind or not text or outcome.stood_down:
+            return outcome
+        cell = cell_for(kind, ctx.surface)
+        remedy = remedy_kind(cell) if cell is not None \
+            and cell.verdict is not Verdict.WORKS else ""
+        changes: dict[str, Any] = {}
+        if remedy:
+            changes["remedy_kind"] = remedy
+        reply: Any = outcome.reply
+
+        # Numbered picks: declared actions where buttons cannot
+        # (or cannot all) render. WhatsApp renders first-3 +
+        # overflow, so >3 actions get numbers for every entry.
+        actions = _action_pairs(
+            getattr(reply, "actions", None)
+            or (reply.get("actions") if isinstance(reply, Mapping)
+                else None) or ())
+        surface = surface_by_id(ctx.surface)
+        overflow = ctx.surface in ("whatsapp-group", "whatsapp-dm") \
+            and len(actions) > 3
+        if actions and (not surface.has("buttons") or overflow) \
+                and not outcome.pending_armed:
+            armed = self.pending.arm(
+                ctx, command=kind, actions=actions, prompt=text)
+            if armed:
+                text = f"{text}\n{render_numbered_picks(actions)}"
+                reply = text
+                changes.update(
+                    remedy_kind="numbered_picks",
+                    remedy_applied=True, pending_armed=True)
+                remedy = "numbered_picks"
+
+        # Private lane: an authorized personal reply must not land
+        # in the room. Deliver it privately (deduped, tenant-
+        # scoped); the room sees only the pointer — or an honest
+        # failure line, never the personal text, never silence.
+        if remedy == "private_lane_pointer" \
+                and _control.command_scope(kind) == "personal" \
+                and self._may_run(kind, ctx):
+            if self._private_sender is None:
+                changes["detail"] = (
+                    (outcome.detail + "; ") if outcome.detail else ""
+                ) + ("private sender not wired: caller must route "
+                     "this reply private, not into the room")
+                return self._with(outcome, reply=reply, **changes)
+            state, detail = self._send_deduped(
+                self._private_sender, "private", ctx, kind, text)
+            if state in ("delivered", "deduped"):
+                changes.update(
+                    remedy_applied=True, private_delivered=True,
+                    deduped=state == "deduped", detail=detail)
+                return self._with(
+                    outcome, reply=private_lane_pointer(kind),
+                    **changes)
+            if state == "uncertain":
+                changes.update(remedy_applied=True, detail=detail)
+                return self._with(outcome, reply=(
+                    f"/{kind} answered, but I couldn't confirm "
+                    "the private delivery — check your DM / "
+                    "self-chat; I didn't resend it or post it "
+                    "here."), **changes)
+            changes.update(detail=detail)
+            return self._with(outcome, reply=(
+                f"/{kind} answered, but the private lane refused "
+                "the delivery, so nothing was posted here. "
+                f"Run /{kind} in your DM / self-chat to see it."),
+                **changes)
+
+        # Spoken summary + host card: speak the head, land the
+        # full card in the host chat first. Without a landed card
+        # the full reply stays the reply (text fallback) — the
+        # short form never silently drops the rest.
+        if ctx.surface == "voice":
+            short = spoken_short_form(text)
+            changes["spoken_text"] = short
+            changes["card_text"] = text
+            if remedy == "spoken_summary_plus_card" \
+                    and short != text:
+                if self._card_sender is None:
+                    changes["detail"] = (
+                        (outcome.detail + "; ")
+                        if outcome.detail else ""
+                    ) + ("card sender not wired: full reply kept "
+                         "as text fallback")
+                    return self._with(outcome, reply=reply, **changes)
+                state, detail = self._send_deduped(
+                    self._card_sender, "card", ctx, kind, text)
+                if state in ("delivered", "deduped"):
+                    spoken = spoken_short_form(text, card_sent=True)
+                    changes.update(
+                        remedy_applied=True, card_delivered=True,
+                        deduped=state == "deduped",
+                        spoken_text=spoken, detail=detail)
+                    return self._with(outcome, reply=spoken,
+                                      **changes)
+                changes["detail"] = detail
+                changes["spoken_text"] = (
+                    f"{short} I couldn't send the full card to "
+                    "the chat, so the full text follows here.")
+                return self._with(outcome, reply=reply, **changes)
+            changes["spoken_text"] = text
+            return self._with(outcome, reply=reply, **changes)
+
+        if changes:
+            return self._with(outcome, reply=reply, **changes)
+        return outcome
+
+    def _deliver_room(self, outcome: DispatchOutcome, body: str,
+                      ctx: DispatchContext) -> DispatchOutcome:
+        """Chunk the final room text; send it if a room sender is
+        wired (exactly-once per part, in order, stop at a hole).
+
+        Without a room sender the caller sends ``outcome.reply``
+        (or ``outcome.parts`` on a capped surface). With one, the
+        reply comes back empty + ``delivered_room`` — or, on a
+        part failure, an honest failure line with the unlanded
+        parts retained for a dedupe-safe retry.
+        """
+        text = outcome.text
+        if not outcome.command or not text or outcome.stood_down:
+            return outcome
+        parts = chunk_reply(text, ctx.surface)
+        changes: dict[str, Any] = {"parts": parts}
+        if len(parts) > 1 and not outcome.remedy_kind:
+            changes["remedy_kind"] = "lossless_chunking"
+        if self._room_sender is None:
+            if len(parts) > 1:
+                changes["detail"] = (
+                    (outcome.detail + "; ") if outcome.detail else ""
+                ) + (f"reply chunked losslessly into {len(parts)} "
+                     "parts under the surface cap; caller sends "
+                     "outcome.parts in order")
+            return self._with(outcome, **changes)
+        if ctx.surface == "voice" and outcome.card_delivered:
+            # The spoken reply + landed host card are the delivery;
+            # re-sending the short form as room text would duplicate.
+            return self._with(outcome, **changes)
+        total = len(parts)
+        for index, part in enumerate(parts, 1):
+            state, detail = self._send_deduped(
+                self._room_sender, f"room{index}/{total}", ctx,
+                outcome.command, part)
+            if state in ("delivered", "deduped"):
+                if state == "deduped":
+                    changes["deduped"] = True
+                continue
+            changes.update(
+                parts=parts[index - 1:], detail=detail,
+                remedy_applied=outcome.remedy_applied)
+            return self._with(outcome, reply=(
+                f"part {index}/{total} of the /{outcome.command} "
+                "reply couldn't be delivered"
+                + (" — it may have landed, so I stopped rather "
+                   "than duplicate it" if state == "uncertain"
+                   else "")
+                + "; the rest is held, not dropped. Retrying "
+                "this delivery resumes after the landed parts."),
+                **changes)
+        changes.update(delivered_room=True, acked=True)
+        if len(parts) > 1:
+            changes["remedy_applied"] = True
+            changes.setdefault("remedy_kind", "lossless_chunking")
+        return self._with(outcome, reply="", **changes)
 
     # -- helpers ---------------------------------------------------------
 

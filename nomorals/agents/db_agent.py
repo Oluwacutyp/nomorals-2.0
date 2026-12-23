@@ -829,7 +829,12 @@ class DbAgent(Agent):
         try:
             with ThreadPoolExecutor(
                     max_workers=len(children),
-                    thread_name_prefix="db-arrange") as pool:
+                    thread_name_prefix="db-arrange",
+                    # In-memory payload arranging (cpu-leaning) via
+                    # bound child.run: unpicklable, so cpu routing
+                    # would only shrink to local threads. Observed
+                    # unknown until a picklable arranger exists.
+                    work_kind="unknown") as pool:
                 futures = {
                     pool.submit(child.run, {
                         "items": [(r, owner, p, mode)

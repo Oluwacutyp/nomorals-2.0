@@ -215,7 +215,7 @@ def fan_out(
     _cap = _fanout_cap(context, max_workers)
     workers = (min(_cap, len(angles)) if _cap > 0 else len(angles)) or 1
     with ThreadPoolExecutor(max_workers=workers,
-                           thread_name_prefix="fanout") as pool:
+                           thread_name_prefix="fanout", work_kind="io") as pool:  # role agents wait on models/tools
         futures = {pool.submit(_one, i, angle): i
                    for i, angle in enumerate(angles)}
         for future in as_completed(futures):
@@ -338,6 +338,7 @@ def map_reduce(
     context: Any = None,
     retries: int = 1,
     on_progress: Callable[[int, int], None] | None = None,
+    work_kind: str = "unknown",
 ) -> MapReduceResult:
     """Split ``items`` across K workers, then reduce their outputs.
 
@@ -398,7 +399,10 @@ def map_reduce(
         _emit()
 
     with ThreadPoolExecutor(max_workers=len(chunks) or 1,
-                           thread_name_prefix="mapreduce") as pool:
+                           thread_name_prefix="mapreduce",
+                           # worker_fn is injected: caller declares
+                           # its physics (default honest unknown).
+                           work_kind=work_kind or "unknown") as pool:
         futures = [pool.submit(_one, i, chunk)
                    for i, chunk in enumerate(chunks)]
         for future in as_completed(futures):
@@ -431,6 +435,7 @@ def fan_out_compare(
     profile: str | None = None,
     context: Any = None,
     blackboard: Blackboard | None = None,
+    work_kind: str = "unknown",
 ) -> CompareResult:
     """Hark-style N-way fan-out for comparison tasks.
 
@@ -494,7 +499,8 @@ def fan_out_compare(
     try:
         if srcs:
             with ThreadPoolExecutor(max_workers=workers_used,
-                                   thread_name_prefix="compare") as pool:
+                                   thread_name_prefix="compare",
+                                   work_kind=work_kind or "unknown") as pool:  # injected worker physics
                 futures = {pool.submit(_one, i, s): i
                            for i, s in enumerate(srcs)}
                 for future in as_completed(futures):

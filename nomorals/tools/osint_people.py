@@ -41,6 +41,7 @@ from ..core.policy import Capability
 from .network import dns_query
 from .osint import osint_domain, osint_ip
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 
@@ -97,6 +98,7 @@ USERNAME_SITES: tuple[Site, ...] = (
 _AUTO_SITES = [s for s in USERNAME_SITES if s.reliable]
 
 
+@work_kind("io")
 def _probe_site(site: Site, handle: str, timeout: float) -> dict[str, Any]:
     url = site.url.format(u=urllib.parse.quote(handle))
     request = urllib.request.Request(url, headers={"User-Agent": _UA})
@@ -156,7 +158,7 @@ def username_check(context: Any, handle: str, *, sites: str = "auto",
     timeout = timeout or 6.0
     results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=8,
-                                               thread_name_prefix="usercheck") as pool:
+                                               thread_name_prefix="usercheck", work_kind="io") as pool:  # site probes
         futures = {pool.submit(_probe_site, site, handle, timeout): site
                    for site in chosen}
         for future in concurrent.futures.as_completed(futures):

@@ -3522,7 +3522,10 @@ class Scheduler:
                     # bound every worker serves every lane and
                     # priority+aging alone order the queue.
                     interactive_reserve=reserve,
-                    thread_name_prefix="sched-job")
+                    thread_name_prefix="sched-job",
+                    # Scheduled actions are arbitrary (io/cpu/native
+                    # detached): honest unknown, observed per job.
+                    work_kind="unknown")
             return self._dispatch_executor
 
     def _release_dispatch_lanes(self) -> None:
@@ -3647,9 +3650,17 @@ class Scheduler:
             next_idx = 0
             while next_idx < len(rows) or pending:
                 while next_idx < len(rows) and len(pending) < window:
+                    # A job row may declare work_kind; io/unknown
+                    # label the lane job.  cpu/blocking cannot route
+                    # the _run closure (unpicklable) — those jobs use
+                    # the detached/native paths, never a fake label.
+                    _wk = str(rows[next_idx].get("work_kind")
+                              or "").strip().lower()
                     fut = lanes.submit(
                         _run, rows[next_idx], priority=priority,
-                        key=None)
+                        key=None,
+                        work_kind=_wk if _wk in ("io", "unknown")
+                        else "")
                     pending[fut] = next_idx
                     next_idx += 1
                     self._dispatch_submitted_peak = max(
@@ -4479,8 +4490,11 @@ class Scheduler:
                 self._dispatch_local.depth -= 1
 
         try:
-            return lanes.submit(_manual,
-                                priority=INTERACTIVE).result()
+            _wk = str(row.get("work_kind") or "").strip().lower()
+            return lanes.submit(
+                _manual, priority=INTERACTIVE,
+                work_kind=_wk if _wk in ("io", "unknown")
+                else "").result()
         finally:
             self._release_dispatch_lanes()
 

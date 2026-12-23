@@ -33,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -256,6 +257,7 @@ def _read_n(response: Any, n: int, deadline: float) -> int:
     return got
 
 
+@work_kind("io")
 def _download_once(url: str, n: int, timeout: float,
                    deadline: float) -> tuple[int, float]:
     """One timed download of ``n`` bytes. Returns (bytes, seconds)."""
@@ -607,7 +609,7 @@ def _run_one_seed(seed: SeedEndpoint, *, max_bytes: int, max_seconds: float,
                         if seed.kind == "fastcom" else base_url)
             urls = [ramp_url] * STREAMS
             start = time.monotonic()
-            with ThreadPoolExecutor(max_workers=STREAMS) as pool:
+            with ThreadPoolExecutor(max_workers=STREAMS, work_kind="io") as pool:  # downloads
                 futures = [
                     pool.submit(_download_once, url, per_stream,
                                 REQUEST_TIMEOUT_S, deadline)

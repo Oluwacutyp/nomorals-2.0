@@ -1,10 +1,15 @@
 """Standalone CLI: ``python -m nomorals.capability_ladder``.
 
     run         execute the ladder, print/write the baseline JSON report
+                (--record-history appends to the evolution ledger)
     gates       print provider + deployment-smoke + live-proof gates
     live-proof  validate provider/deployment/surface probe records
                 (records only: no traffic, no credentials); exit 0
                 only when the ceiling is live_capability, else 2
+    velocity    evolution-velocity verdict over the durable run
+                history; exit 0 only when evolving, else 2 (static
+                is a named regression, never silent)
+    history     list recorded runs in the evolution ledger
 """
 
 from __future__ import annotations
@@ -16,9 +21,23 @@ import tempfile
 from pathlib import Path
 
 from .core import deployment_smoke_gate, provider_gate
+from .evolution import (DEFAULT_WINDOW_DAYS, EvolutionError,
+                        default_state_dir, load_history, velocity_report)
 from .live_proof import validate_live_proof
 from .runner import run_ladder, write_report
 from .variants import MISSIONS
+
+
+def _add_history_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state-dir", type=Path, default=None,
+                        help="evolution ledger state dir "
+                             "(default: <NM_HOME>/state/capability_ladder)")
+    parser.add_argument("--stale-assumptions", type=int, default=None,
+                        help="open stale-assumption count (tech-radar "
+                             "input to evolution velocity)")
+    parser.add_argument("--adoption-lag-days", type=float, action="append",
+                        default=None, metavar="DAYS",
+                        help="one tech-adoption lag sample; repeatable")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +61,13 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--live-proof-json", type=Path, default=None,
                      help="live-proof probe records JSON "
                           "({provider,deployment,surface} records)")
+    run.add_argument("--record-history", action="store_true",
+                     help="append this run to the evolution ledger "
+                          "(append-only JSONL in the state dir)")
+    run.add_argument("--window-days", type=float,
+                     default=DEFAULT_WINDOW_DAYS,
+                     help="static-regression window for velocity")
+    _add_history_args(run)
 
     gates = sub.add_parser("gates", help="provider + deployment smoke gates")
     gates.add_argument("--json", action="store_true")
@@ -54,7 +80,51 @@ def main(argv: list[str] | None = None) -> int:
     live.add_argument("--json-file", type=Path, required=True,
                       help="{provider,deployment,surface} records JSON")
 
+    velocity = sub.add_parser(
+        "velocity",
+        help="evolution-velocity verdict over recorded run history")
+    velocity.add_argument("--window-days", type=float,
+                          default=DEFAULT_WINDOW_DAYS)
+    velocity.add_argument("--now", type=float, default=None,
+                          help="epoch seconds override (testing/audit)")
+    _add_history_args(velocity)
+
+    history = sub.add_parser("history",
+                             help="list recorded ladder runs")
+    history.add_argument("--state-dir", type=Path, default=None)
+    history.add_argument("--limit", type=int, default=20)
+
     args = parser.parse_args(argv)
+
+    if args.cmd == "velocity":
+        try:
+            payload = velocity_report(
+                args.state_dir, now=args.now,
+                window_days=args.window_days,
+                stale_assumptions=args.stale_assumptions,
+                adoption_lags_days=args.adoption_lag_days)
+        except EvolutionError as exc:
+            print(json.dumps({"verdict": "error", "error": str(exc)},
+                             indent=2))
+            return 2
+        print(json.dumps(payload, indent=2))
+        return 0 if payload["verdict"] == "evolving" else 2
+
+    if args.cmd == "history":
+        payload = load_history(args.state_dir)
+        entries = payload["entries"][-max(0, args.limit):] \
+            if args.limit else payload["entries"]
+        print(json.dumps({
+            "path": payload["path"], "exists": payload["exists"],
+            "corrupt": payload["corrupt"],
+            "entries": [{k: e.get(k) for k in (
+                "recorded_at", "seed", "capability_score",
+                "before_mean_score", "missions_total",
+                "missions_passed_heldout", "claim_level",
+                "stale_assumptions", "adoption_lag_days_mean",
+                "entry_sha256")} for e in entries],
+        }, indent=2))
+        return 0 if not payload["corrupt"] else 2
 
     probe = None
     if getattr(args, "provider_probe_json", None):
@@ -82,10 +152,21 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [m for m in missions if m not in MISSIONS]
     if unknown:
         parser.error(f"unknown missions: {unknown}")
-    report = run_ladder(seed=args.seed, root=args.root, missions=missions,
-                        department_score=args.department_score,
-                        provider_probe=probe, live_proof_records=live_records,
-                        keep_root=args.keep_root)
+    history_dir = None
+    if args.record_history:
+        history_dir = args.state_dir or default_state_dir()
+    try:
+        report = run_ladder(
+            seed=args.seed, root=args.root, missions=missions,
+            department_score=args.department_score,
+            provider_probe=probe, live_proof_records=live_records,
+            keep_root=args.keep_root, history_state_dir=history_dir,
+            stale_assumptions=args.stale_assumptions,
+            adoption_lags_days=args.adoption_lag_days,
+            evolution_window_days=args.window_days)
+    except EvolutionError as exc:
+        print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
+        return 2
     if args.out:
         write_report(report, args.out)
     print(json.dumps(report, indent=2))

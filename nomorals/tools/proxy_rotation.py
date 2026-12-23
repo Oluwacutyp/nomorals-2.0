@@ -31,6 +31,7 @@ import random
 import threading
 import time
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from dataclasses import dataclass
 from typing import Any
 
@@ -105,6 +106,7 @@ class RotationPool:
         return len(self._health)
 
     # ── probing ────────────────────────────────────────────────────────────
+    @work_kind("io")
     def _probe_one(self, url: str) -> ProxyHealth:
         # Fetch outside the lock; apply the result under it. The
         # pasted draft mutated the shared row on the probe thread,
@@ -135,7 +137,7 @@ class RotationPool:
         """Probe every proxy concurrently. Returns health, worst-last."""
         if not self._health:
             return []
-        with ThreadPoolExecutor(max_workers=self.probe_workers) as pool:
+        with ThreadPoolExecutor(max_workers=self.probe_workers, work_kind="io") as pool:  # proxy probes
             list(pool.map(self._probe_one, list(self._health)))
         with self._lock:
             return sorted(self._health.values(),

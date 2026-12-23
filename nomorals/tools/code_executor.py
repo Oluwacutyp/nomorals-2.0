@@ -849,7 +849,7 @@ def _run_async(coro: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=1, work_kind="unknown") as pool:  # arbitrary executed code
         return pool.submit(asyncio.run, coro).result()
 
 

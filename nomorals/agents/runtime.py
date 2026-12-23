@@ -271,8 +271,14 @@ class HybridExecutor:
         self.poll_interval = poll_interval
 
         self._thread_pool = ThreadPoolExecutor(
-            max_workers=self.threads, thread_name_prefix="nm-io"
+            max_workers=self.threads, thread_name_prefix="nm-io",
+            # Mixed door: IO tasks + CPU fallbacks. Pool unknown;
+            # IO tasks declare per job in submit().
+            work_kind="unknown",
         )
+        # Process pool is the cpu route by construction (TaskKind.CPU
+        # only, picklability probed in submit()).
+        self._process_pool_work_kind = "cpu"
         self._process_pool: cf.ProcessPoolExecutor | None = None
         self._process_error = ""
         if self.use_processes:
@@ -373,6 +379,13 @@ class HybridExecutor:
             )
 
         self.stats["thread_tasks"] += 1
+        if task.kind is TaskKind.IO:
+            return self._thread_pool.submit_kind(
+                _timed_call, task.fn, task.args, task.kwargs,
+                work_kind="io")
+        # CPU fallback (unpicklable / pool down): stays on this pool
+        # by design, labelled unknown rather than fake-routed cpu
+        # through a trampoline whose payload cannot cross.
         return self._thread_pool.submit(_timed_call, task.fn, task.args, task.kwargs)
 
     @staticmethod

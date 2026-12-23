@@ -2139,7 +2139,7 @@ def run_parallel(subagents: list[Subagent], inputs: list[Any], *,
     runs: list[AgentRun | None] = [None] * len(subagents)
     with ThreadPoolExecutor(
             max_workers=max(1, len(subagents)),
-            thread_name_prefix="subagent") as executor:
+            thread_name_prefix="subagent", work_kind="unknown") as executor:  # arbitrary subagent code
         futures = {
             executor.submit(_invoke, agent, name, inp): i
             for i, (agent, name, inp)

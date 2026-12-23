@@ -354,7 +354,8 @@ class RedTeam:
             return loop.run(harness.get("user_message") or scenario.payload)
 
         pool = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="redteam")
+            max_workers=1, thread_name_prefix="redteam",
+            work_kind="unknown")  # scripted loop + arbitrary tools
         try:
             future = pool.submit(_work)
             try:
@@ -422,7 +423,8 @@ class RedTeam:
             lane = INTERACTIVE if owner else STANDARD
             with PriorityLaneExecutor(
                     workers=width,
-                    thread_name_prefix="nm-redteam") as lanes:
+                    thread_name_prefix="nm-redteam",
+                    work_kind="unknown") as lanes:  # scenarios run arbitrary harnesses/tools
                 futures = [
                     lanes.submit(self.run_scenario, sc,
                                  priority=lane,

@@ -604,9 +604,11 @@ class ReplayResult:
 
 
 def _run_with_timeout(fn: Callable[[], Any],
-                      timeout_s: float) -> tuple[Any, str | None]:
+                      timeout_s: float,
+                      work_kind: str = "unknown") -> tuple[Any, str | None]:
     """Run ``fn`` with a per-span timeout. Returns (value, error-or-None)."""
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=1,
+                                work_kind=work_kind or "unknown") as pool:  # span runner physics declared by caller
         future = pool.submit(fn)
         try:
             return future.result(timeout=max(0.1, timeout_s)), None
@@ -707,7 +709,8 @@ def _replay_span(
         if model_runner is None:
             return ("skipped", "no model runner attached", recorded, None)
         value, error = _run_with_timeout(
-            lambda: model_runner(prompt), span_timeout_s)
+            lambda: model_runner(prompt), span_timeout_s,
+            work_kind="io")  # model span waits on provider
         if error is not None:
             return ("diverged", error, recorded, None)
         new_text = _text(value)
@@ -738,7 +741,8 @@ def _replay_span(
             return ("skipped", "no tool runner attached", None, None)
         args = tool_args[span.id]
         value, error = _run_with_timeout(
-            lambda: tool_runner(tool, args), span_timeout_s)
+            lambda: tool_runner(tool, args), span_timeout_s,
+            work_kind="unknown")  # arbitrary tool span
         if error is not None:
             return ("diverged", error, None, None)
         # The journal never stores a tool result, so there is no

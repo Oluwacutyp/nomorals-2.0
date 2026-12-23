@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ...core.lanes import work_kind
 from typing import Any
 
 from ...core.ids import new_short_id
@@ -37,7 +38,8 @@ _log = get_logger(__name__)
 
 STATES = ("queued", "running", "done", "failed", "cancelled")
 
-_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="research-job")
+_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="research-job",
+                           work_kind="io")  # research jobs wait on search/fetch/db
 #: RLock so the check-and-set helpers can nest _load/_store safely.
 _LOCK = threading.RLock()
 
@@ -334,6 +336,7 @@ def _deliver(context: Any, job: dict[str, Any]) -> None:
         _log.debug("research job delivery failed: %s", exc)
 
 
+@work_kind("io")
 def _work(context: Any, job_id: str) -> None:
     """The daemon worker.  Never raises — every outcome lands on the row
     and (unless cancelled) is delivered."""

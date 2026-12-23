@@ -303,6 +303,7 @@ class _MailboxItem:
     owner: bool
     event_id: int | None
     enqueued_at: float
+    work_kind: str = ""  # declared physics of the handler turn
 
 
 @dataclass
@@ -350,7 +351,7 @@ class GroupTurnRuntime:
                              "owner_reserve") or 2
         self._executor = PriorityLaneExecutor(
             workers=workers, interactive_reserve=_reserve,
-            thread_name_prefix="nm-group")
+            thread_name_prefix="nm-group", work_kind="io")  # group turns wait on model/platform io
         if max_pending_per_group is None:
             env_bound = os.environ.get(
                 "NM_GROUP_MAX_PENDING", "200").strip()
@@ -389,6 +390,7 @@ class GroupTurnRuntime:
                ack: Callable[[Any, str], Any] | None = None,
                on_slow_done: Callable[[Any], Any] | None = None,
                on_slow_error: Callable[[BaseException], Any] | None = None,
+               work_kind: str = "",
                _replay_event_id: int | None = None) -> Future:
         """Enqueue one turn in its group actor's mailbox.
 
@@ -481,12 +483,19 @@ class GroupTurnRuntime:
             slow_reason=slow_reason, ack=ack,
             on_slow_done=on_slow_done, on_slow_error=on_slow_error,
             owner=owner,
-            event_id=event_id, enqueued_at=time.monotonic())
+            event_id=event_id, enqueued_at=time.monotonic(),
+            work_kind=work_kind)
         if owner:
             # Owner-interactive: no mailbox, reserved lane, now.
             self._executor.submit(
                 self._run_item, key, platform, item,
-                priority=INTERACTIVE, key=None)
+                priority=INTERACTIVE, key=None,
+                # _run_item is a bound method: io/unknown label the
+                # turn; cpu/blocking cannot route the wrapper and
+                # would be refused/local — declare those on the
+                # handler's own executor instead.
+                work_kind=work_kind if work_kind in ("io", "unknown")
+                else "")
             return future
         with self._lock:
             actor = self.actors.setdefault(key, GroupActor(chat_key=key))
@@ -577,7 +586,9 @@ class GroupTurnRuntime:
                         run_s=time.monotonic() - run_start, ok=True)
                     return result
                 slow_future = self._executor.submit(
-                    _slow, priority=BACKGROUND)
+                    _slow, priority=BACKGROUND,
+                    work_kind=item.work_kind
+                    if item.work_kind in ("io", "unknown") else "")
                 with self._lock:
                     self._stats["offloaded"] += 1
                 if not item.future.done():

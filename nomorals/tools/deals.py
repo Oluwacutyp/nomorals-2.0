@@ -292,7 +292,7 @@ def register(registry: Any) -> None:
             # Already in a loop (shouldn't happen via registry, but be safe):
             # run in a fresh thread with its own loop.
             import concurrent.futures
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            with ThreadPoolExecutor(max_workers=1, work_kind="io") as pool:  # deal fetches
                 return pool.submit(
                     asyncio.run, deals(action, **kwargs)).result()
         return asyncio.run(deals(action, **kwargs))

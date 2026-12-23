@@ -369,7 +369,8 @@ def check_all_health(
                 workers=width,
                 interactive_reserve=max(0, min(reserve, width - 1)),
                 aging_s=5.0,
-                thread_name_prefix="nm-accounts-health") as pool:
+                thread_name_prefix="nm-accounts-health",
+                work_kind="io") as pool:  # account health probes
             futures = [pool.submit(
                 _check, info,
                 key=f"{info.service}/{info.username}")

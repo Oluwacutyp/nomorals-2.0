@@ -72,6 +72,9 @@ __all__ = [
     "durable_ledger",
     "RouteRouter",
     "default_routes",
+    # wave 20: chunked + live-card send path (parity remedies)
+    "ChunkedResult",
+    "CardResult",
 ]
 
 
@@ -260,6 +263,58 @@ class RouteResult:
     deduped: bool = False        # returned from the ledger, not sent
     uncertain: bool = False      # delivery unknown; key parked
     error: str = ""
+
+
+@dataclass(frozen=True)
+class ChunkedResult:
+    """Outcome of a multi-part (lossless-chunked) send.
+
+    ``ok`` only when every part landed. Parts land strictly in
+    order: a failed/uncertain part stops the chain (later parts are
+    never sent past a hole), and each part carries its own dedupe
+    key, so a retry of the whole chunked send resumes after the
+    parts that already landed instead of duplicating them.
+    """
+
+    ok: bool
+    parts: tuple[RouteResult, ...] = ()
+    total: int = 0
+    uncertain: bool = False
+    error: str = ""
+
+    @property
+    def delivered_parts(self) -> int:
+        return sum(1 for p in self.parts if p.ok)
+
+    @property
+    def deduped_parts(self) -> int:
+        return sum(1 for p in self.parts if p.deduped)
+
+
+@dataclass(frozen=True)
+class CardResult:
+    """Outcome of publishing/updating a live card.
+
+    ``edited`` is True only when the previous message was edited in
+    place on a route that supports edits; otherwise a fresh card was
+    sent (``edited=False``, new ``message_id``) — never a silent
+    pretend-edit on a route that cannot edit.
+    """
+
+    result: RouteResult
+    edited: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok
+
+    @property
+    def route_id(self) -> str:
+        return self.result.route_id
+
+    @property
+    def message_id(self) -> str:
+        return self.result.message_id
 
 
 class NoRouteError(RuntimeError):
@@ -537,6 +592,7 @@ class RouteRouter:
         self._failure_threshold = max(1, failure_threshold)
         self._cooldown_s = cooldown_s
         self._owner_preference: dict[str, tuple[str, ...]] = {}
+        self._transports: dict[str, Callable] = {}
         for route in (routes if routes is not None else default_routes()):
             self.register(route)
         if ledger is not None and dedupe_db_path is not None:
@@ -817,6 +873,161 @@ class RouteRouter:
             return result
         self._ledger.release(dedupe_key)
         return None
+
+    # -- wave 20: chunked + live-card send path ----------------------
+
+    def sender(
+        self,
+        request: RouteRequest
+        | Callable[[Any], RouteRequest],
+    ) -> Callable[[Any, str, str], RouteResult]:
+        """Adapt this router to the parity dispatcher's sender seam.
+
+        Returns ``sender(ctx, text, dedupe_key) -> RouteResult``:
+        the text rides the capability-best route for *request*
+        (a fixed request, or a factory reading the dispatch ctx —
+        tenant/chat/platform), with failover and exactly-once
+        dedupe from :meth:`send`. This is how the private-lane,
+        host-card, and room senders inherit multi-route routing
+        instead of binding to whichever adapter was wired first.
+        The injected transport is resolved per route from
+        :meth:`register_transport`.
+        """
+        def _send(ctx: Any, text: str,
+                  dedupe_key: str) -> RouteResult:
+            req = request(ctx) if callable(request) else request
+            return self.send(
+                req,
+                lambda route: self._transport(route)(route, text),
+                dedupe_key=dedupe_key)
+        return _send
+
+    def register_transport(
+        self, route_id: str,
+        transport: Callable[[Route, str], SendOutcome],
+    ) -> None:
+        """Bind the real send callable for one route id.
+
+        ``transport(route, text) -> SendOutcome`` performs the
+        adapter send. Kept separate from route descriptors so the
+        router stays pure decision machinery until an adapter
+        actually provisions a route.
+        """
+        with self._lock:
+            self._transports[route_id] = transport
+
+    def _transport(
+            self, route: Route) -> Callable[[Route, str], SendOutcome]:
+        with self._lock:
+            transport = getattr(self, "_transports", {}).get(route.id)
+        if transport is None:
+            def _missing(_route: Route, _text: str) -> SendOutcome:
+                return SendOutcome(
+                    ok=False, retryable=True,
+                    error=f"no transport registered for {route.id}")
+            return _missing
+        return transport
+
+    def send_parts(
+        self,
+        request: RouteRequest,
+        parts: Iterable[str],
+        sender: Callable[[Route, str, int, int], SendOutcome],
+        *,
+        dedupe_key: str,
+    ) -> ChunkedResult:
+        """Send a lossless-chunked reply part by part, in order.
+
+        Each part is its own exactly-once send
+        (``<dedupe_key>#part<i>/<n>``) over the best route, so:
+        a redelivered inbound message re-sends nothing, a retry
+        after a mid-chain failure resumes at the first unlanded
+        part, and an uncertain part parks the chain — later parts
+        never jump past a possible hole. An empty part is a
+        silence bug and is refused loudly.
+        """
+        texts = [str(p) for p in parts]
+        if not texts or any(not t.strip() for t in texts):
+            raise ValueError(
+                "send_parts needs non-empty parts (no silent part)")
+        if not dedupe_key:
+            raise ValueError("dedupe_key is required (exactly-once)")
+        total = len(texts)
+        results: list[RouteResult] = []
+        for index, text in enumerate(texts, 1):
+            try:
+                result = self.send(
+                    request,
+                    lambda route, t=text, i=index: sender(
+                        route, t, i, total),
+                    dedupe_key=f"{dedupe_key}#part{index}/{total}")
+            except DuplicateDeliveryError as exc:
+                return ChunkedResult(
+                    ok=False, parts=tuple(results), total=total,
+                    uncertain=True,
+                    error=f"part {index}/{total} uncertain: {exc} "
+                          "— chain parked, later parts withheld")
+            except NoRouteError as exc:
+                return ChunkedResult(
+                    ok=False, parts=tuple(results), total=total,
+                    error=f"part {index}/{total}: {exc}")
+            results.append(result)
+            if not result.ok:
+                return ChunkedResult(
+                    ok=False, parts=tuple(results), total=total,
+                    uncertain=result.uncertain,
+                    error=f"part {index}/{total} failed: "
+                          f"{result.error} — later parts withheld "
+                          "so the reply never lands with a hole")
+        return ChunkedResult(ok=True, parts=tuple(results),
+                             total=total)
+
+    def update_card(
+        self,
+        request: RouteRequest,
+        text: str,
+        *,
+        sender: Callable[[Route, str], SendOutcome],
+        editor: Callable[[Route, str, str], SendOutcome] | None = None,
+        dedupe_key: str,
+        previous_route_id: str = "",
+        previous_message_id: str = "",
+    ) -> CardResult:
+        """Publish a card, editing the previous one where possible.
+
+        Live edits where the route supports them: when a previous
+        card exists and the best route both supports ``edit`` and
+        is the route that sent it, the editor updates it in place.
+        Any other shape (route cannot edit, previous card rode a
+        different route, no editor wired) sends a fresh card and
+        says so (``edited=False``). ``dedupe_key`` is per card
+        version: re-publishing the same version dedupes instead
+        of re-editing/re-sending.
+        """
+        if not str(text or "").strip():
+            raise ValueError("a card needs text (no silent card)")
+        edited = {"value": False}
+
+        def _attempt(route: Route) -> SendOutcome:
+            if (editor is not None and previous_message_id
+                    and route.id == previous_route_id
+                    and "edit" in route.capabilities):
+                outcome = editor(route, previous_message_id, text)
+                if outcome.ok:
+                    edited["value"] = True
+                    return SendOutcome(
+                        ok=True,
+                        message_id=outcome.message_id
+                        or previous_message_id)
+                return outcome
+            return sender(route, text)
+
+        result = self.send(request, _attempt, dedupe_key=dedupe_key)
+        return CardResult(result=result,
+                          edited=bool(edited["value"] and result.ok)
+                          or bool(result.deduped and previous_message_id
+                                  and result.message_id
+                                  == previous_message_id))
 
     def stats(self) -> dict[str, dict[str, Any]]:
         """Per-route health/latency/cost snapshot for /platforms."""

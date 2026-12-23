@@ -197,7 +197,10 @@ class Blackboard:
             if self._trigger_pool is None:
                 self._trigger_pool = ThreadPoolExecutor(
                     max_workers=self._max_trigger_workers,
-                    thread_name_prefix="board-trigger")
+                    thread_name_prefix="board-trigger",
+                    # Trigger callbacks are arbitrary agent code:
+                    # honest unknown (observed), never guessed io/cpu.
+                    work_kind="unknown")
             return self._trigger_pool
 
     def _fire_trigger(self, token: object, pattern: str,

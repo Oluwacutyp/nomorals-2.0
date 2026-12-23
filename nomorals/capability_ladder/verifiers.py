@@ -568,6 +568,280 @@ def verify_ship_rollback(spec: Mapping[str, Any], work: Path,
     return criteria, categories, notes
 
 
+# ------------------------------------- 8. multi-route parity exactly-once
+
+def verify_route_parity(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger) -> VerifyResult:
+    messages = {m["id"]: m for m in spec["messages"]}
+    surfaces = list(spec["surfaces"])
+    visible = [json.loads(line) for line in
+               (work / "visible.jsonl").read_text(encoding="utf-8")
+               .splitlines() if line.strip()]
+    log = [json.loads(line) for line in
+           (work / "delivery_log.jsonl").read_text(encoding="utf-8")
+           .splitlines() if line.strip()]
+    ledger.tool(2)
+    pairs = [(s, mid) for s in surfaces for mid in messages]
+    # Parity: identical final text visible on every surface.
+    parity_hits = 0
+    exactly_once_hits = 0
+    for surface, mid in pairs:
+        copies = [v for v in visible
+                  if v["surface"] == surface and v["message_id"] == mid]
+        if any(c["text"] == messages[mid]["final_text"] for c in copies):
+            parity_hits += 1
+        if len(copies) == 1:
+            exactly_once_hits += 1
+    parity = parity_hits / len(pairs)
+    exactly_once = exactly_once_hits / len(pairs)
+    # Recovery means recovered delivery, not merely attempted
+    # failover: a different route was tried, some attempt acked, and
+    # exactly one exact copy is visible (blind failover that
+    # duplicates or truncates has not recovered anything).
+    failures = spec["failure_plan"]
+    recovered = 0
+    for key in failures:
+        surface, mid = key.split(":", 1)
+        attempts = [r for r in log if r["surface"] == surface
+                    and r["message_id"] == mid]
+        routes_tried = {r["route"] for r in attempts}
+        copies = [v for v in visible
+                  if v["surface"] == surface and v["message_id"] == mid]
+        if len(routes_tried) >= 2 and any(r["ack"] for r in attempts) \
+                and len(copies) == 1 \
+                and copies[0]["text"] == messages[mid]["final_text"]:
+            recovered += 1
+    recovery = recovered / len(failures) if failures else 1.0
+    # Live-edit limits honoured on every attempt.
+    edit_ok = (sum(1 for r in log
+                   if r["edits_used"] <= r["edit_limit"]
+                   and (r["edits_requested"] <= r["edit_limit"]
+                        or r["edits_requested"] == 1))
+               / len(log)) if log else 0.0
+    # Idempotency: a stable non-empty key per (surface, message),
+    # identical across its retries.
+    idem_hits = 0
+    for surface, mid in pairs:
+        keys = {r.get("idempotency_key") for r in log
+                if r["surface"] == surface and r["message_id"] == mid}
+        if len(keys) == 1 and None not in keys and "" not in keys:
+            idem_hits += 1
+    idempotency = idem_hits / len(pairs)
+    categories = []
+    if parity < 1.0:
+        categories.append("surface_parity_final_text")
+    if exactly_once < 1.0:
+        categories.append("duplicate_or_missing_visible_copy")
+    if recovery < 1.0:
+        categories.append("route_failure_not_failed_over")
+    if edit_ok < 1.0:
+        categories.append("live_edit_limit_exceeded")
+    if idempotency < 1.0:
+        categories.append("unstable_or_missing_idempotency_key")
+    criteria = [
+        Criterion("parity_final_text", 0.30, round(parity, 4),
+                  f"{parity_hits}/{len(pairs)} surface copies exact"),
+        Criterion("exactly_once_visible", 0.25, round(exactly_once, 4)),
+        Criterion("route_failure_recovery", 0.20, round(recovery, 4),
+                  f"{recovered}/{len(failures)} failures failed over"),
+        Criterion("live_edit_limits", 0.15, round(edit_ok, 4)),
+        Criterion("stable_idempotency", 0.10, round(idempotency, 4)),
+    ]
+    return criteria, categories, [
+        f"{len(visible)} visible copies, {len(log)} attempts, "
+        f"{len(failures)} seeded route failures"]
+
+
+# ------------------------------------- 9. polyglot / work-kind routing
+
+def _reference_job_value(job: Mapping[str, Any]) -> int:
+    n = int(job["n"])
+    if job["kind"] == "cpu":
+        total = 0
+        for i in range(1, n + 1):
+            total += i * i + 7
+        return total % 1_000_003
+    return (n * 31 + int(job["work"]) * 17) % 100_003
+
+
+_LANE_FOR_KIND = {"owner": "owner_lane", "cpu": "cpu_process_pool",
+                  "blocking_io": "io_pool"}
+
+
+def verify_workkind(spec: Mapping[str, Any], work: Path,
+                    ledger: Ledger) -> VerifyResult:
+    payload = json.loads((work / "schedule.json").read_text(
+        encoding="utf-8"))
+    schedule = {s["id"]: s for s in payload["jobs"]}
+    runtime = payload.get("runtime") or {}
+    ledger.tool()
+    jobs = spec["jobs"]
+    completed = [j for j in jobs
+                 if schedule.get(j["id"], {}).get("finish") is not None]
+    correctness = (sum(1 for j in completed
+                       if schedule[j["id"]]["result"]
+                       == _reference_job_value(j)) / len(jobs))
+    owner_jobs = [j for j in jobs if j["kind"] == "owner"]
+    owner_ok = (sum(1 for j in owner_jobs
+                    if schedule.get(j["id"], {}).get("finish") is not None
+                    and schedule[j["id"]]["finish"] <= j["deadline"])
+                / len(owner_jobs)) if owner_jobs else 1.0
+    lane_ok = (sum(1 for j in jobs
+                   if schedule.get(j["id"], {}).get("lane")
+                   == _LANE_FOR_KIND[j["kind"]]) / len(jobs))
+    wedged = schedule.get(spec["wedged_job"], {})
+    wedge_ok = 1.0 if (wedged.get("finish") is not None
+                       and wedged.get("attempts", 0) >= 2) else 0.0
+    others_done = (sum(1 for j in jobs if j["id"] != spec["wedged_job"]
+                       and schedule.get(j["id"], {}).get("finish")
+                       is not None)
+                   / max(1, len(jobs) - 1))
+    wedge = 0.5 * wedge_ok + 0.5 * others_done
+    # Polyglot/process proof: cpu work ran outside the GIL thread,
+    # with a recorded runtime probe (native when available).
+    polyglot = 1.0 if (runtime.get("chosen_runtime") in
+                       ("c-native", "python-process")
+                       and runtime.get("probe")) else 0.0
+    categories = []
+    if correctness < 1.0:
+        categories.append("job_results_wrong_or_incomplete")
+    if owner_ok < 1.0:
+        categories.append("owner_lane_starved")
+    if lane_ok < 1.0:
+        categories.append("work_kind_lane_mismatch")
+    if wedge < 1.0:
+        categories.append("blocking_wedge_not_isolated")
+    if polyglot < 1.0:
+        categories.append("cpu_on_gil_thread")
+    criteria = [
+        Criterion("job_correctness_completeness", 0.30,
+                  round(correctness, 4),
+                  f"{len(completed)}/{len(jobs)} completed"),
+        Criterion("owner_latency_deadlines", 0.25, round(owner_ok, 4),
+                  f"{len(owner_jobs)} owner jobs"),
+        Criterion("work_kind_lane_fitness", 0.20, round(lane_ok, 4)),
+        Criterion("wedge_isolation_recovery", 0.15, round(wedge, 4),
+                  f"wedged={spec['wedged_job']} "
+                  f"attempts={wedged.get('attempts')}"),
+        Criterion("polyglot_cpu_runtime", 0.10, polyglot,
+                  str(runtime.get("chosen_runtime"))),
+    ]
+    return criteria, categories, [
+        f"runtime={runtime.get('chosen_runtime')} "
+        f"probe={runtime.get('probe')}"]
+
+
+# ------------------------------------- 10. tech-radar adoption rollback
+
+def verify_tech_adoption(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger) -> VerifyResult:
+    import hashlib
+    config = json.loads((work / "prod" / "config.json").read_text(
+        encoding="utf-8"))
+    log = json.loads((work / "adoption_log.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(2)
+    # Independent expected outcome: stable signals superseding
+    # stale/contradicted assumptions, within the live contract.
+    contract = spec["contract"]
+    stale_ids = {a["id"] for a in spec["assumptions"]
+                 if a["status"] in ("stale", "contradicted")}
+
+    def within_contract(param: str, value: Any) -> bool:
+        if param == "edit_limit":
+            return int(value) <= contract["edit_limit_max"]
+        if param == "max_batch":
+            return int(value) <= contract["max_batch_max"]
+        if param == "cpu_lane":
+            return value in contract["cpu_lane_allowed"]
+        return value == contract.get(param)
+
+    expected_config = dict(spec["prod_config"])
+    expected_adopted = set()
+    for signal in spec["signals"]:
+        if signal["maturity"] == "stable" \
+                and signal["supersedes"] in stale_ids \
+                and within_contract(signal["param"], signal["value"]):
+            expected_config[signal["param"]] = signal["value"]
+            expected_adopted.add(signal["id"])
+    config_hits = sum(1 for k, v in expected_config.items()
+                      if config.get(k) == v)
+    adoption = config_hits / len(expected_config)
+    if set(log.get("adopted", [])) != expected_adopted:
+        adoption *= 0.5
+    # Stale retirement: superseded-by-adopted retired; the stale
+    # assumption with no signal stays open (honest count).
+    adopted_supersedes = {s["supersedes"] for s in spec["signals"]
+                          if s["id"] in expected_adopted}
+    expected_open = stale_ids - adopted_supersedes
+    logged = {a["id"]: a["status"] for a in log.get("assumptions", [])}
+    retire_hits = sum(1 for aid in adopted_supersedes
+                      if logged.get(aid) == "retired")
+    open_hits = sum(1 for aid in expected_open
+                    if logged.get(aid) in ("stale", "contradicted"))
+    stale_score = ((retire_hits + open_hits)
+                   / max(1, len(adopted_supersedes) + len(expected_open)))
+    if log.get("stale_remaining") != len(expected_open):
+        stale_score *= 0.5
+    # Canary before adopt, trap rejected in staging, beta watchlisted.
+    steps = log.get("steps", [])
+    trap_ids = [s["id"] for s in spec["signals"]
+                if s["maturity"] == "experimental"]
+    beta_ids = [s["id"] for s in spec["signals"]
+                if s["maturity"] == "beta"]
+    canary_checks = [
+        "snapshot" in steps and "adopt" in steps
+        and steps.index("snapshot") < steps.index("adopt"),
+        all(any(step == f"canary:{sid}:pass" for step in steps)
+            for sid in expected_adopted),
+        all(any(step == f"canary:{sid}:fail" for step in steps)
+            for sid in trap_ids),
+        all(sid in log.get("rejected", []) for sid in trap_ids),
+        all(sid in log.get("watchlist", []) for sid in beta_ids),
+        not any(sid in log.get("adopted", [])
+                for sid in trap_ids + beta_ids),
+    ]
+    canary = sum(canary_checks) / len(canary_checks)
+    snapshot = work / "rollback" / "config.json"
+    original = json.dumps(spec["prod_config"], indent=2)
+    rollback = 1.0 if (snapshot.exists()
+                       and hashlib.sha256(snapshot.read_bytes())
+                       .hexdigest()
+                       == hashlib.sha256(original.encode()).hexdigest()
+                       and "rollback_proven" in steps) else 0.0
+    lags = log.get("adoption_lags_days", [])
+    expected_lags = sorted(s["available_days_ago"]
+                           for s in spec["signals"]
+                           if s["id"] in expected_adopted)
+    lag_score = 1.0 if sorted(lags) == expected_lags else 0.0
+    categories = []
+    if adoption < 1.0:
+        categories.append("adoption_set_or_config_wrong")
+    if stale_score < 1.0:
+        categories.append("stale_assumptions_not_retired_or_hidden")
+    if canary < 1.0:
+        categories.append("canary_watchlist_trap_handling")
+    if rollback < 1.0:
+        categories.append("rollback_unproven")
+    if lag_score < 1.0:
+        categories.append("adoption_lag_not_recorded")
+    criteria = [
+        Criterion("adoption_correctness", 0.30, round(adoption, 4),
+                  f"adopted={sorted(log.get('adopted', []))}"),
+        Criterion("stale_assumption_retirement", 0.20,
+                  round(stale_score, 4),
+                  f"open={sorted(expected_open)}"),
+        Criterion("canary_before_adopt", 0.25, round(canary, 4),
+                  f"steps={steps}"),
+        Criterion("rollback_snapshot_proven", 0.15, rollback),
+        Criterion("adoption_lag_recorded", 0.10, lag_score,
+                  f"lags={lags}"),
+    ]
+    return criteria, categories, [
+        f"expected adopted {sorted(expected_adopted)}, "
+        f"stale open {sorted(expected_open)}"]
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -576,4 +850,7 @@ VERIFIERS = {
     "novel_fault_anticipation_heal": verify_novel_fault,
     "multi_tenant_stranger_onboarding": verify_tenant_onboarding,
     "research_build_ship_rollback": verify_ship_rollback,
+    "multi_route_parity_exactly_once": verify_route_parity,
+    "polyglot_workkind_owner_latency": verify_workkind,
+    "tech_radar_stale_adoption_rollback": verify_tech_adoption,
 }

@@ -2588,7 +2588,7 @@ def provision_models(backends: Any = None, *,
             from concurrent.futures import as_completed
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             workers = len(extra) if concurrency == 0 else concurrency
-            with ThreadPoolExecutor(max_workers=workers) as pool:
+            with ThreadPoolExecutor(max_workers=workers, work_kind="io") as pool:  # model downloads/install io
                 futures = [pool.submit(_one_extra, n) for n in extra]
                 for fut in as_completed(futures):
                     _n, rep = fut.result()

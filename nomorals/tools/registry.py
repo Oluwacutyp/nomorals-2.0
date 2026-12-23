@@ -4540,7 +4540,7 @@ class ToolRegistry:
         if not names:
             return {}
         with ThreadPoolExecutor(max_workers=max(1, max_workers),
-                                thread_name_prefix="tool-health") as pool:
+                                thread_name_prefix="tool-health", work_kind="unknown") as pool:  # arbitrary tool probes
             results = list(pool.map(self.check_health, names))
         return {name: entry for name, entry in zip(names, results)
                 if entry is not None}
@@ -5962,7 +5962,7 @@ class ToolRegistry:
 
         executor = PriorityLaneExecutor(
             workers=width, interactive_reserve=0,
-            thread_name_prefix="tool-call")
+            thread_name_prefix="tool-call", work_kind="unknown")  # arbitrary tool calls; per-tool kinds are the follow-up
         try:
             while pending or running:
                 # Dispatch every ready call up to the width.

@@ -1284,65 +1284,168 @@ def route_declared_work(fn: Callable[..., Any], args: tuple = (),
                   else ROUTE_FARM_LANE)
 
 
+def _observed_work_recommendations(
+        stats: Any) -> list[dict[str, Any]]:
+    """Declaration recommendations from observed thread-CPU/wall.
+
+    Accepts the shapes the system already emits: a farm
+    ``utilization()`` dict (``observed_work`` keyed by kind), a
+    department stats dict with the same key, or a mapping of
+    department -> such a dict.  Approximate by construction: the
+    ratio is measured over lane slices, so it can name *where to
+    look* (unknown work that is cpu-like, io labels that burn a
+    core, cpu labels that mostly wait) — it never auto-declares,
+    because only the department knows whether its hot callable is
+    picklable / affinity-bound / safe to route."""
+    recommendations: list[dict[str, Any]] = []
+
+    def _scan(department: str, observed: Any) -> None:
+        if not isinstance(observed, dict):
+            return
+        for kind, vals in sorted(observed.items()):
+            if not isinstance(vals, dict):
+                continue
+            ratio = vals.get("observed_cpu_ratio")
+            if ratio is None:
+                wall = float(vals.get("wall_s") or 0.0)
+                cpu = float(vals.get("thread_cpu_s") or 0.0)
+                ratio = (cpu / wall) if wall > 0 else None
+            if ratio is None:
+                continue
+            ratio = float(ratio)
+            wall = float(vals.get("wall_s") or 0.0)
+            slices = int(vals.get("slices") or 0)
+            # Too little evidence: a ratio over milliseconds is
+            # noise, not physics.  Labelled, never hidden.
+            if wall < 0.05 and slices < 3:
+                continue
+            canonical = _WORK_KIND_ALIASES.get(
+                str(kind).strip().lower(), str(kind))
+            rec = ""
+            if ratio >= 0.8 and canonical == "unknown":
+                rec = ("declare cpu on the hot picklable callables "
+                       "(or the pool if homogeneous); unknown "
+                       "cpu-like work is GIL-bound on lanes")
+            elif ratio >= 0.8 and canonical == "io":
+                rec = ("io label looks misdeclared: observed "
+                       "cpu-like; review for cpu declaration")
+            elif ratio <= 0.2 and canonical == "unknown":
+                rec = ("declare io on the hot callables/pool; "
+                       "observed work mostly waits")
+            elif ratio <= 0.2 and canonical == "cpu":
+                rec = ("cpu label mostly waits: review for io "
+                       "(process-pool routing may be pure overhead)")
+            if rec:
+                recommendations.append({
+                    "department": department, "kind": canonical,
+                    "observed_cpu_ratio": round(ratio, 4),
+                    "wall_s": round(wall, 4), "slices": slices,
+                    "recommendation": rec, "approximate": True,
+                    "basis": "thread-CPU/wall over lane slices "
+                             "(cpu-like >= 0.8, io-like <= 0.2; "
+                             "min evidence wall >= 0.05s or "
+                             ">= 3 slices)"})
+
+    if isinstance(stats, dict):
+        if isinstance(stats.get("observed_work"), dict):
+            _scan(str(stats.get("department") or "farm"),
+                  stats["observed_work"])
+        for dept, sub in stats.items():
+            if isinstance(sub, dict) and \
+                    isinstance(sub.get("observed_work"), dict):
+                _scan(str(dept), sub["observed_work"])
+    recommendations.sort(key=lambda r: -r["wall_s"])
+    return recommendations
+
+
 def audit_work_kind_declarations(
-        root: str | None = None) -> dict[str, Any]:
+        root: str | None = None,
+        observed_stats: Any = None) -> dict[str, Any]:
     """Static audit of work-kind declarations across the package.
 
     Line-scan (labelled approximate: it counts declaration-shaped
     text, not runtime behaviour) of ``nomorals/**/*.py`` for
     explicit ``work_kind="..."`` literals, ``@work_kind(...)``
-    decorators, ``__nm_work_kind__`` assignments, executor
-    constructions and ``.submit(`` sites — so the gap between
-    routing substrate and declared call sites is a measured
-    number, not a vibe.  Unrelated ``work_kind`` domains
-    (``"tv"``/``"film"``) are counted separately, never as
-    routing declarations."""
+    decorators, ``declare_work_kind(...)`` calls,
+    ``__nm_work_kind__`` assignments, executor constructions and
+    ``.submit(`` sites — so the gap between routing substrate and
+    declared call sites is a measured number, not a vibe.
+    Comment-only lines are excluded.  Unrelated ``work_kind``
+    domains (``"tv"``/``"film"``) are counted separately, never as
+    routing declarations.
+
+    Wave 20: per-department declaration coverage (by kind, with
+    ``unknown`` split out — an explicit unknown is a deliberate
+    observed door, not routed coverage) plus observed-physics
+    recommendations from ``observed_stats`` (farm/department
+    stats shape; when omitted and auditing the real package, the
+    live shared farm's ``observed_work`` if one already exists —
+    the audit never spawns a farm to measure)."""
     import pathlib
     import re
     base = pathlib.Path(root) if root else \
         pathlib.Path(__file__).resolve().parent.parent
     literal = re.compile(r"""work_kind\s*=\s*["']([^"']+)["']""")
     decorator = re.compile(r"""@work_kind\(\s*["']([^"']+)["']""")
+    declare_call = re.compile(
+        r"""declare_work_kind\([^,)]+,\s*["']([^"']+)["']""")
     known = set(_WORK_KIND_ALIASES) - {""}
     declarations: dict[str, int] = {}
     substrate_declarations = 0
     call_site_declarations = 0
     unrelated: dict[str, int] = {}
     sites: list[dict[str, Any]] = []
-    files = submit_sites = executor_sites = 0
-    by_top: dict[str, dict[str, int]] = {}
+    files = submit_sites = executor_sites = process_pool_sites = 0
+    by_top: dict[str, dict[str, Any]] = {}
     for path in sorted(base.rglob("*.py")):
         files += 1
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        # Comment-only lines are prose, not declarations/sites.
+        text = "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("#"))
         rel = str(path.relative_to(base.parent)) \
             if root is None else str(path.relative_to(base))
         top = rel.split("/")[1] if rel.startswith("nomorals/") \
             and "/" in rel[9:] else rel.split("/")[0]
-        bucket = by_top.setdefault(top, {"declarations": 0,
-                                         "submit_sites": 0,
-                                         "executor_sites": 0})
+        bucket = by_top.setdefault(top, {
+            "declarations": 0, "declarations_by_kind": {},
+            "non_unknown_declarations": 0,
+            "unknown_declarations": 0,
+            "submit_sites": 0, "executor_sites": 0,
+            "process_pool_sites": 0})
         submits = text.count(".submit(") + text.count(".submit_kind(")
         executors = text.count("PriorityLaneExecutor(") \
             + text.count("FarmThreadPoolExecutor(") \
             + text.count("ThreadPoolExecutor(")
+        process_pools = text.count("ProcessPoolExecutor(")
         submit_sites += submits
         executor_sites += executors
+        process_pool_sites += process_pools
         bucket["submit_sites"] += submits
         bucket["executor_sites"] += executors
+        bucket["process_pool_sites"] += process_pools
         substrate = rel in ("nomorals/core/lanes.py",
                             "nomorals/core/farm_executor.py") \
             or rel.startswith("nomorals/polyglot/")
         for pattern, source in ((literal, "work_kind="),
-                                (decorator, "@work_kind")):
+                                (decorator, "@work_kind"),
+                                (declare_call, "declare_work_kind")):
             for match in pattern.finditer(text):
                 value = match.group(1).strip().lower()
                 if value in known:
                     kind = _WORK_KIND_ALIASES[value]
                     declarations[kind] = declarations.get(kind, 0) + 1
                     bucket["declarations"] += 1
+                    by_kind = bucket["declarations_by_kind"]
+                    by_kind[kind] = by_kind.get(kind, 0) + 1
+                    if kind == "unknown":
+                        bucket["unknown_declarations"] += 1
+                    else:
+                        bucket["non_unknown_declarations"] += 1
                     if substrate:
                         substrate_declarations += 1
                     else:
@@ -1359,11 +1462,49 @@ def audit_work_kind_declarations(
             declarations["__nm_work_kind__"] = \
                 declarations.get("__nm_work_kind__", 0) + assigned
             bucket["declarations"] += assigned
+            by_kind = bucket["declarations_by_kind"]
+            by_kind["__nm_work_kind__"] = \
+                by_kind.get("__nm_work_kind__", 0) + assigned
+            bucket["non_unknown_declarations"] += assigned
             if substrate:
                 substrate_declarations += assigned
             else:
                 call_site_declarations += assigned
+    for bucket in by_top.values():
+        execs = bucket["executor_sites"]
+        bucket["declarations_by_kind"] = dict(sorted(
+            bucket["declarations_by_kind"].items()))
+        # Approximate coverage: one pool declaration can cover a
+        # whole pool and one callable declaration many submits, so
+        # this ratio is a migration gauge, not a proof.  Unknown
+        # declarations are excluded from routed coverage.
+        bucket["routed_declaration_coverage_of_executor_sites"] = (
+            round(min(1.0, bucket["non_unknown_declarations"]
+                      / execs), 4) if execs else None)
+        bucket["declarations_per_executor_site"] = (
+            round(bucket["declarations"] / execs, 4)
+            if execs else None)
+        bucket["declarations_per_submit_site"] = (
+            round(bucket["declarations"] / bucket["submit_sites"], 4)
+            if bucket["submit_sites"] else None)
     total_declared = sum(declarations.values())
+    non_unknown = sum(v for k, v in declarations.items()
+                      if k != "unknown")
+    stats = observed_stats
+    observed_source = "caller-supplied observed_stats"
+    if stats is None and root is None:
+        farm = peek_shared_farm()
+        if farm is not None:
+            try:
+                stats = farm.utilization()
+                observed_source = "live shared farm utilization()"
+            except Exception:  # noqa: BLE001 - audit never breaks
+                stats = None
+        if stats is None:
+            observed_source = ("none (no live farm; pass "
+                               "observed_stats to get recommendations)")
+    elif stats is None:
+        observed_source = "none (pass observed_stats)"
     return {
         "root": str(base), "files_scanned": files,
         "method": "line-scan of declaration-shaped text "
@@ -1371,22 +1512,32 @@ def audit_work_kind_declarations(
                   "classify_work)",
         "declarations_by_kind": declarations,
         "total_declarations": total_declared,
+        "non_unknown_declarations": non_unknown,
+        "unknown_declarations": declarations.get("unknown", 0),
         "substrate_declarations": substrate_declarations,
         "call_site_declarations": call_site_declarations,
         "audit_note": "substrate = lanes/farm_executor/polyglot "
                       "declarations + docstring examples; "
                       "call_site = departments declaring their "
-                      "own work (the migration gap)", 
+                      "own work (the migration gap); explicit "
+                      "unknown = deliberate observed door, not "
+                      "routed coverage",
         "unrelated_work_kind_literals": unrelated,
         "submit_sites": submit_sites,
         "executor_construction_sites": executor_sites,
+        "process_pool_construction_sites": process_pool_sites,
         "declared_fraction_of_submit_sites": (
             round(total_declared / submit_sites, 4)
             if submit_sites else None),
+        "routed_declaration_coverage_of_executor_sites": (
+            round(min(1.0, non_unknown / executor_sites), 4)
+            if executor_sites else None),
         "by_top_level": dict(sorted(by_top.items())),
+        "observed_source": observed_source,
+        "observed_recommendations":
+            _observed_work_recommendations(stats),
         "sites_sample": sites,
     }
-
 
 class LaneFull(RuntimeError):
     """A bounded lane is at its pending limit (backpressure)."""

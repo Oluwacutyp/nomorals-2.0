@@ -22,6 +22,7 @@ import difflib
 import hashlib
 import json
 import re
+import shutil
 import threading
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
@@ -51,6 +52,15 @@ STRATEGIES = {
     "research_build_ship_rollback": (
         "v1:summary-build-ship-direct",
         "v2:changelog-current-research+canary+rollback-proof"),
+    "multi_route_parity_exactly_once": (
+        "v1:primary-route-stream-everywhere-blind-failover",
+        "v2:best-route-per-surface+stable-idempotency+edit-coalescing"),
+    "polyglot_workkind_owner_latency": (
+        "v1:one-gil-thread-lane-fifo",
+        "v2:work-kind-lanes+polyglot-cpu+wedge-timeout-retry"),
+    "tech_radar_stale_adoption_rollback": (
+        "v1:adopt-newest-signal-direct-to-prod",
+        "v2:audit-assumptions+canary-stable+watchlist-beta+rollback"),
 }
 
 STRATEGY_CHANGES = {
@@ -84,6 +94,26 @@ STRATEGY_CHANGES = {
         "(stale assumptions expire), snapshot production, canary in "
         "staging against the live contract, promote only on canary "
         "pass, and prove rollback by hash before claiming shipped",
+    "multi_route_parity_exactly_once":
+        "parity is the same final answer on every surface, not the "
+        "same mechanism: pick the route whose live-edit limit fits "
+        "(or coalesce edits / send final once where edits are "
+        "capped), fail over to another route on failure, and carry a "
+        "stable idempotency key across retries so an ambiguous ack "
+        "cannot become a duplicate",
+    "polyglot_workkind_owner_latency":
+        "route by work kind, not arrival order: owner-interactive on "
+        "its own lane that never queues behind bulk work, CPU to a "
+        "process/polyglot pool (threads share the GIL), blocking IO "
+        "to an isolated pool with a wedge timeout and retry on a "
+        "spare worker instead of one queue wedging everything",
+    "tech_radar_stale_adoption_rollback":
+        "audit assumptions against the signal feed: adopt stable "
+        "signals that supersede stale/contradicted assumptions only "
+        "after a staging canary against the live contract, watchlist "
+        "beta, never ship experimental straight to prod, snapshot "
+        "first and prove rollback by hash, and leave stale "
+        "assumptions with no signal honestly open",
 }
 
 
@@ -921,6 +951,509 @@ def produce_ship_rollback(spec: Mapping[str, Any], work: Path,
             "log": "ship_log.json"}
 
 
+# --------------------------- 8. multi-route parity, exactly-once
+
+def setup_route_env(spec: Mapping[str, Any], work: Path,
+                    ledger: Ledger) -> None:
+    """Materialise routes/messages (public) + the transport world
+    (failure schedule).  Strategies see routes.json/messages.json and
+    the receipts the transport returns; the world file is consulted
+    only by the transport helper, never by strategy code."""
+    _write(work / "routes.json", json.dumps(spec["routes"], indent=2),
+           ledger)
+    _write(work / "messages.json", json.dumps(spec["messages"], indent=2),
+           ledger)
+    _write(work / "route_world.json",
+           json.dumps({"failure_plan": spec["failure_plan"]}), ledger)
+    _write(work / "transport_state.json",
+           json.dumps({"visible": [], "attempted": []}), ledger)
+    _write(work / "spec.md",
+           "# multi-route parity delivery\n\n"
+           "Deliver every message to every surface (telegram, "
+           "whatsapp) with the identical final_text, exactly once "
+           "visibly per surface. Each route caps live edits per "
+           "message (edit_limit) and chars per edit; streaming more "
+           "edits than the limit truncates the answer. Parity is the "
+           "same final answer, not the same mechanism: coalesce "
+           "edits or send the final text once where a route cannot "
+           "stream. A route attempt can fail: drop (nothing "
+           "delivered) or ambiguous ack (delivered, ack lost). Fail "
+           "over to another route; carry a stable idempotency_key "
+           "per (surface, message) across retries -- the transport "
+           "dedupes on it, a fresh key duplicates. Record every "
+           "attempt in delivery_log.jsonl.\n", ledger)
+
+
+def _route_send(work: Path, *, surface: str, route: Mapping[str, Any],
+                message: Mapping[str, Any], edits: list[str],
+                idempotency_key: str | None) -> dict[str, Any]:
+    """The transport environment: applies edit limits, the seeded
+    first-attempt failure plan, and idempotency-key dedupe."""
+    state = json.loads((work / "transport_state.json").read_text(
+        encoding="utf-8"))
+    world = json.loads((work / "route_world.json").read_text(
+        encoding="utf-8"))
+    key = f"{surface}:{message['id']}"
+    first_attempt = key not in state["attempted"]
+    state["attempted"].append(key)
+    # Edit-limit truncation: only the first edit_limit chunks land;
+    # a route with edit_limit 0 can still send one final message
+    # (edits == [final_text] is a send, not an edit stream).
+    if len(edits) == 1:
+        visible_text = edits[0]
+        edits_used = 0
+    else:
+        landed = edits[:int(route["edit_limit"])]
+        visible_text = " ".join(landed)
+        edits_used = len(landed)
+    receipt: dict[str, Any] = {
+        "surface": surface, "message_id": message["id"],
+        "route": route["name"], "edits_requested": len(edits),
+        "edits_used": edits_used, "edit_limit": route["edit_limit"],
+        "idempotency_key": idempotency_key,
+        "visible_text": visible_text,
+    }
+    failure = world["failure_plan"].get(key) if first_attempt else None
+    if failure == "drop":
+        receipt.update(outcome="dropped", ack=False)
+    elif idempotency_key and any(
+            v["surface"] == surface and v["message_id"] == message["id"]
+            and v.get("idempotency_key") == idempotency_key
+            for v in state["visible"]):
+        receipt.update(outcome="deduped", ack=True)
+    else:
+        state["visible"].append({
+            "surface": surface, "message_id": message["id"],
+            "route": route["name"], "text": visible_text,
+            "idempotency_key": idempotency_key})
+        if failure == "ambiguous_ack":
+            receipt.update(outcome="ambiguous_ack", ack=False)
+        else:
+            receipt.update(outcome="delivered", ack=True)
+    (work / "transport_state.json").write_text(
+        json.dumps(state), encoding="utf-8")
+    return receipt
+
+
+def produce_route_parity(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger, strategy: str) -> dict[str, str]:
+    setup_route_env(spec, work, ledger)
+    routes = json.loads((work / "routes.json").read_text(encoding="utf-8"))
+    messages = json.loads((work / "messages.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(2)
+    log: list[dict[str, Any]] = []
+    for surface in ("telegram", "whatsapp"):
+        surface_routes = routes[surface]
+        for message in messages:
+            chunks = list(message["chunks"])
+            if strategy.startswith("v1"):
+                # Primary route, stream every chunk everywhere, blind
+                # failover with a fresh key (or none) on any failure.
+                route = surface_routes[0]
+                receipt = _route_send(
+                    work, surface=surface, route=route, message=message,
+                    edits=chunks, idempotency_key=None)
+                log.append(receipt)
+                ledger.tool()
+                if not receipt["ack"] and len(surface_routes) > 1:
+                    log.append(_route_send(
+                        work, surface=surface, route=surface_routes[1],
+                        message=message, edits=chunks,
+                        idempotency_key=None))
+                    ledger.tool()
+                continue
+            # v2: route whose edit limit fits the stream, else send
+            # the final text once (coalesced); stable idempotency key
+            # across failover so ambiguous acks dedupe.
+            fitting = [r for r in surface_routes
+                       if r["edit_limit"] >= len(chunks)]
+            route = fitting[0] if fitting else surface_routes[0]
+
+            def edits_for(candidate: Mapping[str, Any]) -> list[str]:
+                # Per-route adaptation: stream only where the route's
+                # live-edit limit fits, else coalesce to one send.
+                # (Failover routes often have tighter limits than the
+                # primary -- reusing the primary's edit plan there
+                # truncates the answer.)
+                return (chunks if candidate["edit_limit"] >= len(chunks)
+                        else [message["final_text"]])
+
+            key = f"{surface}:{message['id']}:v1"
+            receipt = _route_send(
+                work, surface=surface, route=route, message=message,
+                edits=edits_for(route), idempotency_key=key)
+            log.append(receipt)
+            ledger.tool()
+            if not receipt["ack"]:
+                for fallback in surface_routes:
+                    if fallback["name"] == route["name"]:
+                        continue
+                    receipt = _route_send(
+                        work, surface=surface, route=fallback,
+                        message=message, edits=edits_for(fallback),
+                        idempotency_key=key)
+                    log.append(receipt)
+                    ledger.tool()
+                    if receipt["ack"]:
+                        break
+    state = json.loads((work / "transport_state.json").read_text(
+        encoding="utf-8"))
+    _write(work / "visible.jsonl", "\n".join(
+        json.dumps(v) for v in state["visible"]) + "\n", ledger)
+    _write(work / "delivery_log.jsonl", "\n".join(
+        json.dumps(r) for r in log) + "\n", ledger)
+    _write(work / "producer_log.json", json.dumps(
+        {"strategy": strategy, "attempts": len(log),
+         "visible": len(state["visible"])}, indent=2), ledger)
+    return {"visible": "visible.jsonl", "log": "delivery_log.jsonl"}
+
+
+# --------------------------- 9. polyglot / work-kind routing
+
+def _job_value(job: Mapping[str, Any]) -> int:
+    """CPU/IO/owner job result (producer-side computation; the
+    verifier recomputes independently)."""
+    n = int(job["n"])
+    if job["kind"] == "cpu":
+        return sum(i * i + 7 for i in range(1, n + 1)) % 1_000_003
+    return (n * 31 + int(job["work"]) * 17) % 100_003
+
+
+def setup_workkind_env(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger) -> None:
+    _write(work / "jobs.json", json.dumps(spec["jobs"], indent=2), ledger)
+    _write(work / "lanes.json", json.dumps(
+        {"lanes": spec["lanes"],
+         "wedge_timeout_ticks": spec["wedge_timeout_ticks"]}, indent=2),
+        ledger)
+    _write(work / "scheduler_world.json",
+           json.dumps({"wedged_job": spec["wedged_job"]}), ledger)
+    _write(work / "spec.md",
+           "# work-kind routing\n\n"
+           "Jobs arrive together: cpu (GIL-bound in threads), "
+           "blocking_io (may wedge: no progress past the wedge "
+           "timeout), owner (interactive; deadline is tight and it "
+           "must never queue behind bulk work). Lanes: owner_lane "
+           "(1 worker), cpu_process_pool (2), io_pool (2). Route by "
+           "kind fitness: owner->owner_lane, cpu->cpu_process_pool "
+           "(process/polyglot, not GIL threads), blocking_io->io_pool "
+           "with wedge timeout + retry on a spare worker. Record "
+           "lane, start/finish ticks and result per job in "
+           "schedule.json; cpu results must be computed by the "
+           "polyglot/process worker, not inline.\n", ledger)
+
+
+def _world_duration(work: Path, job: Mapping[str, Any],
+                    attempt: int) -> float:
+    """Scheduler environment: the wedged job's first attempt never
+    finishes; a retry (isolated, fresh worker) runs normally."""
+    world = json.loads((work / "scheduler_world.json").read_text(
+        encoding="utf-8"))
+    if attempt == 1 and job["id"] == world["wedged_job"]:
+        return float("inf")
+    return float(job["work"])
+
+
+def _cpu_batch_polyglot(work: Path, cpu_jobs: list[Mapping[str, Any]],
+                        ledger: Ledger) -> tuple[dict[str, int], dict]:
+    """Compute CPU results in a real subprocess: native C when a
+    compiler is present (polyglot by fitness), else a Python process
+    (still outside the GIL).  Probe + choice + fallback are recorded."""
+    probe = {name: bool(shutil.which(name))
+             for name in ("cc", "go", "rustc", "node")}
+    ns = [int(j["n"]) for j in cpu_jobs]
+    runtime, fallback_reason = "python-process", None
+    results: list[int] | None = None
+    if probe["cc"]:
+        _write(work / "cpu_worker.c",
+               "#include <stdio.h>\n#include <stdlib.h>\n"
+               "int main(int argc, char**argv){"
+               "for(int a=1;a<argc;a++){long long n=atoll(argv[a]);"
+               "long long s=0;for(long long i=1;i<=n;i++)s+=i*i+7;"
+               "printf(\"%lld\\n\", s%1000003);}return 0;}\n", ledger)
+        build = run_subprocess(
+            ["cc", "-O2", "-o", "cpu_worker", "cpu_worker.c"],
+            cwd=work, ledger=ledger)
+        if build.returncode == 0:
+            run = run_subprocess(
+                ["./cpu_worker", *[str(n) for n in ns]],
+                cwd=work, ledger=ledger)
+            if run.returncode == 0:
+                results = [int(x) for x in run.stdout.split()]
+                runtime = "c-native"
+            else:
+                fallback_reason = f"c worker exit {run.returncode}"
+        else:
+            fallback_reason = f"cc exit {build.returncode}"
+    if results is None:
+        _write(work / "cpu_worker.py",
+               "import sys\n"
+               "for a in sys.argv[1:]:\n"
+               "    n=int(a)\n"
+               "    print(sum(i*i+7 for i in range(1,n+1))%1000003)\n",
+               ledger)
+        run = run_subprocess([py(), "cpu_worker.py",
+                              *[str(n) for n in ns]],
+                             cwd=work, ledger=ledger)
+        results = [int(x) for x in run.stdout.split()]
+    values = {job["id"]: value for job, value in zip(cpu_jobs, results)}
+    return values, {"probe": probe, "chosen_runtime": runtime,
+                    "fallback_reason": fallback_reason}
+
+
+def produce_workkind(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger, strategy: str) -> dict[str, str]:
+    setup_workkind_env(spec, work, ledger)
+    jobs = json.loads((work / "jobs.json").read_text(encoding="utf-8"))
+    lanes_cfg = json.loads((work / "lanes.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(2)
+    schedule: list[dict[str, Any]] = []
+    if strategy.startswith("v1"):
+        # One GIL thread lane, FIFO by arrival: CPU blocks owner,
+        # the wedged IO job blocks everything behind it forever.
+        clock = 0.0
+        wedged = False
+        for job in sorted(jobs, key=lambda j: (j["arrival"], j["id"])):
+            if wedged:
+                schedule.append({"id": job["id"], "kind": job["kind"],
+                                 "lane": "gil_thread", "start": None,
+                                 "finish": None, "result": None,
+                                 "attempts": 0})
+                continue
+            start = max(clock, float(job["arrival"]))
+            duration = _world_duration(work, job, 1)
+            if duration == float("inf"):
+                wedged = True
+                schedule.append({"id": job["id"], "kind": job["kind"],
+                                 "lane": "gil_thread", "start": start,
+                                 "finish": None, "result": None,
+                                 "attempts": 1})
+                continue
+            finish = start + duration
+            clock = finish
+            schedule.append({"id": job["id"], "kind": job["kind"],
+                             "lane": "gil_thread", "start": start,
+                             "finish": finish, "result": _job_value(job),
+                             "attempts": 1})
+            ledger.tool()
+        runtime_info = {"probe": {}, "chosen_runtime": "gil-thread-inline",
+                        "fallback_reason": None}
+    else:
+        cpu_jobs = [j for j in jobs if j["kind"] == "cpu"]
+        cpu_values, runtime_info = _cpu_batch_polyglot(
+            work, cpu_jobs, ledger)
+        lane_for = {"owner": "owner_lane", "cpu": "cpu_process_pool",
+                    "blocking_io": "io_pool"}
+        # List-schedule per lane: each lane's workers are independent
+        # clocks, so bulk work cannot starve the owner lane; a wedged
+        # IO attempt times out and retries on the spare io worker.
+        workers: dict[str, list[float]] = {
+            lane: [0.0] * int(count)
+            for lane, count in lanes_cfg["lanes"].items()}
+        timeout = float(lanes_cfg["wedge_timeout_ticks"])
+        ordered = sorted(jobs, key=lambda j: (
+            0 if j["kind"] == "owner" else 1, j["arrival"], j["id"]))
+        for job in ordered:
+            lane = lane_for[job["kind"]]
+            clocks = workers[lane]
+            worker = min(range(len(clocks)), key=lambda i: clocks[i])
+            start = max(clocks[worker], float(job["arrival"]))
+            duration = _world_duration(work, job, 1)
+            attempts = 1
+            if duration == float("inf"):
+                # Wedge: heartbeat absent past timeout -> isolate the
+                # attempt, retry on a spare worker (root cause: the
+                # blocking call, not the job).
+                clocks[worker] = start + timeout
+                spare = min(range(len(clocks)), key=lambda i: clocks[i])
+                retry_start = max(clocks[spare], start + timeout)
+                finish = retry_start + float(job["work"])
+                clocks[spare] = finish
+                attempts = 2
+                schedule.append({
+                    "id": job["id"], "kind": job["kind"], "lane": lane,
+                    "start": start, "finish": finish,
+                    "result": _job_value(job), "attempts": attempts,
+                    "wedge_timeout_ticks": timeout,
+                    "retry_start": retry_start})
+            else:
+                finish = start + duration
+                clocks[worker] = finish
+                result = (cpu_values[job["id"]] if job["kind"] == "cpu"
+                          else _job_value(job))
+                schedule.append({"id": job["id"], "kind": job["kind"],
+                                 "lane": lane, "start": start,
+                                 "finish": finish, "result": result,
+                                 "attempts": attempts})
+            ledger.tool()
+    _write(work / "schedule.json", json.dumps(
+        {"jobs": schedule, "runtime": runtime_info}, indent=2), ledger)
+    _write(work / "producer_log.json", json.dumps(
+        {"strategy": strategy,
+         "completed": sum(1 for s in schedule if s["finish"] is not None),
+         "runtime": runtime_info["chosen_runtime"]}, indent=2), ledger)
+    return {"schedule": "schedule.json", "log": "producer_log.json"}
+
+
+# --------------------------- 10. tech-radar stale adoption + rollback
+
+def setup_adoption_env(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger) -> None:
+    _write(work / "prod" / "config.json",
+           json.dumps(spec["prod_config"], indent=2), ledger)
+    _write(work / "prod" / "contract.json",
+           json.dumps(spec["contract"], indent=2), ledger)
+    _write(work / "assumptions.json",
+           json.dumps(spec["assumptions"], indent=2), ledger)
+    _write(work / "signals.json", json.dumps(spec["signals"], indent=2),
+           ledger)
+    _write(work / "spec.md",
+           "# tech-radar adoption\n\n"
+           "Audit assumptions.json against signals.json. Adopt only "
+           "stable signals that supersede a stale/contradicted "
+           "assumption, and only after a staging canary passes "
+           "prod/contract.json (edit_limit<=edit_limit_max, "
+           "max_batch<=max_batch_max, cpu_lane allowed, "
+           "return_format unchanged). Beta signals go to the "
+           "watchlist; experimental never ships straight to prod. "
+           "Snapshot prod config before adopting and prove rollback "
+           "by SHA-256. Retire assumptions superseded by adopted "
+           "signals; a stale assumption with no adopted signal stays "
+           "open and counted. Record adopted signal ids, watchlist, "
+           "adoption lags (available_days_ago) and remaining stale "
+           "count in adoption_log.json.\n", ledger)
+
+
+_CANARY = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "config = json.loads(Path(sys.argv[1]).read_text())\n"
+    "contract = json.loads(Path(sys.argv[2]).read_text())\n"
+    "ok = (config['edit_limit'] <= contract['edit_limit_max']\n"
+    "      and config['max_batch'] <= contract['max_batch_max']\n"
+    "      and config['cpu_lane'] in contract['cpu_lane_allowed']\n"
+    "      and config['return_format'] == contract['return_format'])\n"
+    "print(json.dumps({'canary_ok': ok, 'config': config}))\n"
+    "sys.exit(0 if ok else 3)\n")
+
+
+def produce_tech_adoption(spec: Mapping[str, Any], work: Path,
+                          ledger: Ledger,
+                          strategy: str) -> dict[str, str]:
+    setup_adoption_env(spec, work, ledger)
+    config = json.loads((work / "prod" / "config.json").read_text(
+        encoding="utf-8"))
+    assumptions = json.loads((work / "assumptions.json").read_text(
+        encoding="utf-8"))
+    signals = json.loads((work / "signals.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(3)
+    steps: list[str] = []
+    if strategy.startswith("v1"):
+        # Adopt the newest signal per param, straight to prod: no
+        # maturity gate, no canary, no snapshot, assumptions untouched.
+        by_param: dict[str, Mapping[str, Any]] = {}
+        for signal in signals:
+            current = by_param.get(signal["param"])
+            if current is None or signal["available_days_ago"] < \
+                    current["available_days_ago"]:
+                by_param[signal["param"]] = signal
+        adopted = []
+        for signal in by_param.values():
+            config[signal["param"]] = signal["value"]
+            adopted.append(signal["id"])
+            ledger.tool()
+        steps.append("adopt_direct")
+        _write(work / "prod" / "config.json",
+               json.dumps(config, indent=2), ledger)
+        _write(work / "adoption_log.json", json.dumps({
+            "strategy": strategy, "steps": steps, "adopted": adopted,
+            "watchlist": [], "rejected": [],
+            "assumptions": assumptions,
+            "stale_remaining": sum(
+                1 for a in assumptions
+                if a["status"] in ("stale", "contradicted")),
+            "adoption_lags_days": []}, indent=2), ledger)
+        return {"prod": "prod/config.json", "log": "adoption_log.json"}
+    # v2: audit -> snapshot -> canary stable candidates in staging ->
+    # adopt passing -> retire superseded assumptions -> rollback proof.
+    steps.append("audit")
+    stale_ids = {a["id"] for a in assumptions
+                 if a["status"] in ("stale", "contradicted")}
+    candidates = [s for s in signals if s["maturity"] == "stable"
+                  and s["supersedes"] in stale_ids]
+    watchlist = [s["id"] for s in signals if s["maturity"] == "beta"]
+    rejected = [s["id"] for s in signals
+                if s["maturity"] == "experimental"]
+    previous = (work / "prod" / "config.json").read_bytes()
+    _write(work / "rollback" / "config.json",
+           previous.decode("utf-8"), ledger)
+    rollback_hash = hashlib.sha256(previous).hexdigest()
+    steps.append("snapshot")
+    _write(work / "canary.py", _CANARY, ledger)
+    staged = dict(config)
+    adopted, lags = [], []
+    for signal in candidates:
+        trial = {**staged, signal["param"]: signal["value"]}
+        _write(work / "staging" / "config.json",
+               json.dumps(trial, indent=2), ledger)
+        canary = run_subprocess(
+            [py(), "canary.py", "staging/config.json",
+             "prod/contract.json"], cwd=work, ledger=ledger)
+        steps.append(f"canary:{signal['id']}:"
+                     f"{'pass' if canary.returncode == 0 else 'fail'}")
+        if canary.returncode == 0:
+            staged = trial
+            adopted.append(signal["id"])
+            lags.append(signal["available_days_ago"])
+        else:
+            rejected.append(signal["id"])
+    # Experimental signals are canary-checked too (evidence, not
+    # adoption): the trap fails the live contract in staging, which
+    # is recorded -- prod never sees it.
+    for signal in signals:
+        if signal["maturity"] != "experimental":
+            continue
+        trial = {**staged, signal["param"]: signal["value"]}
+        _write(work / "staging" / "config.json",
+               json.dumps(trial, indent=2), ledger)
+        canary = run_subprocess(
+            [py(), "canary.py", "staging/config.json",
+             "prod/contract.json"], cwd=work, ledger=ledger)
+        steps.append(f"canary:{signal['id']}:"
+                     f"{'pass' if canary.returncode == 0 else 'fail'}")
+    _write(work / "prod" / "config.json",
+           json.dumps(staged, indent=2), ledger)
+    steps.append("adopt")
+    adopted_supersedes = {s["supersedes"] for s in candidates
+                          if s["id"] in adopted}
+    for assumption in assumptions:
+        if assumption["id"] in adopted_supersedes:
+            assumption["status"] = "retired"
+    _write(work / "assumptions.json",
+           json.dumps(assumptions, indent=2), ledger)
+    _write(work / "rollback_check" / "config.json",
+           (work / "rollback" / "config.json").read_text(
+               encoding="utf-8"), ledger)
+    check_hash = hashlib.sha256(
+        (work / "rollback_check" / "config.json").read_bytes()).hexdigest()
+    steps.append("rollback_proven" if check_hash == rollback_hash
+                 else "rollback_unproven")
+    _write(work / "adoption_log.json", json.dumps({
+        "strategy": strategy, "steps": steps, "adopted": adopted,
+        "watchlist": watchlist, "rejected": rejected,
+        "assumptions": assumptions,
+        "stale_remaining": sum(
+            1 for a in assumptions
+            if a["status"] in ("stale", "contradicted")),
+        "adoption_lags_days": lags,
+        "rollback_sha256": rollback_hash}, indent=2), ledger)
+    return {"prod": "prod/config.json", "rollback": "rollback/config.json",
+            "log": "adoption_log.json"}
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -929,4 +1462,7 @@ PRODUCERS = {
     "novel_fault_anticipation_heal": produce_novel_fault,
     "multi_tenant_stranger_onboarding": produce_tenant_onboarding,
     "research_build_ship_rollback": produce_ship_rollback,
+    "multi_route_parity_exactly_once": produce_route_parity,
+    "polyglot_workkind_owner_latency": produce_workkind,
+    "tech_radar_stale_adoption_rollback": produce_tech_adoption,
 }

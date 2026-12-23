@@ -386,7 +386,7 @@ class Supervisor:
 
         workers = max_workers or max(1, len(items))
         with ThreadPoolExecutor(max_workers=workers,
-                               thread_name_prefix="sv-team") as pool:
+                               thread_name_prefix="sv-team", work_kind="unknown") as pool:  # arbitrary supervised agents
             futures = {pool.submit(_one, name, agent): name
                        for name, agent in items}
             for future in as_completed(futures):

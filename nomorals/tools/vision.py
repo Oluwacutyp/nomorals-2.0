@@ -38,6 +38,7 @@ from ..llm.brain import brain_for
 from ..core.errors import ModelError, ToolError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..core.lanes import work_kind
 from ..core.policy import Capability
 
 __all__ = [
@@ -595,6 +596,7 @@ def format_chat_summary(result: dict[str, Any]) -> str:
     return "\n".join(line for line in lines if line.strip())
 
 
+@work_kind("io")
 def _vision_call(
     context: Any,
     data: bytes,

@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 from .core import (SCHEMA, SUBSTRATE_SHARE, VERTICAL_SHARE, Attempt,
                    FailureRecord, Ledger, deployment_smoke_gate,
                    provider_gate, validate_claims)
+from .evolution import record_run, velocity_report
 from .live_proof import validate_live_proof
 from .missions import PRODUCERS, STRATEGIES, STRATEGY_CHANGES
 from .variants import HELDOUT_OFFSET, MISSIONS, VARIANT_BUILDERS
@@ -78,8 +79,20 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
                provider_probe: Optional[Mapping[str, Any]] = None,
                live_proof_records: Any = None,
                repo_root: Optional[Path] = None,
-               keep_root: bool = False) -> dict[str, Any]:
-    """Execute the ladder end-to-end and return the baseline report."""
+               keep_root: bool = False,
+               history_state_dir: Optional[Path | str] = None,
+               stale_assumptions: Optional[int] = None,
+               adoption_lags_days: Optional[Sequence[float]] = None,
+               recorded_at: Optional[float] = None,
+               evolution_window_days: float = 14.0) -> dict[str, Any]:
+    """Execute the ladder end-to-end and return the baseline report.
+
+    When ``history_state_dir`` is passed in, the run is appended to
+    the durable evolution ledger there (append-only JSONL under the
+    NM_HOME state dir) and the report gains an ``evolution`` section
+    with the velocity verdict.  Default ``None`` records nothing --
+    measuring must not silently write state.  Velocity never raises
+    the claim ceiling."""
     own_root = root is None
     root = Path(root) if root else Path(
         tempfile.mkdtemp(prefix="capability-ladder-"))
@@ -186,6 +199,23 @@ def run_ladder(seed: int = 17, root: Optional[Path] = None,
             "work_root": str(root) if keep_root else None,
         }
         validate_claims(report)
+        if history_state_dir is not None:
+            entry = record_run(
+                report, state_dir=history_state_dir,
+                recorded_at=recorded_at,
+                stale_assumptions=stale_assumptions,
+                adoption_lags_days=adoption_lags_days)
+            report["evolution"] = {
+                "recorded": {k: entry[k] for k in (
+                    "recorded_at", "capability_score", "missions_total",
+                    "missions_passed_heldout", "claim_level",
+                    "entry_sha256", "ledger_path")},
+                "velocity": velocity_report(
+                    history_state_dir,
+                    now=recorded_at,
+                    window_days=evolution_window_days),
+            }
+            validate_claims(report)
         return report
     finally:
         if own_root and not keep_root:

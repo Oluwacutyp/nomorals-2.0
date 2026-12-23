@@ -205,7 +205,10 @@ class TestConfig(unittest.TestCase):
             cwd = os.getcwd()
             os.chdir(tmp)
             try:
-                settings = load_settings(env={}, use_env_file=True)
+                # cwd .env loads only under the NM_LOAD_CWD_ENV opt-in
+                # (home-.env-first boot contract); opt in explicitly.
+                settings = load_settings(
+                    env={"NM_LOAD_CWD_ENV": "1"}, use_env_file=True)
             finally:
                 os.chdir(cwd)
         self.assertEqual(settings.concurrency.threads, 6)

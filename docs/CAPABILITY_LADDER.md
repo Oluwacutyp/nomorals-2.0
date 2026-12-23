@@ -119,3 +119,34 @@ surface (6h) + deployment (24h) are all required for
 only — no traffic, no credentials. CLI: `live-proof --json-file
 records.json` (exit 0 only at live ceiling), `run --live-proof-json`.
 Full detail: `docs/WAVE19_LADDER.md`.
+
+## Wave 20: evolution velocity + three harder missions
+
+A static system is a named regression, never silent.
+`capability_ladder/evolution.py` keeps a durable append-only,
+hash-chained run-history ledger (JSONL under
+`<NM_HOME>/state/capability_ladder/`, state dir passed in wins;
+recording is opt-in via `run --record-history` or
+`run_ladder(history_state_dir=...)`). `velocity` reports capability
+delta per elapsed day on common missions (adding harder missions
+cannot fake a drop, dropping missions cannot fake a rise), missions
+added-and-passed, stale-assumption count/delta, and mean
+tech-adoption lag, with verdicts `evolving` / `regressing` /
+`static_regression` (no improvement inside the window, default
+14 days; trip date projected in advance) / `no_improvement_yet` /
+`insufficient_history`. Corrupt or tampered history is named and
+marked untrustworthy; appending over corruption is refused.
+Velocity never raises the claim ceiling.
+
+Three missions join the ladder (10 total):
+`multi_route_parity_exactly_once` (same final answer on
+telegram+whatsapp, exactly once, under seeded ambiguous-ack/drop
+route failures and per-route live-edit limits; stable idempotency
+keys, edit coalescing), `polyglot_workkind_owner_latency` (owner
+lane vs GIL CPU vs wedged blocking IO; CPU really computed in a
+native/process subprocess), `tech_radar_stale_adoption_rollback`
+(stable signals canaried and adopted, experimental trap rejected in
+staging, beta watchlisted, stale-with-no-signal left honestly open,
+rollback by hash). Seed 17: before mean 0.3603 → held-out 1.0000
+(+0.6397), 10/10, generalisation gap 0.0, 0 interventions, claim
+still `local_slice_only`. Full detail: `docs/WAVE20_LADDER.md`.

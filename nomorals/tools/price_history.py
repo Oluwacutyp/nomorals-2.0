@@ -144,7 +144,7 @@ def _run_async(coro: Any) -> Any:
     except RuntimeError:
         loop = None
     if loop is not None:
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=1, work_kind="io") as pool:  # price fetches
             return pool.submit(asyncio.run, coro).result()
     return asyncio.run(coro)
 

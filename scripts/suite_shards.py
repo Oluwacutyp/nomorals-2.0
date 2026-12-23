@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+"""Deterministic file-sharded pytest runner for the full nomorals suite.
+
+Why this exists
+---------------
+The suite is ~2.7k files / ~57k tests. A single ``pytest tests`` process
+gives no partial record if it is killed, no per-shard isolation, and no
+resumable campaign state; the CI shape (``NR % 2`` over sorted paths)
+balances file *count*, not test *weight*, and its partial progress is
+alphabetically biased. This runner is the canonical local campaign tool:
+
+* **Deterministic weighted sharding.** Files are weighted by their
+  ``def test_`` count (min 1) and assigned longest-processing-time-first
+  (weight desc, path asc tie-break) to the least-loaded shard. Same tree
+  + same shard count => byte-identical shard maps, recorded in
+  ``plan.json``. Every discovered file lands in exactly one shard.
+* **Chunked, resumable execution.** With ``--chunk-files N`` each shard
+  is split into weight-balanced chunks (same LPT rule), run sequentially
+  within the shard, shards in parallel (``--parallel`` processes max).
+  Each chunk writes its own junit + log + summary JSON the moment it
+  finishes, so a deadline/kill loses at most the in-flight chunks and
+  ``--resume`` continues the same campaign directory to completion.
+  ``--chunk-files 0`` is the canonical one-process-per-shard form.
+* **Isolated environment.** Each shard process gets a scrubbed
+  environment (the ``env -i`` shape): only ``HOME``/``NM_HOME``/
+  ``TMPDIR``/XDG dirs under the campaign output, a minimal ``PATH``
+  (venv bin first), ``PYTHONHASHSEED=0``, single-threaded BLAS, UTC.
+  No credentials, tokens, or ``NM_RUN_INTEGRATION`` are inherited, so a
+  campaign cannot touch real traffic by accident.
+* **Truthful counts.** Per chunk/shard/campaign: collected (pytest's own
+  ``collected N items`` line), executed/passed/failed/errors/skipped
+  (junit), wall time, exit code, and a completeness verdict. A campaign
+  is ``complete`` only when every planned chunk finished; ``green``
+  only when complete with zero failures and zero errors. Partial runs
+  say so, with the exact fraction executed. Nothing is extrapolated
+  into a pass claim.
+* **Failure triage seed.** ``failures.json`` lists every failing/erroring
+  node with its exception type and message head; ``campaign.json``
+  groups them into classes by (type, normalized message) so root-cause
+  queues fall out of the run instead of a log grep.
+
+Usage (full campaign, 4 shards, resumable)::
+
+    python3 scripts/suite_shards.py \
+        --root ~/workspace/nomorals-suite-w20 \
+        --python ~/workspace/nomorals-sandbox/venv/bin/python \
+        --out ~/workspace/suite-runs-w20/campaign \
+        --shards 4 --parallel 4 --chunk-files 40 \
+        --deadline-seconds 2700
+    # continue the same campaign later:
+    python3 scripts/suite_shards.py ...same args... --resume
+
+Exit code: 0 only if the campaign is complete and green; 1 if complete
+with failures/errors; 2 if incomplete (deadline/timeout/killed chunk);
+3 on runner misuse (bad root, plan mismatch on resume, ...).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
+COLLECTED_RE = re.compile(r"collected (\d+) items?")
+# Message normalization for failure classes: strip addresses, tmp paths,
+# numbers and quoted payloads so one root cause groups together.
+_NORM_SUBS = [
+    (re.compile(r"0x[0-9a-fA-F]+"), "0xADDR"),
+    (re.compile(r"/[^\s:'\"]+"), "/PATH"),
+    (re.compile(r"\b\d+(?:\.\d+)?\b"), "N"),
+    (re.compile(r"\s+"), " "),
+]
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def file_weight(path: Path) -> int:
+    """Weight = number of ``def test_`` in the file, minimum 1.
+
+    Parametrization expands some files beyond their def count; that is a
+    known, bounded imbalance (recorded weights make it auditable) and far
+    better than balancing raw file count. Unreadable files weigh 1 and
+    will surface as collection errors in their chunk, not vanish here.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 1
+    return max(1, len(TEST_DEF_RE.findall(text)))
+
+
+def discover_files(root: Path, tests_dir: str = "tests") -> list[str]:
+    """Sorted repo-relative ``tests/test_*.py`` paths (flat layout)."""
+    base = root / tests_dir
+    if not base.is_dir():
+        raise SystemExit(f"suite_shards: no tests dir at {base}")
+    return sorted(
+        f"{tests_dir}/{p.name}" for p in base.glob("test_*.py") if p.is_file()
+    )
+
+
+def assign_lpt(items: list[str], weights: dict[str, int], bins: int) -> list[list[str]]:
+    """Longest-processing-time-first assignment into ``bins`` lists.
+
+    Deterministic: items sorted by (-weight, path); each goes to the
+    currently lightest bin (lowest index on ties). Files inside a bin
+    are returned sorted, so execution order within a chunk is canonical
+    alphabetical regardless of assignment order.
+    """
+    if bins < 1:
+        raise ValueError("bins must be >= 1")
+    loads = [0] * bins
+    out: list[list[str]] = [[] for _ in range(bins)]
+    for item in sorted(items, key=lambda p: (-weights.get(p, 1), p)):
+        idx = min(range(bins), key=lambda i: (loads[i], i))
+        out[idx].append(item)
+        loads[idx] += weights.get(item, 1)
+    return [sorted(b) for b in out]
+
+
+@dataclass
+class ChunkPlan:
+    shard: int
+    chunk: int
+    files: list[str]
+    weight: int
+
+    @property
+    def slug(self) -> str:
+        return f"shard{self.shard}-chunk{self.chunk:03d}"
+
+
+@dataclass
+class Plan:
+    root: str
+    shards: int
+    chunk_files: int
+    files: list[str]
+    weights: dict[str, int]
+    chunks: list[ChunkPlan] = field(default_factory=list)
+
+    @property
+    def total_weight(self) -> int:
+        return sum(self.weights.values())
+
+    def to_json(self) -> dict:
+        return {
+            "root": self.root,
+            "shards": self.shards,
+            "chunk_files": self.chunk_files,
+            "file_count": len(self.files),
+            "total_weight": self.total_weight,
+            "files": self.files,
+            "weights": self.weights,
+            "chunks": [
+                {"shard": c.shard, "chunk": c.chunk, "slug": c.slug,
+                 "files": c.files, "weight": c.weight}
+                for c in self.chunks
+            ],
+            "shard_weights": [
+                sum(c.weight for c in self.chunks if c.shard == s)
+                for s in range(self.shards)
+            ],
+            "shard_files": [
+                sum(len(c.files) for c in self.chunks if c.shard == s)
+                for s in range(self.shards)
+            ],
+        }
+
+
+def build_plan(root: Path, shards: int, chunk_files: int,
+               files: list[str] | None = None,
+               tests_dir: str = "tests") -> Plan:
+    files = files if files is not None else discover_files(root, tests_dir)
+    weights = {f: file_weight(root / f) for f in files}
+    shard_lists = assign_lpt(files, weights, shards)
+    chunks: list[ChunkPlan] = []
+    for shard_idx, shard_files in enumerate(shard_lists):
+        if chunk_files and len(shard_files) > chunk_files:
+            n_chunks = -(-len(shard_files) // chunk_files)  # ceil
+            # LPT into chunks: early chunks are representative across the
+            # alphabet (not an a..m prefix), so a partial campaign still
+            # samples the whole shard. Files within a chunk stay sorted.
+            chunk_lists = assign_lpt(shard_files, weights, n_chunks)
+        else:
+            chunk_lists = [shard_files] if shard_files else []
+        for chunk_idx, chunk in enumerate(chunk_lists):
+            chunks.append(ChunkPlan(
+                shard=shard_idx, chunk=chunk_idx, files=chunk,
+                weight=sum(weights[f] for f in chunk),
+            ))
+    return Plan(root=str(root), shards=shards, chunk_files=chunk_files,
+                files=files, weights=weights, chunks=chunks)
+
+
+def build_env(out: Path, shard: int, python: Path) -> dict[str, str]:
+    """Scrubbed per-shard environment (the ``env -i`` contract)."""
+    base = out / f"shard{shard}-env"
+    home, nm_home, tmp = base / "home", base / "nm", base / "tmp"
+    for d in (home, nm_home, tmp, base / "xdg-cache", base / "xdg-config"):
+        d.mkdir(parents=True, exist_ok=True)
+    venv_bin = str(python.parent)
+    return {
+        "HOME": str(home),
+        "NM_HOME": str(nm_home),
+        "TMPDIR": str(tmp),
+        "XDG_CACHE_HOME": str(base / "xdg-cache"),
+        "XDG_CONFIG_HOME": str(base / "xdg-config"),
+        "PATH": f"{venv_bin}:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TZ": "UTC",
+        "PYTHONHASHSEED": "0",
+        "PYTHONUNBUFFERED": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        # Deliberately absent: every credential/token and
+        # NM_RUN_INTEGRATION. A campaign must not reach real traffic.
+    }
+
+
+def normalize_message(msg: str) -> str:
+    head = (msg or "").strip().splitlines()[0] if (msg or "").strip() else ""
+    for rx, repl in _NORM_SUBS:
+        head = rx.sub(repl, head)
+    return head[:200]
+
+
+def _file_from_classname(classname: str) -> str:
+    """tests.test_foo.Bar -> tests/test_foo.py (junit omits file=)."""
+    parts = classname.split(".")
+    for i, part in enumerate(parts):
+        if part.startswith("test_"):
+            return "/".join(parts[: i + 1]) + ".py"
+    return ""
+
+
+def parse_junit(path: Path) -> dict | None:
+    """Counts + failing nodes from a junit XML, or None if absent/bad.
+
+    Counts testcase *elements*, not testsuite attributes: pytest folds
+    unittest subtests into the attribute totals (measured wave-20:
+    tests="573" for 527 testcases / 527 collected), which would inflate
+    executed/passed beyond collected. Element counts match pytest's
+    terminal summary exactly.
+    """
+    if not path.is_file():
+        return None
+    try:
+        root_el = ET.parse(path).getroot()
+    except ET.ParseError:
+        return None
+    tests = failures = errors = skipped = 0
+    nodes: list[dict] = []
+    for case in root_el.iter("testcase"):
+        tests += 1
+        kind = next((k for k in ("failure", "error", "skipped")
+                     if case.find(k) is not None), None)
+        if kind == "failure":
+            failures += 1
+        elif kind == "error":
+            errors += 1
+        elif kind == "skipped":
+            skipped += 1
+        if kind in ("failure", "error"):
+            el = case.find(kind)
+            classname = case.get("classname", "")
+            nodes.append({
+                "node": f"{classname}::{case.get('name', '')}",
+                "file": case.get("file", "") or _file_from_classname(classname),
+                "kind": kind,
+                "type": el.get("type", ""),
+                "message": (el.get("message", "") or "")[:500],
+                "class": f"{el.get('type', '')}: "
+                         f"{normalize_message(el.get('message', ''))}",
+            })
+    return {
+        "executed": tests,
+        "passed": tests - failures - errors - skipped,
+        "failed": failures,
+        "errors": errors,
+        "skipped": skipped,
+        "failing_nodes": nodes,
+    }
+
+
+_SUMMARY_PART_RE = re.compile(
+    r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected)\b")
+
+
+def parse_log_counts(path: Path) -> dict:
+    """Collected + terminal-summary counts from a chunk log.
+
+    ``-q`` suppresses pytest's ``collected N items`` header, so collected
+    is derived honestly: the header when present, else the terminal
+    summary total (executed outcomes + deselected) when the chunk ran
+    to completion, else None (interrupted chunk: collected unknown,
+    never guessed).
+    """
+    out: dict = {"collected": None, "summary": None}
+    if not path.is_file():
+        return out
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = COLLECTED_RE.search(text)
+    if m:
+        out["collected"] = int(m.group(1))
+    for line in reversed(text.splitlines()):
+        if (re.search(r"\bin [\d.]+s\b", line) and "passed" in line) or \
+                re.search(r"\d+ (failed|error).*\bin [\d.]+s\b", line):
+            parts = {k: int(v) for v, k in _SUMMARY_PART_RE.findall(line)}
+            if parts:
+                out["summary"] = parts
+                if out["collected"] is None:
+                    out["collected"] = sum(parts.values())
+                break
+    return out
+
+
+def parse_log_collected(path: Path) -> int | None:
+    return parse_log_counts(path)["collected"]
+
+
+@dataclass
+class ChunkResult:
+    slug: str
+    shard: int
+    chunk: int
+    files: int
+    weight: int
+    status: str  # passed|failed|error|timeout|killed|not-run|resumed
+    exit_code: int | None
+    wall_seconds: float
+    collected: int | None
+    executed: int
+    passed: int
+    failed: int
+    errors: int
+    skipped: int
+    log: str
+    junit: str
+    failing_nodes: list[dict] = field(default_factory=list)
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait()
+
+
+def build_cmd(python: Path, chunk: ChunkPlan, junit_path: Path,
+              extra_args: list[str], timeout: float | None) -> list[str]:
+    cmd = [
+        str(python), "-m", "pytest", *chunk.files,
+        # -o addopts= : repo addopts already carries -q; stacking it
+        # (-qq) suppresses the terminal summary the counts rely on.
+        "-q", "--tb=line", "-p", "no:cacheprovider", "-o", "addopts=",
+        f"--junitxml={junit_path}",
+    ]
+    if timeout:
+        # A hung test must identify itself in the log before the chunk
+        # timeout kills it: faulthandler dumps every live stack at
+        # half the budget (and repeats), naming the stuck test's frame.
+        cmd += ["-o", f"faulthandler_timeout={max(60, int(timeout // 2))}"]
+    return cmd + list(extra_args)
+
+
+def run_chunk(plan: Plan, chunk: ChunkPlan, out: Path, python: Path,
+              extra_args: list[str], timeout: float | None) -> ChunkResult:
+    log_path = out / f"{chunk.slug}.log"
+    junit_path = out / f"{chunk.slug}.junit.xml"
+    summary_path = out / f"{chunk.slug}.summary.json"
+    env = build_env(out, chunk.shard, python)
+    cmd = build_cmd(python, chunk, junit_path, extra_args, timeout)
+    started = time.monotonic()
+    status, exit_code = "error", None
+    with log_path.open("w", encoding="utf-8") as log:
+        log.write(f"# suite_shards {chunk.slug} started {utc_now()}\n")
+        log.write(f"# root={plan.root} files={len(chunk.files)} "
+                  f"weight={chunk.weight}\n# cmd={' '.join(cmd)}\n")
+        log.flush()
+        proc = subprocess.Popen(
+            cmd, cwd=plan.root, env=env, stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            exit_code = proc.wait(timeout=timeout)
+            status = "passed" if exit_code == 0 else "failed"
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            exit_code = proc.returncode
+            status = "timeout"
+    wall = time.monotonic() - started
+    junit = parse_junit(junit_path) or {
+        "executed": 0, "passed": 0, "failed": 0, "errors": 0,
+        "skipped": 0, "failing_nodes": [],
+    }
+    if status == "failed" and junit["executed"] == 0 and exit_code not in (1,):
+        status = "error"  # collection error / usage error / crash
+    result = ChunkResult(
+        slug=chunk.slug, shard=chunk.shard, chunk=chunk.chunk,
+        files=len(chunk.files), weight=chunk.weight, status=status,
+        exit_code=exit_code, wall_seconds=round(wall, 3),
+        collected=parse_log_collected(log_path),
+        executed=junit["executed"], passed=junit["passed"],
+        failed=junit["failed"], errors=junit["errors"],
+        skipped=junit["skipped"], log=str(log_path),
+        junit=str(junit_path), failing_nodes=junit["failing_nodes"],
+    )
+    summary_path.write_text(json.dumps(asdict(result), indent=1) + "\n",
+                            encoding="utf-8")
+    return result
+
+
+def recompute_summaries(plan: Plan, out: Path) -> int:
+    """Rebuild chunk summaries from their junit+log artifacts.
+
+    Parser fixes must not require re-running hours of tests: counts and
+    failing nodes are re-derived from the recorded artifacts, while
+    wall time / exit code / status from the original run are preserved.
+    Returns how many summaries were rewritten.
+    """
+    rewritten = 0
+    for chunk in plan.chunks:
+        summary_path = out / f"{chunk.slug}.summary.json"
+        junit = parse_junit(out / f"{chunk.slug}.junit.xml")
+        if junit is None or not summary_path.is_file():
+            continue
+        data = json.loads(summary_path.read_text(encoding="utf-8"))
+        data.update({
+            "collected": parse_log_collected(out / f"{chunk.slug}.log"),
+            "executed": junit["executed"], "passed": junit["passed"],
+            "failed": junit["failed"], "errors": junit["errors"],
+            "skipped": junit["skipped"],
+            "failing_nodes": junit["failing_nodes"],
+        })
+        summary_path.write_text(json.dumps(data, indent=1) + "\n",
+                                encoding="utf-8")
+        rewritten += 1
+    return rewritten
+
+
+def load_resumed(out: Path, chunk: ChunkPlan) -> ChunkResult | None:
+    """A previously finished chunk (pass or fail) is never re-run on
+    resume; timeout/error chunks are retried, since they produced no
+    trustworthy counts."""
+    summary = out / f"{chunk.slug}.summary.json"
+    if not summary.is_file():
+        return None
+    try:
+        data = json.loads(summary.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if data.get("status") not in ("passed", "failed"):
+        return None
+    if data.get("files") != len(chunk.files) or data.get("weight") != chunk.weight:
+        return None
+    return ChunkResult(**data)
+
+
+def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
+              started_at: str, wall: float, deadline: float | None) -> dict:
+    done = [r for r in results if r.status in ("passed", "failed")]
+    incomplete = [r for r in results if r.status not in ("passed", "failed")]
+    totals = {
+        key: sum(getattr(r, key) for r in done)
+        for key in ("executed", "passed", "failed", "errors", "skipped")
+    }
+    collected_known = [r.collected for r in done if r.collected is not None]
+    totals["collected"] = sum(collected_known) if collected_known else None
+    totals["collected_chunks_known"] = len(collected_known)
+    complete = not incomplete and len(results) == len(plan.chunks)
+    green = complete and totals["failed"] == 0 and totals["errors"] == 0
+    classes: dict[str, dict] = {}
+    for r in done:
+        for node in r.failing_nodes:
+            entry = classes.setdefault(node["class"], {
+                "class": node["class"], "count": 0, "files": set(),
+                "example_node": node["node"],
+            })
+            entry["count"] += 1
+            if node["file"]:
+                entry["files"].add(node["file"])
+    failure_classes = sorted(
+        ({**e, "files": sorted(e["files"])} for e in classes.values()),
+        key=lambda e: (-e["count"], e["class"]),
+    )
+    shards = []
+    for s in range(plan.shards):
+        rs = [r for r in results if r.shard == s]
+        ds = [r for r in rs if r.status in ("passed", "failed")]
+        shards.append({
+            "shard": s,
+            "files_planned": sum(len(c.files) for c in plan.chunks if c.shard == s),
+            "chunks_planned": sum(1 for c in plan.chunks if c.shard == s),
+            "chunks_done": len(ds),
+            "executed": sum(r.executed for r in ds),
+            "passed": sum(r.passed for r in ds),
+            "failed": sum(r.failed for r in ds),
+            "errors": sum(r.errors for r in ds),
+            "skipped": sum(r.skipped for r in ds),
+            "wall_seconds_sum": round(sum(r.wall_seconds for r in rs), 3),
+        })
+    return {
+        "started_at": started_at,
+        "finished_at": utc_now(),
+        "root": plan.root,
+        "out": str(out),
+        "shards": plan.shards,
+        "chunk_files": plan.chunk_files,
+        "deadline_seconds": deadline,
+        "wall_seconds": round(wall, 3),  # this invocation only
+        "chunks_wall_seconds_sum": round(
+            sum(r.wall_seconds for r in results), 3),
+        "files_planned": len(plan.files),
+        "weight_planned": plan.total_weight,
+        "chunks_planned": len(plan.chunks),
+        "chunks_done": len(done),
+        "chunks_incomplete": [r.slug for r in incomplete],
+        "files_in_done_chunks": sum(r.files for r in done),
+        "weight_in_done_chunks": sum(r.weight for r in done),
+        "totals": totals,
+        "complete": complete,
+        "green": green,
+        "verdict": ("GREEN" if green else
+                    "COMPLETE-NOT-GREEN" if complete else "INCOMPLETE"),
+        "per_shard": shards,
+        "failure_classes": failure_classes,
+        "chunks": [asdict(r) | {"failing_nodes": len(r.failing_nodes)}
+                   for r in sorted(results, key=lambda r: (r.shard, r.chunk))],
+    }
+
+
+def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
+                 extra_args: list[str], chunk_timeout: float | None,
+                 deadline_seconds: float | None, resume: bool) -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    plan_path = out / "plan.json"
+    plan_json = plan.to_json()
+    if resume and plan_path.is_file():
+        old = json.loads(plan_path.read_text(encoding="utf-8"))
+        if old.get("files") != plan_json["files"] or \
+                old.get("chunks") != plan_json["chunks"]:
+            raise SystemExit(
+                "suite_shards: --resume plan mismatch (tree or shard "
+                "shape changed since campaign start); use a fresh --out")
+    else:
+        plan_path.write_text(json.dumps(plan_json, indent=1) + "\n",
+                             encoding="utf-8")
+    started_at, started = utc_now(), time.monotonic()
+    deadline = (started + deadline_seconds
+                if deadline_seconds is not None else None)
+
+    # Work queues: one per shard, chunks in order. At most ``parallel``
+    # shard processes at once; a shard's chunks never overlap each other
+    # (shared per-shard HOME/NM_HOME/TMPDIR stay single-writer).
+    import threading
+
+    results: list[ChunkResult] = []
+    lock = threading.Lock()
+    semaphore = threading.Semaphore(max(1, parallel))
+
+    def shard_worker(shard: int) -> None:
+        with semaphore:
+            for chunk in [c for c in plan.chunks if c.shard == shard]:
+                resumed = load_resumed(out, chunk) if resume else None
+                if resumed is not None:
+                    with lock:
+                        results.append(resumed)
+                    print(f"[resume] {chunk.slug}: {resumed.status} "
+                          f"executed={resumed.executed}", flush=True)
+                    continue
+                if deadline is not None and time.monotonic() >= deadline:
+                    with lock:
+                        results.append(ChunkResult(
+                            slug=chunk.slug, shard=chunk.shard,
+                            chunk=chunk.chunk, files=len(chunk.files),
+                            weight=chunk.weight, status="not-run",
+                            exit_code=None, wall_seconds=0.0, collected=None,
+                            executed=0, passed=0, failed=0, errors=0,
+                            skipped=0, log=str(out / f"{chunk.slug}.log"),
+                            junit=str(out / f"{chunk.slug}.junit.xml")))
+                    continue
+                print(f"[run] {chunk.slug}: {len(chunk.files)} files "
+                      f"weight={chunk.weight}", flush=True)
+                result = run_chunk(plan, chunk, out, python, extra_args,
+                                   chunk_timeout)
+                with lock:
+                    results.append(result)
+                print(f"[done] {chunk.slug}: {result.status} "
+                      f"executed={result.executed} passed={result.passed} "
+                      f"failed={result.failed} errors={result.errors} "
+                      f"skipped={result.skipped} "
+                      f"wall={result.wall_seconds:.0f}s", flush=True)
+
+    threads = [threading.Thread(target=shard_worker, args=(s,), daemon=True)
+               for s in range(plan.shards)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    campaign = aggregate(plan, results, out, started_at,
+                         time.monotonic() - started, deadline_seconds)
+    (out / "campaign.json").write_text(
+        json.dumps(campaign, indent=1) + "\n", encoding="utf-8")
+    failures = [node | {"chunk": r.slug}
+                for r in results for node in r.failing_nodes]
+    (out / "failures.json").write_text(
+        json.dumps(failures, indent=1) + "\n", encoding="utf-8")
+    return campaign
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", default=".", help="repo root to run in")
+    ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--out", required=True, help="campaign output dir")
+    ap.add_argument("--shards", type=int, default=4)
+    ap.add_argument("--parallel", type=int, default=4,
+                    help="max shard processes at once")
+    ap.add_argument("--chunk-files", type=int, default=0,
+                    help="files per chunk within a shard; 0 = one "
+                         "process per shard (canonical form)")
+    ap.add_argument("--chunk-timeout", type=float, default=None,
+                    help="per-chunk timeout seconds")
+    ap.add_argument("--deadline-seconds", type=float, default=None,
+                    help="stop launching new chunks after this many "
+                         "seconds (in-flight chunks finish)")
+    ap.add_argument("--resume", action="store_true",
+                    help="reuse finished chunks in --out")
+    ap.add_argument("--recompute-summaries", action="store_true",
+                    help="rebuild chunk summaries from junit+log "
+                         "artifacts in --out, then exit")
+    ap.add_argument("--plan-only", action="store_true",
+                    help="write plan.json and exit")
+    ap.add_argument("--files-from", default=None,
+                    help="file with one repo-relative test path per line "
+                         "(default: discover tests/test_*.py)")
+    ap.add_argument("pytest_args", nargs="*",
+                    help="extra pytest args after --")
+    args = ap.parse_args(argv)
+
+    root = Path(args.root).expanduser().resolve()
+    python = Path(args.python).expanduser()
+    if not python.is_file():
+        print(f"suite_shards: python not found: {python}", file=sys.stderr)
+        return 3
+    files = None
+    if args.files_from:
+        files = [ln.strip() for ln in
+                 Path(args.files_from).read_text(encoding="utf-8").splitlines()
+                 if ln.strip()]
+    plan = build_plan(root, args.shards, args.chunk_files, files)
+    out = Path(args.out).expanduser()
+    if args.recompute_summaries:
+        print(f"recomputed {recompute_summaries(plan, out)} summaries")
+        return 0
+    if args.plan_only:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "plan.json").write_text(
+            json.dumps(plan.to_json(), indent=1) + "\n", encoding="utf-8")
+        print(json.dumps({k: plan.to_json()[k] for k in
+                          ("file_count", "total_weight", "shard_weights",
+                           "shard_files")}, indent=1))
+        print(f"chunks={len(plan.chunks)}")
+        return 0
+    campaign = run_campaign(
+        plan, out, python, parallel=min(args.parallel, args.shards),
+        extra_args=args.pytest_args, chunk_timeout=args.chunk_timeout,
+        deadline_seconds=args.deadline_seconds, resume=args.resume)
+    t = campaign["totals"]
+    print(f"VERDICT {campaign['verdict']}: chunks "
+          f"{campaign['chunks_done']}/{campaign['chunks_planned']} "
+          f"files {campaign['files_in_done_chunks']}/"
+          f"{campaign['files_planned']} executed={t['executed']} "
+          f"passed={t['passed']} failed={t['failed']} "
+          f"errors={t['errors']} skipped={t['skipped']} "
+          f"wall={campaign['wall_seconds']:.0f}s")
+    print(f"campaign: {out / 'campaign.json'}")
+    if campaign["green"]:
+        return 0
+    return 1 if campaign["complete"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

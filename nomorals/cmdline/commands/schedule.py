@@ -22,6 +22,7 @@ the chat command writes to): at / every / daily, with
     nm schedule run <name-or-id> [consume]
     nm schedule cron <minute hour day month weekday> [tz <IANA>] [n <1..10>] [--json]
     nm schedule migrate [--dry-run] [--json]
+    nm schedule legacy-gate scan|proof|verify [--home PATH] [--db PATH]… [--json]
 
 ``when``: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | '22:00' | '30m'
 
@@ -32,6 +33,13 @@ Month names work (``JAN``–``DEC``, full names too), as do day names.
 The ``migrate`` verb moves live rows from the retired legacy
 scheduler store onto this canonical engine (exactly once, never
 silently dropping a job); ``--dry-run`` previews without writing.
+
+The ``legacy-gate`` verb is the wave-20 deletion gate for the retired
+legacy module: ``scan`` is a read-only census of ``$NM_HOME/data``
+databases (live rows classified by migration dry-run), ``proof``
+freezes a scan into a digest-sealed per-machine record, ``verify``
+re-checks a proof's digest/freshness/fingerprint against the machine
+as it is now.  See ``docs/WAVE20_LEGACY_GATE.md``.
 
 The ``add`` argument parsing is identical to ``/schedule add``: every word
 after ``<name>`` up to the first ``message|tool|command`` keyword is the
@@ -99,6 +107,12 @@ def _usage() -> int:
           "       nm schedule cron <minute hour day month weekday> "
           "[tz <IANA>] [n <1..10>] [--json]\n"
           "       nm schedule migrate [--dry-run] [--json]\n"
+          "       nm schedule legacy-gate scan [--home PATH] [--db PATH]... [--json]\n"
+          "       nm schedule legacy-gate proof [--home PATH] [--db PATH]... "
+          "[--machine-label X] [--out PATH] "
+          "[--force-owner-override REASON] [--json]\n"
+          "       nm schedule legacy-gate verify [--proof PATH] [--home PATH] "
+          "[--machine-label X] [--max-age-days N] [--json]\n"
           "when: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | "
           "'22:00' | '30m' | 'daily 22:00 America/New_York' | 'cron 0 22 * * *'",
           file=sys.stderr)
@@ -144,6 +158,8 @@ def _cmd_schedule(args: Any, context: Any) -> int:
             return _schedule_cron(args, words[1:])
         if verb == "migrate":
             return _schedule_migrate(args, context, words[1:])
+        if verb in ("legacy-gate", "legacy_gate"):
+            return _schedule_legacy_gate(args, context, words[1:])
     except Exception as exc:  # noqa: BLE001 - fail fast with the real error
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
@@ -735,3 +751,189 @@ def _schedule_run(context: Any, rest: list[str]) -> int:
         return 1
     print(f"ran {outcome['name']}: {outcome['result'][:400]}")
     return 0
+
+
+
+def _gate_home(context: Any, words: list[str]) -> str | None:
+    """``--home`` > settings.home > ``$NM_HOME`` (scanner default).
+
+    Never creates the directory: a missing home is a gate blocker,
+    not something a read-only scan should conjure into existence.
+    """
+    import os
+
+    if "--home" in words:
+        i = words.index("--home")
+        if i + 1 < len(words):
+            return words[i + 1]
+    settings = getattr(context, "settings", None)
+    raw = (getattr(settings, "home", "") or "") \
+        or os.environ.get("NM_HOME") or ""
+    return str(raw) or None
+
+
+def _gate_flag(words: list[str], name: str) -> str | None:
+    if name in words:
+        i = words.index(name)
+        if i + 1 < len(words) and not words[i + 1].startswith("--"):
+            return words[i + 1]
+    return None
+
+
+def _gate_dbs(words: list[str]) -> list[str] | None:
+    paths = [words[i + 1] for i, w in enumerate(words)
+             if w == "--db" and i + 1 < len(words)]
+    return paths or None
+
+
+def _print_gate_scan(scan: dict[str, Any]) -> None:
+    totals = scan.get("totals") or {}
+    print(f"legacy deletion gate: {scan.get('verdict', '?').upper()} "
+          f"(scanner {scan.get('scanner_version')}, home "
+          f"{scan.get('home')}, read-only scan)")
+    print(f"  databases: {totals.get('dbs_scanned', 0)} scanned, "
+          f"{totals.get('dbs_with_legacy_tables', 0)} with legacy "
+          f"tables, {totals.get('dbs_unreadable', 0)} unreadable")
+    print(f"  live: {totals.get('live', 0)} "
+          f"(would migrate {totals.get('would_migrate', 0)}, already "
+          f"canonical {totals.get('already_canonical', 0)}, "
+          f"unmigratable {totals.get('unmigratable', 0)}), "
+          f"migrated: {totals.get('migrated', 0)}, "
+          f"terminal history: {totals.get('terminal', 0)}, "
+          f"orphan companions: {totals.get('orphan_companions', 0)}")
+    for db in scan.get("dbs") or []:
+        for row in db.get("would_migrate") or []:
+            extra = (f" (+{len(row['extra_jobs'])} extra)"
+                     if row.get("extra_jobs") else "")
+            print(f"  ➡️ would migrate {db['name']}: {row['task_id']} "
+                  f"({row['kind']}) -> {row['canonical_name']}{extra}")
+        for note in db.get("notes") or []:
+            print(f"  ℹ️ {db['name']}: {note}")
+    for blocker in scan.get("blockers") or []:
+        print(f"  ⛔ [{blocker.get('class')}] {blocker.get('reason')}")
+    if scan.get("verdict") == "ready":
+        print("  ✅ no live legacy rows on this machine — record it: "
+              "nm schedule legacy-gate proof")
+
+
+def _schedule_legacy_gate(args: Any, context: Any,
+                          words: list[str]) -> int:
+    """``nm schedule legacy-gate scan|proof|verify`` (wave 20).
+
+    Exit codes: 0 = ready / proof verifies ready, 1 = blocked or
+    proof does not verify, 2 = usage.  ``scan`` writes nothing;
+    ``proof`` writes only the proof file; the owner force path
+    requires a written reason and stays labelled in the record.
+    """
+    from pathlib import Path
+
+    from ...scheduler.migration import (
+        make_legacy_gate_proof,
+        scan_legacy_gate,
+        verify_legacy_gate_proof,
+    )
+
+    as_json = _as_json(args) or "--json" in words
+    words = [w for w in words if w != "--json"]
+    if not words or words[0].lower() not in ("scan", "proof", "verify"):
+        print("usage: nm schedule legacy-gate scan|proof|verify "
+              "[--home PATH] [--db PATH]... [--machine-label X] "
+              "[--out PATH] [--proof PATH] [--max-age-days N] "
+              "[--force-owner-override REASON] [--json]",
+              file=sys.stderr)
+        return 2
+    action, rest = words[0].lower(), words[1:]
+    home = _gate_home(context, rest)
+    label = _gate_flag(rest, "--machine-label")
+
+    if action == "verify":
+        proof_path = _gate_flag(rest, "--proof")
+        if proof_path is None:
+            from ...scheduler.migration import legacy_gate_home
+
+            proof_path = str(legacy_gate_home(home) / "legacy-gate-proof.json")
+        try:
+            proof = json.loads(
+                Path(proof_path).expanduser().read_text(
+                    encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"legacy-gate verify: cannot read proof "
+                  f"{proof_path}: {exc}", file=sys.stderr)
+            return 1
+        max_age_s = None
+        raw_days = _gate_flag(rest, "--max-age-days")
+        if raw_days is not None:
+            try:
+                max_age_s = float(raw_days) * 86400.0
+            except ValueError:
+                print(f"--max-age-days must be a number, got "
+                      f"{raw_days!r} (0 = unlimited)", file=sys.stderr)
+                return 2
+        result = verify_legacy_gate_proof(
+            proof, home=home, machine_label=label, max_age_s=max_age_s)
+        if as_json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print(f"legacy gate proof ({proof_path}): "
+                  f"{'OK' if result['ok'] else 'NOT OK'} — "
+                  f"verdict {result.get('verdict')}, effective "
+                  f"{result.get('effective_verdict')}, machine "
+                  f"{result.get('machine_label')!r}, age "
+                  f"{(result.get('age_s') or 0) / 86400:.1f}d, "
+                  f"fingerprint "
+                  f"{'match' if result.get('fingerprint_match') else 'CHANGED'}")
+            for warning in result.get("warnings") or []:
+                print(f"  ⚠️ {warning}")
+            for problem in result.get("problems") or []:
+                print(f"  ⛔ {problem}")
+            if not result["ok"] and not result.get("problems"):
+                for blocker in proof.get("blockers") or []:
+                    print(f"  ⛔ [{blocker.get('class')}] "
+                          f"{blocker.get('reason')}")
+        return 0 if result["ok"] else 1
+
+    scan = scan_legacy_gate(home, db_paths=_gate_dbs(rest))
+    if action == "scan":
+        if as_json:
+            print(json.dumps(scan, indent=2, default=str))
+        else:
+            _print_gate_scan(scan)
+        return 0 if scan["verdict"] == "ready" else 1
+
+    # proof
+    force_reason = None
+    if "--force-owner-override" in rest:
+        force_reason = _gate_flag(rest, "--force-owner-override") or ""
+    try:
+        proof = make_legacy_gate_proof(
+            scan, machine_label=label, owner_force_reason=force_reason)
+    except ValueError as exc:
+        print(f"legacy-gate proof: {exc}", file=sys.stderr)
+        return 2
+    out = _gate_flag(rest, "--out")
+    out_path = Path(out).expanduser() if out else (
+        Path(scan["home"]) / "legacy-gate-proof.json")
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(proof, indent=2, default=str) + "\n",
+                       encoding="utf-8")
+        tmp.replace(out_path)
+    except OSError as exc:
+        print(f"legacy-gate proof: cannot write {out_path}: {exc}",
+              file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(proof, indent=2, default=str))
+    else:
+        _print_gate_scan(scan)
+        if proof["owner_force"].get("forced"):
+            print(f"  ⚠️ OWNER FORCED: {proof['owner_force']['reason']!r} "
+                  f"({proof['owner_force']['blockers_overridden']} "
+                  "blocker(s) overridden, not resolved)")
+        print(f"  proof written: {out_path} "
+              f"(machine {proof['machine_label']!r}, effective "
+              f"verdict {proof['effective_verdict']}, digest "
+              f"{proof['proof_digest'][:16]}…)")
+    return 0 if proof["effective_verdict"] in (
+        "ready", "ready_owner_forced") else 1

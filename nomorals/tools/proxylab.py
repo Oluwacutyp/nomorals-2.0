@@ -55,6 +55,7 @@ from ..core.policy import Capability
 from ..storage.kv import KVStore
 from .proxylab_failures import record_failure
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 
@@ -848,7 +849,7 @@ class ProxyScraper:
             return added
 
         with ThreadPoolExecutor(
-                max_workers=self.max_workers) as pool_ex:
+                max_workers=self.max_workers, work_kind="io") as pool_ex:  # source harvest fetches
             results = list(pool_ex.map(_one, picked))
         pending: list[tuple[str, list[Proxy]]] = []
         for name, proxies, error in results:
@@ -1162,6 +1163,7 @@ class ProxyTester:
             sock.close()
 
     # -- the test ------------------------------------------------------------
+    @work_kind("io")
     def test_one(self, proxy: Proxy) -> Proxy:
         marker = f"nl-{os.getpid()}-{threading.get_ident() & 0xffff:x}"
         started = time.monotonic()
@@ -1252,7 +1254,7 @@ class ProxyTester:
         total = len(targets)
         if on_done is None:
             with ThreadPoolExecutor(
-                    max_workers=self.max_workers) as pool:
+                    max_workers=self.max_workers, work_kind="io") as pool:  # proxy probes
                 list(pool.map(self.test_one, targets))
             return targets
         state = {"done": 0}
@@ -1267,7 +1269,7 @@ class ProxyTester:
             return out
 
         with ThreadPoolExecutor(
-                max_workers=self.max_workers) as pool:
+                max_workers=self.max_workers, work_kind="io") as pool:  # proxy probes
             list(pool.map(_one, targets))
         return targets
 

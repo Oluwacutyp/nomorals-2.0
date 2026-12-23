@@ -47,6 +47,7 @@ from typing import Any
 
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
+from ..core.lanes import work_kind
 
 __all__ = [
     "CHARS_PER_TOKEN",
@@ -638,6 +639,7 @@ class RepoIndex:
 _PARALLEL_THRESHOLD = 32
 
 
+@work_kind("cpu")
 def _parse_job(job: tuple[str, str]
                ) -> tuple[str, str, list[SymbolInfo], list[SymbolInfo], str]:
     """Parse one ``(rel, source)`` job (runs in a pool worker or serially).

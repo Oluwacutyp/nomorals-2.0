@@ -1740,6 +1740,13 @@ class _BrowserLane:
     def __init__(self, key: str, gate: _AdmissionGate) -> None:
         self.key = key
         self._gate = gate
+        # Physics: Playwright sync driver calls are blocking_native
+        # (a wedged page can wedge the thread) BUT affinity-bound:
+        # the driver must start and run on this session's thread,
+        # so sacrificial-process routing would break correctness.
+        # The label is truth for stats/audit; the route exception
+        # is this dedicated actor thread + admission gate.
+        self.work_kind = "blocking_native"
         self._cond = threading.Condition()
         self._queue: list[tuple[int, int, Any, Any, bool]] = []
         self._seq = 0

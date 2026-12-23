@@ -204,6 +204,17 @@ def test_library_markers_have_reasons():
         if not lib_json.is_file():
             continue
         data = json.loads(lib_json.read_text(encoding="utf-8"))
+        if data.get("library") is False:
+            # Explicit wired declaration (census #20 shape): the package
+            # claims real surfaces, so it gets NO library exemption —
+            # test_every_package_reachable_or_explicit_library still
+            # requires genuine non-test callers for it. The wired note
+            # must say where, so the claim is auditable.
+            assert ((data.get("wired") or "").strip()
+                    or (data.get("reason") or "").strip()), (
+                f"{lib_json}: library=false needs a non-empty wired/reason "
+                "note naming its surfaces")
+            continue
         assert data.get("library") is True, f"{lib_json}: library must be true"
         assert (data.get("reason") or "").strip(), (
             f"{lib_json}: library marker needs a non-empty reason — "

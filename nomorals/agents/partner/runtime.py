@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ...core.lanes import work_kind
 from ...core.turn_extras import begin_turn as _begin_turn_extras
 from ...core.turn_extras import end_turn as _end_turn_extras
 from ...llm.brain import brain_for
@@ -782,6 +783,12 @@ class PartnerRuntime(
                         record_failure(
                             "runtime.PartnerRuntime.tune_adopt", exc)
         max_chats = partner_cfg.max_parallel_chats if tune is None else tune.max_parallel_chats
+        # Wave 20 work-kind: chat pumps are io physics (declared on
+        # _pump/_greet_discord_newcomer).  These two pools stay
+        # stdlib on purpose for now: a pump is a long-lived
+        # per-chat drain loop, and moving it onto the shared farm
+        # changes occupancy/watchdog semantics — that migration
+        # needs its own live proof, not a declaration drive-by.
         self._pool = ThreadPoolExecutor(
             max_workers=max(1, int(max_chats)),
             thread_name_prefix="partner-chat",
@@ -1218,6 +1225,7 @@ class PartnerRuntime(
         except RuntimeError:
             _log.debug("discord greeter dropped: pool shut down")
 
+    @work_kind("io")
     def _greet_discord_newcomer(self, guild_name: str, member: dict) -> None:
         from ...social.chat.base import ChatMessage
 
@@ -1843,6 +1851,7 @@ class PartnerRuntime(
                 _log.warning("dedicated pump thread %s still running after drain",
                              thread.name)
 
+    @work_kind("io")
     def _pump(self, key: str, gen: int = 0, *, dedicated: bool = False) -> None:
         """Drain one chat's queue, FIFO, until empty.
 
@@ -14350,10 +14359,44 @@ class PartnerRuntime(
                                 _text, _ctx.chat_id, message=_msg)
                         finally:
                             _parity_inside.reset(_tok)
+                    def _parity_private_sender(_ctx, _text, _key):
+                        # Wave20 remedy wiring: personal reply to the
+                        # caller's private lane on the same platform
+                        # (TG DM chat id == user id; WA DM == sender
+                        # jid). Definitive False on a refused send;
+                        # exceptions propagate as delivery-unknown so
+                        # the dispatcher parks, never blind-resends.
+                        _msg = getattr(self, "_parity_message", None)
+                        _chat = getattr(_msg, "chat", None)
+                        _plat = str(getattr(_chat, "platform", "") or "")
+                        _uid = str(getattr(_msg, "sender_id", "") or "")
+                        if not _plat or not _uid:
+                            return False
+                        _res = self.gateway.send(
+                            _plat, ChatRef(platform=_plat, chat_id=_uid),
+                            _text)
+                        if getattr(_res, "ok", False):
+                            return str(getattr(_res, "message_id", "")
+                                       or True)
+                        return False
+                    _ledger = None
+                    try:
+                        from ...core.failure_store import home_dir as _hd
+                        from ...social.chat.route_router import (
+                            SqliteDedupeLedger)
+                        _state = _hd() / "state"
+                        _state.mkdir(parents=True, exist_ok=True)
+                        _ledger = SqliteDedupeLedger(
+                            _state / "route_dedupe.db")
+                    except Exception:  # noqa: BLE001 in-memory fallback
+                        _ledger = None
                     _disp = self._parity_dispatcher = ParityDispatcher(
                         _parity_handler,
                         pending_store=PendingCaptureStore(),
-                        delivered_probe=lambda _ctx: _control_deliveries.get())
+                        delivered_probe=lambda _ctx: _control_deliveries.get(),
+                        private_sender=_parity_private_sender,
+                        card_sender=_parity_private_sender,
+                        dedupe_ledger=_ledger)
                 _plat = str(getattr(message.chat, "platform", "") or "").lower()
                 _kind = str(getattr(message.chat, "kind", "") or "").lower()
                 if "whatsapp" in _plat or _plat == "wa":
@@ -14364,12 +14407,21 @@ class PartnerRuntime(
                     _surf = "telegram-public" if "group" in _kind else "telegram-personal"
                 else:
                     _surf = "cli"
+                _known: tuple = ()
+                try:
+                    _known = self._group_surface().known_groups_for(
+                        str(getattr(message, "sender_id", "") or ""))
+                except Exception:  # noqa: BLE001 name-the-group optional
+                    _known = ()
                 _ctx = DispatchContext(
                     surface=_surf, tenant_id=chat_key, chat_id=chat_key,
                     user_id=str(getattr(message, "sender_id", "") or ""),
                     is_owner=self._is_operator(message),
                     is_group_admin=bool("group" in _kind
-                                        and self._group_admin_ok(message)))
+                                        and self._group_admin_ok(message)),
+                    message_id=str(getattr(message, "message_id", "")
+                                   or ""),
+                    known_groups=_known)
                 self._parity_message = message
                 _outcome = _disp.handle(text, _ctx)
                 return _outcome.reply

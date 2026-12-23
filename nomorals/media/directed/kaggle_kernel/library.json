@@ -1,0 +1,5 @@
+{
+  "library": true,
+  "reason": "Kaggle GPU render kernel template: render.py is the script a Kaggle kernel runs, shipped as data for the driver in nomorals.media.directed.kaggle_gpu, not code this repo imports (see package __init__).",
+  "owner_decision_needed": "None — template/data package by design; wire only if a surface ever needs to launch it directly instead of through kaggle_gpu."
+}

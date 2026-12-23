@@ -419,11 +419,15 @@ class CommandLaneDispatcher:
         self._fast = PriorityLaneExecutor(
             workers=sizing.fast_workers,
             interactive_reserve=sizing.fast_reserve,
-            aging_s=sizing.aging_s, thread_name_prefix="nm-cmd-fast")
+            aging_s=sizing.aging_s, thread_name_prefix="nm-cmd-fast",
+            # Deterministic commands: local state/db/io mix, short;
+            # honest unknown (observed), per-job work_kind can route.
+            work_kind="unknown")
         self._brain = PriorityLaneExecutor(
             workers=sizing.brain_workers,
             interactive_reserve=sizing.brain_reserve,
-            aging_s=sizing.aging_s, thread_name_prefix="nm-cmd-brain")
+            aging_s=sizing.aging_s, thread_name_prefix="nm-cmd-brain",
+            work_kind="io")  # brain turns wait on model/network
         self._counts = {DETERMINISTIC: 0, BRAIN: 0, "owner": 0}
         self._counts_lock = threading.Lock()
         self._shutdown = False
@@ -432,7 +436,7 @@ class CommandLaneDispatcher:
                kind: str = "", lane: str | None = None,
                owner: bool = False, chat_key: str = "",
                resource: str = "", registry: Any = None,
-               **kwargs: Any) -> Future:
+               work_kind: str = "", **kwargs: Any) -> Future:
         """Queue one command; returns its Future.
 
         Ordering key: explicit ``resource`` wins, else the
@@ -460,7 +464,7 @@ class CommandLaneDispatcher:
             if owner:
                 self._counts["owner"] += 1
         return executor.submit(fn, *args, priority=priority, key=key,
-                               **kwargs)
+                               work_kind=work_kind, **kwargs)
 
     def run(self, fn: Callable[..., Any], *args: Any,
             timeout: float | None = None, **submit_kwargs: Any) -> Any:
@@ -529,7 +533,8 @@ def _saturation_proof(kind: str) -> dict[str, Any]:
     # Saturation: group + mission + brain-turn pools fully busy
     # with slow work that is NOT command work.
     backlog = PriorityLaneExecutor(
-        workers=6, interactive_reserve=0, thread_name_prefix="proof-bg")
+        workers=6, interactive_reserve=0, thread_name_prefix="proof-bg",
+        work_kind="io")  # proof backlog sleeps (io physics)
     release = threading.Event()
     for _ in range(24):
         backlog.submit(lambda: release.wait(5), priority=BACKGROUND)

@@ -22,6 +22,7 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .blackboard import Blackboard
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 
 __all__ = [
     "Debate", "DebateResult", "Issue", "Critique", "WorkArtifact",
@@ -667,7 +668,8 @@ class SymmetricDebate:
         out: dict[str, str] = {}
         with ThreadPoolExecutor(
                 max_workers=min(len(labels), 8),
-                thread_name_prefix="symmetric-debate") as pool:
+                thread_name_prefix="symmetric-debate",
+                work_kind="io") as pool:  # debater fns wait on models
             futs = {pool.submit(self._safe_call, label, brief, others): label
                     for label in labels}
             for fut in _cf.as_completed(futs):
@@ -679,6 +681,7 @@ class SymmetricDebate:
         # Preserve debater order for deterministic transcripts.
         return {label: out.get(label, "(no answer)") for label in labels}
 
+    @work_kind("io")
     def _safe_call(self, label: str, brief: str,
                    others: dict[str, str]) -> str:
         try:

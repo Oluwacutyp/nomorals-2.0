@@ -31,6 +31,7 @@ import json
 import re
 import time
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -387,6 +388,7 @@ class SwarmAgent:
         except Exception:  # noqa: BLE001 - state is bookkeeping
             _log.debug("swarm board set_state failed", exc_info=True)
 
+    @work_kind("io")
     def _run_leg(self, subtask: str, deadline: float, *,
                  index: int = 0, run_id: str = "",
                  on_progress: Callable[[int, int, str, str], None] | None = None,
@@ -740,7 +742,7 @@ class SwarmAgent:
         if board is not None:
             leg_names = self._setup_board(board, subtasks)
 
-        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="swarm")
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="swarm", work_kind="io")  # legs wait on models/tools
         futures = [pool.submit(self._run_leg, sub, deadline,
                                index=i, run_id=result.run_id,
                                on_progress=on_progress,
@@ -852,7 +854,7 @@ class SwarmAgent:
         if pending:
             pool = ThreadPoolExecutor(
                 max_workers=self._capped_workers(workers),
-                thread_name_prefix="swarm-resume")
+                thread_name_prefix="swarm-resume", work_kind="io")
             futures = {pool.submit(self._run_leg, sub, deadline,
                                    index=i, run_id=result.run_id): i
                        for i, sub in pending}

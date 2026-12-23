@@ -1267,7 +1267,8 @@ def _probe_providers(names: list[str]) -> list[tuple[str, Any, bool]]:
             workers=min(8, len(names)),
             interactive_reserve=1,
             aging_s=5.0,
-            thread_name_prefix="nm-accounts-temp-mail") as pool:
+            thread_name_prefix="nm-accounts-temp-mail",
+            work_kind="io") as pool:  # provider probes
         futures = [pool.submit(_one, n, key=n) for n in names]
         return [f.result() for f in futures]
 

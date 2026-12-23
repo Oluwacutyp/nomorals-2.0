@@ -7,6 +7,8 @@ into the ledger read path and the grading surface exists.
 """
 from types import SimpleNamespace
 
+import importlib.util
+
 import pytest
 
 from nomorals.agents import failures as af
@@ -57,6 +59,9 @@ def _train(tmp_path):
 
 # ---- read path ---------------------------------------------------------
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_read_path_classifies_with_loaded_classifier(tmp_path):
     _grade_training_set()
     _train(tmp_path)
@@ -72,6 +77,9 @@ def test_read_path_classifies_with_loaded_classifier(tmp_path):
     assert noise_row.p_real < 0.5
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_format_shows_triage_when_model_trained(tmp_path):
     _grade_training_set()
     _train(tmp_path)
@@ -153,6 +161,9 @@ def test_cli_grade_refuses_ambiguous_site(capsys):
     assert graded_rows() == []
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_grades_accumulate_past_gate_and_refit_loads(tmp_path, capsys):
     _grade_training_set()
     rc = _run_cli(["train"])
@@ -178,6 +189,9 @@ def test_cli_train_below_gate_refuses(tmp_path, capsys):
     assert "1/30" in out
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None,
+    reason="gradboost backend needs the optional ta extra (scikit-learn)")
 def test_cli_list_json_carries_verdicts(tmp_path, capsys):
     _grade_training_set()
     _train(tmp_path)

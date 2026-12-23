@@ -104,6 +104,7 @@ from ..scheduler.ensure import ensure_job
 from .delegation import DelegationError, DelegationStore, WorkContract
 from .failures import record_failure
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 
@@ -411,7 +412,7 @@ class DelegationManager:
             if self.max_workers <= 0 else
             ThreadPoolExecutor(
                 max_workers=self.max_workers,
-                thread_name_prefix="delegate"))
+                thread_name_prefix="delegate", work_kind="io"))  # agent runs wait on models/tools
         self._owns_executor = executor is None
         self._run_agent = run_agent or self._run_roster_agent
         self._notifier = notifier
@@ -756,6 +757,7 @@ class DelegationManager:
         future.add_done_callback(
             lambda fut, run_id=run.id: self._on_done(run_id, fut))
 
+    @work_kind("io")
     def _execute(self, run_id: str, role: str,
                  input_dict: dict[str, Any]) -> dict[str, Any]:
         """The worker invocation: never raises out of the thread."""

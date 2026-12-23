@@ -10,6 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
+import unicodedata
 import unittest
 
 from nomorals.games.economy import GameEconomy
@@ -27,6 +28,16 @@ from nomorals.storage.db import Database
 
 
 ADA = Player.from_sender("telegram", "456", "Ada")
+
+
+def _plain(text: str) -> str:
+    """Fold the chat design system's styled unicode back to plain text.
+
+    Arena messages render names/story through social.chat.design
+    (mathematical/script glyphs, curly apostrophes); content assertions
+    must not depend on that presentation layer.
+    """
+    return unicodedata.normalize("NFKC", text).replace("\u2019", "'")
 
 
 def fresh_db() -> Database:
@@ -258,7 +269,7 @@ class CutypArenaTests(unittest.TestCase):
                 room.state["house"]["hp"] = 500
                 msgs = game.on_move(room, ADA, "attack", GameMind(seed=3))
                 text = "\n".join(msgs)
-                self.assertIn("cutyp's fury", text)
+                self.assertIn("cutyp's fury", _plain(text))
 
                 # no wear recorded on the unbreakable pieces
                 wear = room.state.get("gear_wear", {}).get(ADA.key, {})
@@ -289,7 +300,7 @@ class CutypArenaTests(unittest.TestCase):
         }
         room = _Room(state, [ADA])
         msg = game._cast_skill(room, ADA, "slaying force", mind)
-        self.assertIn("Slaying Force", msg)
+        self.assertIn("Slaying Force", _plain(msg))
         # 3.5× strike ignoring 50 def — must have dealt real damage
         self.assertLess(house["hp"], 500 - 30)
         self.assertEqual(state["skill_cd"]["slaying_force"], 6)

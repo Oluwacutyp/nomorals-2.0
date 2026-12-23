@@ -335,7 +335,8 @@ class ScriptRuntime:
         return str(dest)
 
     def parallel(self, items: Any,
-                 fn: Callable[[Any], Any]) -> list[Any]:
+                 fn: Callable[[Any], Any], *,
+                 work_kind: str = "unknown") -> list[Any]:
         """Run ``fn(item)`` for every item at the same time.
 
         Results in item order. One item failing does NOT stop the
@@ -364,7 +365,9 @@ class ScriptRuntime:
         _cap = max(0, int(_cap or 0))
         workers = min(len(items), _cap) if _cap > 0 else len(items)
         with ThreadPoolExecutor(
-                max_workers=workers) as pool:
+                max_workers=workers,
+                # Script fn is arbitrary: caller declares physics.
+                work_kind=work_kind or "unknown") as pool:
             futures = {pool.submit(_one, i, item): i
                        for i, item in enumerate(items)}
             for future in concurrent.futures.as_completed(futures):

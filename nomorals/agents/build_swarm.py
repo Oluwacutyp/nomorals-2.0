@@ -665,7 +665,7 @@ class BuildSwarm:
         run_dir.mkdir(parents=True, exist_ok=True)
 
         pool = ThreadPoolExecutor(max_workers=len(tasks),
-                                  thread_name_prefix="buildswarm")
+                                  thread_name_prefix="buildswarm", work_kind="unknown")  # injected worker_fn: mixed agent/build physics
         futures = [pool.submit(
             self._run_worker, task, run_dir / task.name, deadline,
             attempt=0, on_progress=on_progress, index=i,

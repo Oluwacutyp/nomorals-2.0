@@ -41,6 +41,7 @@ from __future__ import annotations
 import re
 import time
 from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ...core.lanes import work_kind
 from typing import Any, Sequence
 
 from ...llm.brain import brain_for
@@ -265,6 +266,7 @@ class DeepResearcher:
         return subs[: self.max_subqueries]
 
     # ── search fan-out ───────────────────────────────────────────────────────
+    @work_kind("io")
     def _search_one(self, sub: str) -> list[dict[str, Any]]:
         try:
             # adaptive per-sub-query breadth: each angle gets the result
@@ -279,7 +281,7 @@ class DeepResearcher:
     def fan_out(self, subs: Sequence[str], started: float) -> list[dict[str, Any]]:
         """Parallel search+curation; returns merged, corroboration-tagged results."""
         merged: dict[str, dict[str, Any]] = {}
-        with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="deepsearch") as pool:
+        with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="deepsearch", work_kind="io") as pool:  # search+curation fetch bound
             futures = {pool.submit(self._search_one, sub): sub for sub in subs}
             for future in futures:
                 sub = futures[future]

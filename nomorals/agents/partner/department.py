@@ -403,7 +403,10 @@ class PartnerPipeline:
             interactive_reserve=(
                 owner_reserve if owner_reserve is not None
                 else min(sizing["owner_workers"],
-                         max(1, sizing["workers"] - 1))))
+                         max(1, sizing["workers"] - 1))),
+            # Partner turns are io-dominant but submit() is a generic
+            # door: pool stays honest unknown, callers declare per job.
+            work_kind="unknown")
         self._lock = threading.Lock()
         self._submitted = 0
         self._completed = 0
@@ -416,7 +419,8 @@ class PartnerPipeline:
     def submit(self, fn: Callable[..., Any], *args: Any,
                chat_key: str = "", owner: bool = False,
                background: bool = False,
-               action: str = "turn", **kwargs: Any) -> Future:
+               action: str = "turn", work_kind: str = "",
+               **kwargs: Any) -> Future:
         """Queue one unit of partner work; returns a Future.
 
         Same ``chat_key`` = FIFO serial inside that conversation;
@@ -449,9 +453,34 @@ class PartnerPipeline:
 
         with self._lock:
             self._submitted += 1
+        key = f"chat:{chat_key}" if chat_key else None
+        # cpu/blocking must submit fn itself: the _run wrapper is a
+        # closure, and closures are refused for blocking / cannot
+        # cross to a process for cpu.  Metrics ride a done callback
+        # on that path; io/unknown keep the wrapper exactly as before.
+        from nomorals.core.lanes import normalize_work_kind
+        if work_kind and normalize_work_kind(work_kind) in (
+                "cpu", "blocking_native"):
+            future = self._lanes.submit(
+                fn, *args, priority=priority, key=key,
+                work_kind=work_kind, **kwargs)
+
+            def _record(done: Future) -> None:
+                failed = done.cancelled() or \
+                    done.exception() is not None
+                with self._lock:
+                    if failed:
+                        self._failed += 1
+                    else:
+                        self._completed += 1
+                record_partner_outcome(
+                    action, not failed,
+                    detail="" if not failed else "errored",
+                    latency_ms=(time.monotonic() - started) * 1000)
+            future.add_done_callback(_record)
+            return future
         return self._lanes.submit(
-            _run, priority=priority,
-            key=f"chat:{chat_key}" if chat_key else None)
+            _run, priority=priority, key=key, work_kind=work_kind)
 
     def run_many(self, items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run item dicts in parallel; results in input order.

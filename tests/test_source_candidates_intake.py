@@ -102,13 +102,13 @@ def test_parser_and_dispatch_register_sources():
 
 def test_named_candidate_records_provenance():
     reg = _seeded()
-    assert reg.note_named_candidate("mp3.pm", named_by="owner",
+    assert reg.note_named_candidate("freshtunes.example", named_by="owner",
                                     source_class="downloads") is True
     # untrusted: not a source, serves nothing
-    assert reg.for_domain("mp3.pm") is None
-    assert reg.for_url("https://mp3.pm/search?q=x") is None
+    assert reg.for_domain("freshtunes.example") is None
+    assert reg.for_url("https://freshtunes.example/search?q=x") is None
     rows = reg.candidate_list()
-    assert [r["domain"] for r in rows] == ["mp3.pm"]
+    assert [r["domain"] for r in rows] == ["freshtunes.example"]
     row = rows[0]
     assert row["named_by"] == "owner"
     assert row["class"] == "downloads"
@@ -137,22 +137,24 @@ def test_named_candidate_custom_class_kinds():
 
 def test_named_candidate_refusals():
     reg = _seeded()
-    assert reg.note_named_candidate("mp3.pm") is True
-    assert reg.note_named_candidate("mp3.pm") is False  # duplicate
-    # a seed is already a source — never a candidate
+    assert reg.note_named_candidate("freshtunes.example") is True
+    assert reg.note_named_candidate("freshtunes.example") is False  # duplicate
+    # a seed is already a source — never a candidate (mp3.pm, the
+    # original lesson, has itself graduated into the seed registry)
     assert reg.note_named_candidate("youtube.com") is False
+    assert reg.note_named_candidate("mp3.pm") is False
     assert reg.note_named_candidate("not-a-host") is False
     assert reg.note_named_candidate("123.456") is False
-    assert reg.note_named_candidate("mp3.pm",
+    assert reg.note_named_candidate("freshtunes.example",
                                     source_class="not a class") is False
-    assert [r["domain"] for r in reg.candidate_list()] == ["mp3.pm"]
+    assert [r["domain"] for r in reg.candidate_list()] == ["freshtunes.example"]
 
 
 def test_passive_then_named_upgrades_provenance():
     reg = _seeded()
-    assert reg.note_candidate("https://mp3.pm/search",
+    assert reg.note_candidate("https://freshtunes.example/search",
                               via="download path") is True
-    assert reg.note_named_candidate("mp3.pm", named_by="owner",
+    assert reg.note_named_candidate("freshtunes.example", named_by="owner",
                                     source_class="downloads") is False
     rows = reg.candidate_list()
     assert len(rows) == 1
@@ -165,17 +167,17 @@ def test_passive_then_named_upgrades_provenance():
 def test_named_candidate_persists_and_reloads_with_provenance():
     kv, _db = _kv()
     reg = _seeded(store=kv)
-    assert reg.note_named_candidate("mp3.pm", named_by="owner",
+    assert reg.note_named_candidate("freshtunes.example", named_by="owner",
                                     source_class="downloads") is True
     reg2 = _seeded(store=kv)
     rows = reg2.candidate_list()
-    assert [r["domain"] for r in rows] == ["mp3.pm"]
+    assert [r["domain"] for r in rows] == ["freshtunes.example"]
     row = rows[0]
     assert row["named_by"] == "owner"
     assert row["class"] == "downloads"
     assert row["via"] == "named:owner"
     assert row["seen"] == 1
-    assert reg2.for_domain("mp3.pm") is None  # still untrusted
+    assert reg2.for_domain("freshtunes.example") is None  # still untrusted
 
 
 # ── (c) verification: the EXISTING health loop decides ────────────────
@@ -202,13 +204,13 @@ def test_unhealthy_candidate_stays_unpromoted_with_reason():
 
 def test_healthy_candidate_promotes_through_verify_health():
     reg = _seeded()
-    reg.note_named_candidate("mp3.pm", named_by="owner",
+    reg.note_named_candidate("freshtunes.example", named_by="owner",
                              source_class="downloads")
     summary = reg.verify_health(fetcher=_ok_fetcher)
     assert summary["promoted"] == 1, summary
     assert reg.candidate_list() == []
-    desc = reg.for_domain("mp3.pm")
-    assert desc is not None and desc.domain == "mp3.pm"
+    desc = reg.for_domain("freshtunes.example")
+    assert desc is not None and desc.domain == "freshtunes.example"
     assert reg.origin_for(desc) == "grown"
     assert reg.health_for(desc) == "verified-live"
 
@@ -232,15 +234,15 @@ def test_failed_candidate_is_shed_after_three_and_named_plainly():
 def test_cli_add_then_candidates_lists_provenance():
     reg = _seeded()
     ctx = _ctx(reg)
-    rc, out = _add(ctx, "mp3.pm")
+    rc, out = _add(ctx, "freshtunes.example")
     assert rc == 0, out
-    assert "candidate recorded: mp3.pm" in out
+    assert "candidate recorded: freshtunes.example" in out
     assert "class downloads" in out
     assert "named by owner" in out
     assert "untrusted until the health loop verifies it" in out
     rc, out = _candidates(ctx)
     assert rc == 0, out
-    assert "mp3.pm [candidate/unknown]" in out
+    assert "freshtunes.example [candidate/unknown]" in out
     assert "class=downloads" in out
     assert "named by owner" in out
     assert "via named:owner" in out
@@ -249,7 +251,7 @@ def test_cli_add_then_candidates_lists_provenance():
     payload = json.loads(out)
     assert payload["count"] == 1
     row = payload["candidates"][0]
-    assert row["domain"] == "mp3.pm"
+    assert row["domain"] == "freshtunes.example"
     assert row["named_by"] == "owner"
     assert row["class"] == "downloads"
 
@@ -257,10 +259,10 @@ def test_cli_add_then_candidates_lists_provenance():
 def test_cli_add_twice_is_idempotent():
     reg = _seeded()
     ctx = _ctx(reg)
-    assert _add(ctx, "mp3.pm")[0] == 0
-    rc, out = _add(ctx, "https://mp3.pm/search?q=x")
+    assert _add(ctx, "freshtunes.example")[0] == 0
+    rc, out = _add(ctx, "https://freshtunes.example/search?q=x")
     assert rc == 0, out
-    assert "already a candidate: mp3.pm" in out
+    assert "already a candidate: freshtunes.example" in out
     assert len(reg.candidate_list()) == 1
 
 
@@ -298,13 +300,13 @@ def test_cli_add_shed_window_is_named():
 def test_cli_add_then_verify_promotes():
     reg = _seeded()
     ctx = _ctx(reg)
-    assert _add(ctx, "mp3.pm")[0] == 0
+    assert _add(ctx, "freshtunes.example")[0] == 0
     summary = reg.verify_health(fetcher=_ok_fetcher)
     assert summary["promoted"] == 1
     rc, out = _candidates(ctx)
     assert rc == 0, out
     assert "no candidates pending" in out
-    assert reg.for_domain("mp3.pm") is not None
+    assert reg.for_domain("freshtunes.example") is not None
 
 
 def test_cli_candidates_empty_names_the_door():
@@ -320,7 +322,7 @@ def test_cli_persisted_flag_follows_the_store():
     kv, _db = _kv()
     reg = _seeded(store=kv)
     ctx = _ctx(reg)
-    assert _add(ctx, "mp3.pm")[0] == 0
+    assert _add(ctx, "freshtunes.example")[0] == 0
     rc, out = _candidates(ctx)
     assert rc == 0, out
     assert "registry: persisted" in out
@@ -328,4 +330,4 @@ def test_cli_persisted_flag_follows_the_store():
     ctx2 = _ctx(reg2)
     rc, out = _candidates(ctx2)
     assert rc == 0, out
-    assert "mp3.pm [candidate/unknown]" in out
+    assert "freshtunes.example [candidate/unknown]" in out

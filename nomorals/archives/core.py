@@ -62,6 +62,7 @@ from .bundle import (
     BUNDLE_FORMAT,
     BUNDLE_FORMAT_VERSION,
     BUNDLE_MANIFEST_NAME,
+    _BombError,
     _BundleArchive,
     bundle_manifest,
     create_bundle,
@@ -107,13 +108,6 @@ __all__ = [
 #: formats that hold members (and so can nest / be appended to)
 _CONTAINER_FORMATS = ("zip", "tar", "tar.gz", "tar.bz2", "tar.xz",
                       "7z", "rar")
-
-
-class _BombError(ToolError):
-    """A bomb-budget trip inside extraction.  Always a whole refusal
-    — even when raised from a nested level, a bomb is a bomb at any
-    depth — so the nesting recursion re-raises it instead of folding
-    it into a per-archive error note."""
 
 
 def _scrub(text: str, *secrets: str | None) -> str:

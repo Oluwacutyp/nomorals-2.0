@@ -80,7 +80,8 @@ class GroqProviderTests(unittest.TestCase):
         # work there.
         provider = GroqProvider(model="x")
         self.assertNotIn("embed", provider.capabilities)
-        self.assertEqual(provider.capabilities, {"chat", "complete", "vision"})
+        self.assertEqual(provider.capabilities,
+                         {"chat", "complete", "vision", "tools", "stream"})
 
     def test_free_model_table_is_sane(self):
         ids = {m["id"] for m in GROQ_FREE_MODELS}

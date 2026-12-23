@@ -73,6 +73,12 @@ journal/lock/ledger tables created.
 
 Run at boot (best-effort, ``PartnerRuntime.start``) and on demand
 via ``nm schedule migrate`` (``--dry-run`` previews without writing).
+
+Wave 20 adds the deletion gate (bottom of this module): a read-only
+scanner over ``$NM_HOME/data`` databases, a signed-by-digest proof
+record, and proof verification — the per-owner-machine live-row
+proof that must exist before ``nomorals/scheduler/scheduler.py``
+may be physically deleted.  See ``docs/WAVE20_LEGACY_GATE.md``.
 No moral/content filtering anywhere in this path: action mapping is
 a capability question (does a canonical tool twin exist), never a
 judgement about the job's content.
@@ -80,9 +86,15 @@ judgement about the job's content.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import socket
+import sqlite3
 import time
 import uuid
+from pathlib import Path
+from urllib.parse import quote as _url_quote
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
@@ -98,6 +110,9 @@ __all__ = [
     "legacy_store_status", "migrate_legacy_jobs",
     "rollback_legacy_migration", "migration_journal",
     "deletion_readiness",
+    "scan_legacy_gate", "make_legacy_gate_proof", "legacy_gate_home",
+    "verify_legacy_gate_proof", "discover_legacy_dbs",
+    "LEGACY_GATE_SCANNER_VERSION", "LEGACY_GATE_TABLES",
     "LIVE_STATUSES", "TERMINAL_STATUSES", "UNMIGRATABLE_CLASSES",
 ]
 
@@ -1549,4 +1564,660 @@ def deletion_readiness(db: Any = None, *,
         "store_status": status,
         "production_imports": production_imports,
         "test_imports": test_imports,
+    }
+
+
+# ── wave 20: legacy deletion gate ────────────────────────────────────
+#
+# Physically deleting ``nomorals/scheduler/scheduler.py`` is gated on
+# per-owner-machine proof that no live legacy row remains anywhere
+# that machine stores data.  Wave 15/16 proved zero imports; this is
+# the runtime-data half.  The gate is deliberately boring and
+# fail-closed:
+#
+# * ``scan_legacy_gate`` opens every database under ``$NM_HOME/data``
+#   read-only (``mode=ro`` + ``query_only``; the write adapter raises)
+#   and never creates, checkpoints, or mutates anything.  A database
+#   it cannot read, a schema it cannot interpret, an orphan companion
+#   row, a migrated row with no ledger provenance — all are named
+#   blockers, never skipped and never read as zero.
+# * Live rows are classified by the *same* planner the migration
+#   uses (dry-run integration): would-migrate / already-canonical /
+#   unmigratable-with-class.  Any live row blocks deletion, even a
+#   migratable one — migrate first, then re-prove.
+# * ``make_legacy_gate_proof`` freezes a scan into a record (machine
+#   label, timestamp, counts, per-db legacy-content fingerprint,
+#   scanner version, verdict + named blockers) sealed with a digest
+#   over its own contents, so later edits are detectable.
+# * ``verify_legacy_gate_proof`` re-checks the digest, freshness, and
+#   — by re-scanning — that the fingerprint/counts/verdict still
+#   describe the machine.  A proof is evidence about one machine at
+#   one moment, not a permanent licence.
+# * Owner override is unlimited but never silent: forcing requires a
+#   written reason, the original blockers stay in the record, and the
+#   verdict is labelled ``ready_owner_forced``, never plain ``ready``.
+
+#: Bump when scanner semantics change; proofs name the version that
+#: produced them and verification flags a version drift by name.
+LEGACY_GATE_SCANNER_VERSION = "wave20-1"
+
+#: Every table the legacy engine / migration owns.  The fingerprint
+#: covers exactly these (schema + rows); unrelated canonical writes
+#: do not stale a proof, any legacy-row change does.
+LEGACY_GATE_TABLES = (
+    "scheduled_tasks", "cron_jobs", "reminders", "event_hooks",
+    "task_runs", "scheduler_migrations",
+    "scheduler_migration_journal", "scheduler_migration_lock",
+)
+
+#: Companion tables whose rows are owed work when orphaned (a hook /
+#: cron / reminder row with no parent task is state the census over
+#: ``scheduled_tasks`` alone would hide).  ``task_runs`` is history.
+_ORPHAN_COMPANIONS = ("cron_jobs", "reminders", "event_hooks")
+
+#: Columns without which a ``scheduled_tasks`` row cannot be honestly
+#: classified.  A partial schema is unknown, and unknown blocks.
+_GATE_REQUIRED_COLUMNS = ("task_id", "task_type", "action", "status",
+                          "parameters", "metadata")
+
+_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+#: Default proof freshness window for verification (owner-overridable,
+#: ``max_age_s=0`` means unlimited — labelled in the result).
+LEGACY_GATE_DEFAULT_MAX_AGE_S = 7 * 86400.0
+
+
+def legacy_gate_home(home: Any = None) -> Path:
+    """Resolve the data home: explicit > ``$NM_HOME`` > ``~/.nomorals``.
+
+    Never creates anything — a missing home is evidence to report,
+    not a directory to conjure into existence during a scan.
+    """
+    raw = str(home).strip() if home else ""
+    if not raw:
+        raw = (os.environ.get("NM_HOME") or "").strip() or "~/.nomorals"
+    return Path(raw).expanduser()
+
+
+def discover_legacy_dbs(home: Any = None) -> tuple[Path, list[Path], str | None]:
+    """``(home, db_paths, problem)`` for ``<home>/data`` databases.
+
+    ``problem`` is a named blocker string when the data directory is
+    missing/unreadable (unknown ≠ empty); an existing empty data
+    directory is a proven zero and returns no problem.
+    """
+    root = legacy_gate_home(home)
+    data = root / "data"
+    if not data.is_dir():
+        return root, [], (
+            f"data directory {data} does not exist — cannot prove "
+            "this is the right NM_HOME or that no legacy rows live "
+            "elsewhere on this machine")
+    try:
+        paths = sorted(
+            p for p in data.iterdir()
+            if p.is_file() and p.suffix.lower() in _DB_SUFFIXES)
+    except OSError as exc:
+        return root, [], f"data directory {data} unreadable: {exc}"
+    return root, paths, None
+
+
+class _ReadOnlyDb:
+    """Duck-typed ``Database`` twin over a read-only sqlite connection.
+
+    Lets the migration planner / dry-run run against a scanned file
+    with a hard guarantee: any write attempt raises instead of
+    landing.  ``query``/``query_one`` mirror the storage layer's
+    dict-row shape.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def query(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        cur = self._conn.execute(sql, tuple(params))
+        cols = [d[0] for d in cur.description or []]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def query_one(self, sql: str,
+                  params: tuple = ()) -> dict[str, Any] | None:
+        rows = self.query(sql, params)
+        return rows[0] if rows else None
+
+    def execute(self, *_a: Any, **_kw: Any) -> Any:
+        raise PermissionError(
+            "legacy gate scan is read-only — write attempted")
+
+    def transaction(self) -> Any:
+        raise PermissionError(
+            "legacy gate scan is read-only — transaction attempted")
+
+
+class _CanonicalListing:
+    """``list_jobs`` twin reading ``schedule_jobs`` from the same file,
+    so dry-run already/conflict detection sees the real canonical
+    store without constructing (or writing through) a scheduler."""
+
+    def __init__(self, db: _ReadOnlyDb) -> None:
+        self._db = db
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        if not _table_exists(self._db, "schedule_jobs"):
+            return []
+        cols = _columns(self._db, "schedule_jobs")
+        wanted = [c for c in ("id", "name", "spec", "kind",
+                              "payload_kind", "enabled", "timezone",
+                              "blackout_dates", "payload")
+                  if c in cols]
+        if "name" not in wanted:
+            return []
+        jobs = _rows(self._db,
+                     "SELECT " + ", ".join(wanted) + " FROM schedule_jobs")
+        for job in jobs:
+            raw = job.get("blackout_dates")
+            if isinstance(raw, str):
+                try:
+                    job["blackout_dates"] = json.loads(raw)
+                except ValueError:
+                    job["blackout_dates"] = None  # unknown: planner decides
+            if "enabled" in job and job["enabled"] is not None:
+                job["enabled"] = bool(job["enabled"])
+        return jobs
+
+
+def _canon_value(value: Any) -> Any:
+    if isinstance(value, bytes):
+        return {"__bytes_hex__": value.hex()}
+    if isinstance(value, float):
+        return repr(value)  # exact, no json rounding drift
+    return value
+
+
+def _legacy_fingerprint(db: _ReadOnlyDb,
+                        tables: dict[str, list[str]]) -> str:
+    """SHA-256 over legacy schema + every legacy row (order-free).
+
+    Scoped to legacy content on purpose: the daemon writing canonical
+    jobs must not stale a proof, but any legacy row appearing,
+    vanishing, or changing status must.
+    """
+    payload: dict[str, Any] = {}
+    for table in LEGACY_GATE_TABLES:
+        cols = tables.get(table)
+        if cols is None:
+            payload[table] = None
+            continue
+        rows = _rows(db, f"SELECT * FROM {table}")
+        canon = sorted(
+            json.dumps({k: _canon_value(v) for k, v in row.items()},
+                       sort_keys=True, default=str)
+            for row in rows)
+        payload[table] = {"columns": cols, "rows": canon}
+    blob = json.dumps(payload, sort_keys=True).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _scan_one_db(path: Path, *, now: float) -> dict[str, Any]:
+    """Read-only census + dry-run classification of one database file."""
+    entry: dict[str, Any] = {
+        "path": str(path), "name": path.name, "readable": False,
+        "tables_present": [], "legacy_tables_present": False,
+        "counts": {"live": 0, "would_migrate": 0, "already_canonical": 0,
+                   "unmigratable": 0, "migrated": 0, "terminal": 0,
+                   "orphan_companions": 0, "migrated_without_ledger": 0},
+        "by_status": {}, "by_kind": {}, "unmigratable": [],
+        "would_migrate": [], "already_canonical": [], "blockers": [],
+        "notes": [], "fingerprint": None, "file_sha256": None,
+        "size_bytes": None, "reconciled": False,
+    }
+    try:
+        entry["size_bytes"] = path.stat().st_size
+    except OSError as exc:
+        entry["blockers"].append(
+            {"class": "db_unreadable",
+             "reason": f"{path}: cannot stat ({exc}) — unknown, blocked"})
+        return entry
+    entry["file_sha256"] = _file_sha256(path)
+    uri = "file:" + _url_quote(str(path)) + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    except sqlite3.Error as exc:
+        entry["blockers"].append(
+            {"class": "db_unreadable",
+             "reason": f"{path}: cannot open read-only ({exc})"})
+        return entry
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        db = _ReadOnlyDb(conn)
+        try:
+            all_tables = [str(r["name"]) for r in db.query(
+                "SELECT name FROM sqlite_master WHERE type='table'")]
+        except sqlite3.Error as exc:
+            entry["blockers"].append(
+                {"class": "db_unreadable",
+                 "reason": f"{path}: not a readable SQLite database "
+                           f"({exc}) — its contents are unknown, blocked"})
+            return entry
+        entry["readable"] = True
+        tables = {t: _columns(db, t) for t in LEGACY_GATE_TABLES
+                  if t in all_tables}
+        entry["tables_present"] = sorted(tables)
+        entry["legacy_tables_present"] = bool(tables)
+        entry["fingerprint"] = _legacy_fingerprint(db, tables)
+        if not tables:
+            entry["reconciled"] = True
+            entry["notes"].append("no legacy tables in this database")
+            return entry
+
+        counts = entry["counts"]
+        # Orphan companions: owed-work rows the task census cannot see.
+        task_ids: set[str] = set()
+        if "scheduled_tasks" in tables and \
+                "task_id" in tables["scheduled_tasks"]:
+            task_ids = {str(r["task_id"]) for r in _rows(
+                db, "SELECT task_id FROM scheduled_tasks")}
+            dupes = [r for r in _rows(
+                db, "SELECT task_id, COUNT(*) AS n FROM scheduled_tasks "
+                    "GROUP BY task_id HAVING n > 1")]
+            for dupe in dupes:
+                entry["blockers"].append(
+                    {"class": "duplicate_task_id",
+                     "task_id": str(dupe.get("task_id")),
+                     "reason": f"{path.name}: task_id "
+                               f"{dupe.get('task_id')!r} appears "
+                               f"{dupe.get('n')} times — exactly-once "
+                               "migration cannot be proven over "
+                               "duplicate identities"})
+        for table in _ORPHAN_COMPANIONS:
+            if table not in tables or "task_id" not in tables[table]:
+                if table in tables:
+                    entry["blockers"].append(
+                        {"class": "schema_unknown",
+                         "reason": f"{path.name}: {table} has no "
+                                   "task_id column — cannot prove its "
+                                   "rows are parented"})
+                continue
+            orphans = [str(r["task_id"]) for r in _rows(
+                db, f"SELECT task_id FROM {table}")
+                if str(r["task_id"]) not in task_ids]
+            if orphans:
+                counts["orphan_companions"] += len(orphans)
+                entry["blockers"].append(
+                    {"class": "orphan_companion_rows",
+                     "reason": f"{path.name}: {len(orphans)} {table} "
+                               f"row(s) have no scheduled_tasks parent "
+                               f"({', '.join(sorted(orphans)[:10])}) — "
+                               "owed work the task census cannot see"})
+
+        if "scheduled_tasks" not in tables:
+            if any(t in tables for t in _ORPHAN_COMPANIONS):
+                entry["blockers"].append(
+                    {"class": "schema_unknown",
+                     "reason": f"{path.name}: companion legacy tables "
+                               "present without scheduled_tasks — "
+                               "cannot census live rows"})
+            entry["reconciled"] = not entry["blockers"]
+            return entry
+
+        missing = [c for c in _GATE_REQUIRED_COLUMNS
+                   if c not in tables["scheduled_tasks"]]
+        status = legacy_store_status(db)
+        entry["by_status"] = status["by_status"]
+        entry["by_kind"] = status["live_by_kind"]
+        counts["live"] = int(status["live_rows"])
+        counts["migrated"] = int(status["migrated_rows"])
+        counts["terminal"] = int(status["terminal_rows"])
+        if missing:
+            entry["blockers"].append(
+                {"class": "schema_unknown",
+                 "reason": f"{path.name}: scheduled_tasks is missing "
+                           f"column(s) {', '.join(missing)} — rows "
+                           "cannot be honestly classified"})
+            return entry
+
+        # Migrated status alone is not provenance: the migration
+        # writes ledger + mark in one transaction, so a migrated row
+        # with no ledger entry was flipped by something else and its
+        # canonical twin is unproven.
+        if counts["migrated"]:
+            ledger_ids: set[str] = set()
+            if "scheduler_migrations" in tables and \
+                    "task_id" in tables["scheduler_migrations"]:
+                ledger_ids = {str(r["task_id"]) for r in _rows(
+                    db, "SELECT task_id FROM scheduler_migrations")}
+            migrated_ids = {str(r["task_id"]) for r in _rows(
+                db, "SELECT task_id FROM scheduled_tasks "
+                    "WHERE status = ?", (MIGRATED_STATUS,))}
+            unproven = sorted(migrated_ids - ledger_ids)
+            if unproven:
+                counts["migrated_without_ledger"] = len(unproven)
+                entry["blockers"].append(
+                    {"class": "migrated_without_ledger",
+                     "reason": f"{path.name}: {len(unproven)} row(s) "
+                               f"marked migrated with no "
+                               f"scheduler_migrations ledger entry "
+                               f"({', '.join(unproven[:10])}) — "
+                               "canonical twin unproven"})
+
+        if "scheduler_migration_lock" in tables:
+            locks = _rows(db, "SELECT run_id, acquired_at "
+                              "FROM scheduler_migration_lock")
+            for lock in locks:
+                age = now - _num(lock.get("acquired_at"))
+                entry["notes"].append(
+                    f"migration lock row present (run "
+                    f"{lock.get('run_id')!r}, age {age:.0f}s"
+                    + (", stale — stealable" if age > _LOCK_STALE_S
+                       else ", fresh — a migration may be running")
+                    + ")")
+
+        # Dry-run integration: the real planner, read-only, so the
+        # gate shows exactly what `nm schedule migrate` would move,
+        # what is already canonical, and what cannot move (named).
+        if counts["live"]:
+            try:
+                dry = migrate_legacy_jobs(
+                    db, _CanonicalListing(db), dry_run=True, now=now)
+            except Exception as exc:  # noqa: BLE001 - named blocker
+                entry["blockers"].append(
+                    {"class": "dry_run_failed",
+                     "reason": f"{path.name}: migration dry-run "
+                               f"failed ({type(exc).__name__}: {exc}) "
+                               "— live rows unclassified, blocked"})
+                return entry
+            counts["would_migrate"] = len(dry["migrated"])
+            counts["already_canonical"] = len(dry["already"])
+            counts["unmigratable"] = len(dry["unmigrated"])
+            entry["would_migrate"] = [
+                {"task_id": e.get("task_id"), "kind": e.get("kind"),
+                 "canonical_name": e.get("canonical_name"),
+                 "extra_jobs": e.get("extra_jobs") or [],
+                 "caveats": e.get("caveats") or []}
+                for e in dry["migrated"]]
+            entry["already_canonical"] = [
+                {"task_id": e.get("task_id"), "kind": e.get("kind"),
+                 "canonical_name": e.get("canonical_name"),
+                 "reason": e.get("reason")}
+                for e in dry["already"]]
+            entry["unmigratable"] = [
+                {"task_id": e.get("task_id"), "kind": e.get("kind"),
+                 "class": e.get("class"), "reason": e.get("reason")}
+                for e in dry["unmigrated"]]
+            entry["reconciled"] = bool(
+                dry.get("counts", {}).get("reconciled"))
+            if not entry["reconciled"]:
+                entry["blockers"].append(
+                    {"class": "counts_unreconciled",
+                     "reason": f"{path.name}: live rows do not "
+                               "reconcile with dry-run outcomes "
+                               f"({dry.get('counts')})"})
+        else:
+            entry["reconciled"] = True
+        return entry
+    finally:
+        conn.close()
+
+
+def scan_legacy_gate(home: Any = None, *,
+                     db_paths: Any = None,
+                     now: float | None = None) -> dict[str, Any]:
+    """Read-only deletion-gate scan of one machine's data home.
+
+    Scans every ``*.db``/``*.sqlite``/``*.sqlite3`` under
+    ``<home>/data`` (``home``: explicit > ``$NM_HOME`` >
+    ``~/.nomorals``), or exactly ``db_paths`` when given.  Writes
+    nothing, creates nothing.  Verdict ``ready`` only when every
+    scanned database is readable, reconciled, and free of live /
+    orphan / unproven rows; anything unknown is a named blocker.
+    """
+    at = now if now is not None else time.time()
+    blockers: list[dict[str, Any]] = []
+    if db_paths is not None:
+        root = legacy_gate_home(home)
+        paths = [Path(p).expanduser() for p in db_paths]
+        if not paths:
+            blockers.append(
+                {"class": "no_databases_named",
+                 "reason": "explicit db_paths was empty — nothing "
+                           "was proven"})
+    else:
+        root, paths, problem = discover_legacy_dbs(home)
+        if problem:
+            blockers.append({"class": "data_dir_unknown",
+                             "reason": problem})
+    dbs = [_scan_one_db(p, now=at) for p in paths]
+    for entry in dbs:
+        blockers.extend(entry["blockers"])
+        live = entry["counts"]["live"]
+        if live:
+            blockers.append(
+                {"class": "live_rows_remain", "db": entry["name"],
+                 "reason": f"{entry['name']}: {live} live legacy "
+                           f"row(s) remain "
+                           f"({entry['counts']['would_migrate']} would "
+                           f"migrate, "
+                           f"{entry['counts']['already_canonical']} "
+                           f"already canonical awaiting mark, "
+                           f"{entry['counts']['unmigratable']} "
+                           "unmigratable) — run `nm schedule migrate`, "
+                           "resolve each unmigratable row by name, "
+                           "then re-scan"})
+            for row in entry["unmigratable"]:
+                blockers.append(
+                    {"class": row.get("class") or "unmigratable",
+                     "db": entry["name"],
+                     "task_id": row.get("task_id"),
+                     "reason": f"{entry['name']}: {row.get('task_id')} "
+                               f"({row.get('kind')}): {row.get('reason')}"})
+    totals = {"dbs_scanned": len(dbs),
+              "dbs_with_legacy_tables": sum(
+                  1 for d in dbs if d["legacy_tables_present"]),
+              "dbs_unreadable": sum(1 for d in dbs if not d["readable"])}
+    for key in ("live", "would_migrate", "already_canonical",
+                "unmigratable", "migrated", "terminal",
+                "orphan_companions", "migrated_without_ledger"):
+        totals[key] = sum(d["counts"][key] for d in dbs)
+    fingerprint = hashlib.sha256(json.dumps(
+        {d["path"]: d["fingerprint"] for d in dbs},
+        sort_keys=True).encode()).hexdigest()
+    return {
+        "scanner_version": LEGACY_GATE_SCANNER_VERSION,
+        "scanned_at": at,
+        "scanned_at_iso": datetime.fromtimestamp(
+            at, tz=timezone.utc).isoformat(),
+        "home": str(root),
+        "explicit_db_paths": db_paths is not None,
+        "dbs": dbs,
+        "totals": totals,
+        "blockers": blockers,
+        "fingerprint": fingerprint,
+        "verdict": "ready" if not blockers else "blocked",
+        "read_only": True,
+    }
+
+
+def _proof_digest(proof: dict[str, Any]) -> str:
+    body = {k: v for k, v in proof.items() if k != "proof_digest"}
+    return hashlib.sha256(json.dumps(
+        body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def make_legacy_gate_proof(scan: dict[str, Any], *,
+                           machine_label: str | None = None,
+                           owner_force_reason: str | None = None,
+                           now: float | None = None) -> dict[str, Any]:
+    """Freeze a scan into a digest-sealed proof record.
+
+    ``owner_force_reason`` is the unlimited owner override: it must
+    be a non-empty written reason, it never edits the blockers or the
+    scan verdict, and the effective verdict is labelled
+    ``ready_owner_forced`` so no reader can mistake it for a clean
+    proof.  Forcing a clean scan is recorded too (labelled, with
+    zero blockers overridden).
+    """
+    at = now if now is not None else float(scan.get("scanned_at")
+                                           or time.time())
+    label = (machine_label or "").strip() \
+        or (os.environ.get("NM_MACHINE_LABEL") or "").strip() \
+        or socket.gethostname() or "unknown-machine"
+    forced = owner_force_reason is not None
+    if forced and not str(owner_force_reason).strip():
+        raise ValueError(
+            "owner force requires a written reason — an unlabelled "
+            "override is exactly what this gate exists to prevent")
+    proof: dict[str, Any] = {
+        "schema": "nomorals.legacy_gate_proof/1",
+        "scanner_version": scan.get("scanner_version"),
+        "machine_label": label,
+        "created_at": at,
+        "created_at_iso": datetime.fromtimestamp(
+            at, tz=timezone.utc).isoformat(),
+        "home": scan.get("home"),
+        "explicit_db_paths": bool(scan.get("explicit_db_paths")),
+        "fingerprint": scan.get("fingerprint"),
+        "totals": scan.get("totals"),
+        "verdict": scan.get("verdict"),
+        "blockers": scan.get("blockers") or [],
+        "dbs": [{
+            "path": d.get("path"), "name": d.get("name"),
+            "readable": d.get("readable"),
+            "tables_present": d.get("tables_present"),
+            "counts": d.get("counts"),
+            "fingerprint": d.get("fingerprint"),
+            "file_sha256": d.get("file_sha256"),
+            "size_bytes": d.get("size_bytes"),
+            "would_migrate": d.get("would_migrate"),
+            "already_canonical": d.get("already_canonical"),
+            "unmigratable": d.get("unmigratable"),
+        } for d in scan.get("dbs") or []],
+        "owner_force": ({
+            "forced": True,
+            "reason": str(owner_force_reason).strip(),
+            "blockers_overridden": len(scan.get("blockers") or []),
+            "label": "OWNER FORCED — deletion proceeds on owner "
+                     "authority, not on a clean scan; the blockers "
+                     "above were overridden, not resolved",
+        } if forced else {"forced": False}),
+        "effective_verdict": (
+            "ready_owner_forced" if forced
+            else scan.get("verdict")),
+        "scope_note": "This proof covers only the databases listed, "
+                      "on the machine labelled, at created_at. Every "
+                      "owner machine needs its own proof; deleting "
+                      "the legacy module does not delete legacy "
+                      "tables or history.",
+    }
+    proof["proof_digest"] = _proof_digest(proof)
+    return proof
+
+
+def verify_legacy_gate_proof(proof: dict[str, Any], *,
+                             home: Any = None,
+                             machine_label: str | None = None,
+                             max_age_s: float | None = None,
+                             now: float | None = None) -> dict[str, Any]:
+    """Re-check a proof: digest, freshness, and current machine state.
+
+    Re-scans the proof's home (or ``home`` override) and compares
+    fingerprint, totals, and verdict.  ``max_age_s=0`` disables the
+    freshness bound (labelled in the result); the default is
+    :data:`LEGACY_GATE_DEFAULT_MAX_AGE_S`.  A forced proof verifies
+    as forced — ``ok`` speaks to the record's integrity/currency,
+    ``effective_verdict`` keeps the override label.
+    """
+    at = now if now is not None else time.time()
+    problems: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(proof, dict) \
+            or proof.get("schema") != "nomorals.legacy_gate_proof/1":
+        return {"ok": False, "verdict": "blocked",
+                "effective_verdict": "blocked", "forced": False,
+                "problems": ["not a nomorals.legacy_gate_proof/1 "
+                             "record"], "warnings": []}
+    if proof.get("proof_digest") != _proof_digest(proof):
+        problems.append(
+            "proof digest mismatch — the record was edited after "
+            "creation (tamper or corruption); regenerate it")
+    if proof.get("scanner_version") != LEGACY_GATE_SCANNER_VERSION:
+        warnings.append(
+            f"proof was made by scanner "
+            f"{proof.get('scanner_version')!r}, current is "
+            f"{LEGACY_GATE_SCANNER_VERSION!r} — re-scan comparison "
+            "below uses current semantics")
+    created = _num(proof.get("created_at"), -1.0)
+    age = at - created if created > 0 else None
+    bound = LEGACY_GATE_DEFAULT_MAX_AGE_S if max_age_s is None \
+        else float(max_age_s)
+    if age is None:
+        problems.append("proof has no usable created_at timestamp")
+    elif age < -300:
+        problems.append(
+            f"proof created_at is {-age:.0f}s in the future — "
+            "clock or record cannot be trusted")
+    elif bound > 0 and age > bound:
+        problems.append(
+            f"proof is stale: {age / 86400:.1f} days old, bound is "
+            f"{bound / 86400:.1f} days — re-scan this machine")
+    elif bound == 0:
+        warnings.append("freshness bound disabled by caller "
+                        "(max_age_s=0, unlimited)")
+    if machine_label and machine_label.strip() \
+            and machine_label.strip() != proof.get("machine_label"):
+        problems.append(
+            f"machine label mismatch: proof is for "
+            f"{proof.get('machine_label')!r}, expected "
+            f"{machine_label.strip()!r}")
+
+    scan_home = home if home is not None else proof.get("home")
+    db_paths = [d.get("path") for d in proof.get("dbs") or []
+                if d.get("path")] \
+        if proof.get("explicit_db_paths") else None
+    rescan = scan_legacy_gate(scan_home, db_paths=db_paths, now=at)
+    if rescan["fingerprint"] != proof.get("fingerprint"):
+        problems.append(
+            "legacy-content fingerprint changed since the proof — "
+            "legacy rows were added/removed/changed; the proof no "
+            "longer describes this machine")
+    if rescan["totals"] != proof.get("totals"):
+        problems.append(
+            f"counts changed since the proof: proof "
+            f"{proof.get('totals')} vs now {rescan['totals']}")
+    if rescan["verdict"] != proof.get("verdict"):
+        problems.append(
+            f"verdict changed since the proof: proof "
+            f"{proof.get('verdict')!r} vs now {rescan['verdict']!r}")
+    forced = bool((proof.get("owner_force") or {}).get("forced"))
+    if forced:
+        warnings.append(
+            "OWNER FORCED proof: "
+            f"{(proof.get('owner_force') or {}).get('reason')!r} — "
+            f"{len(proof.get('blockers') or [])} blocker(s) were "
+            "overridden, not resolved")
+    effective = proof.get("effective_verdict") or proof.get("verdict")
+    ok = not problems and effective in ("ready", "ready_owner_forced")
+    return {
+        "ok": ok,
+        "verdict": proof.get("verdict"),
+        "effective_verdict": effective,
+        "forced": forced,
+        "machine_label": proof.get("machine_label"),
+        "age_s": age,
+        "max_age_s": bound,
+        "fingerprint_match": rescan["fingerprint"]
+        == proof.get("fingerprint"),
+        "current_totals": rescan["totals"],
+        "current_verdict": rescan["verdict"],
+        "problems": problems,
+        "warnings": warnings,
     }

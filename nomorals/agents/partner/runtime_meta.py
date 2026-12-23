@@ -5447,7 +5447,8 @@ class RuntimeMetaMixin:
         and translates the last error into an actionable hint: bad key,
         dead model id, rate limit, or network.
         """
-        from concurrent.futures import ThreadPoolExecutor
+        from ...core.farm_executor import (
+            FarmThreadPoolExecutor as ThreadPoolExecutor)
         from ...core.errors import (
             is_auth_error,
             is_not_found_error,
@@ -5483,7 +5484,8 @@ class RuntimeMetaMixin:
         # Parallel: sequential probes would cost sum(health timeouts).
         live: dict[str, tuple[bool, float, str]] = {}
         with ThreadPoolExecutor(max_workers=max(1, len(names)),
-                                thread_name_prefix="providers-probe") as pool:
+                                thread_name_prefix="providers-probe",
+                                work_kind="io") as pool:  # provider health probes
             for name, ok, elapsed, detail in pool.map(_probe, names):
                 live[name] = (ok, elapsed, detail)
 
@@ -6018,6 +6020,10 @@ class RuntimeMetaMixin:
 
         reply, error, location = "", "", ""
         timed_out = False
+        # Tour probe: arbitrary command dispatch with abandonment
+        # timeout semantics on a throwaway thread; honest unknown,
+        # deliberately not farm-routed (a wedged probe must not
+        # occupy a shared lane past its timeout).
         with _cf.ThreadPoolExecutor(max_workers=1,
                                      thread_name_prefix="tour") as _ex:
             fut = _ex.submit(_run)

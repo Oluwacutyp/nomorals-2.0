@@ -476,7 +476,8 @@ def grab_number_cascade(
                 workers=min(8, len(names)),
                 interactive_reserve=1,
             aging_s=5.0,
-                thread_name_prefix="nm-accounts-temp-sms") as pool:
+                thread_name_prefix="nm-accounts-temp-sms",
+            work_kind="io") as pool:  # provider probes
             futures = [pool.submit(_probe_one, n, key=n) for n in names]
             probed = [f.result() for f in futures]
     for prov_name, prov, note in probed:
