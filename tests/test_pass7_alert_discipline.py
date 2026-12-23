@@ -82,6 +82,10 @@ class FakeGateway:
 def make_partner(**kw):
     base = dict(
         owner_chats="telegram:111",
+        # Destination validation (2026-12-06): a push target is
+        # the owner's only when its chat id IS a bound owner
+        # user id — owner_chats alone never binds identity.
+        owner_sender_ids="111",
         proactive_enabled=True,
         proactive_briefing=True,
         proactive_watchers=True,

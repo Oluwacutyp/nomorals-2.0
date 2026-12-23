@@ -264,11 +264,26 @@ def _pending(runtime):
 # ── item 1: the money ask never fires without money intent ────────
 
 
-def _finance_registry():
-    from nomorals.finance.tools import register as register_finance
-    reg = ToolRegistry(SimpleNamespace())
+def _finance_registry(turn_text):
+    """The production registration path: tools.finance.register
+    binds the (per-call) context into the context-first finance
+    family; the turn text rides ctx.loop_ctx exactly as the brain
+    threads it. Registering finance.tools raw and passing a
+    context= dict was a shape no production caller produces."""
+    from nomorals.tools.finance import register as register_finance
+    ctx = SimpleNamespace(loop_ctx={"turn_text": turn_text})
+    reg = ToolRegistry(ctx)
     register_finance(reg)
     return reg
+
+
+def _finance_call(reg):
+    from nomorals.core.policy import CapabilitySet
+    # Bare contexts are deny-closed (CR-7); finance_send declares
+    # capability="finance", granted explicitly as the tool loop does.
+    return reg.call("finance_send",
+                    capabilities=CapabilitySet.of("finance"),
+                    to="", amount="5k")
 
 
 def test_play_turn_never_emits_money_ask(monkeypatch, tmp_path):
@@ -276,10 +291,10 @@ def test_play_turn_never_emits_money_ask(monkeypatch, tmp_path):
     recipient after an unrelated /play. The tool refuses with a
     structured error — the slot-fill ask never fires."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    reg = _finance_registry()
-    out = reg.call("finance_send",
-                   context={"turn_text": "/play cheap thrills"},
-                   to="", amount="5k")
+    reg = _finance_registry("/play cheap thrills")
+    denied = reg.call("finance_send", to="", amount="5k")
+    assert not denied.ok  # no grant, no dispatch (CR-7)
+    out = _finance_call(reg)
     assert out.ok, out
     assert out.value.get("ok") is False, out.value
     assert "ask" not in out.value, out.value
@@ -291,10 +306,8 @@ def test_send_5k_still_asks_for_recipient(monkeypatch, tmp_path):
     """The legitimate slot-fill survives: a turn that IS a transfer
     with an amount but no recipient still asks who to send it to."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    reg = _finance_registry()
-    out = reg.call("finance_send",
-                   context={"turn_text": "send 5k"},
-                   to="", amount="5k")
+    reg = _finance_registry("send 5k")
+    out = _finance_call(reg)
     assert out.ok, out
     assert out.value.get("needs") == "recipient", out.value
     assert out.value.get("ask") == "who should I send it to?", out.value
@@ -307,11 +320,19 @@ def test_generate_with_tools_threads_turn_text():
     transfer from the LLM's hallucinated args. The tool loop is
     stubbed — only the threading is pinned."""
     brain = object.__new__(PartnerBrain)
+    # __init__ normally binds context/settings; generate_with_tools
+    # reads the owner grant off context.capabilities (CR-7), so the
+    # double must carry the same shape a real brain carries.
+    from nomorals.core.policy import CapabilitySet
+    brain.context = SimpleNamespace(capabilities=CapabilitySet.all())
+    brain.settings = SimpleNamespace()
     captured: dict = {}
+    captured_kw: dict = {}
 
     class _FakeLoop:
         def run(self, *args, **kwargs):
             captured.update(kwargs.get("loop_ctx") or {})
+            captured_kw.update(kwargs)
             return SimpleNamespace(parts=[], trace=[])
 
     brain._tool_loop = lambda: _FakeLoop()
@@ -321,6 +342,9 @@ def test_generate_with_tools_threads_turn_text():
                       text="send 5k to ada", sender="4242")
     brain.generate_with_tools(msg)
     assert captured.get("turn_text") == "send 5k to ada", captured
+    # the owner grant rides along explicitly, never an empty set
+    assert captured_kw.get("capabilities") is not None, captured_kw
+    assert captured_kw["capabilities"].grants("finance")
 
 
 def test_send_money_both_empty_is_error_not_ask(tmp_path):

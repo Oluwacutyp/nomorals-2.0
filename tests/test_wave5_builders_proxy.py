@@ -307,21 +307,39 @@ def test_lanes_ordered_isolated_unlimited(monkeypatch):
     assert dept.resolve_workers(items=64) == 3
 
 
-def test_parallel_probes_faster_than_serial():
+def test_parallel_probes_run_concurrently():
+    # Concurrency is proven at the server (max in-flight), not
+    # by a wall-clock ratio: under shard contention a ratio
+    # flakes even when the lanes are truly parallel (wave-20:
+    # parallel 1.15s vs serial 1.02s on a throttled cell).
     class Slow(_Backend):
-        delay_s = 0.05
+        delay_s = 0.1
+        lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+
+        def do_GET(self):  # noqa: N802
+            with Slow.lock:
+                Slow.in_flight += 1
+                Slow.max_in_flight = max(Slow.max_in_flight,
+                                         Slow.in_flight)
+            try:
+                super().do_GET()
+            finally:
+                with Slow.lock:
+                    Slow.in_flight -= 1
 
     backend = _serve(Slow)
     try:
         targets = [("127.0.0.1", backend.server_port)] * 12
-        t0 = time.perf_counter()
         serial = [dept.probe_backend(h, p) for h, p in targets]
-        serial_s = time.perf_counter() - t0
-        t0 = time.perf_counter()
+        assert Slow.max_in_flight == 1
+        Slow.max_in_flight = 0
         parallel = dept.parallel_probes(targets, workers=8)
-        parallel_s = time.perf_counter() - t0
         assert all(r["ok"] for r in serial + parallel)
-        assert parallel_s < serial_s / 2
+        # 8 lanes against a 100ms backend: several probes must
+        # overlap in flight (a serialized lane pool shows 1).
+        assert Slow.max_in_flight >= 4, Slow.max_in_flight
     finally:
         backend.shutdown()
         backend.server_close()

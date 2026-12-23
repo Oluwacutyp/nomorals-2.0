@@ -241,6 +241,12 @@ def _dept_workload(i: int) -> int:
     return total + len(blob)
 
 
+from ..core.lanes import declare_work_kind as _declare_work_kind
+
+_declare_work_kind(_dept_workload, "cpu")  # picklable, pure CPU
+del _declare_work_kind
+
+
 def demo() -> dict[str, Any]:
     from .images import OP_ALLOWLIST
     from .jobs import resolve_job_workers
@@ -290,7 +296,8 @@ def parallel_proof() -> dict[str, Any]:
     from ..core.lanes import (BACKGROUND, INTERACTIVE,
                               PriorityLaneExecutor)
     started = time.perf_counter()
-    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1)
+    executor = PriorityLaneExecutor(workers=4, interactive_reserve=1,
+                                    work_kind="unknown")
     try:
         slow = [executor.submit(time.sleep, 0.3,
                                 priority=BACKGROUND)
@@ -335,7 +342,10 @@ def speed_proof() -> dict[str, Any]:
     t0 = time.perf_counter()
     serial = [_dept_workload(i) for i in items]
     serial_s = time.perf_counter() - t0
-    executor = PriorityLaneExecutor(workers=8, interactive_reserve=1)
+    # _dept_workload is module-level picklable CPU work: declare cpu
+    # so the proof measures the real off-lane route, not GIL threads.
+    executor = PriorityLaneExecutor(workers=8, interactive_reserve=1,
+                                    work_kind="cpu")
     try:
         t0 = time.perf_counter()
         futs = [executor.submit(_dept_workload, i) for i in items]

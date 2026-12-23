@@ -354,8 +354,12 @@ def test_tool_registered_in_agent_modules():
 def test_tool_call_binds(tmp_path):
     from types import SimpleNamespace as NS
 
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools.registry import ToolRegistry
-    registry = ToolRegistry(NS(db=None, settings=None))
+    # Explicit minimal grant: bare contexts are deny-closed (CR-7).
+    registry = ToolRegistry(NS(
+        db=None, settings=None,
+        capabilities=CapabilitySet.of("db.read")))
     registry.register_builtins()
     assert "marketdesk" in registry._tools
     out = registry.call("marketdesk", action="status")

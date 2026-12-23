@@ -229,7 +229,9 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-impossible-digest") as lanes:
+                thread_name_prefix="nm-impossible-digest",
+                # Injected digestion/prior-art fns: mixed, observed.
+                work_kind="unknown") as lanes:
             futures = [lanes.submit(fn, job, priority=BACKGROUND,
                                     key=key_of(job)) for job in jobs]
             return [future.result() for future in futures]

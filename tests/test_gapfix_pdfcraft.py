@@ -383,30 +383,74 @@ class ParityTests(unittest.TestCase):
 
 
 class AttributionTests(unittest.TestCase):
+    def _synthetic_clone(self, tmp):
+        """A hermetic upstream clone + attribution TOML pinning its
+        real hashes — the match/tamper paths verify anywhere, not
+        only on a box carrying the echelon-mining clone."""
+        import hashlib
+        clone = Path(tmp) / "clone"
+        (clone / "crates").mkdir(parents=True)
+        body = b"// synthetic upstream unit\n"
+        (clone / "crates" / "unit.rs").write_bytes(body)
+        data = {"asset": [
+            {"path": "crates/unit.rs", "kind": "upstream",
+             "sha256": hashlib.sha256(body).hexdigest()},
+            {"path": "nomorals/documents/pdfcraft/model.py",
+             "kind": "devon",
+             "derives_from": ["crates/unit.rs"]},
+        ]}
+        toml = Path(tmp) / "attribution.toml"
+        toml.write_text(_dump_toml(data), encoding="utf-8")
+        return clone, toml, data
+
     def test_attribution_loads_and_verifies(self):
         data = load_attribution(ATTRIBUTION_TOML)
         self.assertTrue(data["asset"])
-        result = verify_attribution(
-            ATTRIBUTION_TOML,
-            clone_root=Path(__file__).parent.parent.parent
-            / "echelon-mining" / "repos" / "storytold" / "pdfcraft")
+        upstream = [a for a in data["asset"]
+                    if a.get("kind", "upstream") == "upstream"]
+        clone_root = (Path(__file__).parent.parent.parent
+                      / "echelon-mining" / "repos" / "storytold"
+                      / "pdfcraft")
+        result = verify_attribution(ATTRIBUTION_TOML,
+                                    clone_root=clone_root)
         self.assertEqual(result["failed"], 0, json.dumps(result, indent=2))
         self.assertGreater(result["checked"], 0)
-        self.assertTrue(all(e["status"] == "match"
-                            for e in result["entries"]
-                            if e["kind"] == "upstream"))
+        if clone_root.is_dir():
+            # On a box with the real clone every upstream pin matches.
+            self.assertEqual(result["skipped"], 0)
+            self.assertTrue(all(e["status"] == "match"
+                                for e in result["entries"]
+                                if e["kind"] == "upstream"))
+        else:
+            # No clone: upstream entries report skipped with the
+            # reason named — never a silent pass, never a fake match.
+            self.assertEqual(result["skipped"], len(upstream))
+            self.assertTrue(all(
+                e["status"] == "skipped"
+                and "not on disk" in e["detail"]
+                for e in result["entries"] if e["kind"] == "upstream"))
+        # The match path itself, hermetically:
+        with tempfile.TemporaryDirectory() as tmp:
+            clone, toml, _ = self._synthetic_clone(tmp)
+            result = verify_attribution(toml, clone_root=clone)
+            self.assertEqual(result["failed"], 0, result)
+            self.assertEqual(result["skipped"], 0)
+            self.assertEqual(
+                {e["status"] for e in result["entries"]},
+                {"match", "noted"})
 
     def test_attribution_fails_on_tampered_sha(self):
         with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp) / "bad.toml"
-            data = load_attribution(ATTRIBUTION_TOML)
+            clone, _toml, data = self._synthetic_clone(tmp)
             data["asset"][0]["sha256"] = "0" * 64
+            bad = Path(tmp) / "bad.toml"
             bad.write_text(_dump_toml(data), encoding="utf-8")
-            result = verify_attribution(
-                bad,
-                clone_root=Path(__file__).parent.parent.parent
-                / "echelon-mining" / "repos" / "storytold" / "pdfcraft")
+            result = verify_attribution(bad, clone_root=clone)
             self.assertGreater(result["failed"], 0)
+            failed = [e for e in result["entries"]
+                      if e["status"] == "fail"]
+            self.assertEqual(len(failed), 1)
+            self.assertIn("sha256 mismatch", failed[0]["detail"])
 
     def test_every_devon_module_names_upstream_units(self):
         data = load_attribution(ATTRIBUTION_TOML)
@@ -419,7 +463,11 @@ class AttributionTests(unittest.TestCase):
 
 class ToolTests(unittest.TestCase):
     def _registry(self) -> ToolRegistry:
+        from nomorals.core.policy import CapabilitySet
         registry = ToolRegistry(context=SimpleNamespace(
+            # Explicit minimal grant: bare contexts are deny-closed
+            # (CR-7) and pagewise declares capability=fs.write.
+            capabilities=CapabilitySet.of("fs.write"),
             settings=Settings()))
         registry.register_builtins()
         return registry

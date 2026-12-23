@@ -631,8 +631,12 @@ class ProducerCensusTests(unittest.TestCase):
         # excluded to 84.  The rebase onto main added one more
         # producer: the weekly red-team tick publish in
         # nomorals/tools/scheduling.py, so producers are 105.
-        self.assertEqual(summary["producers"], 105)
-        self.assertEqual(summary["excluded"], 84)
+        # Wave-21 re-census: finance alerts consolidated into
+        # finance/tools (producers 104), weekly-review producer
+        # renamed to _run_tick_locked, 4 organs_bus event-bus
+        # publishes excluded (excluded 88).
+        self.assertEqual(summary["producers"], 104)
+        self.assertEqual(summary["excluded"], 88)
 
 
 if __name__ == "__main__":

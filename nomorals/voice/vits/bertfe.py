@@ -60,9 +60,13 @@ class BERTFrontEnd:
 
 
 def default_cache_dir():
-    """Voice model store directory for TinyBERT weights."""
-    try:
-        from nomorals.voice.model_files import voice_model_dir
-        return voice_model_dir()
-    except Exception:
-        return os.path.join(os.path.expanduser("~"), ".nomorals", "voice", "models")
+    """Voice model store directory for TinyBERT weights.
+
+    NM_HOME seam: ``<NM_HOME>/voice/models`` (the old code
+    imported a ``voice_model_dir`` that never existed in
+    ``model_files`` and silently fell back to a hardcoded
+    ``~/.nomorals`` path on every call).
+    """
+    from nomorals.core.paths import nm_path
+
+    return str(nm_path("voice", "models"))

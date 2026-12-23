@@ -195,7 +195,8 @@ def download_many(
 
     with PriorityLaneExecutor(
             workers=workers,
-            thread_name_prefix="nm-music-download") as lanes:
+            thread_name_prefix="nm-music-download",
+                work_kind="io") as lanes:
         futures = [lanes.submit(
             lambda src=src, q=q: download(src, query=q,
                                           fetch_fn=fetch_fn),

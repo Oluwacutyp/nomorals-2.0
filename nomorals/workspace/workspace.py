@@ -515,7 +515,8 @@ class Workspace:
     def submit(self, fn: Callable[..., Any], *args: Any,
                affinity: str = "balanced", priority: int = 0,
                vcpu: str = "", name: str = "",
-               timeout: float = 0.0) -> tuple[str, Future]:
+               timeout: float = 0.0,
+               work_kind: str = "") -> tuple[str, Future]:
         """Assign work to the best core.  Returns ``(vcpu_name, future)``.
 
         ``affinity`` = "io" | "cpu" | "balanced" hints at the kind of
@@ -531,6 +532,11 @@ class Workspace:
         (priority >= 10) is admitted past backpressure by the core
         itself (owner reserve), so it never waits behind a backlog.
         """
+        if work_kind and affinity == "balanced":
+            from ..core.lanes import normalize_work_kind
+            kind = normalize_work_kind(work_kind)
+            if kind in ("io", "cpu"):
+                affinity = kind
         with self._lock:
             self.stats["dispatched"] += 1
         tried: set[str] = set()
@@ -548,7 +554,7 @@ class Workspace:
                 tried.add(target.name)
                 future = target.submit(
                     fn, *args, priority=priority, name=name,
-                    timeout=timeout,
+                    timeout=timeout, work_kind=work_kind,
                     # Unpinned dispatch never blocks the caller behind
                     # one core's backpressure: bounded admission, then
                     # fail over to the next core (or grow, below).
@@ -567,6 +573,7 @@ class Workspace:
                 target = self._pick_excluding(affinity, tried)
                 future = target.submit(fn, *args, priority=priority,
                                        name=name, timeout=timeout,
+                                       work_kind=work_kind,
                                        admission_timeout=1.0)
                 return target.name, future
             except Exception as exc:  # noqa: BLE001
@@ -604,12 +611,13 @@ class Workspace:
 
     def map(self, fn: Callable[..., Any], iterable: Iterable[Any], *,
             affinity: str = "balanced", priority: int = 0,
-            timeout: float = 0.0) -> list[Future]:
+            timeout: float = 0.0,
+            work_kind: str = "") -> list[Future]:
         """Submit ``fn(x)`` for every ``x``.  Returns Futures in order."""
         futures: list[Future] = []
         for x in iterable:
             _, fut = self.submit(fn, x, affinity=affinity, priority=priority,
-                                 timeout=timeout,
+                                 timeout=timeout, work_kind=work_kind,
                                  name=getattr(fn, "__name__", "map"))
             futures.append(fut)
         return futures

@@ -108,7 +108,8 @@ def play_many(queries: List[str], *, workers: Optional[int] = None,
 
     with PriorityLaneExecutor(
             workers=workers,
-            thread_name_prefix="nm-music-play") as lanes:
+            thread_name_prefix="nm-music-play",
+            work_kind="io") as lanes:
         futures = [lanes.submit(
             lambda q=q: play_via_registry(q, **kwargs),
             priority=INTERACTIVE if owner else STANDARD,

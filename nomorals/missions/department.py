@@ -319,7 +319,10 @@ class MissionPipeline:
                    else sizing["owner_reserve"])
         self._lanes = PriorityLaneExecutor(
             width, interactive_reserve=min(reserve, max(0, width - 1)),
-            thread_name_prefix="nm-missions", department="missions")
+            thread_name_prefix="nm-missions", department="missions",
+            # Generic door: mission steps mix model/tool waits and
+            # local work; per-job work_kind= declares physics.
+            work_kind="unknown")
         self._lock = threading.Lock()
         self._submitted = 0
         self._completed = 0
@@ -332,7 +335,7 @@ class MissionPipeline:
     def submit(self, fn: Callable[..., Any], *args: Any,
                mission_id: str = "", priority: int = 0,
                owner: bool = False, background: bool = False,
-               action: str = "mission_run",
+               action: str = "mission_run", work_kind: str = "",
                **kwargs: Any) -> Future:
         """Queue one unit of mission work; returns a Future.
 
@@ -384,9 +387,48 @@ class MissionPipeline:
 
         with self._lock:
             self._submitted += 1
+        key = f"mission:{mission_id}" if mission_id else None
+        # cpu/blocking submit fn itself: the _run wrapper closure
+        # cannot cross a process boundary and is refused for
+        # blocking. Outcome grading rides a done callback there;
+        # io/unknown keep the wrapper exactly as before.
+        from nomorals.core.lanes import normalize_work_kind
+        if work_kind and normalize_work_kind(work_kind) in (
+                "cpu", "blocking_native"):
+            future = self._lanes.submit(
+                fn, *args, priority=lane, key=key,
+                work_kind=work_kind, **kwargs)
+
+            def _record(done: Future) -> None:
+                result = None
+                failed = done.cancelled()
+                if not failed:
+                    try:
+                        result = done.result()
+                    except Exception:  # noqa: BLE001 - graded below
+                        failed = True
+                with self._lock:
+                    if failed:
+                        self._failed += 1
+                    else:
+                        self._completed += 1
+                status = getattr(result, "status", None)
+                if not failed and isinstance(status, str) and status:
+                    success, label = terminal_label(status)
+                    record_mission_outcome(
+                        action, success, status=label,
+                        detail=f"mission {status}",
+                        latency_ms=(time.monotonic() - started) * 1000)
+                else:
+                    record_mission_outcome(
+                        action, not failed,
+                        detail="errored" if failed else "",
+                        latency_ms=(time.monotonic() - started) * 1000)
+
+            future.add_done_callback(_record)
+            return future
         return self._lanes.submit(
-            _run, priority=lane,
-            key=f"mission:{mission_id}" if mission_id else None)
+            _run, priority=lane, key=key, work_kind=work_kind)
 
     def run_many(self, items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run item dicts in parallel; results in input order.
@@ -402,6 +444,7 @@ class MissionPipeline:
             owner=bool(item.get("owner")),
             background=bool(item.get("background")),
             action=str(item.get("action") or "mission_run"),
+            work_kind=str(item.get("work_kind") or ""),
             **(item.get("kwargs") or {})) for item in items]
         out: list[dict[str, Any]] = []
         for fut in futures:

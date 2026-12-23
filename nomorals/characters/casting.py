@@ -45,7 +45,11 @@ def _score_parallel(cands, fn):
             workers=min(16, max(4, len(cands))),
             interactive_reserve=1,
             aging_s=5.0,
-            thread_name_prefix="nm-characters-cast") as pool:
+            thread_name_prefix="nm-characters-cast",
+            # Pure scoring is cpu-leaning but fn is a closure over
+            # roster/graph state: cpu routing cannot cross, so
+            # honest unknown + observed stats, never a fake route.
+            work_kind="unknown") as pool:
         futures = [pool.submit(fn, c, key=c.id) for c in cands]
         return [(c, *f.result()) for c, f in zip(cands, futures)]
 

@@ -344,6 +344,13 @@ LEASE_NONE_REASONS: dict[str, str] = {
         "and proven invoked db-less — the owner-success test "
         "calls it on a bare registry — so a lease would refuse "
         "legitimate calls under fail-closed."),
+    "games_stat_points": (
+        "Owner stat-point reconciliation: backfill applies "
+        "pending keyed XP awards and grants owed points "
+        "exactly-once (idempotent rerun grants 0, never claws "
+        "back, level_applied fences re-grants) and ledger is "
+        "a read. SQLite single-writer plus the award ledger "
+        "is the fence; no static resource a lease could name."),
     # ── fs.delete ──
     "__snapshot_prune_tick__": (
         "Prune suppresses OSError on every unlink, so a "

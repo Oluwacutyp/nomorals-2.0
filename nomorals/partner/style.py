@@ -715,7 +715,7 @@ _PLATFORM_HARD_CAPS: dict[str, int] = {
     "telegram": 4096,
     "telegram-bot": 4096,
     "telegram-personal": 4096,
-    "whatsapp": 4000,
+    "whatsapp": 65536,
     "discord": 2000,
     "sms": 160,
     "web": 8000,

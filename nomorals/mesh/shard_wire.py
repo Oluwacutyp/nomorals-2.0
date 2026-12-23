@@ -165,7 +165,9 @@ class HubShardService:
         self._lanes = PriorityLaneExecutor(
             workers=max(2, int(width)),
             interactive_reserve=max(1, int(reserve)),
-            thread_name_prefix=f"nm-shard-{box.node_id}")
+            thread_name_prefix=f"nm-shard-{box.node_id}",
+            # Accept = local apply + replica forwarding mix.
+            work_kind="unknown")
         self._metrics = {"accepts": 0, "owner_lane": 0, "replicas": 0,
                          "membership": 0, "handoffs": 0,
                          "stale_rejected": 0, "bad_requests": 0}
@@ -640,7 +642,8 @@ class ShardWireTransport:
                 run_group(group)
         else:
             with ThreadPoolExecutor(
-                    max_workers=min(width, len(ordered))) as pool:
+                    max_workers=min(width, len(ordered)),
+                    work_kind="unknown") as pool:
                 list(pool.map(run_group, ordered))
         done = [r for r in results if r is not None]
         applied = sum(1 for r in done

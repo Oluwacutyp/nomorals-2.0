@@ -117,7 +117,8 @@ def parallel_reads(urls: list[str], *,
     else:
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=pool_size,
-                                thread_name_prefix="browser-read") as pool:
+                                thread_name_prefix="browser-read",
+                                work_kind="io") as pool:
             rows = dict(zip(unique, pool.map(_one, unique)))
     return [rows[url] for url in urls]
 

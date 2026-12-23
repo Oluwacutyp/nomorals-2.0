@@ -69,6 +69,7 @@ vocal. The caller (``voice.rvc_bridge``) turns that into the honest
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from types import SimpleNamespace
@@ -131,7 +132,13 @@ def load_model(pth_path: str, config: Any = None) -> dict[str, Any]:
     try:
         cpt = torch.load(str(pth_path), map_location="cpu",
                          weights_only=True)
-    except Exception:
+    except Exception as exc:
+        # Legacy checkpoints pickle non-tensor config; the
+        # unrestricted load is the documented fallback, named
+        # loudly because it executes pickle from the file.
+        logging.getLogger(__name__).warning(
+            "weights_only load failed for %s (%s); falling back "
+            "to unrestricted torch.load", pth_path, exc)
         cpt = torch.load(str(pth_path), map_location="cpu")
     if not isinstance(cpt, dict) or "config" not in cpt or "weight" not in cpt:
         raise ValueError(f"not an RVC checkpoint: {pth_path}")

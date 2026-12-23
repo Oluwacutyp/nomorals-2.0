@@ -175,7 +175,8 @@ class EnrichmentChain:
 
             with PriorityLaneExecutor(
                     workers=min(len(wired), 8),
-                    thread_name_prefix="nm-enrich-hop") as lanes:
+                    thread_name_prefix="nm-enrich-hop",
+                    work_kind="io") as lanes:
                 for name, value, s, m in lanes.map(_one, wired):
                     hop_values[name] = value
                     steps.extend(s)
@@ -247,7 +248,8 @@ class EnrichmentChain:
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-enrich-batch") as lanes:
+                thread_name_prefix="nm-enrich-batch",
+                work_kind="io") as lanes:
             futures = [lanes.submit(
                 self.resolve, item,
                 priority=INTERACTIVE if owner else STANDARD,

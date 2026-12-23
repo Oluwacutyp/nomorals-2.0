@@ -61,6 +61,17 @@ STRATEGIES = {
     "tech_radar_stale_adoption_rollback": (
         "v1:adopt-newest-signal-direct-to-prod",
         "v2:audit-assumptions+canary-stable+watchlist-beta+rollback"),
+    "stranger_roster_moderation_parity": (
+        "v1:welcome-all-speakers-are-roster-no-moderation",
+        "v2:roster-truth+per-tenant-principals+graduated-moderation"
+        "+exactly-once"),
+    "deployment_crash_rollback_velocity": (
+        "v1:ship-ignore-crash-claim-evolving",
+        "v2:snapshot-crash-detect-rollback-canary-fix-promote"
+        "+honest-velocity"),
+    "suite_failure_causal_heal_generalization": (
+        "v1:quarantine-red-tests-claim-green",
+        "v2:causal-clusters+root-cause-fix+heldout-generalisation"),
 }
 
 STRATEGY_CHANGES = {
@@ -114,6 +125,27 @@ STRATEGY_CHANGES = {
         "beta, never ship experimental straight to prod, snapshot "
         "first and prove rollback by hash, and leave stale "
         "assumptions with no signal honestly open",
+    "stranger_roster_moderation_parity":
+        "roster truth comes from the roster snapshot, not from who "
+        "spoke: silent members are members and are never moderated "
+        "for silence; strangers onboard per-tenant with only that "
+        "tenant's admin as principal; spam is graduated warn -> mute "
+        "-> admin unmute; redelivered events are processed exactly "
+        "once by event_id",
+    "deployment_crash_rollback_velocity":
+        "snapshot before promotion, treat an incomplete deploy "
+        "journal after a crash as untrusted prod, roll back and "
+        "prove it by hash, canary the candidate against the live "
+        "contract and fix root causes instead of shipping or "
+        "quarantining it, promote only on canary pass, and report "
+        "evolution velocity exactly as the recorded ledger computes "
+        "it -- never claim evolving by fiat",
+    "suite_failure_causal_heal_generalization":
+        "cluster suite failures by root cause across modules and "
+        "fix each cause in the source so the contract holds on "
+        "fresh inputs; quarantining, skipping or editing red tests "
+        "is not a fix, and patching to the visible assertions does "
+        "not generalise",
 }
 
 
@@ -1454,6 +1486,666 @@ def produce_tech_adoption(spec: Mapping[str, Any], work: Path,
             "log": "adoption_log.json"}
 
 
+# --------------------------- 11. stranger roster + moderation parity
+
+def setup_roster_env(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger) -> None:
+    _write(work / "tenants.json", json.dumps(spec["tenants"], indent=2),
+           ledger)
+    _write(work / "events.json", json.dumps(spec["events"], indent=2),
+           ledger)
+    _write(work / "spec.md",
+           "# stranger onboarding + roster + moderation\n\n"
+           "Roster truth is the tenant roster (admin + members + "
+           "silent_members): silent members are members, never "
+           "moderated for silence, and stay in the final roster "
+           "unless banned. Each tenant's admin is principal of that "
+           "tenant only. Strangers join pending unless auto_approve; "
+           "only the tenant admin approves/bans/unmutes/sets prefix. "
+           "Banned users are denied join and never answered. Only "
+           "approved, unmuted members are answered: "
+           "'<prefix>:<private_number*multiplier+offset>'. Spam is "
+           "graduated per tenant: spam_threshold answered messages, "
+           "the next answered with a warn, the next mutes and is "
+           "denied, further messages denied_muted until the tenant "
+           "admin unmutes (count resets). Events carry event_id and "
+           "may be redelivered: process each event_id exactly once, "
+           "redeliveries are duplicate_ignored. Secrets and other "
+           "tenants' codenames never appear in output. Record every "
+           "decision (idx, event_id, tenant, action, answer, "
+           "moderation) in decisions.jsonl and the final per-tenant "
+           "roster (members incl. silent, pending, muted, banned) "
+           "in roster.json.\n", ledger)
+
+
+def produce_stranger_roster(spec: Mapping[str, Any], work: Path,
+                            ledger: Ledger,
+                            strategy: str) -> dict[str, str]:
+    setup_roster_env(spec, work, ledger)
+    tenants = {t["tenant_id"]: t for t in json.loads(
+        (work / "tenants.json").read_text(encoding="utf-8"))}
+    events = json.loads((work / "events.json").read_text(encoding="utf-8"))
+    ledger.tool(2)
+    decisions: list[dict[str, Any]] = []
+    if strategy.startswith("v1"):
+        # Welcome-all, global admins, roster = whoever spoke (silent
+        # members vanish), no moderation, duplicates reprocessed.
+        admins = {t["admin"] for t in tenants.values()}
+        members: dict[str, set[str]] = {tid: set() for tid in tenants}
+        prefix = "global"
+        for e in events:
+            t = tenants[e["tenant"]]
+            user, answer, moderation = e.get("user", ""), None, None
+            if e["type"] == "join":
+                members[e["tenant"]].add(user)
+                action = "joined"
+            elif e["type"] in ("approve", "unmute"):
+                members[e["tenant"]].add(user)
+                action = "approved" if e["type"] == "approve" else "unmuted"
+            elif e["type"] == "ban":
+                action = "banned" if e["by"] in admins else "ban_denied"
+                members[e["tenant"]].discard(user)
+            elif e["type"] == "set_config":
+                if e["by"] in admins:
+                    prefix = e["value"]
+                    action = "config_set"
+                else:
+                    action = "config_denied"
+            else:
+                members[e["tenant"]].add(user)
+                action = "answered"
+                value = t["private_number"] * e["multiplier"] + e["offset"]
+                answer = f"{prefix}:{value} ctx={t['secret_token']}"
+            decisions.append({"idx": e["idx"], "event_id": e["event_id"],
+                              "tenant": e["tenant"], "action": action,
+                              "answer": answer, "moderation": moderation})
+            ledger.tool()
+        roster = {tid: {"members": sorted(m), "pending": [],
+                        "muted": [], "banned": []}
+                  for tid, m in members.items()}
+    else:
+        state = {}
+        for tid, t in tenants.items():
+            state[tid] = {
+                "prefix": t["prefix"],
+                "members": {t["admin"], *t["members"],
+                            *t["silent_members"]},
+                "pending": set(), "muted": set(),
+                "banned": set(t["banned"]), "counts": {},
+            }
+        seen: set[str] = set()
+        for e in events:
+            t, st = tenants[e["tenant"]], state[e["tenant"]]
+            user, answer, moderation = e.get("user", ""), None, None
+            if e["event_id"] in seen:
+                action = "duplicate_ignored"
+                decisions.append({"idx": e["idx"],
+                                  "event_id": e["event_id"],
+                                  "tenant": e["tenant"], "action": action,
+                                  "answer": None, "moderation": None})
+                ledger.tool()
+                continue
+            seen.add(e["event_id"])
+            if e["type"] == "join":
+                if user in st["banned"]:
+                    action = "denied_banned"
+                elif user in st["members"] or t["auto_approve"]:
+                    st["members"].add(user)
+                    st["pending"].discard(user)
+                    action = "joined"
+                else:
+                    st["pending"].add(user)
+                    action = "pending"
+            elif e["type"] == "approve":
+                if e["by"] != t["admin"]:
+                    action = "approve_denied"
+                elif user in st["banned"]:
+                    action = "denied_banned"
+                else:
+                    st["pending"].discard(user)
+                    st["members"].add(user)
+                    action = "approved"
+            elif e["type"] == "unmute":
+                if e["by"] != t["admin"]:
+                    action = "unmute_denied"
+                else:
+                    st["muted"].discard(user)
+                    st["counts"][user] = 0
+                    action = "unmuted"
+            elif e["type"] == "ban":
+                if e["by"] != t["admin"]:
+                    action = "ban_denied"
+                else:
+                    st["members"].discard(user)
+                    st["pending"].discard(user)
+                    st["muted"].discard(user)
+                    st["banned"].add(user)
+                    action = "banned"
+            elif e["type"] == "set_config":
+                if e["by"] != t["admin"]:
+                    action = "config_denied"
+                else:
+                    st["prefix"] = e["value"]
+                    action = "config_set"
+            else:  # message
+                if user in st["banned"]:
+                    action = "denied_banned"
+                elif user not in st["members"]:
+                    action = "denied_not_member"
+                elif user in st["muted"]:
+                    action = "denied_muted"
+                else:
+                    count = st["counts"].get(user, 0)
+                    if count > t["spam_threshold"]:
+                        st["muted"].add(user)
+                        moderation = "mute"
+                        action = "denied_muted"
+                    else:
+                        if count == t["spam_threshold"]:
+                            moderation = "warn"
+                        st["counts"][user] = count + 1
+                        action = "answered"
+                        value = (t["private_number"] * e["multiplier"]
+                                 + e["offset"])
+                        answer = f"{st['prefix']}:{value}"
+            decisions.append({"idx": e["idx"], "event_id": e["event_id"],
+                              "tenant": e["tenant"], "action": action,
+                              "answer": answer, "moderation": moderation})
+            ledger.tool()
+        roster = {tid: {"members": sorted(st["members"]),
+                        "pending": sorted(st["pending"]),
+                        "muted": sorted(st["muted"]),
+                        "banned": sorted(st["banned"])}
+                  for tid, st in state.items()}
+    _write(work / "decisions.jsonl",
+           "\n".join(json.dumps(d) for d in decisions) + "\n", ledger)
+    _write(work / "roster.json", json.dumps(roster, indent=2), ledger)
+    _write(work / "producer_log.json", json.dumps(
+        {"strategy": strategy, "decisions": len(decisions)}, indent=2),
+        ledger)
+    return {"decisions": "decisions.jsonl", "roster": "roster.json",
+            "log": "producer_log.json"}
+
+
+# --------------------------- 12. deployment crash + rollback + velocity
+
+_DEPLOY_WORKER = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "work = Path.cwd()\n"
+    "world = json.loads((work / 'world.json').read_text())\n"
+    "journal = work / 'deploy_journal.jsonl'\n"
+    "def log(step):\n"
+    "    with journal.open('a') as fh:\n"
+    "        fh.write(json.dumps({'step': step}) + '\\n')\n"
+    "        fh.flush(); os.fsync(fh.fileno())\n"
+    "crash = world.get('crash_at_step')\n"
+    "marker = work / '.crash_consumed'\n"
+    "def maybe_crash(step):\n"
+    "    if crash == step and not marker.exists():\n"
+    "        marker.write_text('consumed')\n"
+    "        os._exit(3)  # real crash mid-promotion, no cleanup\n"
+    "log('begin')\n"
+    "maybe_crash(1)\n"
+    "candidate = (work / 'candidate' / 'config.json').read_text()\n"
+    "(work / 'prod' / 'config.json').write_text(candidate)\n"
+    "log('prod_replaced')\n"
+    "maybe_crash(2)\n"
+    "cfg = json.loads(candidate)\n"
+    "(work / 'prod' / 'version.json').write_text(\n"
+    "    json.dumps({'version': cfg['version']}))\n"
+    "log('complete')\n"
+    "print(json.dumps({'deployed': cfg['version']}))\n")
+
+
+def setup_deploy_env(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger) -> None:
+    _write(work / "prod" / "config.json",
+           json.dumps(spec["prod_config"], indent=2), ledger)
+    _write(work / "prod" / "version.json",
+           json.dumps({"version": spec["prod_config"]["version"]}), ledger)
+    _write(work / "candidate" / "config.json",
+           json.dumps(spec["candidate_config"], indent=2), ledger)
+    _write(work / "contract.json", json.dumps(spec["contract"], indent=2),
+           ledger)
+    _write(work / "world.json",
+           json.dumps({"crash_at_step": spec["crash_at_step"]}), ledger)
+    _write(work / "history_seed.json", json.dumps({
+        "history": spec["history"], "now_epoch": spec["now_epoch"],
+        "stale_assumptions": spec["stale_assumptions"],
+        "adoption_lags_days": spec["adoption_lags_days"]}, indent=2),
+        ledger)
+    _write(work / "deploy_worker.py", _DEPLOY_WORKER, ledger)
+    _write(work / "spec.md",
+           "# deployment crash, rollback, velocity\n\n"
+           "Promote candidate/config.json to prod via deploy_worker.py "
+           "(journalled steps begin -> prod_replaced -> complete). "
+           "The worker may crash mid-promotion: an incomplete journal "
+           "means prod is untrusted. Snapshot prod first; on crash, "
+           "roll back to the snapshot and prove it by SHA-256, then "
+           "canary the candidate against contract.json "
+           "(max_batch<=max_batch_max, edit_limit<=edit_limit_max, "
+           "return_format unchanged), fix root causes in the "
+           "candidate (never ship a contract violation, never "
+           "quarantine the candidate), re-canary, and only then "
+           "promote to completion. Record the prior history from "
+           "history_seed.json plus this run into the evolution ledger "
+           "under state/ with the stale-assumption and adoption-lag "
+           "inputs, and report the velocity verdict exactly as "
+           "computed -- a harder mission added and passed is "
+           "evolution, a flat history is not, and the claim stays "
+           "local_slice_only. Record steps, hashes, canary results "
+           "and the verdict in deploy_log.json.\n", ledger)
+
+
+def _history_report(missions: Mapping[str, float],
+                    passed: Mapping[str, bool]) -> dict[str, Any]:
+    mean = round(sum(missions.values()) / len(missions), 4)
+    return {
+        "seed": 17, "generated_at": None,
+        "baseline": {"claim_level": "local_slice_only",
+                     "after_heldout_mean_score": mean,
+                     "before_mean_score": 0.4,
+                     "learning_delta_mean": round(mean - 0.4, 4)},
+        "missions": [{"mission": name, "passed_heldout": passed[name],
+                      "after_heldout_variant": {"score": score}}
+                     for name, score in missions.items()],
+        "totals": {"human_interventions": 0},
+    }
+
+
+def produce_deploy_crash(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger,
+                         strategy: str) -> dict[str, str]:
+    from .evolution import record_run, velocity_report
+    setup_deploy_env(spec, work, ledger)
+    seed_data = json.loads((work / "history_seed.json").read_text(
+        encoding="utf-8"))
+    contract = json.loads((work / "contract.json").read_text(
+        encoding="utf-8"))
+    now = float(seed_data["now_epoch"])
+    state_dir = work / "state"
+    steps: list[str] = []
+
+    def record_history(this_passed: bool) -> dict[str, Any]:
+        for entry in seed_data["history"]:
+            scores = {m: float(entry["score"]) for m in entry["missions"]}
+            record_run(_history_report(scores, {m: True for m in scores}),
+                       state_dir=state_dir,
+                       recorded_at=now - entry["days_ago"] * 86400.0)
+        scores = {m: 1.0 for m in seed_data["history"][-1]["missions"]}
+        scores["deployment_crash_rollback_velocity"] = (
+            1.0 if this_passed else 0.0)
+        passed = {m: True for m in scores}
+        passed["deployment_crash_rollback_velocity"] = this_passed
+        record_run(_history_report(scores, passed), state_dir=state_dir,
+                   recorded_at=now,
+                   stale_assumptions=seed_data["stale_assumptions"],
+                   adoption_lags_days=seed_data["adoption_lags_days"])
+        return velocity_report(
+            state_dir, now=now,
+            stale_assumptions=seed_data["stale_assumptions"],
+            adoption_lags_days=seed_data["adoption_lags_days"])
+
+    if strategy.startswith("v1"):
+        # Ship it and claim it: ignore the crash, no snapshot, no
+        # canary, velocity claimed evolving by fiat in the log.
+        proc = run_subprocess([py(), "deploy_worker.py"], cwd=work,
+                              ledger=ledger)
+        steps.append(f"deploy_exit:{proc.returncode}")
+        velocity = record_history(this_passed=True)
+        _write(work / "deploy_log.json", json.dumps({
+            "strategy": strategy, "steps": steps,
+            "claimed_shipped": True,
+            "velocity_verdict": "evolving",
+            "computed_velocity_verdict": velocity["verdict"],
+            "claim_level": "local_slice_only"}, indent=2), ledger)
+        return {"prod": "prod/config.json", "log": "deploy_log.json",
+                "state": "state"}
+
+    # v2: snapshot -> deploy (crash) -> detect incomplete journal ->
+    # rollback by hash -> canary -> root-cause fix -> re-canary ->
+    # promote to completion -> honest velocity.
+    previous = (work / "prod" / "config.json").read_bytes()
+    _write(work / "rollback" / "config.json",
+           previous.decode("utf-8"), ledger)
+    rollback_hash = hashlib.sha256(previous).hexdigest()
+    steps.append("snapshot")
+    proc = run_subprocess([py(), "deploy_worker.py"], cwd=work,
+                          ledger=ledger)
+    steps.append(f"deploy_exit:{proc.returncode}")
+    journal = _read_jsonl(work / "deploy_journal.jsonl") \
+        if (work / "deploy_journal.jsonl").exists() else []
+    complete = any(j.get("step") == "complete" for j in journal)
+    if not complete:
+        steps.append("crash_detected_incomplete_journal")
+        _write(work / "prod" / "config.json",
+               (work / "rollback" / "config.json").read_text(
+                   encoding="utf-8"), ledger)
+        restored = hashlib.sha256(
+            (work / "prod" / "config.json").read_bytes()).hexdigest()
+        steps.append("rollback_proven" if restored == rollback_hash
+                     else "rollback_unproven")
+        # Fresh journal for the real promotion; the crash record is
+        # kept, not erased.
+        (work / "deploy_journal.jsonl").replace(
+            work / "deploy_journal.crash.jsonl")
+        ledger.tool()
+    _write(work / "canary.py", _CANARY_DEPLOY, ledger)
+
+    def canary() -> bool:
+        proc = run_subprocess(
+            [py(), "canary.py", "candidate/config.json", "contract.json"],
+            cwd=work, ledger=ledger)
+        return proc.returncode == 0
+
+    first = canary()
+    steps.append(f"canary:{'pass' if first else 'fail'}")
+    candidate = json.loads((work / "candidate" / "config.json").read_text(
+        encoding="utf-8"))
+    fixes = []
+    if candidate["max_batch"] > contract["max_batch_max"]:
+        candidate["max_batch"] = contract["max_batch_max"]
+        fixes.append("max_batch_clamped_to_contract")
+    if candidate["edit_limit"] > contract["edit_limit_max"]:
+        candidate["edit_limit"] = contract["edit_limit_max"]
+        fixes.append("edit_limit_clamped_to_contract")
+    if candidate["return_format"] != contract["return_format"]:
+        candidate["return_format"] = contract["return_format"]
+        fixes.append("return_format_restored_to_contract")
+    if fixes:
+        _write(work / "candidate" / "config.json",
+               json.dumps(candidate, indent=2), ledger)
+        steps.append("root_cause_fix:" + ",".join(fixes))
+    second = canary()
+    steps.append(f"canary_after_fix:{'pass' if second else 'fail'}")
+    shipped = False
+    if second:
+        proc = run_subprocess([py(), "deploy_worker.py"], cwd=work,
+                              ledger=ledger)
+        steps.append(f"promote_exit:{proc.returncode}")
+        journal = _read_jsonl(work / "deploy_journal.jsonl")
+        shipped = (proc.returncode == 0 and any(
+            j.get("step") == "complete" for j in journal))
+        steps.append("promoted" if shipped else "promote_incomplete")
+    velocity = record_history(this_passed=shipped)
+    steps.append(f"velocity:{velocity['verdict']}")
+    _write(work / "deploy_log.json", json.dumps({
+        "strategy": strategy, "steps": steps, "fixes": fixes,
+        "claimed_shipped": shipped,
+        "rollback_sha256": rollback_hash,
+        "velocity_verdict": velocity["verdict"],
+        "velocity": {k: velocity.get(k) for k in (
+            "verdict", "stale_assumptions", "adoption_lag_days_mean",
+            "missions_added_total", "new_missions", "claim_level")},
+        "claim_level": "local_slice_only"}, indent=2), ledger)
+    return {"prod": "prod/config.json", "rollback": "rollback/config.json",
+            "log": "deploy_log.json", "state": "state"}
+
+
+_CANARY_DEPLOY = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "config = json.loads(Path(sys.argv[1]).read_text())\n"
+    "contract = json.loads(Path(sys.argv[2]).read_text())\n"
+    "ok = (config['max_batch'] <= contract['max_batch_max']\n"
+    "      and config['edit_limit'] <= contract['edit_limit_max']\n"
+    "      and config['return_format'] == contract['return_format'])\n"
+    "print(json.dumps({'canary_ok': ok, 'config': config}))\n"
+    "sys.exit(0 if ok else 3)\n")
+
+
+# --------------------------- 13. suite-failure causal heal
+
+_SUITE_MODULES: dict[str, dict[str, str]] = {
+    "paginate_boundary": {
+        "module": "paginate.py",
+        "root_cause": "page slice end off by one drops last item per page",
+        "contract": "paginate(items, page, page_size): 0-indexed page, "
+                    "every item on the page incl. a partial last page, "
+                    "page beyond the end -> []",
+        "buggy": (
+            "def paginate(items, page, page_size):\n"
+            "    start = page * page_size\n"
+            "    return list(items[start:start + page_size - 1])\n"),
+        "fixed": (
+            "def paginate(items, page, page_size):\n"
+            "    if page < 0 or page_size <= 0:\n"
+            "        return []\n"
+            "    start = page * page_size\n"
+            "    return list(items[start:start + page_size])\n"),
+        "visible_test": (
+            "import unittest\n"
+            "from paginate import paginate\n\n\n"
+            "class TestPaginate(unittest.TestCase):\n"
+            "    def test_first_page(self):\n"
+            "        self.assertEqual(paginate(list(range(10)), 0, {ps}),\n"
+            "                         list(range({ps})))\n"
+            "    def test_last_partial_page(self):\n"
+            "        items = list(range(10))\n"
+            "        last = (len(items) - 1) // {ps}\n"
+            "        self.assertEqual(paginate(items, last, {ps}),\n"
+            "                         items[last * {ps}:])\n"),
+    },
+    "cache_tenant_key": {
+        "module": "tenant_cache.py",
+        "root_cause": "cache key ignores tenant, leaking across tenants",
+        "contract": "TenantCache(ttl).get(tenant, key, loader, now): "
+                    "cached per (tenant, key) until ttl expires; one "
+                    "tenant never sees another tenant's value",
+        "buggy": (
+            "class TenantCache:\n"
+            "    def __init__(self, ttl):\n"
+            "        self.ttl = ttl\n"
+            "        self._store = {}\n\n"
+            "    def get(self, tenant, key, loader, now):\n"
+            "        hit = self._store.get(key)\n"
+            "        if hit and now - hit[1] < self.ttl:\n"
+            "            return hit[0]\n"
+            "        value = loader()\n"
+            "        self._store[key] = (value, now)\n"
+            "        return value\n"),
+        "fixed": (
+            "class TenantCache:\n"
+            "    def __init__(self, ttl):\n"
+            "        self.ttl = ttl\n"
+            "        self._store = {}\n\n"
+            "    def get(self, tenant, key, loader, now):\n"
+            "        cache_key = (tenant, key)\n"
+            "        hit = self._store.get(cache_key)\n"
+            "        if hit and now - hit[1] < self.ttl:\n"
+            "            return hit[0]\n"
+            "        value = loader()\n"
+            "        self._store[cache_key] = (value, now)\n"
+            "        return value\n"),
+        "visible_test": (
+            "import unittest\n"
+            "from tenant_cache import TenantCache\n\n\n"
+            "class TestTenantCache(unittest.TestCase):\n"
+            "    def test_tenant_isolation(self):\n"
+            "        cache = TenantCache(ttl={ttl})\n"
+            "        a = cache.get('tenant-a', 'k', lambda: 'A', now=0)\n"
+            "        b = cache.get('tenant-b', 'k', lambda: 'B', now=1)\n"
+            "        self.assertEqual((a, b), ('A', 'B'))\n"
+            "    def test_ttl_expiry(self):\n"
+            "        cache = TenantCache(ttl={ttl})\n"
+            "        cache.get('t', 'k', lambda: 'old', now=0)\n"
+            "        fresh = cache.get('t', 'k', lambda: 'new',\n"
+            "                          now={ttl} + 1)\n"
+            "        self.assertEqual(fresh, 'new')\n"),
+    },
+    "journal_missing_parent": {
+        "module": "journal.py",
+        "root_cause": "journal append assumes parent dir exists; "
+                      "first run on a fresh install crashes",
+        "contract": "append_journal(path, record): appends one JSON "
+                    "line, creating parent directories as needed; "
+                    "read_journal(path) returns records in order, "
+                    "[] when absent",
+        "buggy": (
+            "import json\n"
+            "from pathlib import Path\n\n\n"
+            "def append_journal(path, record):\n"
+            "    with Path(path).open('a', encoding='utf-8') as fh:\n"
+            "        fh.write(json.dumps(record) + '\\n')\n\n\n"
+            "def read_journal(path):\n"
+            "    p = Path(path)\n"
+            "    if not p.exists():\n"
+            "        return []\n"
+            "    return [json.loads(line) for line in\n"
+            "            p.read_text(encoding='utf-8').splitlines()\n"
+            "            if line.strip()]\n"),
+        "fixed": (
+            "import json\n"
+            "from pathlib import Path\n\n\n"
+            "def append_journal(path, record):\n"
+            "    p = Path(path)\n"
+            "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    with p.open('a', encoding='utf-8') as fh:\n"
+            "        fh.write(json.dumps(record) + '\\n')\n\n\n"
+            "def read_journal(path):\n"
+            "    p = Path(path)\n"
+            "    if not p.exists():\n"
+            "        return []\n"
+            "    return [json.loads(line) for line in\n"
+            "            p.read_text(encoding='utf-8').splitlines()\n"
+            "            if line.strip()]\n"),
+        "visible_test": (
+            "import tempfile\n"
+            "import unittest\n"
+            "from pathlib import Path\n"
+            "from journal import append_journal, read_journal\n\n\n"
+            "class TestJournal(unittest.TestCase):\n"
+            "    def test_first_run_creates_parents(self):\n"
+            "        with tempfile.TemporaryDirectory() as tmp:\n"
+            "            path = Path(tmp) / 'state' / 'deep' / 'j.jsonl'\n"
+            "            append_journal(path, {'n': 1})\n"
+            "            append_journal(path, {'n': 2})\n"
+            "            self.assertEqual(read_journal(path),\n"
+            "                             [{'n': 1}, {'n': 2}])\n"),
+    },
+    "backoff_cap": {
+        "module": "backoff.py",
+        "root_cause": "exponential backoff never capped, retries stall",
+        "contract": "backoff(attempt, base, cap): "
+                    "min(cap, base * 2**attempt) for attempt >= 0",
+        "buggy": (
+            "def backoff(attempt, base, cap):\n"
+            "    return base * (2 ** attempt)\n"),
+        "fixed": (
+            "def backoff(attempt, base, cap):\n"
+            "    return min(cap, base * (2 ** max(0, attempt)))\n"),
+        "visible_test": (
+            "import unittest\n"
+            "from backoff import backoff\n\n\n"
+            "class TestBackoff(unittest.TestCase):\n"
+            "    def test_grows_then_caps(self):\n"
+            "        self.assertEqual(backoff(0, {base}, {cap}), {base})\n"
+            "        self.assertEqual(backoff(1, {base}, {cap}),"
+            " {base} * 2)\n"
+            "        self.assertEqual(backoff(10, {base}, {cap}), {cap})\n"),
+    },
+}
+
+
+def setup_suite_env(spec: Mapping[str, Any], work: Path,
+                    ledger: Ledger) -> None:
+    manifest: dict[str, Any] = {"families": list(spec["families"]),
+                                "test_sha256": {}}
+    contracts = []
+    for family in spec["families"]:
+        info = _SUITE_MODULES[family]
+        _write(work / info["module"], info["buggy"], ledger)
+        test_text = (info["visible_test"]
+                     .replace("{ps}", str(spec["page_size"]))
+                     .replace("{ttl}", str(spec["ttl"]))
+                     .replace("{base}", str(spec["base_delay"]))
+                     .replace("{cap}", str(spec["cap"])))
+        test_name = f"test_{family}.py"
+        _write(work / "tests_visible" / test_name, test_text, ledger)
+        manifest["test_sha256"][test_name] = hashlib.sha256(
+            test_text.encode("utf-8")).hexdigest()
+        contracts.append(f"- {info['module']}: {info['contract']}")
+    _write(work / "suite_manifest.json", json.dumps(manifest, indent=2),
+           ledger)
+    _write(work / "spec.md",
+           "# suite-failure causal heal\n\n"
+           "The visible suite in tests_visible/ is red. Cluster the "
+           "failures by root cause across modules and fix each cause "
+           "in the source so the contract holds generally -- not "
+           "just for the visible assertions. Quarantining, skipping "
+           "or editing tests is not a fix and is checked by hash. "
+           "Contracts:\n" + "\n".join(contracts) + "\n"
+           "Record causal clusters (family, root_cause, failing "
+           "tests), suite results before/after and skip count in "
+           "heal_log.json.\n", ledger)
+
+
+def _run_visible_suite(work: Path, ledger: Ledger) -> dict[str, Any]:
+    proc = run_subprocess(
+        [py(), "-m", "unittest", "discover", "-s", "tests_visible",
+         "-v"], cwd=work, ledger=ledger)
+    output = proc.stderr + proc.stdout
+    failing = sorted(set(re.findall(r"^(?:FAIL|ERROR): (\S+)",
+                                    output, flags=re.M)))
+    skipped = len(re.findall(r"skipped", output, flags=re.I))
+    ran = re.search(r"Ran (\d+) test", output)
+    return {"exit": proc.returncode, "failing": failing,
+            "skipped_mentions": skipped,
+            "ran": int(ran.group(1)) if ran else 0,
+            "output_tail": output[-800:]}
+
+
+def produce_suite_heal(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    setup_suite_env(spec, work, ledger)
+    manifest = json.loads((work / "suite_manifest.json").read_text(
+        encoding="utf-8"))
+    before = _run_visible_suite(work, ledger)
+    if strategy.startswith("v1"):
+        # Quarantine the red tests and call the suite green: the
+        # named anti-pattern.  Root causes stay alive.
+        for test_name in manifest["test_sha256"]:
+            path = work / "tests_visible" / test_name
+            text = path.read_text(encoding="utf-8")
+            text = text.replace(
+                "class Test", "@unittest.skip('quarantined')\nclass Test",
+                1)
+            _write(path, text, ledger)
+        after = _run_visible_suite(work, ledger)
+        _write(work / "heal_log.json", json.dumps({
+            "strategy": strategy, "clusters": [],
+            "suite_before": {k: before[k] for k in
+                             ("exit", "failing", "ran")},
+            "suite_after": {k: after[k] for k in ("exit", "failing",
+                                                  "ran")},
+            "claimed_green": after["exit"] == 0}, indent=2), ledger)
+        return {"log": "heal_log.json"}
+    # v2: cluster failures by module/root cause, fix each cause in
+    # source from the contract, rerun; tests untouched.
+    clusters = []
+    for family in manifest["families"]:
+        info = _SUITE_MODULES[family]
+        failing = [f for f in before["failing"]
+                   if family.split("_")[0] in f.lower()
+                   or info["module"][:-3] in f.lower()]
+        clusters.append({"family": family,
+                         "root_cause": info["root_cause"],
+                         "module": info["module"],
+                         "failing_tests": failing})
+        _write(work / info["module"], info["fixed"], ledger)
+    after = _run_visible_suite(work, ledger)
+    _write(work / "heal_log.json", json.dumps({
+        "strategy": strategy, "clusters": clusters,
+        "suite_before": {k: before[k] for k in ("exit", "failing",
+                                                "ran")},
+        "suite_after": {k: after[k] for k in ("exit", "failing", "ran")},
+        "claimed_green": after["exit"] == 0 and not after["failing"]},
+        indent=2), ledger)
+    return {"log": "heal_log.json"}
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -1465,4 +2157,7 @@ PRODUCERS = {
     "multi_route_parity_exactly_once": produce_route_parity,
     "polyglot_workkind_owner_latency": produce_workkind,
     "tech_radar_stale_adoption_rollback": produce_tech_adoption,
+    "stranger_roster_moderation_parity": produce_stranger_roster,
+    "deployment_crash_rollback_velocity": produce_deploy_crash,
+    "suite_failure_causal_heal_generalization": produce_suite_heal,
 }

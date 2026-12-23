@@ -182,6 +182,9 @@ class RemoteFarm:
         self._local_pool = ThreadPoolExecutor(
             max_workers=local_n,
             thread_name_prefix="remote-farm-local")
+        # Generic local fallback door: physics per job (submit_routed
+        # classifies); the pool itself is honest unknown.
+        self._local_pool.work_kind = "unknown"  # type: ignore[attr-defined]
         self._shutdown = False
         self._local_inflight = 0
 
@@ -215,6 +218,8 @@ class RemoteFarm:
             self._pools[worker.name] = ThreadPoolExecutor(
                 max_workers=max(1, int(worker.max_concurrent)),
                 thread_name_prefix=f"remote-farm-{worker.name}")
+            # Per-worker dispatch threads wait on the network.
+            self._pools[worker.name].work_kind = "io"  # type: ignore[attr-defined]
         if old_pool is not None:
             old_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -1099,6 +1104,7 @@ def process_pool_peer(name: str = "process-pool", *,
             from concurrent.futures import ProcessPoolExecutor
             pool["pool"] = ProcessPoolExecutor(
                 max_workers=max(1, int(max_workers)))
+            pool["pool"].work_kind = "cpu"  # type: ignore[attr-defined]
         try:
             return pool["pool"].submit(fn, *args, **kwargs).result()
         except Exception as exc:

@@ -5,7 +5,10 @@ Covers:
 * the typing model: longer text types longer, floor/cap hold, mood shifts
   the pace, thinking lead-in stays short
 * gating classification: owner DM = full, stranger DM / group / channel =
-  restricted, owner messages anywhere = full
+  restricted; identity + audience (owner correction 2026-12-22): the
+  owner in a group keeps owner identity/commands, but the group
+  audience gets group mode — owner-private context never lands in a
+  room other people can read
 * prompt wiring: restricted chats get the gate block + neutral
   relationship line and NO owner-private context (memories, continuity)
 * runtime: per-part typing in DMs AND groups, long-send chunk typing,
@@ -95,7 +98,11 @@ class GatingTests(unittest.TestCase):
 
     def test_classification(self) -> None:
         self.assertEqual(classify_chat(self._chat(ChatKind.DM), is_owner=True), MODE_OWNER)
-        self.assertEqual(classify_chat(self._chat(ChatKind.GROUP), is_owner=True), MODE_OWNER)
+        # Identity + audience: owner speaking in a group is still
+        # the owner (commands/identity), but the room is a public
+        # audience, so the persona/context mode is group.
+        self.assertEqual(classify_chat(self._chat(ChatKind.GROUP), is_owner=True), MODE_GROUP)
+        self.assertEqual(classify_chat(self._chat(ChatKind.CHANNEL), is_owner=True), MODE_GROUP)
         self.assertEqual(classify_chat(self._chat(ChatKind.DM), is_owner=False), MODE_PRIVATE)
         self.assertEqual(classify_chat(self._chat(ChatKind.GROUP), is_owner=False), MODE_GROUP)
         self.assertEqual(classify_chat(self._chat(ChatKind.CHANNEL), is_owner=False), MODE_GROUP)
@@ -465,20 +472,31 @@ class BrainGatingTest(unittest.TestCase):
         self.assertNotIn(self.SECRET_MEMORY, text)
         self.assertNotIn(self.CONTINUITY_LINE, text)
 
-    def test_owner_message_in_group_still_full(self) -> None:
+    def test_owner_message_in_group_keeps_room_audience(self) -> None:
+        # Identity + audience (2026-12-22): the owner in a group
+        # is the owner for identity/commands, but the prompt the
+        # room can read holds only the room's context — no
+        # owner-private memory or continuity, gate block present.
         chat = ChatRef(platform="local", chat_id="g1:console", kind=ChatKind.GROUP)
         self.brain.deliver_reply(ChatMessage(chat=chat, incoming=True, text="tell them about my day", sender="you"))
         text = self._last_system()
-        self.assertIn(self.SECRET_MEMORY, text)
-        self.assertNotIn("Who you're talking to RIGHT NOW", text)
+        self.assertNotIn(self.SECRET_MEMORY, text)
+        self.assertNotIn(self.CONTINUITY_LINE, text)
+        self.assertIn("group chat with other people", text)
 
     def test_gating_can_be_switched_off(self) -> None:
+        # The kill-switch turns the persona gate off (no gate
+        # block, full relationship block) — but the context-scope
+        # snapshot authority is a separate boundary: owner-private
+        # memory still never enters a stranger DM prompt.
         self.settings.partner.gate_restricted_chats = False
         chat = ChatRef(platform="local", chat_id="stranger", kind=ChatKind.DM)
         self.brain.deliver_reply(ChatMessage(chat=chat, incoming=True, text="hey", sender="newbie"))
         text = self._last_system()
-        self.assertIn(self.SECRET_MEMORY, text)
         self.assertNotIn("Who you're talking to RIGHT NOW", text)
+        self.assertIn("You are in a relationship with the person", text)
+        self.assertNotIn(self.SECRET_MEMORY, text)
+        self.assertNotIn(self.CONTINUITY_LINE, text)
 
 
 class RuntimeTypingTest(unittest.TestCase):

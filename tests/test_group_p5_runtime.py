@@ -6,11 +6,12 @@ truth, menu absence, and ephemeral delivery end-to-end.
   attempts an execution.
 * WhatsApp's own menu text carries none of the P5 commands;
   the global catalog documents them all.
-* /balance in a telegram-bot group with the p5 ephemeral
-  switch on is delivered to the asker only: the adapter's
-  ephemeral verb first; on its refusal, the same text by DM
-  and nothing in the group; with the switch off, the reply
-  posts in the room as it always has.
+* /balance in a telegram-bot group is delivered to the asker
+  only: the adapter's ephemeral verb first; on its refusal,
+  the same text by DM and nothing in the group. Personal
+  state is a privacy floor (command-surface matrix:
+  ``private_reply_required("balance")``) — the p5 ephemeral
+  switch cannot make a member's balance public.
 """
 from __future__ import annotations
 
@@ -193,12 +194,16 @@ def test_balance_ephemeral_refusal_falls_back_to_dm(rig_factory):
     assert chat.chat_id == "42"
 
 
-def test_balance_public_when_ephemeral_off(rig_factory):
+def test_balance_private_even_when_ephemeral_switch_off(rig_factory):
+    # Privacy floor: the p5 switch governs the §16 ephemeral
+    # class opt-in, but a member's balance is personal data —
+    # private_reply_required("balance") holds regardless, so
+    # switch-off still delivers to the asker only, never the room.
     bot = _BotFake()
     runtime, sends = rig_factory(bot)
     _armed(runtime, ephemeral=False)
     runtime._process_inner(_msg("/balance", "telegram-bot",
                                 ChatKind.GROUP))
-    assert bot.ephemeral_calls == []
-    assert len(sends) == 1
-    assert sends[0][1].kind == ChatKind.GROUP
+    assert len(bot.ephemeral_calls) == 1
+    assert bot.ephemeral_calls[0][0] == "42"
+    assert [s for s in sends if not str(s[2]).startswith("⏳")] == []

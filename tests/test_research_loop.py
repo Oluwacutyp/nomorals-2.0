@@ -154,7 +154,12 @@ class JobTests(unittest.TestCase):
         sched.add(rl.RESEARCH_LOOP_JOB, "every 1h", "tool",
                   {"tool": "research_loop", "args": {"action": "tick"}})
         out = rl.ensure_research_job(ctx)
-        self.assertNotIn("already_scheduled", out)
+        # Stale interval replaced in place: it existed before
+        # (already_scheduled) and now stands at the wanted spec
+        # (scheduled, status updated) — one job, not two.
+        self.assertEqual(out["status"], "updated")
+        self.assertTrue(out["scheduled"])
+        self.assertTrue(out["already_scheduled"])
         jobs = [j for j in sched.list_jobs()
                 if j["name"] == rl.RESEARCH_LOOP_JOB]
         self.assertEqual(len(jobs), 1)

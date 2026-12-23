@@ -1473,7 +1473,8 @@ class LiveKitCallSession:
             from ..media.sentence import segment_text
 
             sentences = segment_text(plan.spoken)
-        except Exception:
+        except Exception as exc:
+            record_failure("livekit_call._speak.segment", exc)
             # A live call never dies on a utility import: the old
             # regex split is the fallback, not the engine.
             sentences = [s.strip() for s in

@@ -69,8 +69,8 @@ class _ContextBoundRegistry:
     tool functions at registration time.
 
     Wraps each registered function that declares a required leading
-    ``context`` parameter in ``functools.partial(fn, registry.context)``
-    — the registration-time equivalent of the closure-over-context
+    ``context`` parameter so it receives ``registry.context``
+    resolved at call time — the equivalent of the closure-over-context
     pattern the scheduler bridge tools (``pulse``, ``briefing``, the
     ``__*_`` tools) are written with. Declared parameter metadata is
     untouched: the family's ``parameters=`` dicts never listed
@@ -85,7 +85,21 @@ class _ContextBoundRegistry:
 
     def _bind(self, fn: Any) -> Any:
         if fn is not None and _wants_context(fn):
-            return functools.partial(fn, self.context)
+            inner = self._inner
+
+            @functools.wraps(fn)
+            def _bound(*args: Any, **kwargs: Any) -> Any:
+                # Resolve the context at CALL time, not registration
+                # time: registry.context is the per-call copy when
+                # one is live (loop_ctx turn_text/chat_key ride it,
+                # profile-runtime Track B), so a finance tool sees
+                # THIS turn's context. Binding the shared context
+                # once at registration made loop_ctx invisible —
+                # finance_send's money-intent gate read an empty
+                # turn_text on every real turn (wave-21 suite queue).
+                return fn(inner.context, *args, **kwargs)
+
+            return _bound
         return fn
 
     def register(self, name: str, fn: Any = None, **meta: Any) -> Any:

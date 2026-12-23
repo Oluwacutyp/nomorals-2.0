@@ -8,8 +8,11 @@ frame, out as a real MP4 with a determinism receipt.
 
 When the engine is not usable here (no playwright package, or no
 Chromium build the provision module can see), the render tests SKIP —
-the repo's missing-engine convention (cf. the ffmpeg skips) — and the
-detection tests FAIL, naming the missing piece. A skip is never a pass.
+the repo's missing-engine convention (cf. the ffmpeg skips). The
+detection tests prove the detector itself against a real build
+shape under an isolated HOME/XDG (wave-21: detection must not go
+blind just because HOME moved), and the on-this-box engine tests
+skip honestly when no engine is installed. A skip is never a pass.
 """
 from __future__ import annotations
 
@@ -90,17 +93,70 @@ def _white_pixels(img: Image.Image) -> int:
 
 # -- the engine itself ---------------------------------------------------------
 
-def test_chromium_headless_shell_build_is_detected():
+def _fake_build(root, build="chromium_headless_shell-1148",
+                exe="chrome-headless-shell"):
+    """A Playwright build tree in its real on-disk shape."""
+    bindir = root / build / "chrome-linux"
+    bindir.mkdir(parents=True)
+    (bindir / exe).write_bytes(b"#!/bin/sh\n")
+    return root
+
+
+def test_chromium_headless_shell_build_is_detected(tmp_path, monkeypatch):
     """A Chromium build on disk is seen — the headless-shell build too.
 
     The provision module's exe-name set missed the headless shell's
     binary (``chrome-headless-shell``), so a host with only that build
-    reported no Chromium at all. This fails on the base and passes
-    once the detection names the real binary.
+    reported no Chromium at all. Proven against a build tree under
+    an isolated HOME/XDG: detection follows XDG_CACHE_HOME and the
+    candidate roots, not just the ambient HOME.
     """
+    from nomorals.browser import provision
+
+    xdg = tmp_path / "xdg-cache"
+    _fake_build(xdg / "ms-playwright")
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+    assert provision.chromium_present()
+    assert provision.chromium_root() == xdg / "ms-playwright"
+    # An empty root is not a build, and a partial build (dir,
+    # no binary) is not a browser.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert not provision.chromium_present(empty)
+    partial = tmp_path / "partial"
+    (partial / "chromium-1148").mkdir(parents=True)
+    assert not provision.chromium_present(partial)
+
+
+def test_playwright_usable_wires_launch_root(tmp_path, monkeypatch):
+    """Usable means launchable: the found root is pinned for
+    Playwright's own resolution, not just detected."""
+    from nomorals.browser import provision
+
+    xdg = tmp_path / "xdg-cache"
+    _fake_build(xdg / "ms-playwright",
+                build="chromium-1148", exe="chrome")
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+    monkeypatch.setattr(provision, "playwright_package_present",
+                        lambda: True)
+    assert provision.playwright_usable()
+    import os
+    assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == str(
+        xdg / "ms-playwright")
+
+
+@pytest.mark.skipif(not chromium_present(),
+                    reason="no Chromium build on this box")
+def test_chromium_on_this_box_is_detected():
     assert chromium_present()
 
 
+@pytest.mark.skipif(not playwright_usable(),
+                    reason="no usable playwright+chromium on this box")
 def test_playwright_is_usable_when_the_engine_is_on_disk():
     """Package + Chromium present means the rendered path can open."""
     assert playwright_usable()

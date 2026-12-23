@@ -567,7 +567,8 @@ def digest_sources(query: str, limit_per_source: int = 2,
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-digest-sources") as lanes:
+                thread_name_prefix="nm-digest-sources",
+                work_kind="io") as lanes:  # source fetch waits
             futures = [lanes.submit(
                 _one, key,
                 priority=INTERACTIVE if owner else STANDARD,

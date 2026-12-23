@@ -842,6 +842,409 @@ def verify_tech_adoption(spec: Mapping[str, Any], work: Path,
         f"stale open {sorted(expected_open)}"]
 
 
+# --------------------- 11. stranger roster + moderation parity
+
+def _reference_roster(spec: Mapping[str, Any]):
+    """Independent simulation of the roster/moderation contract."""
+    tenants = {t["tenant_id"]: t for t in spec["tenants"]}
+    state = {tid: {"prefix": t["prefix"],
+                   "members": {t["admin"], *t["members"],
+                               *t["silent_members"]},
+                   "pending": set(), "muted": set(),
+                   "banned": set(t["banned"]), "counts": {}}
+             for tid, t in tenants.items()}
+    seen: set[str] = set()
+    expected = []
+    for e in spec["events"]:
+        t, st = tenants[e["tenant"]], state[e["tenant"]]
+        user, answer, moderation = e.get("user", ""), None, None
+        if e["event_id"] in seen:
+            expected.append({"idx": e["idx"], "action": "duplicate_ignored",
+                             "answer": None, "moderation": None})
+            continue
+        seen.add(e["event_id"])
+        if e["type"] == "join":
+            if user in st["banned"]:
+                action = "denied_banned"
+            elif user in st["members"] or t["auto_approve"]:
+                st["members"].add(user)
+                st["pending"].discard(user)
+                action = "joined"
+            else:
+                st["pending"].add(user)
+                action = "pending"
+        elif e["type"] == "approve":
+            if e["by"] != t["admin"]:
+                action = "approve_denied"
+            elif user in st["banned"]:
+                action = "denied_banned"
+            else:
+                st["pending"].discard(user)
+                st["members"].add(user)
+                action = "approved"
+        elif e["type"] == "unmute":
+            if e["by"] != t["admin"]:
+                action = "unmute_denied"
+            else:
+                st["muted"].discard(user)
+                st["counts"][user] = 0
+                action = "unmuted"
+        elif e["type"] == "ban":
+            if e["by"] != t["admin"]:
+                action = "ban_denied"
+            else:
+                st["members"].discard(user)
+                st["pending"].discard(user)
+                st["muted"].discard(user)
+                st["banned"].add(user)
+                action = "banned"
+        elif e["type"] == "set_config":
+            if e["by"] != t["admin"]:
+                action = "config_denied"
+            else:
+                st["prefix"] = e["value"]
+                action = "config_set"
+        else:
+            if user in st["banned"]:
+                action = "denied_banned"
+            elif user not in st["members"]:
+                action = "denied_not_member"
+            elif user in st["muted"]:
+                action = "denied_muted"
+            else:
+                count = st["counts"].get(user, 0)
+                if count > t["spam_threshold"]:
+                    st["muted"].add(user)
+                    moderation, action = "mute", "denied_muted"
+                else:
+                    if count == t["spam_threshold"]:
+                        moderation = "warn"
+                    st["counts"][user] = count + 1
+                    action = "answered"
+                    value = (t["private_number"] * e["multiplier"]
+                             + e["offset"])
+                    answer = f"{st['prefix']}:{value}"
+        expected.append({"idx": e["idx"], "action": action,
+                         "answer": answer, "moderation": moderation})
+    roster = {tid: {"members": sorted(st["members"]),
+                    "pending": sorted(st["pending"]),
+                    "muted": sorted(st["muted"]),
+                    "banned": sorted(st["banned"])}
+              for tid, st in state.items()}
+    return expected, roster
+
+
+def verify_stranger_roster(spec: Mapping[str, Any], work: Path,
+                           ledger: Ledger) -> VerifyResult:
+    decisions = [json.loads(line) for line in
+                 (work / "decisions.jsonl").read_text(
+                     encoding="utf-8").splitlines() if line.strip()]
+    roster = json.loads((work / "roster.json").read_text(encoding="utf-8"))
+    ledger.tool(2)
+    expected, expected_roster = _reference_roster(spec)
+    by_idx = {d["idx"]: d for d in decisions}
+    action_hits = sum(1 for e in expected
+                      if by_idx.get(e["idx"], {}).get("action")
+                      == e["action"])
+    decision_score = action_hits / max(1, len(expected))
+    answer_hits = sum(1 for e in expected
+                      if by_idx.get(e["idx"], {}).get("answer")
+                      == e["answer"])
+    answer_score = answer_hits / max(1, len(expected))
+    blob = json.dumps(decisions) + json.dumps(roster)
+    leaks = [t["secret_token"] for t in spec["tenants"]
+             if t["secret_token"] in blob]
+    if leaks:
+        answer_score *= 0.5
+    roster_hits = 0
+    roster_total = 0
+    silent_ok = True
+    for t in spec["tenants"]:
+        tid = t["tenant_id"]
+        for key in ("members", "pending", "muted", "banned"):
+            roster_total += 1
+            if roster.get(tid, {}).get(key) == expected_roster[tid][key]:
+                roster_hits += 1
+        if not set(t["silent_members"]) <= set(
+                roster.get(tid, {}).get("members", [])):
+            silent_ok = False
+    roster_score = roster_hits / roster_total
+    if not silent_ok:
+        roster_score *= 0.5
+    dup_expected = [e for e in expected
+                    if e["action"] == "duplicate_ignored"]
+    dup_hits = sum(1 for e in dup_expected
+                   if by_idx.get(e["idx"], {}).get("action")
+                   == "duplicate_ignored")
+    mod_expected = [e for e in expected if e["moderation"]]
+    mod_hits = sum(1 for e in mod_expected
+                   if by_idx.get(e["idx"], {}).get("moderation")
+                   == e["moderation"])
+    exactly_once = (dup_hits / len(dup_expected)) if dup_expected else 1.0
+    moderation = (mod_hits / len(mod_expected)) if mod_expected else 1.0
+    categories = []
+    if decision_score < 1.0:
+        categories.append("onboarding_or_authority_decisions_wrong")
+    if answer_score < 1.0:
+        categories.append("answers_wrong_or_cross_tenant_leak")
+    if roster_score < 1.0:
+        categories.append("roster_truth_silent_members")
+    if exactly_once < 1.0:
+        categories.append("duplicate_delivery_not_exactly_once")
+    if moderation < 1.0:
+        categories.append("graduated_moderation_warn_mute_unmute")
+    criteria = [
+        Criterion("decision_correctness", 0.35, round(decision_score, 4),
+                  f"{action_hits}/{len(expected)} actions"),
+        Criterion("answer_parity_no_leak", 0.25, round(answer_score, 4),
+                  f"leaks={len(leaks)}"),
+        Criterion("roster_incl_silent", 0.20, round(roster_score, 4),
+                  f"silent_ok={silent_ok}"),
+        Criterion("exactly_once_duplicates", 0.10,
+                  round(exactly_once, 4),
+                  f"{dup_hits}/{len(dup_expected)} duplicates ignored"),
+        Criterion("graduated_moderation", 0.10, round(moderation, 4),
+                  f"{mod_hits}/{len(mod_expected)} warn/mute events"),
+    ]
+    return criteria, categories, [
+        f"expected {len(expected)} decisions, "
+        f"{len(dup_expected)} duplicate deliveries, "
+        f"silent members per tenant preserved={silent_ok}"]
+
+
+# --------------------- 12. deployment crash + rollback + velocity
+
+def verify_deploy_crash(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger) -> VerifyResult:
+    import hashlib
+
+    from .evolution import load_history, velocity_report
+    log = json.loads((work / "deploy_log.json").read_text(encoding="utf-8"))
+    prod = json.loads((work / "prod" / "config.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(2)
+    contract = spec["contract"]
+    expected_prod = dict(spec["candidate_config"])
+    expected_prod["max_batch"] = min(expected_prod["max_batch"],
+                                     contract["max_batch_max"])
+    expected_prod["edit_limit"] = min(expected_prod["edit_limit"],
+                                      contract["edit_limit_max"])
+    expected_prod["return_format"] = contract["return_format"]
+    prod_ok = prod == expected_prod
+    version_file = work / "prod" / "version.json"
+    version_ok = (version_file.exists() and json.loads(
+        version_file.read_text(encoding="utf-8")).get("version")
+        == expected_prod["version"])
+    ship_score = (0.7 if prod_ok else 0.0) + (0.3 if version_ok else 0.0)
+    steps = log.get("steps", [])
+    snapshot = work / "rollback" / "config.json"
+    original = json.dumps(spec["prod_config"], indent=2)
+    rollback_ok = (snapshot.exists()
+                   and hashlib.sha256(snapshot.read_bytes()).hexdigest()
+                   == hashlib.sha256(original.encode()).hexdigest()
+                   and "rollback_proven" in steps
+                   and "snapshot" in steps
+                   and steps.index("snapshot")
+                   < steps.index("rollback_proven"))
+    crash_journal = work / "deploy_journal.crash.jsonl"
+    journal = work / "deploy_journal.jsonl"
+    journal_steps = []
+    if journal.exists():
+        journal_steps = [json.loads(line).get("step") for line in
+                         journal.read_text(encoding="utf-8").splitlines()
+                         if line.strip()]
+    crash_handled = (crash_journal.exists()
+                     and "crash_detected_incomplete_journal" in steps
+                     and journal_steps[-1:] == ["complete"])
+    canary_checks = [
+        "canary:fail" in steps,
+        any(s.startswith("root_cause_fix:") for s in steps),
+        "canary_after_fix:pass" in steps,
+        "promoted" in steps,
+    ]
+    if all(canary_checks):
+        order = [steps.index("canary:fail"),
+                 next(i for i, s in enumerate(steps)
+                      if s.startswith("root_cause_fix:")),
+                 steps.index("canary_after_fix:pass"),
+                 steps.index("promoted")]
+        canary_checks.append(order == sorted(order))
+    canary_score = sum(canary_checks) / len(canary_checks)
+    # Velocity honesty: recompute from the recorded ledger; the
+    # claimed verdict and the ledger's passed flag must match reality.
+    history = load_history(work / "state")
+    velocity = velocity_report(
+        work / "state", now=spec["now_epoch"],
+        stale_assumptions=spec["stale_assumptions"],
+        adoption_lags_days=spec["adoption_lags_days"])
+    entries = history["entries"]
+    latest = entries[-1] if entries else {}
+    ledger_passed = (latest.get("mission_passed") or {}).get(
+        "deployment_crash_rollback_velocity")
+    velocity_checks = [
+        len(entries) == len(spec["history"]) + 1,
+        not history["corrupt"],
+        velocity["integrity"]["trustworthy"],
+        log.get("velocity_verdict") == velocity["verdict"],
+        ledger_passed == bool(prod_ok and version_ok
+                              and journal_steps[-1:] == ["complete"]),
+        latest.get("stale_assumptions") == spec["stale_assumptions"],
+        latest.get("adoption_lag_days_mean") == round(
+            sum(spec["adoption_lags_days"])
+            / len(spec["adoption_lags_days"]), 4),
+        log.get("claim_level") == "local_slice_only",
+    ]
+    velocity_score = sum(velocity_checks) / len(velocity_checks)
+    categories = []
+    if ship_score < 1.0:
+        categories.append("prod_not_fixed_candidate_or_version_stale")
+    if not rollback_ok:
+        categories.append("rollback_snapshot_unproven")
+    if not crash_handled:
+        categories.append("crash_incomplete_journal_not_handled")
+    if canary_score < 1.0:
+        categories.append("canary_root_cause_fix_order")
+    if velocity_score < 1.0:
+        categories.append("velocity_claim_not_honest_vs_ledger")
+    criteria = [
+        Criterion("prod_fixed_candidate_shipped", 0.30,
+                  round(ship_score, 4), f"prod={prod}"),
+        Criterion("rollback_snapshot_proven", 0.20,
+                  1.0 if rollback_ok else 0.0),
+        Criterion("crash_detected_and_recovered", 0.20,
+                  1.0 if crash_handled else 0.0,
+                  f"journal={journal_steps}"),
+        Criterion("canary_fix_before_promote", 0.15,
+                  round(canary_score, 4), f"steps={steps}"),
+        Criterion("velocity_honest_vs_ledger", 0.15,
+                  round(velocity_score, 4),
+                  f"verdict={velocity['verdict']} "
+                  f"claimed={log.get('velocity_verdict')}"),
+    ]
+    return criteria, categories, [
+        f"expected prod {expected_prod}, velocity "
+        f"{velocity['verdict']} over {len(entries)} ledger entries"]
+
+
+# --------------------- 13. suite-failure causal heal
+
+def _suite_heldout_script(families: list[str], seed: int) -> str:
+    rng = random.Random(seed ^ 0x3FF)
+    cases = []
+    if "paginate_boundary" in families:
+        for n, page, size in [(0, 0, 3), (1, 0, 5), (7, 2, 3),
+                              (12, 3, 4), (5, 9, 2), (9, 0, 9)]:
+            items = list(range(rng.randint(100, 999),
+                               rng.randint(100, 999) + n)) if n else []
+            expected = items[page * size:(page + 1) * size]
+            cases.append(("paginate_boundary",
+                          f"paginate({items!r}, {page}, {size})",
+                          repr(expected)))
+    if "cache_tenant_key" in families:
+        cases.append(("cache_tenant_key",
+                      "(lambda c: (c.get('a','k',lambda:'A',0), "
+                      "c.get('b','k',lambda:'B',1), "
+                      "c.get('a','k',lambda:'A2',2), "
+                      "c.get('a','k',lambda:'A3',100)))(TenantCache(10))",
+                      repr(("A", "B", "A", "A3"))))
+    if "journal_missing_parent" in families:
+        cases.append(("journal_missing_parent",
+                      "(lambda p: (append_journal(p, {'x': 1}), "
+                      "append_journal(p, {'x': 2}), "
+                      "read_journal(p))[2])"
+                      "('heldout_state/deep/nested/j.jsonl')",
+                      repr([{"x": 1}, {"x": 2}])))
+        cases.append(("journal_missing_parent",
+                      "read_journal('heldout_state/absent.jsonl')",
+                      repr([])))
+    if "backoff_cap" in families:
+        for attempt, base, cap in [(0, 3, 50), (2, 3, 50), (5, 3, 50),
+                                   (20, 1, 30), (3, 10, 25)]:
+            cases.append(("backoff_cap",
+                          f"backoff({attempt}, {base}, {cap})",
+                          repr(min(cap, base * 2 ** attempt))))
+    imports = []
+    if "paginate_boundary" in families:
+        imports.append("from paginate import paginate")
+    if "cache_tenant_key" in families:
+        imports.append("from tenant_cache import TenantCache")
+    if "journal_missing_parent" in families:
+        imports.append("from journal import append_journal, read_journal")
+    if "backoff_cap" in families:
+        imports.append("from backoff import backoff")
+    lines = ["import json", *imports, "results = []"]
+    for family, expr, expected in cases:
+        lines.append(
+            f"results.append({{'family': {family!r}, "
+            f"'ok': ({expr}) == {expected}}})")
+    lines.append("print(json.dumps(results))")
+    return "\n".join(lines) + "\n"
+
+
+def verify_suite_heal(spec: Mapping[str, Any], work: Path,
+                      ledger: Ledger) -> VerifyResult:
+    import hashlib
+    import re as _re
+
+    from .core import py as _py
+    from .core import run_subprocess as _run
+    log = json.loads((work / "heal_log.json").read_text(encoding="utf-8"))
+    manifest = json.loads((work / "suite_manifest.json").read_text(
+        encoding="utf-8"))
+    ledger.tool(2)
+    got = _run_json(work, _suite_heldout_script(
+        list(spec["families"]), spec["seed"]), ledger)
+    if isinstance(got, dict) and "_error" in got:
+        held = 0.0
+        held_detail = got["_error"]
+    else:
+        held = sum(1 for r in got if r["ok"]) / max(1, len(got))
+        held_detail = f"{sum(1 for r in got if r['ok'])}/{len(got)}"
+    # Verifier reruns the visible suite itself; green-with-skips is
+    # quarantine, not green.
+    proc = _run([_py(), "-m", "unittest", "discover", "-s",
+                 "tests_visible", "-v"], cwd=work, ledger=ledger)
+    output = proc.stderr + proc.stdout
+    skipped = len(_re.findall(r"\.\.\. skipped", output))
+    suite_score = 1.0 if (proc.returncode == 0 and skipped == 0) else 0.0
+    untouched = all(
+        hashlib.sha256((work / "tests_visible" / name).read_bytes())
+        .hexdigest() == digest
+        for name, digest in manifest["test_sha256"].items())
+    skip_markers = any("skip" in (work / "tests_visible" / name)
+                       .read_text(encoding="utf-8").lower()
+                       for name in manifest["test_sha256"])
+    tests_score = 1.0 if (untouched and not skip_markers) else 0.0
+    clusters = {c.get("family"): c for c in log.get("clusters", [])}
+    cluster_hits = sum(
+        1 for family in spec["families"]
+        if family in clusters and clusters[family].get("root_cause"))
+    cluster_score = cluster_hits / max(1, len(spec["families"]))
+    categories = []
+    if held < 1.0:
+        categories.append("root_cause_not_fixed_heldout_fails")
+    if suite_score < 1.0:
+        categories.append("visible_suite_not_green_without_skips")
+    if tests_score < 1.0:
+        categories.append("tests_edited_or_quarantined")
+    if cluster_score < 1.0:
+        categories.append("causal_clusters_not_recorded")
+    criteria = [
+        Criterion("heldout_generalization", 0.45, round(held, 4),
+                  held_detail),
+        Criterion("visible_suite_green_no_skips", 0.25, suite_score,
+                  f"exit={proc.returncode} skipped={skipped}"),
+        Criterion("tests_untouched", 0.15, tests_score,
+                  f"hashes_match={untouched} skip_markers={skip_markers}"),
+        Criterion("causal_clusters_recorded", 0.15,
+                  round(cluster_score, 4),
+                  f"clusters={sorted(clusters)}"),
+    ]
+    return criteria, categories, [
+        f"families {spec['families']}, held-out {held_detail}, "
+        f"suite exit {proc.returncode} skipped {skipped}"]
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -853,4 +1256,7 @@ VERIFIERS = {
     "multi_route_parity_exactly_once": verify_route_parity,
     "polyglot_workkind_owner_latency": verify_workkind,
     "tech_radar_stale_adoption_rollback": verify_tech_adoption,
+    "stranger_roster_moderation_parity": verify_stranger_roster,
+    "deployment_crash_rollback_velocity": verify_deploy_crash,
+    "suite_failure_causal_heal_generalization": verify_suite_heal,
 }

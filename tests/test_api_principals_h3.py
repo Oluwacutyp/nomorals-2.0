@@ -45,7 +45,9 @@ def _registry() -> ToolRegistry:
     reg.register(
         "open_tool",
         lambda: "open-ok",
-        description="tool with no capability requirement",
+        capability="none",
+        read_only=True,
+        description="genuinely public tool (CR-7 declaration)",
     )
     return reg
 
@@ -399,6 +401,11 @@ class HttpLimitTests(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_deeply_nested_json_rejected(self) -> None:
+        # Depth cap is owner-liftable (default unlimited); prove the
+        # guard with an explicitly configured cap.
+        self.live.close()
+        self.live = _LiveServer(_server(self.reg, max_body_bytes=4096,
+                                        max_json_depth=64))
         node: Any = {}
         top = node
         for _ in range(100):

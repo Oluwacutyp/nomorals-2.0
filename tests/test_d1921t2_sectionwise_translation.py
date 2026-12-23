@@ -521,7 +521,12 @@ class TranslateToolTests(_TempHome):
         translator = Translator(
             None, db=db, client=FakeHttp(), brain=WordMapBrain(),
             receipt_store=TranslationReceiptStore(db=db))
+        from nomorals.core.policy import CapabilitySet
         context = SimpleNamespace(
+            # Explicit minimal grant: bare contexts are deny-closed
+            # (CR-7); without it the reject-empty/bad-exactness pin
+            # below passed on the policy denial, not validation.
+            capabilities=CapabilitySet.of("model.call"),
             settings=SimpleNamespace(home=self.home),
             db=db, _translator_for_ctx=translator)
         from nomorals.tools.registry import ToolRegistry

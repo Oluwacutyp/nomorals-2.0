@@ -58,6 +58,8 @@ import threading
 import time
 from typing import Any
 
+from .failures import record_failure
+
 __all__ = [
     "ConversionCache",
     "CorruptCacheEntry",
@@ -349,8 +351,10 @@ class ConversionCache:
             try:
                 os.remove(path)
                 removed = True
-            except OSError:
-                pass
+            except FileNotFoundError:
+                continue  # already gone is the goal state
+            except OSError as exc:
+                record_failure("cache.ConversionCache._remove_entry", exc)
         return removed
 
     def _enforce_caps_locked(self, *, keep: str = "") -> int:
@@ -395,8 +399,8 @@ class ConversionCache:
         try:
             os.makedirs(self.cache_dir, exist_ok=True)
             _atomic_write_json(self._stats_path(), dict(self._stats))
-        except OSError:
-            pass
+        except OSError as exc:
+            record_failure("cache.ConversionCache._save_stats", exc)
 
     def status(self) -> dict[str, Any]:
         """The cache as data: caps, entries, bytes, accounting."""

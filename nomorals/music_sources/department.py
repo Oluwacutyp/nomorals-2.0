@@ -572,7 +572,9 @@ class MusicSourcesPipeline:
             workers=max(1, int(self.workers)),
             interactive_reserve=max(0, int(reserve)),
             aging_s=sizing["aging_s"],
-            thread_name_prefix="nm-music_sources")
+            thread_name_prefix="nm-music_sources",
+            # Generic door; per-job work_kind= declares physics.
+            work_kind="unknown")
         self.stage_timeout_s = float(stage_timeout_s)
         self._breakers: dict[str, CircuitBreaker] = {}
         self._breaker_lock = threading.Lock()
@@ -642,20 +644,30 @@ class MusicSourcesPipeline:
 
     def submit(self, fn: Callable[[], Any], *,
                key: str | None = None, owner: bool = False,
-               background: bool = False) -> Any:
-        """Submit work to the lanes; returns a Future."""
+               background: bool = False,
+               work_kind: str = "") -> Any:
+        """Submit work to the lanes; returns a Future.
+
+        ``work_kind=`` declares the job's physics (io/cpu/
+        blocking_native/unknown): cpu/blocking submit ``fn``
+        itself so a picklable entrypoint can really leave the
+        lane; a blocking closure is refused, never lane-run.
+        Undeclared = the pool's honest unknown, observed.
+        """
         from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
 
         priority = (INTERACTIVE if owner
                     else BACKGROUND if background else STANDARD)
-        return self._lanes.submit(fn, priority=priority, key=key)
+        return self._lanes.submit(fn, priority=priority, key=key,
+                                  work_kind=work_kind)
 
     def map_many(self, items: Sequence[Any],
                  fn: Callable[[Any], dict[str, Any]], *,
                  action: str = "batch",
                  keys: Sequence[str] | None = None,
                  owner: bool = False, background: bool = False,
-                 timeout_s: float | None = None
+                 timeout_s: float | None = None,
+                 work_kind: str = ""
                  ) -> list[dict[str, Any]]:
         """Run ``fn`` over items in parallel; order preserved.
 
@@ -669,9 +681,23 @@ class MusicSourcesPipeline:
         futures = []
         for idx, item in enumerate(rows):
             key = keys[idx] if keys and idx < len(keys) else None
-            futures.append(self.submit(
-                lambda item=item: fn(item), key=key, owner=owner,
-                background=background))
+            # cpu/blocking must submit fn itself with the item as
+            # arg: the lambda wrapper cannot cross a process
+            # boundary and is refused for blocking.
+            from ..core.lanes import (BACKGROUND, INTERACTIVE,
+                                      STANDARD, normalize_work_kind)
+            if work_kind and normalize_work_kind(work_kind) in (
+                    "cpu", "blocking_native"):
+                futures.append(self._lanes.submit(
+                    fn, item,
+                    priority=(INTERACTIVE if owner
+                              else BACKGROUND if background
+                              else STANDARD),
+                    key=key, work_kind=work_kind))
+            else:
+                futures.append(self.submit(
+                    lambda item=item: fn(item), key=key, owner=owner,
+                    background=background, work_kind=work_kind))
         out: list[dict[str, Any]] = []
         for future in futures:
             try:

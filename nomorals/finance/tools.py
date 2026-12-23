@@ -368,6 +368,12 @@ def register(registry: Any) -> None:
             "an explicit 'send it anyway'."
         ),
         capability="finance",
+        # Slot-fill is a structured result, not a failure: the
+        # {"ok": False, "needs": "recipient", "ask": ...} dict must
+        # reach the caller whole. Under the default dict_ok protocol
+        # (CR-10) it collapsed to an Err carrying only the error
+        # text and the ask/needs fields were lost.
+        result_protocol="raw",
         parameters={
             "to": "str — recipient name, e.g. 'Mama'",
             "amount": "str|int — amount, e.g. '5k' or 5000",
@@ -397,6 +403,16 @@ def register(registry: Any) -> None:
             turn_text = ""
             if isinstance(context, dict):
                 turn_text = str(context.get("turn_text", "") or "")
+            else:
+                # Production shape: the AgentContext (per-call copy)
+                # carries the turn in loop_ctx (brain threading);
+                # a bare turn_text attribute is the direct shape.
+                _loop = getattr(context, "loop_ctx", None)
+                if isinstance(_loop, dict):
+                    turn_text = str(_loop.get("turn_text", "") or "")
+                if not turn_text:
+                    turn_text = str(
+                        getattr(context, "turn_text", "") or "")
             intent = None
             try:
                 from ..voice.money import parse_voice_money

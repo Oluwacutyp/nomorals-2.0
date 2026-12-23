@@ -117,7 +117,9 @@ class PerChatStyleTest(unittest.TestCase):
 
     def test_platform_caps_follow_platform_limits(self) -> None:
         self.assertEqual(platform_hard_cap("telegram"), 4096)
-        self.assertEqual(platform_hard_cap("whatsapp"), 4000)
+        # WhatsApp protocol cap (platform_limits, verified
+        # 2026-11-04): 65536, not the old invented 4000.
+        self.assertEqual(platform_hard_cap("whatsapp"), 65536)
         self.assertEqual(platform_hard_cap("discord"), 2000)
         self.assertEqual(platform_hard_cap("sms"), 160)
         sms = style_for_chat(audience="owner", platform="sms", mood_values=_MOOD)

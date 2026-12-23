@@ -291,10 +291,12 @@ class GatingUniformityTest(unittest.TestCase):
         self.assertTrue(is_restricted(MODE_GROUP))
 
     def test_gate_decision_owner_originated_anywhere(self) -> None:
-        # The owner's own message in a group still gets the full version.
+        # Identity + audience (2026-12-22): owner identity/commands
+        # hold in a group, but the room audience gets group mode —
+        # owner-private context never lands where others can read.
         chat = self._ref("telegram", "-1001", kind=ChatKind.GROUP)
-        self.assertEqual(gate_decision(chat, is_owner=True), MODE_OWNER)
-        self.assertEqual(classify_chat(chat, is_owner=True), MODE_OWNER)
+        self.assertEqual(gate_decision(chat, is_owner=True), MODE_GROUP)
+        self.assertEqual(classify_chat(chat, is_owner=True), MODE_GROUP)
 
     def test_gate_decision_channel_is_group(self) -> None:
         chat = self._ref("telegram", "-1002", kind=ChatKind.CHANNEL)

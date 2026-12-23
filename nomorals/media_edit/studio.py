@@ -2330,10 +2330,12 @@ class EditStudio:
         if wait:
             mgr = get_manager()
             jid = mgr.submit("video", label, _run,
-                             input_ref=str(first))
+                             input_ref=str(first),
+                             work_kind="blocking_native")
             return mgr.wait(jid, timeout=timeout)
         mgr = get_manager()
-        jid = mgr.submit("video", label, _run, input_ref=str(first))
+        jid = mgr.submit("video", label, _run, input_ref=str(first),
+                       work_kind="blocking_native")
         return {"job_id": jid, "status": "queued", "label": label,
                 "poll": "media_job_status",
                 "renderer": "edit_engine.render.render_document"}
@@ -2372,10 +2374,12 @@ class EditStudio:
         if wait:
             mgr = get_manager()
             jid = mgr.submit("video", label, _run,
-                             input_ref=str(first))
+                             input_ref=str(first),
+                             work_kind="blocking_native")
             return mgr.wait(jid, timeout=timeout)
         mgr = get_manager()
-        jid = mgr.submit("video", label, _run, input_ref=str(first))
+        jid = mgr.submit("video", label, _run, input_ref=str(first),
+                       work_kind="blocking_native")
         return {"job_id": jid, "status": "queued", "label": label,
                 "poll": "media_job_status"}
 

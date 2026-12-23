@@ -100,7 +100,11 @@ def _tree_snapshot(root: Path) -> dict[str, str]:
 
 
 def _registry() -> ToolRegistry:
-    registry = ToolRegistry(SimpleNamespace())
+    from nomorals.core.policy import CapabilitySet
+    # Explicit minimal grant: bare contexts are deny-closed (CR-7)
+    # and craftlauncher declares capability=fs.write.
+    registry = ToolRegistry(SimpleNamespace(
+        capabilities=CapabilitySet.of("fs.write")))
     registry.register_builtins()
     return registry
 
@@ -583,9 +587,10 @@ def _call(registry, **kwargs):
     # registry.call returns an Outcome, not the dict — unwrap .value
     # the same way the cadcraft test does.
     outcome = registry.call("craftlauncher", **kwargs)
-    if hasattr(outcome, "value"):
-        return outcome.value
-    return outcome
+    # Assert instead of unwrapping .value blindly: a policy denial
+    # used to surface as None and fail as a str(None) substring miss.
+    assert outcome.ok, getattr(outcome, "error", outcome)
+    return outcome.value
 
 
 def test_tool_catalog_and_verify_actions(tmp_path: Path) -> None:

@@ -343,6 +343,14 @@ def scan_publish_sites(root: str | Path) -> list[ScannedSite]:
 # through the notifier (job / unhinted, AST-derived — the module's
 # class is job, shared with its other producer row).  Totals are
 # now 105 producers + 84 excluded = 192 sites.
+# Wave-21 re-census: finance alerts delivery consolidated into
+# finance/tools register.finance_alert._notify (already a row),
+# so the finance/alerts ensure_alerts_job row went stale and is
+# removed (producers 104); the weekly-review producer moved
+# run_weekly_review_tick_once -> _run_tick_locked (same
+# briefing/unhinted row); organs_bus department qa_self_check /
+# self_proof publish to the organ event bus, not the Notifier
+# (4 excluded event-bus rows). Totals: 104 + 88 = 192 sites.
 
 PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/agents/arena/core.py", "Arena._choked_review_push._wrapped", 0, "notify", "system", "hinted"),
@@ -413,7 +421,6 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/books/reading_engine.py", "StoryReadingEngine._announce", 0, "publish", "media", "unhinted"),
     ProducerSite("nomorals/commerce/price_history.py", "run_price_history_tick_once", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/connectors/checkpoints.py", "request_human_action", 0, "notify", "system", "hinted"),
-    ProducerSite("nomorals/finance/alerts.py", "ensure_alerts_job._run._notify", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/finance/digest.py", "compose_weekly_digest", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/finance/tools.py", "register.finance_alert._notify", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/health/drift.py", "run_health_drift_tick_once._send", 0, "publish", "system", "unhinted"),
@@ -431,7 +438,7 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/missions/runner.py", "MissionRunner._escalate", 0, "publish", "mission", "hinted"),
     ProducerSite("nomorals/missions/runner.py", "MissionRunner._escalate", 1, "publish", "mission", "unhinted"),
     ProducerSite("nomorals/research/paper_records.py", "run_paper_feed_tick_once", 0, "publish", "research", "unhinted"),
-    ProducerSite("nomorals/reviews/jobs.py", "run_weekly_review_tick_once", 0, "publish", "briefing", "unhinted"),
+    ProducerSite("nomorals/reviews/jobs.py", "_run_tick_locked", 0, "publish", "briefing", "unhinted"),
     ProducerSite("nomorals/security/av_sweep.py", "run_av_sweep_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/security/breach.py", "run_breach_watch_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/social/chat/whatsapp_digest.py", "run_group_digest_tick_once", 0, "publish", "briefing", "unhinted"),
@@ -516,6 +523,10 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/missions/runner.py", "MissionRunner._emit_bus", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/organs.py", "emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/organs.py", "emit", 1, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs_bus/department.py", "qa_self_check", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs_bus/department.py", "self_proof", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs_bus/department.py", "self_proof", 1, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs_bus/department.py", "self_proof", 2, "publish", "event-bus"),
     ExcludedSite("nomorals/os/mission_state.py", "_emit_transition", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/os/replay.py", "_emit_redrive", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/os/session.py", "SessionStore.create", 0, "publish", "event-bus"),

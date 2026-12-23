@@ -73,7 +73,19 @@ class _Flow:
     loop: Any = field(default=None, repr=False)
     thread: Any = field(default=None, repr=False)
 
-    def submit(self, coro: Any, timeout: float = 120.0) -> Any:
+    # Truth label: client coroutines wait on the network (io) but
+    # are affinity-bound to this flow's one event-loop thread —
+    # Telethon binds the client to that loop for its whole life.
+    work_kind = "io"
+
+    def submit(self, coro: Any, timeout: float = 120.0, *,
+               work_kind: str = "io") -> Any:
+        from ..core.lanes import normalize_work_kind
+        if normalize_work_kind(work_kind) in ("cpu",
+                                              "blocking_native"):
+            raise ValueError(
+                "pairing coroutines are affinity-bound to the "
+                "flow loop; cpu/blocking would fake-route them")
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         return fut.result(timeout=timeout)
 

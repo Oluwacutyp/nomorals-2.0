@@ -1182,7 +1182,9 @@ class RoomManager:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=min(width, len(active)),
-                    thread_name_prefix="nm-rooms-tick") as pool:
+                    thread_name_prefix="nm-rooms-tick",
+                    # Goal/project steps are arbitrary mixed work.
+                    work_kind="unknown") as pool:
                 outcomes = list(pool.map(_one, active))
         for bucket, entry in outcomes:
             summary[bucket].append(entry)

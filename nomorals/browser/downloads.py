@@ -539,7 +539,8 @@ class DownloadQueue:
             return [self.run_job(j.job_id) for j in jobs]
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(width, len(jobs)),
-                                thread_name_prefix="nm-downloads") as pool:
+                                thread_name_prefix="nm-downloads",
+                                work_kind="io") as pool:
             return list(pool.map(lambda j: self.run_job(j.job_id), jobs))
 
     def queue_stats(self) -> dict[str, Any]:

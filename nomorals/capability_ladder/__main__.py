@@ -10,6 +10,14 @@
                 history; exit 0 only when evolving, else 2 (static
                 is a named regression, never silent)
     history     list recorded runs in the evolution ledger
+    daily-run   one scheduled run: ladder + record-history +
+                tech-radar stale/lag inputs if present + velocity
+                alert; exit 2 on alert (what the daily job runs)
+    schedule-spec     print the daily scheduler job spec (installs
+                nothing)
+    schedule-install  installer plan, dry-run by default; --apply
+                --target-dir DIR writes unit/snippet files there
+                only -- never invokes crontab/systemctl
 """
 
 from __future__ import annotations
@@ -25,6 +33,8 @@ from .evolution import (DEFAULT_WINDOW_DAYS, EvolutionError,
                         default_state_dir, load_history, velocity_report)
 from .live_proof import validate_live_proof
 from .runner import run_ladder, write_report
+from .schedule import (build_daily_job_spec, daily_run,
+                       install_schedule)
 from .variants import MISSIONS
 
 
@@ -94,7 +104,79 @@ def main(argv: list[str] | None = None) -> int:
     history.add_argument("--state-dir", type=Path, default=None)
     history.add_argument("--limit", type=int, default=20)
 
+    daily = sub.add_parser(
+        "daily-run",
+        help="scheduled run: record history, velocity alert exit 2")
+    daily.add_argument("--seed", type=int, default=17)
+    daily.add_argument("--state-dir", type=Path, default=None)
+    daily.add_argument("--tech-radar-json", type=Path, default=None,
+                       help="tech-radar stale/lag inputs JSON; "
+                            "searched in the state dir if omitted")
+    daily.add_argument("--window-days", type=float,
+                       default=DEFAULT_WINDOW_DAYS)
+    daily.add_argument("--missions", default=None,
+                       help="comma-separated subset (default: all)")
+
+    for name, help_text in (
+            ("schedule-spec", "print daily job spec (installs nothing)"),
+            ("schedule-install",
+             "installer plan; dry-run unless --apply --target-dir")):
+        sched = sub.add_parser(name, help=help_text)
+        sched.add_argument("--seed", type=int, default=17)
+        sched.add_argument("--hour", type=int, default=3)
+        sched.add_argument("--minute", type=int, default=17)
+        sched.add_argument("--state-dir", type=Path, default=None)
+        sched.add_argument("--tech-radar-json", type=Path, default=None)
+        sched.add_argument("--repo-root", type=Path, default=None)
+        sched.add_argument("--window-days", type=float,
+                           default=DEFAULT_WINDOW_DAYS)
+        if name == "schedule-install":
+            sched.add_argument("--apply", action="store_true",
+                               help="write unit/snippet files to "
+                                    "--target-dir (still installs no "
+                                    "real schedule)")
+            sched.add_argument("--target-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
+
+    if args.cmd in ("schedule-spec", "schedule-install"):
+        spec = build_daily_job_spec(
+            seed=args.seed, hour=args.hour, minute=args.minute,
+            state_dir=args.state_dir,
+            tech_radar_json=args.tech_radar_json,
+            repo_root=args.repo_root, window_days=args.window_days)
+        if args.cmd == "schedule-spec":
+            print(json.dumps(spec, indent=2))
+            return 0
+        try:
+            plan = install_schedule(spec, target_dir=args.target_dir,
+                                    apply=args.apply)
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2),
+                  file=sys.stderr)
+            return 2
+        print(json.dumps(plan, indent=2))
+        return 0
+
+    if args.cmd == "daily-run":
+        missions = None
+        if args.missions:
+            missions = [m.strip() for m in args.missions.split(",")
+                        if m.strip()]
+            unknown = [m for m in missions if m not in MISSIONS]
+            if unknown:
+                parser.error(f"unknown missions: {unknown}")
+        try:
+            payload, code = daily_run(
+                seed=args.seed, state_dir=args.state_dir,
+                tech_radar_json=args.tech_radar_json,
+                window_days=args.window_days, missions=missions)
+        except EvolutionError as exc:
+            print(json.dumps({"alert": True, "error": str(exc)},
+                             indent=2))
+            return 2
+        print(json.dumps(payload, indent=2))
+        return code
 
     if args.cmd == "velocity":
         try:

@@ -175,11 +175,16 @@ def test_murder_mystery_state_machine():
 
 def test_scavenger_hunt_and_election():
     hunt = ScavengerHuntGame("g1", ["ada", "bob"], items=["cat", "proverb"])
-    ok, _ = hunt.submit("ada", "cat")
+    # Proof must evidence the item (a claim is not a find):
+    # text proof naming the thing counts.
+    ok, _ = hunt.submit("ada", "cat", proof="the cat on the fence")
     assert ok
-    ok, msg = hunt.submit("ada", "cat")
+    ok, msg = hunt.submit("ada", "cat", proof="the cat again")
     assert ok is False  # duplicate find rejected
-    ok, msg = hunt.submit("ada", "proverb")
+    ok, msg = hunt.submit("ada", "proverb")  # no proof, no find
+    assert ok is False
+    ok, msg = hunt.submit("ada", "proverb",
+                          proof="a proverb from my grandmother")
     assert ok and hunt.state.phase == "finished"
 
     elect = ElectionGame("g1", ["ada", "bob"], office="mayor")

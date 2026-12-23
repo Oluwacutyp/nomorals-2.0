@@ -697,7 +697,19 @@ class APIServer:
                         str(k).lower(): v
                         for k, v in (headers or {}).items()
                     }
-                return 200, handler(body, query, **kwargs)
+                result = handler(body, query, **kwargs)
+                # A handler may return (status, payload) to answer a
+                # non-200 with its own structured body (wave 21
+                # deployment probe: 400/409/429/503 failure shapes
+                # that must stay machine-readable, not collapse into
+                # a generic error envelope).  Plain payloads keep
+                # the historic 200.
+                if (isinstance(result, tuple) and len(result) == 2
+                        and isinstance(result[0], int)
+                        and not isinstance(result[0], bool)
+                        and 100 <= result[0] <= 599):
+                    return result[0], result[1]
+                return 200, result
             except CapabilityDenied as exc:
                 return 403, {"error": str(exc) or "capability denied",
                              "kind": "CapabilityDenied"}
@@ -1181,6 +1193,18 @@ class APIServer:
             register_department_routes(self, context)
         except Exception:  # noqa: BLE001 - department routes additive
             _log.warning("department health routes not registered",
+                         exc_info=True)
+
+        # Deployment endpoints (nomorals/api/deployment_routes):
+        # GET /version + POST /probe/whatsapp-selfchat — the
+        # deployment side of the live-proof campaign, authenticated,
+        # honest about unwired runners. Same guarded shape as above.
+        try:
+            from .deployment_routes import register_deployment_routes
+
+            register_deployment_routes(self, context)
+        except Exception:  # noqa: BLE001 - deployment routes additive
+            _log.warning("deployment routes not registered",
                          exc_info=True)
 
         @self.route(

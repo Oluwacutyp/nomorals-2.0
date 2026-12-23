@@ -889,7 +889,8 @@ def check_all(store: StationStore, *,
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-radio-check") as lanes:
+                thread_name_prefix="nm-radio-check",
+                work_kind="io") as lanes:
             futures = [lanes.submit(
                 _one, station,
                 priority=INTERACTIVE if owner else STANDARD,

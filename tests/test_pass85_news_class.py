@@ -404,7 +404,10 @@ class ToolAndJobTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         db = Database(os.path.join(tmp, "test.db"))
         db.migrate()
+        from nomorals.core.policy import CapabilitySet
         ctx = SimpleNamespace(
+            # Explicit minimal grant: bare contexts are deny-closed.
+            capabilities=CapabilitySet.of("db.read"),
             db=db,
             settings=SimpleNamespace(
                 news=SimpleNamespace(feeds="", cap=5),

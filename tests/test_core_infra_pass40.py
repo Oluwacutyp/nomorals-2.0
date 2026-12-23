@@ -28,6 +28,7 @@ from nomorals.core.correlation import correlation_context
 from nomorals.core.events import global_bus
 from nomorals.core.oversight import is_oversight_target
 from nomorals.core.process_isolation import fork_supported, run_isolated
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 
@@ -35,7 +36,11 @@ from nomorals.tools.registry import ToolRegistry
 
 class TestIdempotencyToolVersion:
     def _registry(self, calls: list[str], version: str) -> ToolRegistry:
-        reg = ToolRegistry(None)
+        # duplicate_mode="allow": this class pins a tool deliberately
+        # replaced under a new version. The default "warn" mode
+        # (H-11) keeps the first registration, so no version bump
+        # would ever happen to conflict with the recorded result.
+        reg = ToolRegistry(None, duplicate_mode="allow")
 
         def effect(x: int = 0) -> str:
             calls.append(version)
@@ -48,9 +53,15 @@ class TestIdempotencyToolVersion:
     def test_same_version_replays(self) -> None:
         calls: list[str] = []
         reg = self._registry(calls, "1")
-        first = reg.call("effect", actor="alice",
+        # Bare registry is deny-closed (CR-7): the actor label alone
+        # mints no grant, and a denial must not consume the key.
+        denied = reg.call("effect", actor="alice",
+                          idempotency_key="k1", x=5)
+        assert not denied.ok and calls == []
+        grant = CapabilitySet.of("fs.write")
+        first = reg.call("effect", actor="alice", capabilities=grant,
                          idempotency_key="k1", x=5)
-        second = reg.call("effect", actor="alice",
+        second = reg.call("effect", actor="alice", capabilities=grant,
                           idempotency_key="k1", x=5)
         assert first.ok and second.ok
         assert second.value == "1-5"
@@ -59,7 +70,8 @@ class TestIdempotencyToolVersion:
     def test_version_bump_is_a_conflict_not_a_stale_replay(self) -> None:
         calls: list[str] = []
         reg = self._registry(calls, "1")
-        first = reg.call("effect", actor="alice",
+        grant = CapabilitySet.of("fs.write")
+        first = reg.call("effect", actor="alice", capabilities=grant,
                          idempotency_key="k1", x=5)
         assert first.ok and first.value == "1-5"
         # The tool implementation is replaced under a new version.
@@ -69,7 +81,7 @@ class TestIdempotencyToolVersion:
             return f"2-{x}"
         reg.register("effect", effect_v2, capability="fs.write",
                      version="2")
-        second = reg.call("effect", actor="alice",
+        second = reg.call("effect", actor="alice", capabilities=grant,
                           idempotency_key="k1", x=5)
         assert not second.ok, (
             "stale v1 result must not replay after the tool changed")
@@ -123,7 +135,8 @@ class TestCallManyCorrelation:
                                      run_id="run-P40"):
                 outcomes = reg.call_many(
                     [("echo", {"x": 1}), ("echo", {"x": 2})],
-                    max_workers=2)
+                    max_workers=2,
+                    capabilities=CapabilitySet.of("mem.read"))
             assert all(o.ok for o in outcomes)
             finishes = [e for e in events if e.get("phase") == "finish"]
             assert len(finishes) == 2

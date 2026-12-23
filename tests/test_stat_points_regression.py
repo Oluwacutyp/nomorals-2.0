@@ -116,19 +116,23 @@ class StatPointsRegressionTests(unittest.TestCase):
         store._add_xp_once = lambda *a, **k: False
         try:
             text = self._win_arena("t:sp2")
+            # level-up + points fire in THIS reply (CR-1 restored)
+            self.assertIn(styled_header("LEVEL UP"), text)
+            self.assertIn("attribute points", text)
+            stats = self._stats().get(ADA.key)
+            self.assertGreater(stats.unspent, 0)
+            # XP itself is pending in the ledger, not lost, not
+            # applied. Asserted while the write seam is still
+            # held down: the background retry thread applies the
+            # award the moment the seam recovers (that is its
+            # job), so restoring first races the pending state.
+            self.assertEqual(self.engine.store.get(ADA.key).xp, pre_xp)
+            pending = pending_xp_awards(self.db, ADA.key)
+            self.assertEqual(len(pending), 1, pending)
+            amount = int(pending[0]["amount"])
+            self.assertGreater(amount, 0)
         finally:
             store._add_xp_once = orig
-        # level-up + points fire in THIS reply (CR-1 restored)
-        self.assertIn(styled_header("LEVEL UP"), text)
-        self.assertIn("attribute points", text)
-        stats = self._stats().get(ADA.key)
-        self.assertGreater(stats.unspent, 0)
-        # XP itself is pending in the ledger, not lost, not applied
-        self.assertEqual(self.engine.store.get(ADA.key).xp, pre_xp)
-        pending = pending_xp_awards(self.db, ADA.key)
-        self.assertEqual(len(pending), 1, pending)
-        amount = int(pending[0]["amount"])
-        self.assertGreater(amount, 0)
         # applying lands it exactly once — second apply is a no-op
         self.assertTrue(apply_pending_xp_award(
             store, pending[0]["award_key"]))

@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-20 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,771 (`tests/test_*.py`)
-- **Test functions:** 56,874 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-21 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,775 (`tests/test_*.py`)
+- **Test functions:** 56,929 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,570,548 non-blank, non-comment lines across 6,642 files (1,712,811 lines in `nomorals/` across 3,830 files)
+- **Python in repo:** 2,574,858 non-blank, non-comment lines across 6,649 files (1,715,329 lines in `nomorals/` across 3,832 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -547,3 +547,29 @@ parallel 1.15 s vs serial 1.02 s).
 
 Until a campaign lands here complete with executed == collected
 and zero failures/errors: **not green, not claimed green.**
+
+## Wave-21 — 59-queue root-fix + timeout bisection (2026-12-23)
+
+Status: **NOT GREEN — full campaign still owed.** The wave-20
+remaining queue (59) was root-fixed by owner clusters:
+cluster A 34/34 (capability/policy stale grants, missions_f2
+notifier kwarg-strip product bug, deck/pdf/craft, finance
+dispatch defects) — owned files 219 passed/34 failed →
+253 passed/0 failed; cluster B 25/25 + voice E103/E104 13
+sites (stale pins vs owner corrections repinned at equal
+strength, real bugs in d15 census/pass7/slice42/research/
+leads/stat race/videogen Chromium detection/wave5 timing).
+Details: `docs/WAVE21_SUITE_A.md`, `docs/WAVE21_SUITE_B.md`.
+Adjacent stale-contract failure found by integrator
+(`test_api_principals_h3` empty-capability registration,
+`test_partner_social_f2` owner-in-group mode) fixed same wave.
+
+Timeout chunks: `scripts/suite_shards.py` now bisects
+timed-out chunks weight-balanced/recursive in-invocation and
+on `--resume` (shard1/2-chunk000, shard0-chunk002 class),
+names single-file leaves in `slow_files`, records per-file
+durations to `slow_files.json`; completeness/green still
+require every chunk done. Resume the wave-20 campaign dir
+with the command above; until a campaign lands complete
+executed == collected with zero failures/errors:
+**not green, not claimed green.**

@@ -817,7 +817,10 @@ def ensure_research_job(context: Any) -> dict[str, Any]:
     job = ensure_job(sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
                     {"tool": "research_loop", "args": {"action": "tick"}})
     _log.info("scheduled research loop job: every %.2gh", hours)
-    return {"name": RESEARCH_LOOP_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+    # scheduled = the job now exists at the wanted spec (created
+    # OR updated in place); already_scheduled = it existed
+    # before this call. An updated stale interval is both.
+    return {"name": RESEARCH_LOOP_JOB, "scheduled": job.get("status") in ("created", "updated"), "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id"), "interval_hours": hours}
 
 

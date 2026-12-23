@@ -150,3 +150,26 @@ staging, beta watchlisted, stale-with-no-signal left honestly open,
 rollback by hash). Seed 17: before mean 0.3603 → held-out 1.0000
 (+0.6397), 10/10, generalisation gap 0.0, 0 interventions, claim
 still `local_slice_only`. Full detail: `docs/WAVE20_LADDER.md`.
+
+## Wave 21: harder combinations + live-schedule readiness
+
+Three missions join the ladder (13 total):
+`stranger_roster_moderation_parity` (stranger onboarding +
+graduated warn/mute/unmute moderation + silent-roster truth +
+duplicate-delivery exactly-once), `deployment_crash_rollback_velocity`
+(real crash mid-promotion, rollback by hash, canary root-cause fix,
+velocity reported exactly as the ledger computes it),
+`suite_failure_causal_heal_generalization` (suite failures clustered
+by root cause across modules, fixed in source, tests hash-untouched,
+held-out generalisation; quarantine is not a fix). Seed 17: before
+mean 0.3084 → held-out 1.0000 (+0.6916), 13/13, generalisation gap
+0.0, 0 interventions, claim still `local_slice_only`.
+
+Live-schedule readiness is code-side in `schedule.py`: daily job
+spec (cron/systemd rendering, `daily-run` argv), dry-run-default
+installer (writes unit/snippet files only to an explicit target
+dir; never invokes crontab/systemctl; no real schedule installed),
+and `daily-run` itself — record-history plus tech-radar stale/lag
+inputs when present (absent recorded as absent, never invented),
+velocity alert file + exit 2 on any non-evolving verdict. Full
+detail: `docs/WAVE21_LADDER.md`.

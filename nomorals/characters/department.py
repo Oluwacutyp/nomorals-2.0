@@ -483,12 +483,15 @@ class CharactersPipeline:
             interactive_reserve=self.owner_reserve,
             max_pending=bounds,
             aging_s=5.0,
-            thread_name_prefix="nm-characters-dept")
+            thread_name_prefix="nm-characters-dept",
+            # Generic door; per-job work_kind= declares physics.
+            work_kind="unknown")
 
     def submit(self, fn: Callable[..., Any], *args: Any,
                character_key: str | None = None, owner: bool = False,
                background: bool = False, action: str = "characters_job",
-               record: bool = True, **kwargs: Any) -> Future:
+               record: bool = True, work_kind: str = "",
+               **kwargs: Any) -> Future:
         """Queue ``fn``; same ``character_key`` = FIFO serial, else parallel."""
         _bootstrap_path()
         from nomorals.core.lanes import BACKGROUND, INTERACTIVE, STANDARD
@@ -522,8 +525,35 @@ class CharactersPipeline:
             return result
 
         _METRICS.bump("jobs_submitted")
+        # cpu/blocking submit fn itself (wrapper closure cannot
+        # cross / is refused for blocking); metrics via callback.
+        from nomorals.core.lanes import normalize_work_kind
+        if work_kind and normalize_work_kind(work_kind) in (
+                "cpu", "blocking_native"):
+            started = time.monotonic()
+            future = self._executor.submit(
+                fn, *args, priority=priority, key=character_key,
+                work_kind=work_kind, **kwargs)
+
+            def _record(done: Future) -> None:
+                failed = done.cancelled() or \
+                    done.exception() is not None
+                _METRICS.bump("jobs_failed" if failed
+                              else "jobs_succeeded")
+                _METRICS.observe(
+                    (time.monotonic() - started) * 1000.0)
+                if record:
+                    record_characters_outcome(
+                        action, not failed,
+                        detail="errored" if failed else "",
+                        latency_ms=(time.monotonic() - started)
+                        * 1000.0)
+
+            future.add_done_callback(_record)
+            return future
         return self._executor.submit(_run, priority=priority,
-                                     key=character_key)
+                                     key=character_key,
+                                     work_kind=work_kind)
 
     def stats(self) -> dict[str, Any]:
         """Lane statistics (submitted/completed/failed per lane)."""
@@ -560,7 +590,8 @@ def run_parallel(jobs: Sequence[Mapping[str, Any]], *,
         futures = [pipe.submit(
             job["fn"], character_key=job.get("character_key"),
             owner=bool(job.get("owner")), background=bool(job.get("background")),
-            action=str(job.get("action") or "characters_job"))
+            action=str(job.get("action") or "characters_job"),
+            work_kind=str(job.get("work_kind") or ""))
             for job in items]
         out: list[dict[str, Any]] = []
         for fut in futures:

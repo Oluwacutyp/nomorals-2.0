@@ -303,7 +303,7 @@ def load_specific_weights(model, weight_path, exclude_names=None, extend_embeddi
                       f'from {NB_TOKENS} to {NB_TOKENS + extend_embedding} tokens.')
         try:
             model_w.copy_(weight)
-        except:
+        except Exception:
             print(f'While copying the weigths named {key}, whose dimensions in the model are'
                   f' {model_w.size()} and whose dimensions in the saved file are {weight.size()}, ...')
             raise

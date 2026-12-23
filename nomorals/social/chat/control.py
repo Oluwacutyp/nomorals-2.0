@@ -117,10 +117,11 @@ TELEGRAM_P5_KINDS: frozenset[str] = frozenset(
 
 #: Kinds whose GROUP replies are delivered as Telegram
 #: ephemeral answers (§16: visible only to the asker and the
-#: bot) on the telegram-bot surface when the group's p5
-#: settings allow — personal state never needs a public
-#: audience.  A failed ephemeral attempt falls back to DM,
-#: then to a pointer line: it is never silently public.
+#: bot) on the telegram-bot surface — personal state never
+#: needs a public audience, and this is a privacy floor: the
+#: group's p5 ephemeral switch cannot make it public.  A
+#: failed ephemeral attempt falls back to DM, then to a
+#: pointer line: it is never silently public.
 EPHEMERAL_GROUP_KINDS: frozenset[str] = frozenset({"balance"})
 
 #: wave 87: the commands that start a game directly.  The Social Operator

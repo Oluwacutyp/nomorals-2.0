@@ -478,7 +478,12 @@ def _sched_ctx(tmp_path):
 
     db = Database(":memory:")
     db.migrate()
+    from nomorals.core.policy import CapabilitySet
+    # Owner-context grant, stated explicitly: a bare registry/context
+    # is deny-closed (wave-16 CR-7), so the status tools' net.out
+    # capability must ride the context like AgentContext's grant.
     ctx = SimpleNamespace(
+        capabilities=CapabilitySet.of("net.out"),
         db=db,
         settings=SimpleNamespace(home_path=tmp_path,
                                  workspace_dir=str(tmp_path)),

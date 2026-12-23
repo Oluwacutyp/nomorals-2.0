@@ -77,9 +77,15 @@ class ImpossibleMadePossible:
 
         with PriorityLaneExecutor(
                 workers=min(len(stage_fns), 8),
-                thread_name_prefix="nm-impossible-submit") as lanes:
-            futures = {name: lanes.submit(fn, key=f"submit:{name}")
-                       for name, fn in stage_fns.items()}
+                thread_name_prefix="nm-impossible-submit",
+                # Mixed stages: prior-art waits on network (declared
+                # per job below), the rest are local closures whose
+                # cpu-leaning physics cannot cross a process boundary.
+                work_kind="unknown") as lanes:
+            futures = {name: lanes.submit(
+                fn, key=f"submit:{name}",
+                work_kind="io" if name == "prior_art" else "unknown")
+                for name, fn in stage_fns.items()}
             stages = {name: future.result()
                       for name, future in futures.items()}
         classification = stages["classification"]
@@ -155,7 +161,8 @@ class ImpossibleMadePossible:
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-impossible-many") as lanes:
+                thread_name_prefix="nm-impossible-many",
+                work_kind="unknown") as lanes:
             futures = [lanes.submit(
                 _one, problem,
                 priority=INTERACTIVE if owner else STANDARD,

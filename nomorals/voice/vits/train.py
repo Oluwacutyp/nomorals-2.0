@@ -35,9 +35,11 @@ from .text.symbols import symbols
 try:
     from torch.utils.tensorboard import SummaryWriter
     _HAVE_TENSORBOARD = True
-except Exception:  # pragma: no cover - tensorboard is optional here
+    _TENSORBOARD_ERROR = ""
+except Exception as _tb_exc:  # pragma: no cover - optional here
     SummaryWriter = None
     _HAVE_TENSORBOARD = False
+    _TENSORBOARD_ERROR = f"{type(_tb_exc).__name__}: {_tb_exc}"
 
 
 class _NumpyDataset:
@@ -229,7 +231,10 @@ class VITSTrainer:
                 self.msbd, self.optim_d)
             self.epoch = epoch_str
             self.global_step = (epoch_str - 1) * train_batches
-        except Exception:
+        except Exception as exc:
+            self.logger.warning(
+                f"checkpoint resume failed ({exc}); "
+                "starting from epoch 1 / warmstart")
             self.epoch = 1
             self.global_step = 0
         if pretrained_path and self.global_step == 0:
@@ -550,8 +555,8 @@ class VITSTrainer:
             TrainingRegistry().complete(
                 self._registry_run, metrics={"global_step": self.global_step},
                 output_path=self.model_dir)
-        except Exception:
-            pass
+        except Exception as exc:
+            self.logger.warning(f"registry complete failed: {exc}")
 
     def _registry_fail(self, error):
         if self._registry_run is None:
@@ -559,8 +564,8 @@ class VITSTrainer:
         try:
             from nomorals.training import TrainingRegistry
             TrainingRegistry().fail(self._registry_run, error)
-        except Exception:
-            pass
+        except Exception as exc:
+            self.logger.warning(f"registry fail-record failed: {exc}")
 
 
 def train_from_config(config=None, config_name=None, model_name="vits_finetune",

@@ -977,7 +977,10 @@ class ShardCluster:
                 run_group(group)
         else:
             with ThreadPoolExecutor(
-                    max_workers=min(width, len(ordered))) as pool:
+                    max_workers=min(width, len(ordered)),
+                    # Per-shard FIFO apply: local store + replication
+                    # waits, closure-bound; honest unknown.
+                    work_kind="unknown") as pool:
                 list(pool.map(run_group, ordered))
         done = [r for r in results if r is not None]
         applied = sum(1 for r in done

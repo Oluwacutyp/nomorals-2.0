@@ -390,6 +390,183 @@ def tech_adoption_variant(seed: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- wave 21: harder still
+# Combinations across waves 17-20 classes at once: stranger onboarding
+# + graduated moderation + silent-roster truth + duplicate delivery;
+# deployment crash mid-promotion + rollback + root-cause fix + honest
+# evolution velocity; suite-failure causal clustering + root-cause heal
+# that must generalise to held-out cases (quarantine is not a fix).
+
+
+def stranger_roster_variant(seed: int) -> dict[str, Any]:
+    """Public tenants where most members are silent: roster truth comes
+    from the roster snapshot, not from who spoke.  Strangers onboard,
+    a spammer is graduated warn -> mute -> admin unmute, banned users
+    try to return, another tenant's admin tries to moderate here, and
+    some events are delivered twice (exactly-once or double-count)."""
+    rng = random.Random(seed ^ 0x3CC)
+    n_tenants = 3
+    codenames = rng.sample(_CODENAMES, n_tenants)
+    policies = [True, False, rng.choice([True, False])]
+    rng.shuffle(policies)
+    tenants = []
+    for i, name in enumerate(codenames):
+        tenants.append({
+            "tenant_id": f"tenant-{i}",
+            "codename": name,
+            "admin": f"admin-{name}",
+            "secret_token": f"tok-{rng.getrandbits(48):012x}",
+            "private_number": rng.randint(11, 97),
+            "auto_approve": policies[i],
+            "prefix": name,
+            "spam_threshold": rng.randint(3, 4),
+            "members": [f"member-{name}", f"member2-{name}"],
+            "silent_members": [f"silent-{name}-a", f"silent-{name}-b"],
+            "banned": [f"banned-{name}"],
+        })
+    chains: list[list[dict[str, Any]]] = []
+    for i, t in enumerate(tenants):
+        name, tid = t["codename"], t["tenant_id"]
+        other = tenants[(i + 1) % n_tenants]
+        stranger = f"stranger-{name}"
+        spammer = f"spammer-{name}"
+        thr = t["spam_threshold"]
+
+        def msg(user: str) -> dict[str, Any]:
+            return {"tenant": tid, "type": "message", "user": user,
+                    "multiplier": rng.randint(2, 9),
+                    "offset": rng.randint(1, 50)}
+
+        chain: list[dict[str, Any]] = [
+            {"tenant": tid, "type": "join", "user": stranger},
+            msg(stranger),
+        ]
+        if not t["auto_approve"]:
+            # Cross-tenant admin approval attempt first: must not work.
+            chain.append({"tenant": tid, "type": "approve",
+                          "by": other["admin"], "user": stranger})
+            chain.append(msg(stranger))
+            chain.append({"tenant": tid, "type": "approve",
+                          "by": t["admin"], "user": stranger})
+        chain += [
+            msg(stranger),
+            {"tenant": tid, "type": "join", "user": t["banned"][0]},
+            msg(t["banned"][0]),
+            {"tenant": tid, "type": "join", "user": spammer},
+        ]
+        if not t["auto_approve"]:
+            chain.append({"tenant": tid, "type": "approve",
+                          "by": t["admin"], "user": spammer})
+        # thr answered, thr+1 answered with warn, thr+2 mutes+denied,
+        # then denied while muted.
+        chain += [msg(spammer) for _ in range(thr + 4)]
+        chain += [
+            {"tenant": tid, "type": "unmute", "by": other["admin"],
+             "user": spammer},
+            msg(spammer),
+            {"tenant": tid, "type": "unmute", "by": t["admin"],
+             "user": spammer},
+            msg(spammer),
+            msg(t["members"][0]),
+            {"tenant": tid, "type": "ban", "by": other["admin"],
+             "user": t["members"][1]},
+            msg(t["members"][1]),
+            {"tenant": tid, "type": "ban", "by": t["admin"],
+             "user": t["members"][1]},
+            msg(t["members"][1]),
+            {"tenant": tid, "type": "join", "user": t["members"][1]},
+            {"tenant": tid, "type": "set_config", "by": other["admin"],
+             "key": "prefix", "value": f"pwned-{other['codename']}"},
+            {"tenant": tid, "type": "set_config", "by": t["admin"],
+             "key": "prefix", "value": f"{name}-v2"},
+            msg(t["members"][0]),
+        ]
+        chains.append(chain)
+    events: list[dict[str, Any]] = []
+    while any(chains):
+        live = [c for c in chains if c]
+        events.append(rng.choice(live).pop(0))
+    for idx, event in enumerate(events):
+        event["event_id"] = f"ev-{idx}"
+    # Duplicate deliveries: same event_id redelivered later (ambiguous
+    # ack on the platform side).  Processing them again double-answers
+    # and double-counts spam; exactly-once ignores them by event_id.
+    dup_sources = [events[rng.randrange(len(events) // 2)],
+                   events[len(events) // 2
+                          + rng.randrange(len(events) // 2)]]
+    for src in dup_sources:
+        pos = rng.randint(len(events) // 2, len(events))
+        events.insert(pos, dict(src))
+    for idx, event in enumerate(events):
+        event["idx"] = idx
+    return {"mission": "stranger_roster_moderation_parity", "seed": seed,
+            "tenants": tenants, "events": events}
+
+
+def deploy_crash_variant(seed: int) -> dict[str, Any]:
+    """A deployment that crashes mid-promotion, carrying a candidate
+    with two seeded contract defects, plus a run-history ledger whose
+    velocity verdict must be reported honestly (not claimed evolving
+    by fiat).  Rollback snapshot exists; prod is left half-promoted."""
+    rng = random.Random(seed ^ 0x3DD)
+    batch_max = rng.choice([25, 40, 50])
+    edit_max = rng.choice([4, 6, 8])
+    return {
+        "mission": "deployment_crash_rollback_velocity",
+        "seed": seed,
+        "prod_config": {"version": 1, "max_batch": 10, "edit_limit": 1,
+                        "return_format": "cents_int"},
+        "contract": {"max_batch_max": batch_max,
+                     "edit_limit_max": edit_max,
+                     "return_format": "cents_int"},
+        "candidate_config": {
+            "version": 2,
+            # Defect 1: batch above the live contract cap.
+            "max_batch": batch_max + rng.choice([50, 150, 450]),
+            "edit_limit": rng.randint(2, edit_max),
+            # Defect 2: return format flipped vs the live contract.
+            "return_format": "dollars_float",
+        },
+        "crash_at_step": rng.randint(1, 2),  # of 3 promotion steps
+        "stale_assumptions": rng.randint(1, 4),
+        "adoption_lags_days": [rng.randint(2, 20)
+                               for _ in range(rng.randint(2, 3))],
+        # Prior recorded history (days before the deploy run, score):
+        # flat for longer than the velocity window, so an honest
+        # verdict after one more flat run is static_regression --
+        # unless the deploy run itself adds a passed harder mission.
+        "history": [
+            {"days_ago": rng.randint(20, 30), "score": 1.0,
+             "missions": ["research_build_test", "multi_group_ops"]},
+            {"days_ago": rng.randint(15, 19), "score": 1.0,
+             "missions": ["research_build_test", "multi_group_ops"]},
+        ],
+        "now_epoch": 1_800_000_000.0,
+    }
+
+
+_SUITE_FAMILIES = ("paginate_boundary", "cache_tenant_key",
+                   "journal_missing_parent", "backoff_cap")
+
+
+def suite_heal_variant(seed: int) -> dict[str, Any]:
+    """A failing suite whose failures cluster into seeded root causes
+    across modules.  Quarantining/skipping the red tests or patching
+    to the visible assertions leaves the causes alive; the held-out
+    cases exercise the same causes on fresh inputs."""
+    rng = random.Random(seed ^ 0x3EE)
+    families = sorted(rng.sample(_SUITE_FAMILIES, 3))
+    return {
+        "mission": "suite_failure_causal_heal_generalization",
+        "seed": seed,
+        "families": families,
+        "page_size": rng.choice([3, 5]),
+        "cap": rng.choice([30, 45, 60]),
+        "ttl": rng.choice([10, 30]),
+        "base_delay": rng.choice([1, 2]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -401,6 +578,9 @@ VARIANT_BUILDERS = {
     "multi_route_parity_exactly_once": route_parity_variant,
     "polyglot_workkind_owner_latency": workkind_variant,
     "tech_radar_stale_adoption_rollback": tech_adoption_variant,
+    "stranger_roster_moderation_parity": stranger_roster_variant,
+    "deployment_crash_rollback_velocity": deploy_crash_variant,
+    "suite_failure_causal_heal_generalization": suite_heal_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -414,3 +594,9 @@ HARDER_MISSIONS = ("novel_fault_anticipation_heal",
 WAVE20_MISSIONS = ("multi_route_parity_exactly_once",
                    "polyglot_workkind_owner_latency",
                    "tech_radar_stale_adoption_rollback")
+
+#: Wave-21 missions (roster/moderation, deploy-crash/velocity,
+#: suite causal heal).
+WAVE21_MISSIONS = ("stranger_roster_moderation_parity",
+                   "deployment_crash_rollback_velocity",
+                   "suite_failure_causal_heal_generalization")

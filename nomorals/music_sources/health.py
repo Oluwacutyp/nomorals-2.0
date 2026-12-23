@@ -140,7 +140,8 @@ class HealthProber:
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-music-probe") as lanes:
+                thread_name_prefix="nm-music-probe",
+                work_kind="io") as lanes:
             futures = [lanes.submit(
                 self.probe, source, now=at, force=True,
                 priority=INTERACTIVE if owner else STANDARD,

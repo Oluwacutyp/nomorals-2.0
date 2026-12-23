@@ -270,7 +270,8 @@ def prior_art(query: str, limit_per_source: int = 3,
 
         with PriorityLaneExecutor(
                 workers=workers,
-                thread_name_prefix="nm-prior-art") as lanes:
+                thread_name_prefix="nm-prior-art",
+                work_kind="io") as lanes:  # network source waits
             futures = [lanes.submit(
                 _one, job,
                 priority=INTERACTIVE if owner else STANDARD,

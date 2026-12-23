@@ -194,7 +194,9 @@ def cross_query(problem: str, *, wisdom=None, books=None, bible=None) -> dict:
 
         with PriorityLaneExecutor(
                 workers=min(len(jobs), 8),
-                thread_name_prefix="nm-cross-query") as lanes:
+                thread_name_prefix="nm-cross-query",
+                # Injected foreign systems: physics unknown, observed.
+                work_kind="unknown") as lanes:
             futures = {name: lanes.submit(fn, key=f"cross:{name}")
                        for name, fn in jobs.items()}
             outcomes = {name: future.result()

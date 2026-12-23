@@ -189,14 +189,18 @@ class GameFallbackUnchangedTests(unittest.TestCase):
                                ("📊 Analysis",
                                 "game analysis from:final")]])
 
-    def test_adaptive_game_fallback_is_gone(self):
-        # Hardcoded-buttons S1 fix: the kind handler no longer
-        # stamps a Rematch {game} / Next / Leaderboard fallback —
-        # a payload with no declared actions earns None, and a
-        # settle's rematch comes from the text pattern instead.
+    def test_adaptive_game_fallback_is_family_strip(self):
+        # Hardcoded-buttons S1 fix: no Rematch {game} / Next /
+        # Leaderboard generic strip. A game output with no
+        # declared actions earns its family's own navigation
+        # (arena: Arena / Proposals) plus the universal Home
+        # row — never stranded, never generic.
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "arena"})
-        self.assertIsNone(kb)
+        self.assertEqual(kb, [
+            [("🏟️ Arena", "arena"), ("📋 Proposals", "proposals")],
+            [("🏠 Home", "menu")],
+        ])
 
     def test_adaptive_game_renders_declared_actions(self):
         kb = adaptive_buttons_for(
@@ -208,12 +212,15 @@ class GameFallbackUnchangedTests(unittest.TestCase):
                 ("👑 Cutyp's Heir", "title set cutyps_heir"),
                 ("🥋 My skills", "skill"),
             ]})
+        # Declared actions render in order, plus the universal
+        # Home row every pushed screen carries.
         self.assertEqual(kb, [
             [("⬆️ Upgrade Slaying Force (9000c)",
               "skill upgrade slaying_force"),
              ("⚔️ Cast in Arena", "game arena")],
             [("👑 Cutyp's Heir", "title set cutyps_heir"),
              ("🥋 My skills", "skill")],
+            [("🏠 Home", "menu")],
         ])
 
 

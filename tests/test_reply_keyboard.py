@@ -1,8 +1,12 @@
 """Part 2c: reply_keyboard plumbing — base -> gateway -> every adapter.
 
 * The Bot API adapter renders a persistent bottom keyboard
-  (resize + one_time=False + is_persistent) and it wins over any
-  inline keyboard on the same message.
+  (resize + one_time=False + is_persistent) with Bot API 9.4
+  cell styles derived from the cell text.
+* One keyboard per message, and the message's OWN inline
+  buttons win (owner order 2026-12-06); a reply keyboard
+  carries the live game action menu / remove verb, and the
+  empty remove verb wins outright.
 * Non-Telegram adapters accept the param and ignore it.
 * The gateway passes it through to the adapter.
 """
@@ -57,14 +61,21 @@ class BotApiReplyKeyboardTests(unittest.TestCase):
         self.assertTrue(res.ok)
         markup = seen.get("reply_markup")
         self.assertIsNotNone(markup)
+        # Bot API 9.4 cell styles ride the reply keyboard too,
+        # derived from each cell's action verb (design.button_style).
         self.assertEqual(markup["keyboard"],
-                         [[{"text": "/help"}, {"text": "/search"}],
-                          [{"text": "/game"}]])
+                         [[{"text": "/help", "style": "primary"},
+                           {"text": "/search", "style": "primary"}],
+                          [{"text": "/game", "style": "primary"}]])
         self.assertTrue(markup["resize_keyboard"])
         self.assertFalse(markup["one_time_keyboard"])
         self.assertTrue(markup["is_persistent"])
 
-    def test_reply_keyboard_wins_over_inline_buttons(self):
+    def test_inline_buttons_win_over_reply_keyboard(self):
+        # One keyboard per message, and the message's OWN inline
+        # buttons win (owner order 2026-12-06): they attach to
+        # the bubble; a reply keyboard only carries the live
+        # game action menu or the remove verb.
         adapter = _bot_adapter()
         seen = {}
 
@@ -73,16 +84,35 @@ class BotApiReplyKeyboardTests(unittest.TestCase):
             return {"message_id": 1}
 
         adapter._api = fake_api
-        # This text would derive inline buttons via buttons_for_text
-        # ("modes & mastery" + "/game <name>") — the reply keyboard wins.
         res = adapter.send(
             ChatRef(platform="telegram-bot", chat_id="123"),
             "modes & mastery\n/game <name> — start",
             buttons=[[("Join", "game join")]],
             reply_keyboard=KEYBOARD)
         self.assertTrue(res.ok)
-        self.assertIn("keyboard", seen["reply_markup"])
-        self.assertNotIn("inline_keyboard", seen["reply_markup"])
+        self.assertIn("inline_keyboard", seen["reply_markup"])
+        self.assertNotIn("keyboard", seen["reply_markup"])
+
+    def test_remove_verb_wins_over_inline_buttons(self):
+        # The empty reply_keyboard is the remove verb: a removal
+        # carrier carries no actions of its own, so it wins
+        # outright over inline buttons.
+        adapter = _bot_adapter()
+        seen = {}
+
+        def fake_api(method, **params):
+            seen.update(params)
+            return {"message_id": 1}
+
+        adapter._api = fake_api
+        res = adapter.send(
+            ChatRef(platform="telegram-bot", chat_id="123"),
+            "menu closed",
+            buttons=[[("Join", "game join")]],
+            reply_keyboard=[])
+        self.assertTrue(res.ok)
+        self.assertEqual(seen["reply_markup"],
+                         {"remove_keyboard": True})
 
     def test_no_keyboard_when_none_passed(self):
         adapter = _bot_adapter()
@@ -121,6 +151,18 @@ class GatewayPassthroughTests(unittest.TestCase):
         gw.durable_outbox = False
         gw.outbox = None
         gw.retry_policy = None
+        # Outbox-lane state send() consults (wave-15 lanes), at
+        # its __init__ defaults.
+        import threading as _threading
+        gw._outbox_lane_workers = None
+        gw._outbox_lane_lock = _threading.Lock()
+        gw._outbox_lane_local = _threading.local()
+        gw._outbox_executor = None
+        gw._outbox_seen = {}
+        gw._outbox_seen_order = []
+        gw._outbox_lane_stats = {"submitted": 0, "sent": 0,
+                                 "deduped": 0, "retries": 0,
+                                 "fallbacks": 0, "failed": 0}
         gw._adapters = {}
         captured = {}
 

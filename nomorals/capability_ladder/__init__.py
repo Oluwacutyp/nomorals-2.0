@@ -1,13 +1,16 @@
 """Capability ladder: vertical mission proof, not score theatre.
 
-Ten unsupervised missions Devon must complete end-to-end --
+Thirteen unsupervised missions Devon must complete end-to-end --
 research-build-test, multi-group ops, self-improve own module,
 long-horizon recovery, wave-19's harder combinations (novel-fault
 anticipation/heal, multi-tenant stranger onboarding,
 research-build-ship with rollback), and wave-20's (multi-route
 parity exactly-once under route failure + live-edit limits,
 polyglot/work-kind routing under GIL/blocking wedge + owner latency,
-tech-radar stale-assumption adoption with canary/rollback) -- each
+tech-radar stale-assumption adoption with canary/rollback), and
+wave-21's (stranger roster/moderation parity with silent members
+and duplicate delivery, deployment crash/rollback with honest
+velocity, suite-failure causal heal that must generalise) -- each
 with seeded held-out variants, an independent verifier, before/after
 scoring, a failure record that must cause a changed strategy before
 any learning delta is claimed, and time/cost/intervention accounting.
@@ -18,7 +21,11 @@ surface probe records, validated only -- no traffic, no credentials).
 
 Wave 20 also tracks evolution velocity over a durable append-only
 run-history ledger: a static system is a named ``static_regression``,
-never silent, and velocity never raises the claim ceiling.
+never silent, and velocity never raises the claim ceiling.  Wave 21
+adds live-schedule readiness (``schedule.py``): a daily job spec and
+dry-run installer for record-history runs with a velocity alert
+(exit 2), feeding tech-radar stale/lag inputs when present.  No real
+schedule is installed from here.
 
 Standalone: ``python -m nomorals.capability_ladder run --seed 17``
 """
@@ -30,14 +37,20 @@ from .evolution import (EvolutionError, default_state_dir, ledger_path,
 from .live_proof import (make_probe_record, validate_live_proof,
                          validate_probe_record)
 from .runner import run_ladder, run_mission, write_report
-from .variants import HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS
+from .schedule import (build_daily_job_spec, daily_run,
+                       install_schedule, load_tech_radar_inputs)
+from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
+                       WAVE21_MISSIONS)
 
 __all__ = [
     "SCHEMA", "MISSIONS", "HARDER_MISSIONS", "WAVE20_MISSIONS",
+    "WAVE21_MISSIONS",
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",
     "run_ladder", "run_mission", "write_report",
     "EvolutionError", "default_state_dir", "ledger_path",
     "load_history", "record_run", "velocity_report",
+    "build_daily_job_spec", "daily_run", "install_schedule",
+    "load_tech_radar_inputs",
 ]

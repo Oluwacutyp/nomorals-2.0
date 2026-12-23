@@ -597,16 +597,20 @@ def write_bundle(model: VoiceModel, secret: str, path: str, *,
         raise FileExistsError(
             f"bundle already exists: {target} (pass replace=True to overwrite)")
     tmp = target + ".tmp"
+    landed = False
     try:
         with open(tmp, "wb") as fh:
             fh.write(blob)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+        landed = True
+    finally:
+        # Any failure (including KeyboardInterrupt) removes the
+        # partial tmp; the original exception propagates.
+        if not landed:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
     return {"path": target, "token": model.token, "name": model.name,
             "sha256": hashlib.sha256(blob).hexdigest(),
             "bytes": len(blob),

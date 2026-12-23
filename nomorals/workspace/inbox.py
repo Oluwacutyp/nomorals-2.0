@@ -1727,7 +1727,9 @@ class Inbox:
                 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
                 with ThreadPoolExecutor(
                         max_workers=n,
-                        thread_name_prefix="nm-inbox-sweep") as pool:
+                        thread_name_prefix="nm-inbox-sweep",
+                        # Item handlers mix model/tool/local work.
+                        work_kind="unknown") as pool:
                     futures = {pool.submit(self.process, it): it
                                for it in items}
                     for fut, it in futures.items():

@@ -123,6 +123,7 @@ class MediaJob:
     output_ref: str = ""
     backend: str = ""  # "" = current behavior; "comfy"|"auto" = gen routing hint
     priority: str = "standard"  # interactive | standard | background
+    work_kind: str = "unknown"  # io|cpu|blocking_native|unknown
     result: dict[str, Any] = field(default_factory=dict)
     error: str = ""
     created_at: float = field(default_factory=time.time)
@@ -140,6 +141,7 @@ class MediaJob:
             "output_ref": self.output_ref,
             "backend": self.backend,
             "priority": self.priority,
+            "work_kind": self.work_kind,
             "result": self.result,
             "error": self.error,
             "created_at": self.created_at,
@@ -152,6 +154,24 @@ class MediaJob:
 
 
 LANES = {"interactive": 0, "standard": 10, "background": 20}
+
+
+def _ffmpeg_entry(args: list[str], output: str,
+                  timeout: float | None = None) -> dict[str, Any]:
+    """Picklable ffmpeg entrypoint (module-level, plain args).
+
+    Declared io below: the caller waits on pipes while the ffmpeg
+    child burns CPU in its own process.
+    """
+    from .videos import run_ffmpeg
+    result = run_ffmpeg(list(args), timeout=timeout)
+    return {**result, "output": output}
+
+
+from ..core.lanes import declare_work_kind as _declare_work_kind
+
+_declare_work_kind(_ffmpeg_entry, "io")
+del _declare_work_kind
 
 
 def resolve_job_workers(explicit: int | None = None) -> int:
@@ -207,7 +227,12 @@ class JobManager:
             for job_id in self._queue:
                 lane = self._jobs[job_id].priority
                 queued[lane] = queued.get(lane, 0) + 1
+            by_kind: dict[str, int] = {}
+            for queued_job in self._jobs.values():
+                by_kind[queued_job.work_kind] = \
+                    by_kind.get(queued_job.work_kind, 0) + 1
             return {"workers": self.workers,
+                    "work_kind_counts": by_kind,
                     "running": self._running,
                     "running_background": self._running_background,
                     "queued": queued,
@@ -257,15 +282,27 @@ class JobManager:
     def submit(self, kind: str, label: str,
                fn: Callable[[Callable[[float], None]], dict[str, Any]],
                *, input_ref: str = "", backend: str = "",
-               priority: str = "standard") -> str:
+               priority: str = "standard",
+               work_kind: str = "") -> str:
         """Enqueue ``fn``. ``fn`` receives a progress callback and returns the
         op result dict (must include an ``output`` path on success).
         ``backend`` is a routing hint recorded on the job ("" = current
-        behavior)."""
+        behavior).
+
+        ``work_kind=`` declares the job's physics for observability
+        and routing decisions: closure jobs (the common render
+        shape, bound to progress/cancel) run on these dedicated
+        media lanes whatever the label — the label is truth, not a
+        fake route. Picklable work that should really leave the
+        lane goes through :meth:`submit_entrypoint`.
+        """
+        from ..core.lanes import declared_work_kind, normalize_work_kind
+        canonical = (normalize_work_kind(work_kind) if work_kind
+                     else declared_work_kind(fn) or "unknown")
         lane = priority if priority in LANES else "standard"
         job = MediaJob(id=new_id("mjob"), kind=kind, label=label,
                        input_ref=input_ref, backend=backend,
-                       priority=lane)
+                       priority=lane, work_kind=canonical)
         job._fn = fn  # worker picks this up; not part of the dataclass state
         with self._lock:
             self._jobs[job.id] = job
@@ -274,6 +311,71 @@ class JobManager:
             self._cond.notify_all()
         _log.info("media job %s queued: %s", job.id, label)
         return job.id
+
+    def submit_entrypoint(
+            self, kind: str, label: str,
+            entrypoint: Callable[..., dict[str, Any]],
+            args: tuple = (), kwargs: dict[str, Any] | None = None,
+            *, input_ref: str = "", backend: str = "",
+            priority: str = "standard",
+            work_kind: str = "") -> str:
+        """Enqueue a picklable entrypoint by physics.
+
+        Unlike closure jobs, ``entrypoint(*args, **kwargs)`` takes
+        no progress callback, so declared cpu/blocking_native work
+        really routes off-lane (process/mesh/sacrificial) while a
+        media worker only waits; progress is coarse (0 → 1) and
+        cancel is honoured before start / after finish, not
+        mid-render. io/unknown entrypoints run on the media lane.
+        A blocking closure is refused by the router, never run on
+        a lane thread. Result must be a dict (``output`` on
+        success), same contract as :meth:`submit`.
+        """
+        from ..core.lanes import declared_work_kind, normalize_work_kind
+        canonical = (normalize_work_kind(work_kind) if work_kind
+                     else declared_work_kind(entrypoint) or "unknown")
+        call_kwargs = dict(kwargs or {})
+
+        def _run(progress_cb: Callable[[float], None]
+                 ) -> dict[str, Any]:
+            progress_cb(0.0)
+            if canonical in ("cpu", "blocking_native"):
+                from ..core.lanes import route_declared_work
+                future, _route = route_declared_work(
+                    entrypoint, tuple(args), call_kwargs,
+                    kind=canonical, label=f"media:{label}")
+                assert future is not None
+                result = future.result()
+            else:
+                result = entrypoint(*args, **call_kwargs)
+            progress_cb(1.0)
+            if not isinstance(result, dict):
+                raise MediaEditError(
+                    f"entrypoint {label!r} returned "
+                    f"{type(result).__name__}, expected dict")
+            return result
+
+        return self.submit(kind, label, _run, input_ref=input_ref,
+                           backend=backend, priority=priority,
+                           work_kind=canonical)
+
+    def submit_ffmpeg(self, label: str, args: list[str], *,
+                      output: str = "", input_ref: str = "",
+                      timeout: float | None = None,
+                      priority: str = "standard") -> str:
+        """Enqueue one ffmpeg render via the picklable entrypoint.
+
+        ``run_ffmpeg`` is declared io: the worker waits on pipes
+        while the ffmpeg child burns CPU in its own process.
+        Progress is coarse on this door; closure renders that need
+        streaming progress keep using :meth:`submit` with
+        ``work_kind="blocking_native"`` as their truth label.
+        """
+        return self.submit_entrypoint(
+            "video", label, _ffmpeg_entry,
+            args=(list(args), output, timeout),
+            input_ref=input_ref, priority=priority,
+            work_kind="io")
 
     def submit_gen(self, label: str, op: str, params: dict[str, Any],
                    *, input_ref: str = "",
@@ -328,7 +430,8 @@ class JobManager:
                     "op": op}
 
         job_id = self.submit("image", label, _run, input_ref=input_ref,
-                             backend=backend, priority=priority)
+                             backend=backend, priority=priority,
+                             work_kind="io")
         cell["id"] = job_id
         return job_id
 

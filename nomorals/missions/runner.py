@@ -1876,7 +1876,10 @@ class MissionRunner:
             workers=min(max_parallel, len(batch)),
             interactive_reserve=1 if max_parallel > 1 else 0,
             thread_name_prefix=f"mission-{mission.id[:8]}",
-            department="missions")
+            department="missions",
+            # Steps are arbitrary tool/model/local work bound to
+            # mission state; honest unknown, observed.
+            work_kind="unknown")
         try:
             futures = {}
             for step in batch:

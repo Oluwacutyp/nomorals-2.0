@@ -262,16 +262,22 @@ class AttributionTests(unittest.TestCase):
 
 class ToolTests(unittest.TestCase):
     def _registry(self) -> ToolRegistry:
+        from nomorals.core.policy import CapabilitySet
         registry = ToolRegistry(context=SimpleNamespace(
+            # Explicit minimal grant: bare contexts are deny-closed
+            # (CR-7) and deckcraft declares capability=fs.write.
+            capabilities=CapabilitySet.of("fs.write"),
             settings=SimpleNamespace(), home=Path(tempfile.mkdtemp())))
         registry.register_builtins()
         return registry
 
     def _call(self, registry: ToolRegistry, **kwargs) -> dict:
         outcome = registry.call("deckcraft", **kwargs)
-        if hasattr(outcome, "value"):
-            return outcome.value
-        return outcome
+        # Assert the outcome instead of unwrapping .value blindly:
+        # a policy denial used to surface as None and fail later as
+        # a subscript TypeError naming nothing.
+        self.assertTrue(outcome.ok, getattr(outcome, "error", outcome))
+        return outcome.value
 
     def test_tool_is_registered(self) -> None:
         registry = self._registry()

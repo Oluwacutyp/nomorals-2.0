@@ -1977,74 +1977,62 @@ class Notifier:
                             record_failure(
                                 "notifier._deliver.style", exc)
                             send_text = text
-                    try:
-                        # The producer's output classification
-                        # rides along: a push that loses its
-                        # explicit buttons still derives a
-                        # fallback keyboard (on the bot) / action
-                        # lines (on the userbot) from it instead
-                        # of shipping plain. A gateway whose
-                        # send() predates the kwargs loses them,
-                        # not the alert (TypeError fallback below).
-                        _send_kw: dict[str, Any] = {"buttons": buttons}
-                        if _okind is not None:
-                            _send_kw["output_kind"] = _okind
-                            _send_kw["output_meta"] = _ometa
-                        # Marking (wave 17): the gateway stamps this
-                        # as our own system notification and dedupes
-                        # its outbound fingerprint, so Devon never
-                        # answers it as conversation.
-                        _send_kw["system"] = True
-                        _send_kw["system_notification"] = True
-                        _send_kw["notification_event_id"] = event_key
-                        _send_kw["notification_class"] = \
-                            notification_class
-                        result = self.gateway.send(
-                            target.platform,
-                            ChatRef(platform=target.platform,
-                                    chat_id=target.chat_id),
-                            send_text, **_send_kw)
-                    except TypeError as exc:
-                        # A gateway whose send() predates a kwarg
-                        # (minimal doubles, older adapters): the
-                        # kwarg is an enhancement, never a delivery
-                        # requirement — retry without it rather
-                        # than failing the push. Any other
-                        # TypeError re-raises into the failure path
-                        # below.
-                        _msg = str(exc)
-                        _strippable = (
-                            "output_kind", "output_meta", "buttons",
-                            "system_notification",
-                            "notification_event_id",
-                            "notification_class", "system")
-                        _rejected = [k for k in _strippable
-                                     if k in _msg and k in _send_kw]
-                        if not _rejected:
-                            raise
-                        for _key in _rejected:
-                            _send_kw.pop(_key, None)
-                        _log.debug("notifier: gateway.send rejects %s — "
-                                   "retrying without", _rejected)
+                    # The producer's output classification rides
+                    # along: a push that loses its explicit buttons
+                    # still derives a fallback keyboard (on the bot)
+                    # / action lines (on the userbot) from it instead
+                    # of shipping plain. Marking (wave 17): the
+                    # gateway stamps this as our own system
+                    # notification and dedupes its outbound
+                    # fingerprint, so Devon never answers it as
+                    # conversation.
+                    _send_kw: dict[str, Any] = {"buttons": buttons}
+                    if _okind is not None:
+                        _send_kw["output_kind"] = _okind
+                        _send_kw["output_meta"] = _ometa
+                    _send_kw["system"] = True
+                    _send_kw["system_notification"] = True
+                    _send_kw["notification_event_id"] = event_key
+                    _send_kw["notification_class"] = notification_class
+                    # A gateway whose send() predates a kwarg
+                    # (minimal doubles, older adapters): the kwarg
+                    # is an enhancement, never a delivery
+                    # requirement — strip the rejected kwarg and
+                    # retry until the gateway accepts the call,
+                    # exactly like the doc path's loop below. The
+                    # old two-retry shape exhausted itself when a
+                    # minimal gateway rejected buttons, then the
+                    # marking kwargs, and still faced output_meta —
+                    # every mission push failed as "unexpected
+                    # keyword argument" (wave-21 suite queue).
+                    # Only an unexpected-kwarg TypeError strips;
+                    # any other TypeError is a real send failure.
+                    _strippable = (
+                        "output_kind", "output_meta", "buttons",
+                        "system_notification",
+                        "notification_event_id",
+                        "notification_class", "system")
+                    while True:
                         try:
                             result = self.gateway.send(
                                 target.platform,
                                 ChatRef(platform=target.platform,
                                         chat_id=target.chat_id),
                                 send_text, **_send_kw)
-                        except TypeError as exc2:
-                            _msg2 = str(exc2)
-                            _rejected2 = [k for k in _strippable
-                                          if k in _msg2 and k in _send_kw]
-                            if not _rejected2:
+                            break
+                        except TypeError as exc:
+                            _msg = str(exc)
+                            if "unexpected keyword argument" not in _msg:
                                 raise
-                            for _key in _rejected2:
+                            _rejected = [k for k in _strippable
+                                         if k in _msg and k in _send_kw]
+                            if not _rejected:
+                                raise
+                            for _key in _rejected:
                                 _send_kw.pop(_key, None)
-                            result = self.gateway.send(
-                                target.platform,
-                                ChatRef(platform=target.platform,
-                                        chat_id=target.chat_id),
-                                send_text, **_send_kw)
+                            _log.debug(
+                                "notifier: gateway.send rejects %s — "
+                                "retrying without", _rejected)
             except Exception as exc:  # noqa: BLE001 - one dead channel skips
                 attempt["state"] = ATTEMPT_FAILED
                 attempt["error"] = f"send raised: {exc}"[:300]

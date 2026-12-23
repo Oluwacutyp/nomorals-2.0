@@ -42,8 +42,10 @@ __all__ = [
     "BrowserLaunchUnavailable",
     "browser_launch_guard",
     "browsers_root",
+    "browsers_roots",
     "check_browser_launch_allowed",
     "chromium_present",
+    "chromium_root",
     "ensure_playwright",
     "is_engine_dead_error",
     "note_browser_launch_failure",
@@ -87,23 +89,72 @@ def playwright_package_present() -> bool:
         return False
 
 
-def browsers_root() -> Path:
-    """The directory Playwright keeps its browser builds in."""
-    pinned = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
-    if pinned:
-        return Path(pinned).expanduser()
+def _account_home() -> Path | None:
+    """The account's real home from the passwd database.
+
+    An isolated HOME (suite shards, sandboxes) hides the
+    engine the owner actually installed under her account
+    home; the browser binary is a tool, not private data, so
+    detection looks there too. None where pwd is unavailable.
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:  # noqa: BLE001 - no passwd entry: no root
+        return None
+
+
+def _root_for_home(home: Path) -> Path:
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "ms-playwright"
+        return home / "Library" / "Caches" / "ms-playwright"
+    if sys.platform.startswith("win"):
+        return home / "AppData" / "Local" / "ms-playwright"
+    return home / ".cache" / "ms-playwright"
+
+
+def browsers_roots() -> list[Path]:
+    """Every directory a Playwright Chromium build may live in.
+
+    Order: an explicit ``PLAYWRIGHT_BROWSERS_PATH`` pin (the
+    ONLY root when pinned — an explicit pin is a decision),
+    then ``XDG_CACHE_HOME/ms-playwright`` (Linux), the
+    ``HOME``-derived root, and the account-home root (so an
+    isolated HOME still finds the installed engine).
+    De-duplicated, order preserved.
+    """
+    pinned = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if pinned and pinned != "0":
+        return [Path(pinned).expanduser()]
+    roots: list[Path] = []
+    if not sys.platform.startswith("win") and sys.platform != "darwin":
+        xdg = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+        if xdg:
+            roots.append(Path(xdg).expanduser() / "ms-playwright")
     if sys.platform.startswith("win"):
         local = (os.environ.get("LOCALAPPDATA") or "").strip()
-        base = Path(local) if local else Path.home() / "AppData" / "Local"
-        return base / "ms-playwright"
-    return Path.home() / ".cache" / "ms-playwright"
+        if local:
+            roots.append(Path(local) / "ms-playwright")
+    roots.append(_root_for_home(Path.home()))
+    account = _account_home()
+    if account is not None:
+        roots.append(_root_for_home(account))
+    seen: set[str] = set()
+    out: list[Path] = []
+    for root in roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            out.append(root)
+    return out
 
 
-def chromium_present(root: Path | None = None) -> bool:
-    """True when a Chromium build with a runnable binary is on disk."""
-    base = root if root is not None else browsers_root()
+def browsers_root() -> Path:
+    """The primary directory Playwright keeps its builds in."""
+    return browsers_roots()[0]
+
+
+def _chromium_in_root(base: Path) -> bool:
     try:
         if not base.is_dir():
             return False
@@ -126,9 +177,37 @@ def chromium_present(root: Path | None = None) -> bool:
     return False
 
 
+def chromium_root(root: Path | None = None) -> Path | None:
+    """The browsers root holding a runnable Chromium, or None."""
+    candidates = [root] if root is not None else browsers_roots()
+    for base in candidates:
+        if _chromium_in_root(base):
+            return base
+    return None
+
+
+def chromium_present(root: Path | None = None) -> bool:
+    """True when a Chromium build with a runnable binary is on disk."""
+    return chromium_root(root) is not None
+
+
 def playwright_usable() -> bool:
-    """True when a rendered tab can actually be opened right now."""
-    return playwright_package_present() and chromium_present()
+    """True when a rendered tab can actually be opened right now.
+
+    When the build lives outside the primary root (isolated
+    HOME, account-home engine), ``PLAYWRIGHT_BROWSERS_PATH``
+    is pointed at the root that holds it so Playwright's own
+    launch resolution finds the same build detection found —
+    detection without launch wiring would be a false usable.
+    """
+    if not playwright_package_present():
+        return False
+    found = chromium_root()
+    if found is None:
+        return False
+    if not (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip():
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(found)
+    return True
 
 
 def _profile_allows_install(profile_kind: str | None) -> bool:
@@ -446,6 +525,12 @@ def _launch_executor() -> ThreadPoolExecutor:
                 max_workers=launch_workers(),
                 thread_name_prefix="devon-browser-launch",
                 initializer=_init)
+            # Truth label only: Playwright sync calls are
+            # blocking_native physics but affinity-bound to the
+            # lane thread that owns the objects — sacrificial
+            # routing would break correctness, so these pools stay
+            # stdlib and the label informs, never reroutes.
+            _LAUNCH_EXECUTOR.work_kind = "blocking_native"  # type: ignore[attr-defined]
         return _LAUNCH_EXECUTOR
 
 
@@ -461,12 +546,14 @@ def _owner_executor() -> ThreadPoolExecutor:
             _OWNER_EXECUTOR = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="devon-browser-owner",
                 initializer=_init)
+            _OWNER_EXECUTOR.work_kind = "blocking_native"  # type: ignore[attr-defined]
         return _OWNER_EXECUTOR
 
 
 def run_browser_work(fn: Callable[[], Any],
                      label: str = "browser", *,
-                     owner: bool = False) -> Any:
+                     owner: bool = False,
+                     work_kind: str = "blocking_native") -> Any:
     """Run one-shot browser work on a launch lane.
 
     Lanes run in parallel (``NM_BROWSER_LAUNCH_WORKERS``, default 4,
@@ -475,7 +562,18 @@ def run_browser_work(fn: Callable[[], Any],
     loop thread.  ``owner=True`` uses the reserved owner lane.
     Inside the dead-engine cooldown the cached reason is raised and
     *fn* never runs.  Nested calls from a lane run directly.
+
+    ``work_kind=`` declares physics honestly: browser work is
+    blocking_native affinity work by default. ``cpu`` is refused —
+    it would claim an off-lane route this affinity-bound lane
+    cannot honour. io/unknown labels are accepted for plain-HTTP
+    style work sharing the lane discipline.
     """
+    from ..core.lanes import normalize_work_kind
+    if normalize_work_kind(work_kind) == "cpu":
+        raise ValueError(
+            "browser lane work is affinity-bound; cpu routing "
+            "would fake-route it off its owning thread")
     # Peek without claiming: the guard on the lane thread claims
     # the single-flight probe, so pre-check + guard don't collide.
     check_browser_launch_allowed(label, claim_probe=False)

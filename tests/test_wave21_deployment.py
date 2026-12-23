@@ -1,0 +1,449 @@
+"""Wave 21 builder E: deployment endpoints + smoke harness.
+
+Pins the deployment side of the live-proof campaign code-side:
+``GET /version`` and ``POST /probe/whatsapp-selfchat`` in
+``nomorals/api/deployment_routes.py`` (auth-gated, secret-free
+records, exactly-once dedupe, honest failure shapes matching
+``scripts/probe_live_proof.py``), the parity remedy sender seam
+over a gateway, and ``scripts/deployment_smoke.py`` (dry-run
+default, localhost synthetic mode, honest exit codes).
+
+No real traffic, no real credentials: synthetic runners/gateways
+and ephemeral localhost ports only.  Nothing here proves anything
+live; the ladder ceiling assertions pin that it stays
+``local_slice_only``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nomorals.api.deployment_routes import (
+    build_identity,
+    gateway_remedy_senders,
+)
+from nomorals.api.server import APIServer, OWNER_PRINCIPAL, _make_handler
+from nomorals.social.chat.parity import DispatchContext, ParityDispatcher
+
+REPO = Path(__file__).resolve().parent.parent
+TOKEN = "synthetic-test-token"
+
+
+def _load_script(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(
+        name, REPO / "scripts" / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+probe = _load_script("probe_live_proof_w21", "probe_live_proof.py")
+smoke = _load_script("deployment_smoke_w21", "deployment_smoke.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_min_interval(monkeypatch):
+    monkeypatch.setenv("NM_WHATSAPP_PROBE_MIN_INTERVAL_S", "0")
+    monkeypatch.delenv("NM_BUILD_SHA", raising=False)
+    monkeypatch.delenv("NM_DEPLOYMENT_VERSION", raising=False)
+
+
+def make_server(runner=None, gateway=None, token=TOKEN, **ctx_kw):
+    context = SimpleNamespace(settings=None, db=None, gateway=gateway,
+                              **ctx_kw)
+    if runner is not None:
+        context.whatsapp_selfchat_probe = runner
+    return APIServer(context, token=token)
+
+
+def ok_runner(calls):
+    def runner(command, target, key, timeout_s):
+        calls.append((command, target, key, timeout_s))
+        return {"sent": True, "replied": True,
+                "reply_text": "the help reply body",
+                "route": "wa-baileys", "latency_ms": 12.0}
+    return runner
+
+
+def dispatch_probe(server, body, principal=OWNER_PRINCIPAL):
+    return server.dispatch("POST", "/probe/whatsapp-selfchat",
+                           body, {}, principal=principal)
+
+
+# ── /version ─────────────────────────────────────────────────────────
+
+def test_version_reports_build_identity_and_wiring():
+    server = make_server(runner=ok_runner([]),
+                         build_sha="abc1234deadbeef",
+                         deployment_env="production")
+    status, payload = server.dispatch(
+        "GET", "/version", {}, {}, principal=OWNER_PRINCIPAL)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["version"] == "abc1234deadbeef"
+    assert payload["sha"] == payload["build"] == "abc1234deadbeef"
+    assert payload["build_source"] == "context.build_sha"
+    assert payload["package_version"]
+    assert payload["environment"] == "production"
+    assert payload["wiring"]["whatsapp_probe_runner"] is True
+    assert payload["live_claim"] == "not_attested_here"
+    assert TOKEN not in json.dumps(payload)
+
+
+def test_version_package_fallback_invents_no_sha():
+    identity = build_identity(SimpleNamespace(), env={})
+    assert identity["build_source"] == "package"
+    assert "sha" not in identity and "build" not in identity
+    assert identity["version"] == identity["package_version"]
+
+
+def test_version_env_identity_and_garbage_rejected():
+    identity = build_identity(
+        SimpleNamespace(), env={"NM_BUILD_SHA": "feed42"})
+    assert identity["version"] == "feed42"
+    assert identity["build_source"] == "env.NM_BUILD_SHA"
+    garbage = build_identity(
+        SimpleNamespace(),
+        env={"NM_BUILD_SHA": "not a sha; rm -rf /"})
+    assert garbage["build_source"] == "package"
+    assert "rm" not in json.dumps(garbage)
+
+
+def test_version_is_not_public_and_requires_auth_over_http():
+    server = make_server()
+    assert ("GET", "/version") not in server._public_routes
+    assert ("POST", "/probe/whatsapp-selfchat") \
+        not in server._public_routes
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(server))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(f"{base}/version", timeout=5)
+        assert exc.value.code == 401
+        request = urllib.request.Request(
+            f"{base}/version",
+            headers={"Authorization": f"Bearer {TOKEN}"})
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            payload = json.loads(resp.read())
+        assert resp.status == 200 and payload["version"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# ── WhatsApp self-chat probe ─────────────────────────────────────────
+
+def test_probe_round_trip_ack_hashes_reply_never_returns_it():
+    calls = []
+    server = make_server(runner=ok_runner(calls))
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self",
+                 "idempotency_key": "k-1"})
+    assert status == 200
+    assert ack["ok"] is True
+    assert ack["sent"] is True and ack["replied"] is True
+    assert ack["reply_sha256"] == hashlib.sha256(
+        b"the help reply body").hexdigest()
+    assert "help reply body" not in json.dumps(ack)
+    assert calls == [("/help", "self", "k-1", 30.0)]
+    records = server.deployment_probe_state.records
+    assert len(records) == 1
+    assert records[0]["sent"] and records[0]["replied"]
+    assert "help reply body" not in json.dumps(records)
+    assert "k-1" not in json.dumps(records)  # key stored hashed
+
+
+def test_probe_dedupe_replays_ack_without_resending():
+    calls = []
+    server = make_server(runner=ok_runner(calls))
+    body = {"command": "/help", "target": "self",
+            "idempotency_key": "retry-me"}
+    first = dispatch_probe(server, body)
+    second = dispatch_probe(server, body)
+    assert first[1]["deduped"] is False
+    assert second[1]["deduped"] is True
+    assert second[1]["reply_sha256"] == first[1]["reply_sha256"]
+    assert len(calls) == 1
+
+
+def test_probe_rejects_anything_but_help_to_self():
+    calls = []
+    server = make_server(runner=ok_runner(calls))
+    for body in ({"command": "/status", "target": "self"},
+                 {"command": "/help", "target": "someone-else"},
+                 {"command": "/help"},
+                 {}):
+        status, ack = dispatch_probe(server, body)
+        assert status == 400, body
+        assert ack["sent"] is False and ack["replied"] is False
+        assert ack["error_code"] == "invalid_probe_request"
+    assert calls == []
+
+
+def test_probe_unwired_runner_is_honest_503():
+    server = make_server()
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+    assert status == 503
+    assert ack["error_code"] == "runner_not_wired"
+    assert ack["sent"] is False and ack["replied"] is False
+
+
+def test_probe_sent_but_no_reply_is_wave18_shape():
+    server = make_server(runner=lambda *a: {
+        "sent": True, "replied": False})
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+    assert status == 200
+    assert ack["ok"] is False
+    assert ack["sent"] is True and ack["replied"] is False
+    assert ack["error_code"] == "no_reply"
+
+
+def test_probe_reply_without_evidence_is_downgraded():
+    server = make_server(runner=lambda *a: {
+        "sent": True, "replied": True})  # claims reply, no evidence
+    _status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+    assert ack["replied"] is False
+    assert ack["error_code"] == "reply_evidence_missing"
+
+
+def test_probe_runner_exception_leaks_nothing():
+    def boom(*_args):
+        raise RuntimeError("session material sk-1234567890abcdef")
+
+    server = make_server(runner=boom)
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self",
+                 "idempotency_key": "boom-1"})
+    assert status == 200
+    assert ack["sent"] is False and ack["replied"] is False
+    assert ack["error_code"] == "runner_error"
+    assert "sk-" not in json.dumps(ack)
+    assert "session material" not in json.dumps(ack)
+    # Same-key retry replays the failure ack, never resends blind.
+    _status, replay = dispatch_probe(
+        server, {"command": "/help", "target": "self",
+                 "idempotency_key": "boom-1"})
+    assert replay["deduped"] is True
+
+
+def test_probe_requires_social_dm_capability():
+    calls = []
+    server = make_server(runner=ok_runner(calls), token="")
+    # Tokenless loopback resolves the bounded local principal,
+    # which lacks social.dm: it cannot trigger a send.
+    status, payload = server.dispatch(
+        "POST", "/probe/whatsapp-selfchat",
+        {"command": "/help", "target": "self"}, {})
+    assert status == 403
+    assert payload["kind"] == "CapabilityDenied"
+    assert calls == []
+
+
+def test_probe_min_interval_guard(monkeypatch):
+    monkeypatch.setenv("NM_WHATSAPP_PROBE_MIN_INTERVAL_S", "60")
+    calls = []
+    server = make_server(runner=ok_runner(calls))
+    assert dispatch_probe(
+        server, {"command": "/help", "target": "self"})[0] == 200
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+    assert status == 429
+    assert ack["error_code"] == "probe_too_soon"
+    assert ack["retry_after_s"] > 0
+    assert len(calls) == 1
+
+
+def test_probe_in_flight_refused_not_raced():
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_runner(*_args):
+        entered.set()
+        release.wait(timeout=5)
+        return {"sent": True, "replied": True,
+                "reply_text": "help"}
+
+    server = make_server(runner=slow_runner)
+    outcome = {}
+    thread = threading.Thread(
+        target=lambda: outcome.setdefault(
+            "first", dispatch_probe(
+                server, {"command": "/help", "target": "self"})),
+        daemon=True)
+    thread.start()
+    assert entered.wait(timeout=5)
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self",
+                 "idempotency_key": "other"})
+    assert status == 409
+    assert ack["error_code"] == "probe_in_flight"
+    release.set()
+    thread.join(timeout=5)
+    assert outcome["first"][1]["replied"] is True
+
+
+# ── campaign compatibility: probe_live_proof consumes our shapes ────
+
+def test_campaign_probes_accept_endpoint_shapes():
+    server = make_server(runner=ok_runner([]),
+                         build_sha="cafe1234")
+    _s, version_payload = server.dispatch(
+        "GET", "/version", {}, {}, principal=OWNER_PRINCIPAL)
+    _s, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+
+    def transport(method, url, headers, body):
+        if url.endswith("/version"):
+            return 200, json.dumps(version_payload).encode()
+        return 200, json.dumps(ack).encode()
+
+    record, _verdict = probe.run_live(
+        "deployment",
+        {"LIVE_PROOF_DEPLOYMENT_URL": "https://x/version",
+         "LIVE_PROOF_EXPECTED_VERSION": "cafe1234"},
+        transport)
+    assert record["version"] == "cafe1234"
+    record, _verdict = probe.run_live(
+        "whatsapp-selfchat",
+        {"LIVE_PROOF_WHATSAPP_PROBE_URL":
+         "https://x/probe/whatsapp-selfchat"},
+        transport)
+    assert record["surface"] == "whatsapp"
+
+
+def test_campaign_probe_rejects_unwired_and_no_reply_shapes():
+    server = make_server()  # no runner
+    status, ack = dispatch_probe(
+        server, {"command": "/help", "target": "self"})
+
+    def transport(method, url, headers, body):
+        return status, json.dumps(ack).encode()
+
+    with pytest.raises(probe.ProbeFailure):
+        probe.run_live(
+            "whatsapp-selfchat",
+            {"LIVE_PROOF_WHATSAPP_PROBE_URL": "https://x/probe"},
+            transport)
+
+
+# ── parity remedy senders over a gateway ─────────────────────────────
+
+class FakeGateway:
+    def __init__(self, ok=True):
+        self.sent = []
+        self.ok = ok
+
+    def send(self, platform, chat, text, **kwargs):
+        self.sent.append((platform, chat, text, kwargs))
+        return SimpleNamespace(
+            ok=self.ok, message_id="msg-9" if self.ok else "")
+
+
+def _ctx(surface="whatsapp-group", chat="group1", user="owner-jid",
+         **kw):
+    return DispatchContext(surface, tenant_id="t1", chat_id=chat,
+                           user_id=user, **kw)
+
+
+def test_gateway_senders_target_private_card_room():
+    gateway = FakeGateway()
+    senders = gateway_remedy_senders(gateway)
+    ctx = _ctx()
+    assert senders["private_sender"](ctx, "personal", "k1") == "msg-9"
+    assert senders["card_sender"](ctx, "card", "k2") == "msg-9"
+    assert senders["room_sender"](ctx, "room part", "k3") == "msg-9"
+    targets = [(platform, chat.chat_id, kwargs.get("send_id"))
+               for platform, chat, _text, kwargs in gateway.sent]
+    assert targets == [("whatsapp", "owner-jid", "k1"),
+                       ("whatsapp", "owner-jid", "k2"),
+                       ("whatsapp", "group1", "k3")]
+
+
+def test_gateway_senders_definitive_failure_and_unknown():
+    senders = gateway_remedy_senders(FakeGateway(ok=False))
+    assert senders["private_sender"](_ctx(), "x", "k") is False
+    # No target is a definitive refusal, not an exception.
+    senders = gateway_remedy_senders(FakeGateway())
+    assert senders["private_sender"](_ctx(user=""), "x", "k") is False
+
+    class BoomGateway:
+        def send(self, *args, **kwargs):
+            raise ConnectionError("route down")
+
+    senders = gateway_remedy_senders(BoomGateway())
+    with pytest.raises(ConnectionError):
+        senders["room_sender"](_ctx(), "x", "k")
+
+
+def test_gateway_senders_wire_into_parity_dispatcher():
+    gateway = FakeGateway()
+    dispatcher = ParityDispatcher(
+        lambda text, ctx: "SECRET balance is 42",
+        **gateway_remedy_senders(gateway))
+    outcome = dispatcher.handle(
+        "/status", _ctx(message_id="m1", is_owner=True))
+    assert outcome.private_delivered
+    assert "SECRET" not in outcome.text
+    assert gateway.sent[0][1].chat_id == "owner-jid"
+    assert "SECRET balance is 42" in gateway.sent[0][2]
+
+
+def test_server_stashes_senders_when_gateway_injected():
+    server = make_server(gateway=FakeGateway())
+    assert sorted(server.deployment_parity_senders) == [
+        "card_sender", "private_sender", "room_sender"]
+    _s, payload = server.dispatch(
+        "GET", "/version", {}, {}, principal=OWNER_PRINCIPAL)
+    assert payload["wiring"]["parity_remedy_senders"] == [
+        "card_sender", "private_sender", "room_sender"]
+
+
+# ── deployment smoke harness ─────────────────────────────────────────
+
+def test_smoke_dry_run_sends_nothing(capsys):
+    assert smoke.main([]) == 0
+    out = capsys.readouterr().out
+    assert "DRY-RUN" in out
+    assert "local_slice_only" in out
+    for name, _what in smoke.CHECKS:
+        assert name in out
+
+
+def test_smoke_synthetic_passes_and_claims_nothing(capsys):
+    assert smoke.main(["--synthetic"]) == 0
+    out = capsys.readouterr().out
+    assert "VERDICT: all checks passed" in out
+    assert "local_slice_only" in out
+    assert "synthetic-smoke-token" not in out
+    assert "synthetic help reply body" not in out
+
+
+def test_smoke_synthetic_json_shape(capsys):
+    assert smoke.main(["--synthetic", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    assert report["claim_ceiling"] == "local_slice_only"
+    assert all(row["ok"] for row in report["checks"])
+
+
+def test_smoke_refuses_remote_base_url(capsys):
+    assert smoke.main(
+        ["--base-url", "https://deployment.example"]) == 1
+    out = capsys.readouterr().out
+    assert "refused" in out

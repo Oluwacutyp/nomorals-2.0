@@ -178,7 +178,8 @@ def live_sessions(*, probe_timeout_s: float = 2.0) -> list[dict[str, Any]]:
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         pool = ThreadPoolExecutor(
             max_workers=min(16, len(specs)),
-            thread_name_prefix="browser-session-probe")
+            thread_name_prefix="browser-session-probe",
+            work_kind="io")  # tab probes marshal/wait
         futures = [pool.submit(_build, spec) for spec in specs]
         for spec, fut in zip(specs, futures):
             try:

@@ -402,7 +402,8 @@ def probe_peers(peers: Mapping[str, str], *,
     if width == 1:
         return [probe(item) for item in items]
     with ThreadPoolExecutor(max_workers=width,
-                            thread_name_prefix="nm-shard-probe") as pool:
+                            thread_name_prefix="nm-shard-probe",
+                            work_kind="io") as pool:  # peer health waits
         return list(pool.map(probe, items))
 
 

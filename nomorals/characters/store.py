@@ -162,7 +162,8 @@ class CharacterStore:
                     workers=workers,
                     interactive_reserve=1,
                     aging_s=5.0,
-                    thread_name_prefix="nm-characters-store") as pool:
+                    thread_name_prefix="nm-characters-store",
+                    work_kind="io") as pool:  # file read + parse waits
                 futures = [pool.submit(self._load_file, p, key=p.name)
                            for p in paths]
                 loaded = [f.result() for f in futures]

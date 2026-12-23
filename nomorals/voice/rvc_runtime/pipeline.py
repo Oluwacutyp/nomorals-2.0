@@ -160,7 +160,7 @@ class Pipeline(object):
             uv = f0 == 0
             f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
         except Exception:
-            traceback.print_exc()
+            logger.exception("f0 interpolation failed; keeping raw f0")
         f0 *= pow(2, f0_up_key / 12)
         f0bak = f0.copy()
         f0_mel = 1127 * np.log(1 + f0 / 700)
@@ -346,8 +346,9 @@ class Pipeline(object):
             try:
                 index = faiss.read_index(file_index)
                 index_vectors = index.reconstruct_n(0, index.ntotal)
-            except:
-                traceback.print_exc()
+            except Exception:
+                logger.exception(
+                    "faiss index load failed; converting without index")
                 index = index_vectors = None
         else:
             index = index_vectors = None

@@ -14379,6 +14379,23 @@ class PartnerRuntime(
                             return str(getattr(_res, "message_id", "")
                                        or True)
                         return False
+                    def _parity_room_sender(_ctx, _text, _key):
+                        # Wave21: room lane for lossless chunking —
+                        # parts land in the originating room exactly
+                        # once per part (dispatcher dedupe key).
+                        _msg = getattr(self, "_parity_message", None)
+                        _chat = getattr(_msg, "chat", None)
+                        _plat = str(getattr(_chat, "platform", "") or "")
+                        _cid = str(getattr(_chat, "chat_id", "") or "")
+                        if not _plat or not _cid:
+                            return False
+                        _res = self.gateway.send(
+                            _plat, ChatRef(platform=_plat, chat_id=_cid),
+                            _text)
+                        if getattr(_res, "ok", False):
+                            return str(getattr(_res, "message_id", "")
+                                       or True)
+                        return False
                     _ledger = None
                     try:
                         from ...core.failure_store import home_dir as _hd
@@ -14396,6 +14413,7 @@ class PartnerRuntime(
                         delivered_probe=lambda _ctx: _control_deliveries.get(),
                         private_sender=_parity_private_sender,
                         card_sender=_parity_private_sender,
+                        room_sender=_parity_room_sender,
                         dedupe_ledger=_ledger)
                 _plat = str(getattr(message.chat, "platform", "") or "").lower()
                 _kind = str(getattr(message.chat, "kind", "") or "").lower()

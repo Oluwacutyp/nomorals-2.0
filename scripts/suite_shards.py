@@ -38,6 +38,14 @@ alphabetically biased. This runner is the canonical local campaign tool:
   node with its exception type and message head; ``campaign.json``
   groups them into classes by (type, normalized message) so root-cause
   queues fall out of the run instead of a log grep.
+* **Timeout bisection + slow-file ledger (wave-21).** A chunk that
+  times out is not retried whole on resume: it bisects
+  (weight-balanced halves, recursively) until the slow file is a
+  single-file leaf that times out BY NAME, while every other file
+  in the chunk still produces counts. Per-file durations from
+  junit feed ``slow_files.json`` (and ``campaign.json``), so the
+  next campaign can see exactly which files eat the budget.
+  ``--durations`` in each chunk log names the slowest tests too.
 
 Usage (full campaign, 4 shards, resumable)::
 
@@ -136,10 +144,12 @@ class ChunkPlan:
     chunk: int
     files: list[str]
     weight: int
+    slug_override: str = ""
 
     @property
     def slug(self) -> str:
-        return f"shard{self.shard}-chunk{self.chunk:03d}"
+        return self.slug_override or \
+            f"shard{self.shard}-chunk{self.chunk:03d}"
 
 
 @dataclass
@@ -266,8 +276,19 @@ def parse_junit(path: Path) -> dict | None:
         return None
     tests = failures = errors = skipped = 0
     nodes: list[dict] = []
+    file_durations: dict[str, dict] = {}
     for case in root_el.iter("testcase"):
         tests += 1
+        _file = case.get("file", "") or _file_from_classname(
+            case.get("classname", ""))
+        if _file:
+            entry = file_durations.setdefault(
+                _file, {"seconds": 0.0, "tests": 0})
+            entry["tests"] += 1
+            try:
+                entry["seconds"] += float(case.get("time") or 0)
+            except (TypeError, ValueError):
+                pass
         kind = next((k for k in ("failure", "error", "skipped")
                      if case.find(k) is not None), None)
         if kind == "failure":
@@ -295,6 +316,9 @@ def parse_junit(path: Path) -> dict | None:
         "errors": errors,
         "skipped": skipped,
         "failing_nodes": nodes,
+        "file_durations": {
+            f: {"seconds": round(d["seconds"], 3), "tests": d["tests"]}
+            for f, d in sorted(file_durations.items())},
     }
 
 
@@ -353,6 +377,13 @@ class ChunkResult:
     log: str
     junit: str
     failing_nodes: list[dict] = field(default_factory=list)
+    # Wave-21: per-file junit durations, single-file timeout
+    # leaves named, and the bisection tree when this chunk was
+    # split (subchunk summaries as dicts, counts already folded
+    # into this result).
+    file_durations: dict = field(default_factory=dict)
+    slow_files: list[str] = field(default_factory=list)
+    subchunks: list[dict] = field(default_factory=list)
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -377,6 +408,7 @@ def build_cmd(python: Path, chunk: ChunkPlan, junit_path: Path,
         # -o addopts= : repo addopts already carries -q; stacking it
         # (-qq) suppresses the terminal summary the counts rely on.
         "-q", "--tb=line", "-p", "no:cacheprovider", "-o", "addopts=",
+        "--durations=25",
         f"--junitxml={junit_path}",
     ]
     if timeout:
@@ -415,7 +447,7 @@ def run_chunk(plan: Plan, chunk: ChunkPlan, out: Path, python: Path,
     wall = time.monotonic() - started
     junit = parse_junit(junit_path) or {
         "executed": 0, "passed": 0, "failed": 0, "errors": 0,
-        "skipped": 0, "failing_nodes": [],
+        "skipped": 0, "failing_nodes": [], "file_durations": {},
     }
     if status == "failed" and junit["executed"] == 0 and exit_code not in (1,):
         status = "error"  # collection error / usage error / crash
@@ -428,10 +460,215 @@ def run_chunk(plan: Plan, chunk: ChunkPlan, out: Path, python: Path,
         failed=junit["failed"], errors=junit["errors"],
         skipped=junit["skipped"], log=str(log_path),
         junit=str(junit_path), failing_nodes=junit["failing_nodes"],
+        file_durations=junit.get("file_durations", {}),
+        # A single-file chunk that times out names its file:
+        # that is the leaf bisection exists to reach.
+        slow_files=(list(chunk.files)
+                    if status == "timeout" and len(chunk.files) == 1
+                    else []),
     )
     summary_path.write_text(json.dumps(asdict(result), indent=1) + "\n",
                             encoding="utf-8")
     return result
+
+
+def bisect_files(files: list[str],
+                 weights: dict[str, int]) -> tuple[list[str], list[str]]:
+    """Weight-balanced halves of a chunk (LPT into 2 bins).
+
+    Deterministic, disjoint, covering: every file lands in
+    exactly one half, each half sorted. A single file bisects
+    to (itself, []) — the leaf.
+    """
+    if len(files) <= 1:
+        return list(files), []
+    left, right = assign_lpt(files, weights, 2)
+    if not left or not right:  # degenerate weights: split by count
+        mid = len(files) // 2
+        return sorted(files[:mid]), sorted(files[mid:])
+    return left, right
+
+
+def _sub_timeout(parent_timeout: float | None,
+                 fraction: float) -> float | None:
+    """Timeout for a bisected half: proportional share plus
+    headroom, floored so a leaf still gets a real chance and
+    capped at the parent budget. Half the weight earns 75% of
+    the parent timeout — uniformly-slow chunks finish, a
+    single hung file still times out and gets named.
+    """
+    if not parent_timeout:
+        return None
+    return min(parent_timeout,
+               max(120.0, parent_timeout * (0.5 + 0.5 * fraction)))
+
+
+def _prior_status(out: Path, chunk: ChunkPlan) -> str:
+    summary = out / f"{chunk.slug}.summary.json"
+    if not summary.is_file():
+        return ""
+    try:
+        return str(json.loads(
+            summary.read_text(encoding="utf-8")).get("status") or "")
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+
+def _aggregate_subchunks(chunk: ChunkPlan, subs: list[ChunkResult],
+                         out: Path) -> ChunkResult:
+    """Fold bisected subchunk results into the parent chunk.
+
+    Counts sum over finished subchunks only; the parent is
+    passed/failed only when EVERY subchunk finished — a
+    timeout leaf keeps the parent incomplete (never counted
+    as executed) while its slow file is named.
+    """
+    done = [r for r in subs if r.status in ("passed", "failed")]
+    # Partial counts fold upward: a bisected subchunk that is
+    # itself incomplete still carries its finished leaves'
+    # real counts — dropping them would re-lose exactly the
+    # work bisection recovered.
+    counted = [r for r in subs
+               if r.status in ("passed", "failed") or r.subchunks]
+    if len(done) == len(subs):
+        status = ("failed" if any(r.failed or r.errors for r in subs)
+                  else "passed")
+        exit_code: int | None = 0 if status == "passed" else 1
+    elif any(r.status == "timeout" for r in subs):
+        status, exit_code = "timeout", None
+    elif any(r.status == "not-run" for r in subs):
+        status, exit_code = "not-run", None
+    else:
+        status, exit_code = "error", None
+    collected = (sum(r.collected for r in done)
+                 if len(done) == len(subs)
+                 and all(r.collected is not None for r in done)
+                 else None)
+    durations: dict[str, dict] = {}
+    for r in counted:
+        for f, d in (r.file_durations or {}).items():
+            entry = durations.setdefault(
+                f, {"seconds": 0.0, "tests": 0})
+            entry["seconds"] += float(d.get("seconds") or 0)
+            entry["tests"] += int(d.get("tests") or 0)
+    result = ChunkResult(
+        slug=chunk.slug, shard=chunk.shard, chunk=chunk.chunk,
+        files=len(chunk.files), weight=chunk.weight, status=status,
+        exit_code=exit_code,
+        wall_seconds=round(sum(r.wall_seconds for r in subs), 3),
+        collected=collected,
+        executed=sum(r.executed for r in counted),
+        passed=sum(r.passed for r in counted),
+        failed=sum(r.failed for r in counted),
+        errors=sum(r.errors for r in counted),
+        skipped=sum(r.skipped for r in counted),
+        log=str(out / f"{chunk.slug}.log"),
+        junit=str(out / f"{chunk.slug}.junit.xml"),
+        failing_nodes=[n for r in counted for n in r.failing_nodes],
+        file_durations={f: {"seconds": round(d["seconds"], 3),
+                            "tests": d["tests"]}
+                        for f, d in sorted(durations.items())},
+        slow_files=sorted({f for r in subs for f in r.slow_files}),
+        subchunks=[asdict(r) for r in subs],
+    )
+    (out / f"{chunk.slug}.summary.json").write_text(
+        json.dumps(asdict(result), indent=1) + "\n", encoding="utf-8")
+    return result
+
+
+def run_chunk_managed(plan: Plan, chunk: ChunkPlan, out: Path,
+                      python: Path, extra_args: list[str],
+                      timeout: float | None, *,
+                      resume: bool = False,
+                      deadline: float | None = None,
+                      bisect_timeouts: bool = True,
+                      depth: int = 0) -> ChunkResult:
+    """Run one chunk, bisecting timeouts down to named leaves.
+
+    On resume, a chunk whose recorded status is timeout/error
+    with more than one file bisects IMMEDIATELY — retrying the
+    whole chunk at the same budget is how shard1-chunk000 /
+    shard2-chunk000 / shard0-chunk002 burned two campaigns.
+    A fresh timeout bisects in the same invocation (deadline
+    permitting). Recursion ends at single-file leaves, which
+    time out by name in ``slow_files``.
+    """
+    prior = _prior_status(out, chunk) if resume else ""
+    if bisect_timeouts and len(chunk.files) > 1 and \
+            prior in ("timeout", "error"):
+        print(f"[bisect] {chunk.slug}: prior {prior} — splitting "
+              f"{len(chunk.files)} files instead of retrying whole",
+              flush=True)
+        return _run_bisected(plan, chunk, out, python, extra_args,
+                             timeout, resume=resume,
+                             deadline=deadline, depth=depth)
+    result = run_chunk(plan, chunk, out, python, extra_args, timeout)
+    if bisect_timeouts and result.status == "timeout" \
+            and len(chunk.files) > 1 \
+            and (deadline is None or time.monotonic() < deadline):
+        print(f"[bisect] {chunk.slug}: timeout — splitting "
+              f"{len(chunk.files)} files", flush=True)
+        return _run_bisected(plan, chunk, out, python, extra_args,
+                             timeout, resume=resume,
+                             deadline=deadline, depth=depth)
+    return result
+
+
+def _run_bisected(plan: Plan, chunk: ChunkPlan, out: Path,
+                  python: Path, extra_args: list[str],
+                  timeout: float | None, *, resume: bool,
+                  deadline: float | None, depth: int) -> ChunkResult:
+    left, right = bisect_files(chunk.files, plan.weights)
+    subs: list[ChunkResult] = []
+    for idx, files in enumerate((left, right)):
+        if not files:
+            continue
+        weight = sum(plan.weights.get(f, 1) for f in files)
+        sub = ChunkPlan(
+            shard=chunk.shard, chunk=chunk.chunk, files=files,
+            weight=weight,
+            slug_override=f"{chunk.slug}.b{idx}")
+        if deadline is not None and time.monotonic() >= deadline:
+            subs.append(ChunkResult(
+                slug=sub.slug, shard=sub.shard, chunk=sub.chunk,
+                files=len(files), weight=weight, status="not-run",
+                exit_code=None, wall_seconds=0.0, collected=None,
+                executed=0, passed=0, failed=0, errors=0, skipped=0,
+                log=str(out / f"{sub.slug}.log"),
+                junit=str(out / f"{sub.slug}.junit.xml")))
+            continue
+        fraction = weight / chunk.weight if chunk.weight else 0.5
+        subs.append(run_chunk_managed(
+            plan, sub, out, python, extra_args,
+            _sub_timeout(timeout, fraction),
+            resume=resume, deadline=deadline,
+            bisect_timeouts=True, depth=depth + 1))
+    return _aggregate_subchunks(chunk, subs, out)
+
+
+def slow_file_ledger(results: list[ChunkResult],
+                     threshold_seconds: float = 60.0) -> list[dict]:
+    """Files eating the budget, slowest first.
+
+    Two sources: junit per-file durations at/over the
+    threshold from finished chunks, and single-file timeout
+    leaves (named, with their wall time) from bisected ones.
+    """
+    entries: dict[str, dict] = {}
+    for r in results:
+        for f, d in (r.file_durations or {}).items():
+            seconds = float(d.get("seconds") or 0)
+            if seconds >= threshold_seconds:
+                entries[f] = {
+                    "file": f, "seconds": round(seconds, 3),
+                    "tests": int(d.get("tests") or 0),
+                    "chunk": r.slug, "status": "slow"}
+        for f in r.slow_files:
+            entries[f] = {
+                "file": f, "seconds": round(r.wall_seconds, 3),
+                "tests": 0, "chunk": r.slug, "status": "timeout"}
+    return sorted(entries.values(),
+                  key=lambda e: (-e["seconds"], e["file"]))
 
 
 def recompute_summaries(plan: Plan, out: Path) -> int:
@@ -455,6 +692,7 @@ def recompute_summaries(plan: Plan, out: Path) -> int:
             "failed": junit["failed"], "errors": junit["errors"],
             "skipped": junit["skipped"],
             "failing_nodes": junit["failing_nodes"],
+            "file_durations": junit.get("file_durations", {}),
         })
         summary_path.write_text(json.dumps(data, indent=1) + "\n",
                                 encoding="utf-8")
@@ -477,15 +715,22 @@ def load_resumed(out: Path, chunk: ChunkPlan) -> ChunkResult | None:
         return None
     if data.get("files") != len(chunk.files) or data.get("weight") != chunk.weight:
         return None
-    return ChunkResult(**data)
+    known = {f for f in ChunkResult.__dataclass_fields__}
+    return ChunkResult(**{k: v for k, v in data.items() if k in known})
 
 
 def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
-              started_at: str, wall: float, deadline: float | None) -> dict:
+              started_at: str, wall: float, deadline: float | None,
+              slow_file_seconds: float = 60.0) -> dict:
     done = [r for r in results if r.status in ("passed", "failed")]
     incomplete = [r for r in results if r.status not in ("passed", "failed")]
+    # Finished counts inside an incomplete bisected chunk are
+    # real executed tests and count in totals; completeness
+    # still requires every chunk done, so green is unaffected.
+    counted = [r for r in results
+               if r.status in ("passed", "failed") or r.subchunks]
     totals = {
-        key: sum(getattr(r, key) for r in done)
+        key: sum(getattr(r, key) for r in counted)
         for key in ("executed", "passed", "failed", "errors", "skipped")
     }
     collected_known = [r.collected for r in done if r.collected is not None]
@@ -548,6 +793,8 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
                     "COMPLETE-NOT-GREEN" if complete else "INCOMPLETE"),
         "per_shard": shards,
         "failure_classes": failure_classes,
+        "slow_files": slow_file_ledger(results, slow_file_seconds),
+        "slow_file_threshold_seconds": slow_file_seconds,
         "chunks": [asdict(r) | {"failing_nodes": len(r.failing_nodes)}
                    for r in sorted(results, key=lambda r: (r.shard, r.chunk))],
     }
@@ -555,7 +802,9 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
 
 def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                  extra_args: list[str], chunk_timeout: float | None,
-                 deadline_seconds: float | None, resume: bool) -> dict:
+                 deadline_seconds: float | None, resume: bool,
+                 bisect_timeouts: bool = True,
+                 slow_file_seconds: float = 60.0) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     plan_path = out / "plan.json"
     plan_json = plan.to_json()
@@ -605,8 +854,10 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                     continue
                 print(f"[run] {chunk.slug}: {len(chunk.files)} files "
                       f"weight={chunk.weight}", flush=True)
-                result = run_chunk(plan, chunk, out, python, extra_args,
-                                   chunk_timeout)
+                result = run_chunk_managed(
+                    plan, chunk, out, python, extra_args, chunk_timeout,
+                    resume=resume, deadline=deadline,
+                    bisect_timeouts=bisect_timeouts)
                 with lock:
                     results.append(result)
                 print(f"[done] {chunk.slug}: {result.status} "
@@ -623,13 +874,17 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
         t.join()
 
     campaign = aggregate(plan, results, out, started_at,
-                         time.monotonic() - started, deadline_seconds)
+                         time.monotonic() - started, deadline_seconds,
+                         slow_file_seconds=slow_file_seconds)
     (out / "campaign.json").write_text(
         json.dumps(campaign, indent=1) + "\n", encoding="utf-8")
     failures = [node | {"chunk": r.slug}
                 for r in results for node in r.failing_nodes]
     (out / "failures.json").write_text(
         json.dumps(failures, indent=1) + "\n", encoding="utf-8")
+    (out / "slow_files.json").write_text(
+        json.dumps(campaign["slow_files"], indent=1) + "\n",
+        encoding="utf-8")
     return campaign
 
 
@@ -651,6 +906,12 @@ def main(argv: list[str] | None = None) -> int:
                          "seconds (in-flight chunks finish)")
     ap.add_argument("--resume", action="store_true",
                     help="reuse finished chunks in --out")
+    ap.add_argument("--no-bisect-timeouts", action="store_true",
+                    help="retry timed-out chunks whole instead of "
+                         "bisecting them to named slow-file leaves")
+    ap.add_argument("--slow-file-seconds", type=float, default=60.0,
+                    help="per-file junit duration at/over which a "
+                         "file lands in slow_files.json")
     ap.add_argument("--recompute-summaries", action="store_true",
                     help="rebuild chunk summaries from junit+log "
                          "artifacts in --out, then exit")
@@ -690,7 +951,9 @@ def main(argv: list[str] | None = None) -> int:
     campaign = run_campaign(
         plan, out, python, parallel=min(args.parallel, args.shards),
         extra_args=args.pytest_args, chunk_timeout=args.chunk_timeout,
-        deadline_seconds=args.deadline_seconds, resume=args.resume)
+        deadline_seconds=args.deadline_seconds, resume=args.resume,
+        bisect_timeouts=not args.no_bisect_timeouts,
+        slow_file_seconds=args.slow_file_seconds)
     t = campaign["totals"]
     print(f"VERDICT {campaign['verdict']}: chunks "
           f"{campaign['chunks_done']}/{campaign['chunks_planned']} "

@@ -193,6 +193,16 @@ def run_ffmpeg(args: list[str], *,
     return {"seconds": round(elapsed, 2)}
 
 
+# Physics: the calling thread waits on pipes while the ffmpeg
+# child burns CPU in its own process — io-wait, already off-lane.
+# Module-level + list-of-str args = picklable entrypoint when
+# progress_cb is None (see JobManager.submit_ffmpeg).
+from ..core.lanes import declare_work_kind as _declare_work_kind
+
+_declare_work_kind(run_ffmpeg, "io")
+del _declare_work_kind
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     try:
         import signal

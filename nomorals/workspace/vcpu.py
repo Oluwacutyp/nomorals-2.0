@@ -293,6 +293,7 @@ class VirtualCPU:
                priority: int = 0, name: str = "",
                timeout: float = 0.0,
                admission_timeout: float | None = None,
+               work_kind: str = "",
                **kwargs: Any) -> Future:
         """Queue a task.  Returns a standard Future (result or exception).
 
@@ -306,7 +307,34 @@ class VirtualCPU:
         Blocks (bounded by backpressure) when the queue is full rather
         than dropping work — a full VCPU is a signal the Workspace
         should scale, not to lose the task.
+
+        ``work_kind=`` declares physics: io/unknown run on this
+        core's thread (observed); cpu/blocking_native route the
+        picklable ``fn`` itself off-lane (process/mesh/sacrificial)
+        while the core thread only waits — queue, priority and
+        owner-reserve semantics unchanged. A blocking closure is
+        refused by the router, never run on the core thread.
+        Undeclared work keeps the callable's own declaration.
         """
+        from ..core.lanes import (declared_work_kind,
+                                  normalize_work_kind,
+                                  route_declared_work)
+        canonical = (normalize_work_kind(work_kind) if work_kind
+                     else declared_work_kind(fn) or "unknown")
+        with self._lock:
+            kinds = self.stats.setdefault("work_kind_counts", {})
+            kinds[canonical] = kinds.get(canonical, 0) + 1
+        if canonical in ("cpu", "blocking_native"):
+            _fn, _args, _kwargs = fn, args, dict(kwargs)
+
+            def _routed() -> Any:
+                future, _route = route_declared_work(
+                    _fn, _args, _kwargs, kind=canonical,
+                    label=f"vcpu:{self.name}")
+                assert future is not None
+                return future.result()
+
+            fn, args, kwargs = _routed, (), {}
         if self.status == VcpuStatus.OFFLINE:
             raise RuntimeError(f"VCPU {self.name} is offline")
         future: Future = Future()
@@ -365,30 +393,52 @@ class VirtualCPU:
                 if "fn" not in spec or not callable(spec["fn"]):
                     raise ValueError(
                         f"submit_many spec needs a callable 'fn': {spec!r}")
+                wk = str(spec.get("work_kind", "") or "")
+                if wk:  # validate now: bad kind queues nothing
+                    from ..core.lanes import normalize_work_kind
+                    normalize_work_kind(wk)
                 parsed.append((spec["fn"], tuple(spec.get("args", ())),
                                dict(spec.get("kwargs", {})),
                                int(spec.get("priority", 0)),
                                str(spec.get("name", "")),
-                               float(spec.get("timeout", 0.0) or 0.0)))
+                               float(spec.get("timeout", 0.0) or 0.0),
+                               wk))
             else:
                 fn, *args = spec
                 if not callable(fn):
                     raise ValueError(
                         f"submit_many spec is not callable: {spec!r}")
-                parsed.append((fn, tuple(args), {}, 0, "", 0.0))
+                parsed.append((fn, tuple(args), {}, 0, "", 0.0, ""))
         futures: list[Future] = []
         with self._cond:
             if self.status == VcpuStatus.OFFLINE or self._stop:
                 raise RuntimeError(f"VCPU {self.name} is offline")
             owner_batch = any(pr >= OWNER_PRIORITY
-                              for _f, _a, _k, pr, _n, _t in parsed)
+                              for _f, _a, _k, pr, _n, _t, _w in parsed)
             if not owner_batch and \
                     len(self._queue) + len(parsed) > self.max_queue:
                 raise RuntimeError(
                     f"VCPU {self.name} queue full (backpressure): "
                     f"batch of {len(parsed)} would exceed "
                     f"max_queue={self.max_queue}; nothing queued")
-            for fn, args, kwargs, priority, name, timeout in parsed:
+            for fn, args, kwargs, priority, name, timeout, wk in parsed:
+                from ..core.lanes import (declared_work_kind,
+                                          normalize_work_kind,
+                                          route_declared_work)
+                canonical = (normalize_work_kind(wk) if wk
+                             else declared_work_kind(fn) or "unknown")
+                if canonical in ("cpu", "blocking_native"):
+                    _fn, _a, _k = fn, tuple(args), dict(kwargs)
+
+                    def _routed(_fn=_fn, _a=_a, _k=_k,
+                                _c=canonical) -> Any:
+                        future, _route = route_declared_work(
+                            _fn, _a, _k, kind=_c,
+                            label=f"vcpu:{self.name}")
+                        assert future is not None
+                        return future.result()
+
+                    fn, args, kwargs = _routed, (), {}
                 future: Future = Future()
                 item = _WorkItem(
                     seq=next(self._seq), priority=priority, fn=fn,

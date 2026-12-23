@@ -56,8 +56,14 @@ _GATEWAY_DM_PLATFORMS = ("whatsapp", "telegram")
 
 
 def default_lead_dm_path(home: Path | str | None = None) -> Path:
-    base = Path(home) if home is not None else Path.home()
-    return base / "data" / "lead_dm_queue.db"
+    if home is not None:
+        return Path(home) / "data" / "lead_dm_queue.db"
+    # NM_HOME seam (slice-165 precedent): the old Path.home()
+    # default froze ~/data regardless of NM_HOME and died under
+    # an isolated HOME whose data/ dir nobody had created.
+    from ..core.paths import nm_path
+
+    return nm_path("data", "lead_dm_queue.db")
 
 
 _DM_QUEUE_DDL = """
@@ -90,6 +96,9 @@ class LeadDMQueue:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self._path = str(db_path)
+        if self._path != ":memory:":
+            Path(self._path).parent.mkdir(parents=True,
+                                           exist_ok=True)
         self._db = sqlite3.connect(self._path)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_DM_QUEUE_DDL)
