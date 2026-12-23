@@ -874,6 +874,13 @@ class MissionRunner:
             "step": step_name,
             "goal": str(getattr(step, "goal", "") or "")[:200],
         })
+        try:
+            from .department import record_mission_outcome
+            record_mission_outcome(
+                "mission_approval", False, status="pending",
+                detail=f"paused awaiting approval for step {step_name}")
+        except Exception:  # noqa: BLE001
+            _log.debug("pause learning failed", exc_info=True)
         _log.info("mission %s paused for approval on step %s",
                   mission.id, step_name)
         return MissionResult(
@@ -979,6 +986,22 @@ class MissionRunner:
             "mission_id": mission.id, "step": step_name,
             "approved": bool(approved), "note": (note or "")[:200],
         })
+        # True labels (wave-9): granted = permission (access path
+        # only, never success — the resumed run grades itself at
+        # _finish); denied = denied (never incompetence/success).
+        try:
+            from .department import record_mission_outcome
+            if approved:
+                record_mission_outcome(
+                    "mission_approval", True, status="permission",
+                    detail=f"approval granted for step {step_name}")
+            else:
+                record_mission_outcome(
+                    "mission_approval", False, status="denied",
+                    detail=f"approval denied for step {step_name}: "
+                           f"{(note or '')[:120]}")
+        except Exception:  # noqa: BLE001
+            _log.debug("approval learning failed", exc_info=True)
         if not approved:
             mission.status = MissionStatus.FAILED
             mission.state["last_error"] = (
@@ -1987,20 +2010,33 @@ class MissionRunner:
     def resume_all(self, *, max_iterations: int = 8) -> list[MissionResult]:
         """Continue every interrupted mission. Called on startup.
 
-        One bad row must not abort the whole batch: unexpected errors are
-        logged per mission and the rest still resume.
+        Wave-9: the fleet resumes IN PARALLEL on the department
+        lanes (per-mission FIFO, priority-aware, owner reserve;
+        width ``NM_MISSIONS_RESUME_WORKERS``). The old serial loop
+        made one long mission starve every other interrupted
+        mission behind its whole run — a slow queue at the exact
+        moment (boot recovery) the fleet most needs speed. One bad
+        row must not abort the batch: errors are logged per
+        mission, recorded as errored learning, and the rest still
+        resume. Results keep resumable() order.
         """
-        results = []
-        for mission in self.store.resumable():
+        from .department import resume_parallel
+
+        fleet = self.store.resumable()
+        for mission in fleet:
             _log.info("resuming interrupted mission %s", mission.id)
-            try:
-                results.append(self.run(mission, max_iterations=max_iterations))
-            except NoMoralsError as exc:
-                _log.error("could not resume mission %s: %s", mission.id, classify(exc).message)
-            except Exception as exc:  # noqa: BLE001 - one bad row must not kill the batch
+
+        def _on_error(mission: Any, exc: BaseException) -> None:
+            if isinstance(exc, NoMoralsError):
+                _log.error("could not resume mission %s: %s",
+                           mission.id, classify(exc).message)
+            else:
                 _log.error("could not resume mission %s: %s: %s",
                            mission.id, type(exc).__name__, exc)
-        return results
+
+        return resume_parallel(self, fleet,
+                               max_iterations=max_iterations,
+                               on_error=_on_error)
 
     # ── watchdog ─────────────────────────────────────────────────────────────
 
@@ -2025,9 +2061,13 @@ class MissionRunner:
         now = time.time()
         active: list[dict[str, Any]] = []
         stuck: list[str] = []
-        for mission in self.store.resumable():
-            if len(active) >= max(1, limit):
-                break
+        # Wave-9: scan the WHOLE fleet. The old loop broke at the
+        # display limit, so a stuck mission past position `limit`
+        # was invisible to the watchdog — health reported ok while
+        # missions rotted. `limit` caps only the returned `active`
+        # page; `stuck` and `total_active` are complete.
+        fleet = self.store.resumable()
+        for mission in fleet:
             point = self.store.latest_checkpoint(mission.id)
             cp_age = (now - point.created_at) if point is not None else None
             hb_age = mission_liveness(mission)["heartbeat_age_s"]
@@ -2039,6 +2079,10 @@ class MissionRunner:
                 mission.status in (MissionStatus.RUNNING, MissionStatus.PAUSED)
                 and not hb_fresh and not cp_fresh
             )
+            if len(active) >= max(1, limit):
+                if is_stuck:
+                    stuck.append(mission.id)
+                continue
             active.append({
                 "id": mission.id,
                 "mission_id": mission.id,
@@ -2052,6 +2096,8 @@ class MissionRunner:
             if is_stuck:
                 stuck.append(mission.id)
         return {"active": active, "stuck": stuck,
+                "total_active": len(fleet),
+                "truncated": len(fleet) > len(active),
                 "stuck_after_seconds": threshold}
 
     def self_heal(self, mission_id: str, *, background: bool = True,
@@ -2682,6 +2728,18 @@ class MissionRunner:
 
         self.store.save(mission)
         self.store.checkpoint(mission, label=f"final:{status}")
+        # Department learning, true label (wave-9): done=success,
+        # failed=failure, owner-cancelled=denied access-path (never
+        # incompetence, never success). Fail-open.
+        try:
+            from .department import record_mission_outcome, terminal_label
+            _success, _label = terminal_label(status)
+            record_mission_outcome(
+                "mission_terminal", _success, status=_label,
+                detail=f"mission {status}: {(error or mission.name)[:160]}",
+                latency_ms=max(0.0, (self._clock() - started) * 1000))
+        except Exception:  # noqa: BLE001 - learning never breaks finish
+            _log.debug("mission terminal learning failed", exc_info=True)
         self._post_terminal_learning(mission, status, steps, lessons)
         self._report("on_terminal", mission, status, error=error)
         self._ledger(

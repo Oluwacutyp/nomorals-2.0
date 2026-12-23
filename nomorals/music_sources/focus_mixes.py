@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -250,6 +251,7 @@ class FocusMixStore:
             self.path = (Path.home() / ".nomorals" / "data"
                          / "focus_mixes.json")
         self.mixes: dict[str, FocusMix] = {}
+        self._lock = threading.RLock()
         self._load()
 
     def _load(self) -> None:
@@ -276,43 +278,60 @@ class FocusMixStore:
                 self.mixes[mix.id] = mix
 
     def _save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"mixes": [m.to_dict()
-                                     for m in self.mixes.values()]},
-                          fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError:
-            pass
+        with self._lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_name(
+                    f"{self.path.name}.{threading.get_ident()}.tmp")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"mixes": [m.to_dict()
+                                         for m in self.mixes.values()]},
+                              fh, ensure_ascii=False)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
 
     def add(self, mix: FocusMix) -> FocusMix:
-        self.mixes[mix.id] = mix
-        self._save()
-        return mix
+        with self._lock:
+            self.mixes[mix.id] = mix
+            self._save()
+            return mix
+
+    def add_many(self, mixes: list[FocusMix]) -> int:
+        """Add many mixes with ONE save (series refresh used to
+        rewrite the store per episode). Returns mixes written."""
+        with self._lock:
+            for mix in mixes:
+                self.mixes[mix.id] = mix
+            if mixes:
+                self._save()
+            return len(mixes)
 
     def get(self, mix_id: str) -> FocusMix | None:
-        return self.mixes.get(mix_id)
+        with self._lock:
+            return self.mixes.get(mix_id)
 
     def list(self) -> list[FocusMix]:
-        return sorted(self.mixes.values(),
-                      key=lambda m: (m.created_at, m.id))
+        with self._lock:
+            return sorted(self.mixes.values(),
+                          key=lambda m: (m.created_at, m.id))
 
     def remove(self, mix_id: str) -> bool:
-        if mix_id not in self.mixes:
-            return False
-        del self.mixes[mix_id]
-        self._save()
-        return True
+        with self._lock:
+            if mix_id not in self.mixes:
+                return False
+            del self.mixes[mix_id]
+            self._save()
+            return True
 
     def record_played(self, mix_id: str) -> FocusMix | None:
-        mix = self.mixes.get(mix_id)
-        if mix is None:
-            return None
-        mix.sessions_played += 1
-        self._save()
-        return mix
+        with self._lock:
+            mix = self.mixes.get(mix_id)
+            if mix is None:
+                return None
+            mix.sessions_played += 1
+            self._save()
+            return mix
 
 
 def find_mix(store: FocusMixStore, ref: str) -> FocusMix | None:
@@ -479,17 +498,25 @@ def refresh_from_series(
     are skipped. Never raises: a dead feed is ``{"added": 0, ...,
     "error": ...}``.
     """
+    from ._learning import record
+
     fetch = fetcher or _default_fetcher
     try:
         xml_text = fetch(MUSIC_FOR_PROGRAMMING_FEED)
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+    except Exception as exc:  # noqa: BLE001 - never raises (contract)
+        record("focus_refresh", False,
+               detail=f"{type(exc).__name__}: {exc}", status="errored")
         return {"added": 0, "total": 0,
                 "error": f"couldn't reach the series feed: {exc}"}
     episodes = parse_rss(xml_text)
     if not episodes:
+        record("focus_refresh", False,
+               detail="series feed empty or unparseable",
+               status="errored")
         return {"added": 0, "total": 0,
                 "error": "the series feed came back empty or unparseable"}
     added = 0
+    new_mixes: list[FocusMix] = []
     for episode in episodes:
         number = episode.get("number")
         if number is None:
@@ -516,10 +543,14 @@ def refresh_from_series(
             source=MUSIC_FOR_PROGRAMMING_SOURCE_ID,
             notes=[f"episode {number} of Music For Programming, "
                    "from the series RSS feed"])
-        store.add(mix)
+        new_mixes.append(mix)
         added += 1
         if limit is not None and added >= limit:
             break
+    if new_mixes:
+        store.add_many(new_mixes)
+    record("focus_refresh", True,
+           detail=f"added={added} total={len(episodes)}")
     return {"added": added, "total": len(episodes), "error": ""}
 
 

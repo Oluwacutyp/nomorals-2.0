@@ -26,7 +26,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .registry import MusicSource, by_id
 
-__all__ = ["DownloadPlan", "DownloadResult", "plan_download", "download"]
+__all__ = ["DownloadPlan", "DownloadResult", "plan_download", "download",
+           "download_many"]
 
 
 @dataclass
@@ -113,45 +114,94 @@ def download(
     the fetcher's return value is carried as ``payload`` and the
     licence label travels with it.
     """
+    from ._learning import record
+
     plan = plan_download(source, query=query)
-    if plan.action in ("checkout", "membership"):
+    if plan.action in ("checkout", "membership", "metadata_only"):
+        detail = (f"{plan.detail} Steps: {' '.join(plan.steps)}"
+                  if plan.action in ("checkout", "membership")
+                  else plan.detail)
+        # A plan is pending work for the owner, never a success
+        # and never a department failure.
+        record("download", False,
+               detail=f"{source.id}: {plan.action} plan",
+               status="pending")
         return DownloadResult(
             source_id=source.id, licence=source.licence, downloaded=False,
-            action=plan.action,
-            detail=f"{plan.detail} Steps: {' '.join(plan.steps)}",
-            plan=plan,
-        )
-    if plan.action == "metadata_only":
-        return DownloadResult(
-            source_id=source.id, licence=source.licence, downloaded=False,
-            action=plan.action, detail=plan.detail, plan=plan,
+            action=plan.action, detail=detail, plan=plan,
         )
     # fetch class
     if fetch_fn is None:
+        record("download", False,
+               detail=f"{source.id}: no fetcher wired",
+               status="pending")
         return DownloadResult(
             source_id=source.id, licence=source.licence, downloaded=False,
             action="fetch",
             detail="no fetcher wired — plan only, nothing downloaded",
             plan=plan,
         )
+    # A wired fetcher ATTEMPTS retrieval: attempted=True on every
+    # outcome from here (the flag play.py renders and the registry
+    # bridge judges). It was never set on this path — a failed
+    # fetch read as "plan only, nothing attempted".
     try:
         payload = fetch_fn(source, query)
     except Exception as exc:  # noqa: BLE001 — fetch failure is data
+        record("download", False,
+               detail=f"{source.id}: {type(exc).__name__}: {exc}",
+               status="errored")
         return DownloadResult(
             source_id=source.id, licence=source.licence, downloaded=False,
             action="fetch", detail=f"fetch failed: {type(exc).__name__}: {exc}",
-            plan=plan,
+            plan=plan, attempted=True,
         )
-    if payload is None:
+    if payload is None or payload == "" or payload == b"" \
+            or payload == [] or payload == {}:
+        record("download", False,
+               detail=f"{source.id}: fetcher returned nothing")
         return DownloadResult(
             source_id=source.id, licence=source.licence, downloaded=False,
             action="fetch", detail="fetcher returned nothing", plan=plan,
+            attempted=True,
         )
+    record("download", True, detail=f"{source.id}: fetched")
     return DownloadResult(
         source_id=source.id, licence=source.licence, downloaded=True,
         action="fetch", detail="fetched via wired fetcher", payload=payload,
-        plan=plan,
+        plan=plan, attempted=True,
     )
+
+
+def download_many(
+        jobs: List[Any], *,
+        fetch_fn: Optional[Callable[[MusicSource, str], Any]] = None,
+        workers: Optional[int] = None,
+        owner: bool = False) -> List[DownloadResult]:
+    """Download many (source, query) jobs IN PARALLEL on lanes.
+
+    Independent sources fetch concurrently; the same source is
+    per-key FIFO (one source never overlaps itself — politeness
+    and rate limits are per-source). Input order preserved; one
+    failing job lands in its own result slot.
+    """
+    rows = [(job[0], job[1] if len(job) > 1 else "")
+            if isinstance(job, (tuple, list)) else (job, "")
+            for job in jobs]
+    if len(rows) <= 1:
+        return [download(src, query=q, fetch_fn=fetch_fn)
+                for src, q in rows]
+    from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+    with PriorityLaneExecutor(
+            workers=workers,
+            thread_name_prefix="nm-music-download") as lanes:
+        futures = [lanes.submit(
+            lambda src=src, q=q: download(src, query=q,
+                                          fetch_fn=fetch_fn),
+            priority=INTERACTIVE if owner else STANDARD,
+            key=f"download:{src.id}") for src, q in rows]
+        return [future.result() for future in futures]
 
 
 def plan_for(source_id: str, *, query: str = "") -> DownloadPlan:

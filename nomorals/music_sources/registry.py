@@ -41,6 +41,8 @@ __all__ = [
     "by_pack",
     "by_licence",
     "health_due",
+    "search_sources",
+    "registry_integrity",
 ]
 
 # The spec's `class` axis is stored as `source_class` because `class`
@@ -485,6 +487,24 @@ MUSIC_REGISTRY: List[MusicSource] = [
              "audio URL. (Repeated anonymous fetches were then "
              "refused — empty replies / 403 — so the probe must run "
              "in a browser session.)"),
+    _M(id="ghanamusic", name="GhanaMusic", source_class="open",
+       auth="none", formats=["MP3"], quality_ceiling="as posted",
+       licence="Per-track licence as stated by rights holder",
+       volatility="platform_scrape", bulk=False, api=False,
+       bot_wall=True, etiquette=PER_TRACK,
+       notes="Ghanaian music editorial/posts. NOT wired into the "
+             "/play chain — verified 2026-11-12: a Hostinger JS "
+             "challenge (/hcdn-cgi/jschallenge) 403s every anonymous "
+             "fetch (home, wp-json, search), so the chain's plain "
+             "fetch reads nothing; a real music post carries zero "
+             ".mp3 links and zero audio tags — the only listen path "
+             "is an Apple Music embed plus an ffm.to smart-link to "
+             "streaming stores, so posts identify songs but deliver "
+             "no audio. Search is WordPress ?s= returning editorial "
+             "articles, not tracks. Do NOT add a GhanaMusicSource "
+             "until a live-browser probe passes the challenge and "
+             "pins a track-page audio URL.",
+       pack={"nation": "GH"}),
     _M(id="mp3pm", name="MP3.pm", source_class="open", auth="none",
        formats=["MP3"], quality_ceiling="as posted, no transcode",
        licence="Aggregator; rights stay with the host it indexes",
@@ -924,12 +944,66 @@ def all_sources() -> List[MusicSource]:
     return list(MUSIC_REGISTRY)
 
 
+# First-wins id index (the historical linear scan's semantics),
+# built once: by_id is on every play/probe/download hot path and
+# must not rescan the whole registry per lookup.
+_BY_ID: Dict[str, MusicSource] = {}
+for _row in MUSIC_REGISTRY:
+    _BY_ID.setdefault(_row.id, _row)
+
+
 def by_id(source_id: str) -> Optional[MusicSource]:
-    """One source by id, or None."""
+    """One source by id, or None. O(1) indexed lookup."""
+    return _BY_ID.get(source_id)
+
+
+def registry_integrity() -> dict:
+    """Registry QA: duplicate ids, licence/class/volatility sanity.
+
+    Honest census, never raises — the department health surface
+    consumes this so a bad row is named, not hidden.
+    """
+    seen: Dict[str, int] = {}
+    problems: list = []
     for source in MUSIC_REGISTRY:
-        if source.id == source_id:
-            return source
-    return None
+        seen[source.id] = seen.get(source.id, 0) + 1
+        try:
+            validate(source)
+        except ValueError as exc:
+            problems.append(str(exc))
+    duplicates = sorted(sid for sid, n in seen.items() if n > 1)
+    classes: Dict[str, int] = {}
+    for source in MUSIC_REGISTRY:
+        classes[source.source_class] = classes.get(
+            source.source_class, 0) + 1
+    return {"rows": len(MUSIC_REGISTRY), "unique_ids": len(seen),
+            "duplicate_ids": duplicates, "problems": problems,
+            "classes": classes,
+            "ok": not duplicates and not problems}
+
+
+def search_sources(query: str, *, limit: int = 25) -> List[MusicSource]:
+    """Free-text registry search over id/name/licence/notes/pack.
+
+    Every token must match somewhere (AND semantics); exact id and
+    name-prefix hits rank first. Licence travels on every row.
+    """
+    tokens = [t for t in (query or "").lower().split() if t]
+    if not tokens:
+        return []
+    scored = []
+    for source in MUSIC_REGISTRY:
+        haystack = " ".join([
+            source.id, source.name, source.licence, source.notes,
+            source.source_class,
+            " ".join(str(v) for v in source.pack.values())]).lower()
+        if not all(t in haystack for t in tokens):
+            continue
+        rank = (0 if source.id == tokens[0] else
+                1 if source.name.lower().startswith(tokens[0]) else 2)
+        scored.append((rank, source.id, source))
+    scored.sort(key=lambda row: (row[0], row[1]))
+    return [row[2] for row in scored[:max(1, int(limit))]]
 
 
 def by_class(source_class: str) -> List[MusicSource]:

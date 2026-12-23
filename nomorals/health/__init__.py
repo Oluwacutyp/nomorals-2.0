@@ -321,3 +321,14 @@ __all__ = [
     "ensure_health_drift_job",
     "run_health_drift_tick_once",
 ]
+
+# corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
+from .department import (  # noqa: E402
+    department_status as health_department_status,
+    health as health_department_health,
+    qa_self_check as health_qa_self_check,
+    record_health_outcome,
+    run_health_batch,
+    run_health_department,
+    self_proof as health_self_proof,
+)

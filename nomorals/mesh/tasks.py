@@ -194,6 +194,10 @@ class MeshTask:
     attempts: int = 0
     status: str = ""
     created_at: float = 0.0
+    #: F02 lease generation token from the queue lease.  Presenting
+    #: it on complete/fail fences the write to this exact lease —
+    #: a stale worker cannot overwrite the current owner's result.
+    lease_token: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -206,6 +210,7 @@ class MeshTask:
             "attempts": self.attempts,
             "status": self.status,
             "created_at": self.created_at,
+            "lease_token": self.lease_token,
         }
 
     @classmethod
@@ -221,6 +226,7 @@ class MeshTask:
             attempts=int(data.get("attempts") or 0),
             status=str(data.get("status") or ""),
             created_at=float(data.get("created_at") or 0.0),
+            lease_token=str(data.get("lease_token") or ""),
         )
 
     def describe(self) -> str:
@@ -392,12 +398,82 @@ class MeshTasks:
         priority: int = 0,
         **kwargs: Any,
     ) -> list[str]:
-        """Fan out one task type over many payloads (batch enqueue)."""
-        return [
-            self.dispatch(task_type, p, origin_node=origin_node,
-                          target_node=target_node, priority=priority, **kwargs)
-            for p in payloads
-        ]
+        """Fan out one task type over many payloads (batch enqueue).
+
+        Same-topic payloads enqueue in one queue transaction
+        (``enqueue_many``) instead of N serial round-trips; return
+        order matches input order.  A shared ``dedupe_key`` across
+        a batch would dedupe the batch into one task — refused
+        loudly instead of silently dropping work.
+        """
+        if kwargs.get("dedupe_key"):
+            raise ValueError(
+                "dispatch_many with a shared dedupe_key would "
+                "collapse the batch to one task; dispatch "
+                "individually with per-item keys")
+        if not payloads:
+            return []
+        # Validate + resolve routing once via the single-dispatch
+        # rules by building envelopes exactly as dispatch() does.
+        ids: list[str] = []
+        # Group consecutive same-topic items for transactional batch.
+        # (Selector routing may pick different nodes per item as
+        # pending depth changes, so resolve per item, batch per run.)
+        pending: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        for payload in payloads:
+            # Reuse dispatch() validation by dry-checking payload size
+            # and selector here, then enqueue in batches below.
+            size = len(json.dumps(payload or {}, default=str))
+            _limit = _payload_limit()
+            if _limit and size > _limit:
+                from .errors import PayloadTooLarge
+                raise PayloadTooLarge(
+                    f"task payload is {size} bytes (limit {_limit})")
+            target = target_node
+            caps = kwargs.get("target_capabilities")
+            labels = kwargs.get("target_labels")
+            if caps or labels:
+                target = self._resolve_selector(caps, labels)
+            policy = kwargs.get("retry_policy")
+            envelope = {
+                "task_type": task_type, "payload": payload or {},
+                "target_node": target, "origin_node": origin_node,
+                "enqueued_at": time.time(),
+                "retry_policy": policy.to_dict() if policy else None,
+            }
+            if kwargs.get("expire_after") is not None:
+                envelope["expire_at"] = (
+                    time.time() + float(kwargs["expire_after"]))
+            topic = (BROADCAST_TOPIC if target is None
+                     else _node_topic(target))
+            pending.append((topic, envelope, {
+                "priority": priority,
+                "delay": float(kwargs.get("delay") or 0.0),
+                "max_attempts": int(
+                    policy.max_attempts if policy
+                    else kwargs.get("max_attempts", 5)),
+                "max_depth": kwargs.get("max_depth"),
+            }))
+        # Batch runs of the same topic+options in one transaction.
+        i = 0
+        while i < len(pending):
+            j = i
+            while (j < len(pending)
+                   and pending[j][0] == pending[i][0]
+                   and pending[j][2] == pending[i][2]):
+                j += 1
+            run = pending[i:j]
+            if len(run) == 1:
+                ids.append(self.queue.enqueue(
+                    run[0][0], run[0][1], **run[0][2]))
+            else:
+                ids.extend(self.queue.enqueue_many(
+                    run[0][0], [e for _t, e, _o in run], **run[0][2]))
+            i = j
+        _emit("mesh.task.dispatched_many",
+              {"count": len(ids), "task_type": task_type,
+               "origin_node": origin_node})
+        return ids
 
     def _resolve_selector(
         self,
@@ -409,12 +485,35 @@ class MeshTasks:
                 "target_capabilities/target_labels need a NodeRegistry "
                 "(pass registry= to MeshTasks)")
         matches = self.registry.select(
-            capabilities=capabilities, labels=labels, limit=1)
+            capabilities=capabilities, labels=labels)
         if not matches:
+            # Truthful failure shape: matching-but-suspect nodes are
+            # an access-path problem (NodeSuspect, retryable), not
+            # "no such node exists".
+            suspect = [
+                n for n in self.registry.list_suspect()
+                if n.matches(capabilities=capabilities, labels=labels)]
+            if suspect:
+                from .errors import NodeSuspect
+                raise NodeSuspect(
+                    f"{len(suspect)} node(s) match "
+                    f"capabilities={capabilities or []} "
+                    f"labels={labels or {}} but all are suspect "
+                    f"(missed heartbeats); retry or broadcast")
             raise MeshError(
                 f"no active node matches capabilities={capabilities or []} "
                 f"labels={labels or {}}")
-        node = matches[0]
+        # Least-loaded, not freshest-only: freshest-only herded
+        # every selector task onto the node that heartbeated last.
+        # Pending depth per node topic breaks the herd; freshness
+        # (list order) breaks ties.
+        def _pending(node_id: str) -> int:
+            rows = self.db.query(
+                f"SELECT COUNT(*) AS n FROM {self.queue.TABLE} "
+                "WHERE topic=? AND status IN ('ready','leased')",
+                (_node_topic(node_id),))
+            return int(rows[0]["n"]) if rows else 0
+        node = min(matches, key=lambda n: _pending(n.node_id))
         _log.info("mesh selector routed task to node %s (%s)",
                   node.node_id, node.name)
         return node.node_id
@@ -437,12 +536,20 @@ class MeshTasks:
             raise ValueError("node_id is required")
         tasks: list[MeshTask] = []
         worker = f"mesh:{node_id}"
-        for topic in (_node_topic(node_id), BROADCAST_TOPIC):
+        # Fairness: targeted work first, but reserve one slot for
+        # broadcast when batch >= 2 — a targeted flood must not
+        # starve broadcast tasks on the only node that polls.
+        topics = [_node_topic(node_id), BROADCAST_TOPIC,
+                  _node_topic(node_id)]
+        for index, topic in enumerate(topics):
             if len(tasks) >= batch:
                 break
+            want = batch - len(tasks)
+            if index == 0 and batch >= 2:
+                want = max(1, want - 1)
             jobs = self.queue.lease(
                 topic, worker=worker, lease_seconds=lease_seconds,
-                batch=batch - len(tasks),
+                batch=want,
             )
             tasks.extend(self._to_task(j) for j in jobs)
         for task in tasks:
@@ -468,6 +575,9 @@ class MeshTasks:
         when the lease is already lost — the worker must stop, another
         worker may have picked the task up.
         """
+        if self.queue.get(job_id) is None:
+            # No orphan progress rows for jobs that do not exist.
+            return False
         self.db.execute(
             """INSERT INTO mesh_task_progress (job_id, detail, updated_at)
                VALUES (?, ?, ?)
@@ -494,13 +604,33 @@ class MeshTasks:
         except (ValueError, TypeError):
             return {}
 
-    def complete(self, job_id: str, result: Any = None) -> None:
-        self.queue.complete(job_id, result=result)
-        _emit("mesh.task.completed", {"job_id": job_id})
+    def _clear_progress(self, job_id: str) -> None:
+        try:
+            self.db.execute(
+                "DELETE FROM mesh_task_progress WHERE job_id=?",
+                (job_id,))
+        except Exception:  # noqa: BLE001 - cleanup is best-effort
+            _log.debug("progress cleanup failed", exc_info=True)
 
-    def fail(self, job_id: str, error: str = "", *, retry: bool = True) -> None:
+    def complete(self, job_id: str, result: Any = None, *,
+                 lease_token: str = "") -> bool:
+        """Complete a task.  With ``lease_token`` the write is
+        fenced to that lease generation (stale worker → False,
+        nothing mutated); without it, the administrative path."""
+        landed = self.queue.complete(
+            job_id, result=result, lease_token=lease_token or None)
+        if landed:
+            self._clear_progress(job_id)
+            _emit("mesh.task.completed", {"job_id": job_id})
+        return bool(landed)
+
+    def fail(self, job_id: str, error: str = "", *, retry: bool = True,
+             lease_token: str = "") -> str:
         """Record a failure. Honors the task's :class:`RetryPolicy`:
-        non-retryable errors go straight to the dead-letter queue."""
+        non-retryable errors go straight to the dead-letter queue,
+        and the policy's jittered backoff — not just the queue's
+        default — sets the retry delay.  Returns the queue verdict
+        (``retrying`` | ``dead`` | ``stale``)."""
         job = self.queue.get(job_id)
         if job is None:
             raise TaskNotFound(f"no task with job id {job_id}")
@@ -509,14 +639,28 @@ class MeshTasks:
             retry = False
             _log.info("mesh task %s hit non-retryable error; not retrying",
                       job_id)
-        self.queue.fail(job_id, error=error, retry=retry)
+        verdict = self.queue.fail(job_id, error=error, retry=retry,
+                                  lease_token=lease_token or None)
+        if verdict == "retrying" and policy is not None:
+            # The declarative policy must actually govern delay:
+            # earlier it was parsed for max_attempts/non-retryable
+            # only and its backoff shape was silently ignored.
+            delay = policy.next_delay(max(0, int(job.attempts) - 1))
+            self.db.execute(
+                f"UPDATE {self.queue.TABLE} SET available_at=? "
+                "WHERE id=? AND status='ready'",
+                (time.time() + delay, job_id))
+        if verdict == "dead":
+            self._clear_progress(job_id)
         _emit("mesh.task.failed", {"job_id": job_id, "error": error,
-                                   "retry": retry})
+                                   "retry": retry, "verdict": verdict})
+        return str(verdict)
 
     def cancel(self, job_id: str) -> bool:
         """Cancel a live task. Returns False when already terminal/missing."""
         cancelled = self.queue.cancel(job_id)
         if cancelled:
+            self._clear_progress(job_id)
             _emit("mesh.task.cancelled", {"job_id": job_id})
         return cancelled
 
@@ -568,10 +712,19 @@ class MeshTasks:
         error instead of running stale. Returns the count reaped.
         """
         now = time.time()
-        rows = self.db.query(
-            f"""SELECT id, payload FROM {self.queue.TABLE}
-                WHERE topic LIKE 'mesh:%' AND status = 'ready'"""
-        )
+        try:
+            rows = self.db.query(
+                f"""SELECT id, payload FROM {self.queue.TABLE}
+                    WHERE topic LIKE 'mesh:%' AND status = 'ready'
+                      AND json_extract(payload, '$.expire_at')
+                          IS NOT NULL
+                      AND json_extract(payload, '$.expire_at') <= ?""",
+                (now,))
+        except Exception:  # noqa: BLE001 - old sqlite: scan fallback
+            rows = self.db.query(
+                f"""SELECT id, payload FROM {self.queue.TABLE}
+                    WHERE topic LIKE 'mesh:%' AND status = 'ready'"""
+            )
         reaped = 0
         for row in rows:
             try:
@@ -588,6 +741,60 @@ class MeshTasks:
                 _emit("mesh.task.expired", {"job_id": row["id"]})
                 reaped += 1
         return reaped
+
+    def orphan_tasks(self, registry: Any | None = None) -> list[MeshTask]:
+        """Live targeted tasks whose node is gone/pruned.
+
+        Without this, pruning or deregistering a node orphaned its
+        targeted tasks forever — queued, invisible, never run.
+        """
+        registry = registry or self.registry
+        if registry is None:
+            raise ValueError("orphan_tasks needs a NodeRegistry")
+        known = {n.node_id for n in registry.list_all()}
+        rows = self.db.query(
+            f"""SELECT * FROM {self.queue.TABLE}
+                WHERE topic LIKE 'mesh:node:%'
+                  AND status IN ('ready', 'leased')""")
+        orphans = []
+        for row in rows:
+            topic = str(row["topic"])
+            node_id = topic[len("mesh:node:"):]
+            if node_id not in known:
+                orphans.append(self._to_task(self.queue._to_job(row)))
+        return orphans
+
+    def retarget_orphans(self, registry: Any | None = None, *,
+                         to_node: str | None = None) -> int:
+        """Move orphaned targeted tasks to ``to_node`` or broadcast.
+
+        Ready tasks only (leased orphans finish or expire first).
+        Returns the count moved; envelope target_node is rewritten
+        to match the new topic so payload and routing agree.
+        """
+        orphans = self.orphan_tasks(registry)
+        moved = 0
+        new_topic = (_node_topic(to_node) if to_node
+                     else BROADCAST_TOPIC)
+        for task in orphans:
+            if task.status != "ready":
+                continue
+            row = self.db.query_one(
+                f"SELECT payload FROM {self.queue.TABLE} WHERE id=?",
+                (task.job_id,))
+            payload = json.loads(row["payload"] or "{}") if row else {}
+            payload["target_node"] = to_node
+            cur = self.db.execute(
+                f"""UPDATE {self.queue.TABLE}
+                    SET topic=?, payload=?, updated_at=?
+                    WHERE id=? AND status='ready'""",
+                (new_topic, json.dumps(payload), time.time(),
+                 task.job_id))
+            moved += int(cur.rowcount or 0)
+        if moved:
+            _emit("mesh.task.orphans_retargeted",
+                  {"moved": moved, "to_node": to_node})
+        return moved
 
     # ── introspection ────────────────────────────────────────────────
 
@@ -653,6 +860,7 @@ class MeshTasks:
             attempts=job.attempts,
             status=job.status,
             created_at=job.created_at,
+            lease_token=str(getattr(job, "lease_token", "") or ""),
         )
 
 

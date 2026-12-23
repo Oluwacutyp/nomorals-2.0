@@ -11,6 +11,17 @@ by the first node that polls — work-stealing, not fan-out.
 Presence is three-state (``ready`` → ``suspect`` → ``gone``), and tasks
 support Temporal-style heartbeats, declarative retry policies, dedupe
 keys, schedule-to-start expiry, and capability-aware routing.
+
+Multi-box shard forwarding (``shard.py``) executes sharded state on
+its HRW owner: node lease/heartbeat, forward-to-owner, inbox
+replication/ack, rebalance handoff with epoch fencing — proven
+in-process and over a 127.0.0.1 loopback socket.  Cross-machine,
+the same contract rides the hub HTTP endpoints
+(``shard_wire.py``: ``HubShardService`` behind ``/mesh/shard/*``,
+``ShardWireTransport`` as the cluster client — lease fencing,
+exactly-once ``msg_id`` dedupe and the owner lane preserved).
+The department corporation (``department.py``) owns
+learning/health/QA/speed.
 """
 
 from __future__ import annotations
@@ -43,6 +54,17 @@ from .tasks import (
     RetryPolicy,
     format_tasks_table,
 )
+from .shard import (
+    Envelope,
+    LinkDown,
+    Receipt,
+    ShardBox,
+    ShardCluster,
+    StaleEpoch,
+    rank_nodes,
+    shard_for_key,
+)
+from .shard_wire import HubShardService, ShardWireError, ShardWireTransport
 from .transport import LocalTransport, Transport
 
 __all__ = [
@@ -68,6 +90,17 @@ __all__ = [
     "MESH_MAX_PAYLOAD_BYTES",
     "Transport",
     "LocalTransport",
+    "ShardBox",
+    "ShardCluster",
+    "Envelope",
+    "Receipt",
+    "LinkDown",
+    "StaleEpoch",
+    "shard_for_key",
+    "rank_nodes",
+    "HubShardService",
+    "ShardWireTransport",
+    "ShardWireError",
     "HttpTransport",
     "CircuitBreaker",
     "DEFAULT_TIMEOUT",

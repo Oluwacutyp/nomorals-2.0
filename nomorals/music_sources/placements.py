@@ -41,6 +41,7 @@ Nothing here invents a soundtrack entry.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import threading
@@ -359,10 +360,41 @@ class PlacementStore:
 
     def seed(self) -> int:
         """Load the curated seed set. Idempotent — returns new rows added."""
+        return self.add_many(list(SEED_PLACEMENTS))
+
+    def add_many(self, placements: list[Placement]) -> int:
+        """Insert many placements; returns new rows added.
+
+        Native SQLite runs one transaction for the batch (seed
+        used to commit per row); the seam path keeps its
+        find-then-put per row under the same lock.
+        """
+        if self._port is not None:
+            return sum(1 for p in placements if self.add(p))
         added = 0
-        for placement in SEED_PLACEMENTS:
-            if self.add(placement):
-                added += 1
+        with self._lock:
+            try:
+                for placement in placements:
+                    cur = self._conn.execute(
+                        "INSERT OR IGNORE INTO placements "
+                        "(work_id, work_kind, work_title, season, episode, "
+                        "episode_title, scene_note, timestamp_hint, track_title, "
+                        "track_artist, track_ref, provenance, confidence, "
+                        "confirms, denies) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (placement.work_id, placement.work_kind,
+                         placement.work_title, placement.season,
+                         placement.episode, placement.episode_title,
+                         placement.scene_note, placement.timestamp_hint,
+                         placement.track_title, placement.track_artist,
+                         placement.track_ref, placement.provenance,
+                         placement.confidence, placement.confirms,
+                         placement.denies))
+                    added += 1 if cur.rowcount == 1 else 0
+                self._conn.commit()
+            except Exception:  # noqa: BLE001 - a failed batch is data
+                with contextlib.suppress(Exception):
+                    self._conn.rollback()
+                return added
         return added
 
     def add(self, placement: Placement) -> bool:

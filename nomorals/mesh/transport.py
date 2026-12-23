@@ -12,7 +12,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
-from .errors import TaskNotFound
+from .errors import MeshError, TaskNotFound
 from .node import MeshNode, NodeRegistry
 from .tasks import MeshTask, MeshTasks
 
@@ -29,6 +29,7 @@ class Transport(ABC):
         self, name: str, platform: str = "",
         capabilities: list[str] | None = None,
         node_id: str | None = None,
+        labels: dict[str, str] | None = None,
     ) -> MeshNode:
         ...
 
@@ -101,11 +102,13 @@ class Transport(ABC):
         hammering the backend)."""
 
     @abstractmethod
-    def complete(self, job_id: str, result: Any = None) -> None:
+    def complete(self, job_id: str, result: Any = None, *,
+                 lease_token: str = "") -> Any:
         ...
 
     @abstractmethod
-    def fail(self, job_id: str, error: str = "", *, retry: bool = True) -> None:
+    def fail(self, job_id: str, error: str = "", *, retry: bool = True,
+             lease_token: str = "") -> None:
         ...
 
     @abstractmethod
@@ -119,6 +122,26 @@ class Transport(ABC):
     @abstractmethod
     def stats(self) -> dict[str, Any]:
         """Queue introspection: per-topic and total counts by status."""
+
+    # ── wider surface: honest defaults, local transport overrides ──
+    def all_nodes(self) -> list[MeshNode]:
+        raise MeshError("transport does not expose all nodes")
+
+    def suspect_nodes(self) -> list[MeshNode]:
+        raise MeshError("transport does not expose suspect nodes")
+
+    def task_heartbeat(self, job_id: str, node_id: str,
+                       detail: dict[str, Any] | None = None) -> bool:
+        raise MeshError("transport does not expose task heartbeats")
+
+    def dead_tasks(self, limit: int = 100) -> list[MeshTask]:
+        raise MeshError("transport does not expose dead-letter tasks")
+
+    def retry_dead(self, job_id: str) -> bool:
+        raise MeshError("transport does not expose dead-letter replay")
+
+    def pending_count(self, node_id: str | None = None) -> int:
+        raise MeshError("transport does not expose pending counts")
 
     def close(self) -> None:
         """Release transport resources. Default: nothing to release."""
@@ -143,9 +166,11 @@ class LocalTransport(Transport):
         self, name: str, platform: str = "",
         capabilities: list[str] | None = None,
         node_id: str | None = None,
+        labels: dict[str, str] | None = None,
     ) -> MeshNode:
         return self.nodes.register(
-            name, platform=platform, capabilities=capabilities, node_id=node_id
+            name, platform=platform, capabilities=capabilities,
+            node_id=node_id, labels=labels
         )
 
     def heartbeat(self, node_id: str,
@@ -208,12 +233,35 @@ class LocalTransport(Transport):
         result is a finished task, not an unfinished one)."""
         return self.tasks.wait_for_result(job_id, timeout=timeout)
 
-    def complete(self, job_id: str, result: Any = None) -> None:
-        self.tasks.complete(job_id, result=result)
+    def all_nodes(self) -> list[MeshNode]:
+        return self.nodes.list_all()
 
-    def fail(self, job_id: str, error: str = "", *, retry: bool = True) -> None:
+    def suspect_nodes(self) -> list[MeshNode]:
+        return self.nodes.list_suspect()
+
+    def task_heartbeat(self, job_id: str, node_id: str,
+                       detail: dict[str, Any] | None = None) -> bool:
+        return self.tasks.heartbeat(job_id, node_id, detail)
+
+    def dead_tasks(self, limit: int = 100) -> list[MeshTask]:
+        return self.tasks.dead(limit=limit)
+
+    def retry_dead(self, job_id: str) -> bool:
+        return self.tasks.retry_dead(job_id)
+
+    def pending_count(self, node_id: str | None = None) -> int:
+        return self.tasks.pending_count(node_id)
+
+    def complete(self, job_id: str, result: Any = None, *,
+                 lease_token: str = "") -> bool:
+        return self.tasks.complete(job_id, result=result,
+                                   lease_token=lease_token)
+
+    def fail(self, job_id: str, error: str = "", *, retry: bool = True,
+             lease_token: str = "") -> None:
         try:
-            self.tasks.fail(job_id, error=error, retry=retry)
+            self.tasks.fail(job_id, error=error, retry=retry,
+                            lease_token=lease_token)
         except TaskNotFound as exc:
             # Historical behavior: failing an unknown job id was a silent
             # no-op at the queue layer. Keep it lenient here so remote and

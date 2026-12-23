@@ -101,123 +101,178 @@ def _shelve_scoped(shelve_fn, *, claim_id, problem, digest_result,
                      digest_result=digest_result)
 
 
+def _digest_one_problem(item, *, queue, ledger, prior_art_fn,
+                        digestion_fn, shelve_fn) -> dict:
+    """Digest one open problem (prior art + digestion + shelve).
+
+    Returns the per-problem outcome; the caller aggregates in
+    queue order. Dormancy is PERSISTED via the queue (the old
+    tick bumped an in-memory copy, so nothing ever went cold).
+    """
+    entry = ledger.get(item["claim_id"])
+    before = len((entry or {}).get("attempts", []))
+    if prior_art_fn is not None:
+        try:
+            art = prior_art_fn(item["problem"])
+            new_hits = sum(1 for v in (art.get("results") or {}).values()
+                           for r in v if r.get("status") == "found")
+        except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
+            new_hits = 0
+            art = {"summary": f"prior-art pass failed: {exc}"}
+    else:
+        art = {"summary": "no prior-art function wired — tick skipped ingestion"}
+        new_hits = 0
+    digestion_sources: list[str] = []
+    digestion_hits = 0
+    digestion_summary = ""
+    shelved = 0
+    if digestion_fn is not None:
+        try:
+            problem_domains = infer_domains(item["problem"])
+            dig = _digest_scoped(digestion_fn, item["problem"],
+                                 problem_domains)
+            digestion_sources = list(dig.get("sources_read") or [])
+            digestion_hits = sum(1 for v in (dig.get("results") or {}).values()
+                                 for r in v if r.get("status") == "found")
+            digestion_summary = dig.get("summary", "")
+            ledger.record_digestion(item["claim_id"], digestion_sources,
+                                    digestion_hits, digestion_summary)
+            if shelve_fn is not None and digestion_hits:
+                try:
+                    out = _shelve_scoped(
+                        shelve_fn, claim_id=item["claim_id"],
+                        problem=item["problem"], digest_result=dig,
+                        domain=(problem_domains[0]
+                                if problem_domains else None))
+                    shelved = (out or {}).get("shelved", 0)
+                except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
+                    _log.warning("impossible shelving failed for %s: %s",
+                                 item["claim_id"], exc)
+        except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
+            digestion_summary = f"digestion pass failed: {exc}"
+    after = len((ledger.get(item["claim_id"]) or {}).get("attempts", []))
+    delta = (new_hits > 0) or (digestion_hits > 0) or (after != before)
+    if delta:
+        queue.record_delta(item["claim_id"])
+    else:
+        queue.record_no_delta(item["claim_id"], cold_after=3)
+    return {"claim_id": item["claim_id"], "problem": item["problem"],
+            "moved": delta, "new_prior_art_hits": new_hits,
+            "prior_art_summary": art.get("summary", ""),
+            "digestion_sources": digestion_sources,
+            "digestion_hits": digestion_hits,
+            "digestion_summary": digestion_summary,
+            "shelved": shelved}
+
+
+def _digest_one_topic(domain_topic, *, digestion_fn, shelve_fn) -> dict:
+    """Digest one standing topic; honest skip shapes preserved."""
+    domain, topic = domain_topic
+    if digestion_fn is None:
+        return {"domain": domain, "topic": topic, "hits": 0,
+                "sources": [], "skipped": "no digestion function wired",
+                "shelved": 0}
+    try:
+        domain = normalize_domain(domain)
+        dig = _digest_scoped(digestion_fn, topic, [domain])
+        sources = list(dig.get("sources_read") or [])
+        hits = sum(1 for v in (dig.get("results") or {}).values()
+                   for r in v if r.get("status") == "found")
+        shelved = 0
+        if shelve_fn is not None and hits:
+            try:
+                out = _shelve_scoped(
+                    shelve_fn, claim_id=f"standing:{domain}:{topic}",
+                    problem=topic, digest_result=dig, domain=domain)
+                shelved = (out or {}).get("shelved", 0)
+            except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
+                _log.warning("impossible standing shelving failed for %s: %s",
+                             topic, exc)
+        return {"domain": domain, "topic": topic, "hits": hits,
+                "sources": sources, "shelved": shelved}
+    except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
+        return {"domain": domain, "topic": topic, "hits": 0,
+                "sources": [], "shelved": 0,
+                "skipped": f"digestion failed: {exc}"}
+
+
 def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None = None,
                 max_seconds: float = 60.0, max_problems: int = 2,
                 prior_art_fn=None, digestion_fn=None, shelve_fn=None,
-                standing_topics: list[tuple[str, str]] | None = None) -> dict:
-    """One always-on tick. Returns what moved (problems moved, not docs ingested)."""
+                standing_topics: list[tuple[str, str]] | None = None,
+                workers: int | None = None) -> dict:
+    """One always-on tick. Returns what moved (problems moved, not docs ingested).
+
+    Open problems digest IN PARALLEL on priority lanes (per-claim
+    key FIFO), and standing topics likewise — the old tick worked
+    problems and topics serially, so one slow source ate the
+    whole budget and starved everything behind it. The budget
+    gates what STARTS; results aggregate in queue/topic order.
+    """
     started = time.time()
     queue = queue or AttemptQueue()
     ledger = ledger or HonestyLedger()
-    moved: list[dict] = []
-    sources_read_all: list[str] = []
-    shelved_total = 0
-    open_items = [i for i in queue.queue("open")]
-    for item in open_items[:max_problems]:
-        if time.time() - started > max_seconds:
-            break
-        entry = ledger.get(item["claim_id"])
-        before = len((entry or {}).get("attempts", []))
-        # Digest: fresh prior-art pass for this open problem.
-        if prior_art_fn is not None:
-            try:
-                art = prior_art_fn(item["problem"])
-                new_hits = sum(1 for v in (art.get("results") or {}).values()
-                               for r in v if r.get("status") == "found")
-            except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
-                new_hits = 0
-                art = {"summary": f"prior-art pass failed: {exc}"}
-        else:
-            art = {"summary": "no prior-art function wired — tick skipped ingestion"}
-            new_hits = 0
-        # Knowledge digestion: read the standing sources registry for this
-        # problem (question-led), not just prior art for the exact problem.
-        digestion_sources: list[str] = []
-        digestion_hits = 0
-        digestion_summary = ""
-        if digestion_fn is not None:
-            try:
-                problem_domains = infer_domains(item["problem"])
-                dig = _digest_scoped(digestion_fn, item["problem"],
-                                     problem_domains)
-                digestion_sources = list(dig.get("sources_read") or [])
-                digestion_hits = sum(1 for v in (dig.get("results") or {}).values()
-                                     for r in v if r.get("status") == "found")
-                digestion_summary = dig.get("summary", "")
-                ledger.record_digestion(item["claim_id"], digestion_sources,
-                                        digestion_hits, digestion_summary)
-                # Shelve what was really read — the old tick discarded the
-                # hits and kept only counts, so nothing was retrievable.
-                if shelve_fn is not None and digestion_hits:
-                    try:
-                        out = _shelve_scoped(
-                            shelve_fn, claim_id=item["claim_id"],
-                            problem=item["problem"], digest_result=dig,
-                            domain=(problem_domains[0]
-                                    if problem_domains else None))
-                        shelved_total += (out or {}).get("shelved", 0)
-                    except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
-                        _log.warning("impossible shelving failed for %s: %s",
-                                     item["claim_id"], exc)
-            except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
-                digestion_summary = f"digestion pass failed: {exc}"
-        sources_read_all.extend(s for s in digestion_sources if s not in sources_read_all)
-        after = len((ledger.get(item["claim_id"]) or {}).get("attempts", []))
-        delta = (new_hits > 0) or (digestion_hits > 0) or (after != before)
-        if delta:
-            moved.append({"claim_id": item["claim_id"], "problem": item["problem"],
-                          "new_prior_art_hits": new_hits,
-                          "prior_art_summary": art.get("summary", ""),
-                          "digestion_sources": digestion_sources,
-                          "digestion_hits": digestion_hits,
-                          "digestion_summary": digestion_summary})
-        else:
-            # No delta this cycle — count toward dormancy.
-            item["cycles_no_delta"] = item.get("cycles_no_delta", 0) + 1
-            if item["cycles_no_delta"] >= 3:
-                queue.mark_cold(item["claim_id"], cycles=item["cycles_no_delta"])
-    # Standing pass: the reader reads even with an empty queue. Two topics
-    # per tick, rotating by day, inside the same budget — the Library grows
-    # on its own, so the brain has digested knowledge to retrieve before
-    # anyone asks a question.
-    standing: list[dict] = []
+    open_items = [i for i in queue.queue("open")][:max(0, max_problems)]
     topics = standing_topics if standing_topics is not None else _standing_topics_today()
-    for domain, topic in topics:
-        if time.time() - started > max_seconds:
-            standing.append({"domain": domain, "topic": topic, "hits": 0,
-                             "sources": [], "skipped": "budget"})
-            continue
-        if digestion_fn is None:
-            standing.append({"domain": domain, "topic": topic, "hits": 0,
-                             "sources": [],
-                             "skipped": "no digestion function wired"})
-            continue
-        try:
-            domain = normalize_domain(domain)
-            dig = _digest_scoped(digestion_fn, topic, [domain])
-            sources = list(dig.get("sources_read") or [])
-            hits = sum(1 for v in (dig.get("results") or {}).values()
-                       for r in v if r.get("status") == "found")
-            shelved = 0
-            if shelve_fn is not None and hits:
-                try:
-                    out = _shelve_scoped(
-                        shelve_fn, claim_id=f"standing:{domain}:{topic}",
-                        problem=topic, digest_result=dig, domain=domain)
-                    shelved = (out or {}).get("shelved", 0)
-                except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
-                    _log.warning("impossible standing shelving failed for %s: %s",
-                                 topic, exc)
-            shelved_total += shelved
-            sources_read_all.extend(s for s in sources if s not in sources_read_all)
-            standing.append({"domain": domain, "topic": topic, "hits": hits,
-                             "sources": sources, "shelved": shelved})
-        except Exception as exc:  # noqa: BLE001 — digest must never crash the idle loop
-            standing.append({"domain": domain, "topic": topic, "hits": 0,
-                             "sources": [],
-                             "skipped": f"digestion failed: {exc}"})
+
+    def _parallel(jobs, fn, key_of):
+        if len(jobs) <= 1:
+            return [fn(job) for job in jobs]
+        from ..core.lanes import BACKGROUND, PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-impossible-digest") as lanes:
+            futures = [lanes.submit(fn, job, priority=BACKGROUND,
+                                    key=key_of(job)) for job in jobs]
+            return [future.result() for future in futures]
+
+    checked = 0
+    outcomes: list[dict] = []
+    if open_items and time.time() - started <= max_seconds:
+        checked = len(open_items)
+        outcomes = _parallel(
+            open_items,
+            lambda item: _digest_one_problem(
+                item, queue=queue, ledger=ledger,
+                prior_art_fn=prior_art_fn, digestion_fn=digestion_fn,
+                shelve_fn=shelve_fn),
+            lambda item: f"claim:{item['claim_id']}")
+    moved = [{k: v for k, v in outcome.items()
+              if k not in ("moved", "shelved")}
+             for outcome in outcomes if outcome["moved"]]
+    sources_read_all: list[str] = []
+    for outcome in outcomes:
+        sources_read_all.extend(
+            s for s in outcome["digestion_sources"]
+            if s not in sources_read_all)
+    shelved_total = sum(o["shelved"] for o in outcomes)
+
+    standing: list[dict] = []
+    if topics and time.time() - started > max_seconds:
+        standing = [{"domain": domain, "topic": topic, "hits": 0,
+                     "sources": [], "skipped": "budget"}
+                    for domain, topic in topics]
+    elif topics:
+        standing = _parallel(
+            list(topics),
+            lambda dt: _digest_one_topic(
+                dt, digestion_fn=digestion_fn, shelve_fn=shelve_fn),
+            lambda dt: f"topic:{dt[0]}:{dt[1]}")
+        for row in standing:
+            shelved_total += row.pop("shelved", 0)
+            sources_read_all.extend(
+                s for s in row.get("sources", [])
+                if s not in sources_read_all)
+    from ._learning import record
+
+    record("digest_tick", bool(moved or shelved_total),
+           detail=f"checked={checked} moved={len(moved)} "
+                  f"shelved={shelved_total}",
+           latency_ms=(time.time() - started) * 1000,
+           status=None if (moved or shelved_total) else "pending")
     return {"tick_seconds": round(time.time() - started, 2),
-            "problems_checked": min(len(open_items), max_problems),
+            "problems_checked": checked,
             "problems_moved": moved,
             "digestion_sources_read": sources_read_all,
             "digestion_shelved": shelved_total,

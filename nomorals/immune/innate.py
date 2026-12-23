@@ -25,6 +25,8 @@ __all__ = [
     "BARRIERS",
     "InnateHit",
     "scan_content",
+    "scan_many",
+    "invalid_patterns",
     "evaluate_live",
 ]
 
@@ -145,6 +147,49 @@ def scan_content(text: str, patterns: Iterable[Any]) -> list[InnateHit]:
                 )
             )
     return hits
+
+
+def invalid_patterns(patterns: Iterable[Any]) -> list[dict[str, str]]:
+    """Patterns that would be silently skipped by a scan, named.
+
+    A broken antibody/catalog pattern is a blind spot: the scan
+    stays fail-open (one bad pattern never takes down the reflex),
+    but QA/doctor surfaces can now see exactly which patterns are
+    dead instead of the department pretending full coverage."""
+    out: list[dict[str, str]] = []
+    for pattern_obj in patterns or []:
+        pattern_id, class_id, pattern, _sev = _pattern_fields(pattern_obj)
+        if not pattern:
+            out.append({"pattern_id": pattern_id, "class_id": class_id,
+                        "error": "empty pattern"})
+            continue
+        try:
+            _compile(pattern)
+        except re.error as exc:
+            out.append({"pattern_id": pattern_id, "class_id": class_id,
+                        "error": str(exc)})
+    return out
+
+
+def scan_many(texts: Iterable[str], patterns: Iterable[Any], *,
+              workers: int | None = None) -> list[list[InnateHit]]:
+    """Scan many texts in parallel (per-text lanes, input order).
+
+    One huge/hostile text must not head-of-line block the reflex
+    for every other chat/group. Patterns are materialised once and
+    shared (compiled-regex cache is thread-safe). ``workers=0`` =
+    unlimited, sized to the batch (owner override)."""
+    pattern_list = list(patterns or [])
+    text_list = list(texts or [])
+    if len(text_list) <= 1:
+        return [scan_content(t, pattern_list) for t in text_list]
+    width = len(text_list) if not workers else max(1, int(workers))
+    width = min(width, len(text_list))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="nm-immune-scan") as pool:
+        return list(pool.map(
+            lambda t: scan_content(t, pattern_list), text_list))
 
 
 def evaluate_live(content: str, catalog_patterns: Iterable[Any]) -> list[InnateHit]:

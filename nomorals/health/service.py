@@ -33,6 +33,7 @@ ACTIONS = (
     "readiness", "week", "patterns", "route", "costs", "prep",
     "visited", "exercise", "meal", "form", "gait", "gate", "burnout",
     "proof", "family", "failures", "help",
+    "department", "metrics", "learning", "qa",
 )
 
 #: Buttons correspond to the displayed surface: after readiness you get
@@ -200,7 +201,46 @@ def health_action(action: str, *, text: str = "", days: int = 30,
                   chat_key: str = "", timeline: Any = None,
                   vision: Any = None, seer: Any = None,
                   readiness_history: Any = None) -> dict[str, Any]:
-    """Run one health action over the real engines. Never raises."""
+    """Run one health action over the real engines. Never raises.
+
+    Every outcome records department learning under its true
+    label (ok=success, engine failure=errored, unknown/usage=
+    denied access-path) via ``health.department``."""
+    import time as _time
+    _started = _time.perf_counter()
+    result = _health_action(action, text=text, days=days, limit=limit,
+                            path=path, exercise=exercise,
+                            chat_key=chat_key, timeline=timeline,
+                            vision=vision, seer=seer,
+                            readiness_history=readiness_history)
+    try:
+        from .department import record_health_outcome
+        act = str(result.get("action") or action or "status")
+        if result.get("ok"):
+            record_health_outcome(
+                act, True, detail=f"health {act}",
+                latency_ms=(_time.perf_counter() - _started) * 1000)
+        elif act == "help":
+            record_health_outcome(
+                act, False, detail="denied: unknown/usage action",
+                status="denied",
+                latency_ms=(_time.perf_counter() - _started) * 1000)
+        else:
+            record_health_outcome(
+                act, False,
+                detail=f"errored: {(result.get('data') or {}).get('error') or 'action failed'}",
+                status="errored",
+                latency_ms=(_time.perf_counter() - _started) * 1000)
+    except Exception:  # noqa: BLE001 - learning never breaks health
+        pass
+    return result
+
+
+def _health_action(action: str, *, text: str = "", days: int = 30,
+                   limit: int = 50, path: str = "", exercise: str = "",
+                   chat_key: str = "", timeline: Any = None,
+                   vision: Any = None, seer: Any = None,
+                   readiness_history: Any = None) -> dict[str, Any]:
     action = (action or "status").strip().lower()
     if action in ("prices",):
         action = "costs"
@@ -212,6 +252,14 @@ def health_action(action: str, *, text: str = "", days: int = 30,
         if action == "help":
             return _result("help", render_help(),
                            data={"actions": list(ACTIONS)})
+        if action in ("department", "metrics", "learning", "qa"):
+            from .department import run_health_department, suppress_learning
+            dept_action = {"department": "health"}.get(action, action)
+            with suppress_learning():
+                data = run_health_department(dept_action)
+            return _result(action, f"health {action}: "
+                           f"{'ok' if data.get('ok') else 'failed'}",
+                           ok=bool(data.get("ok")), data=data)
         if action == "caps":
             return _result("caps", _limits.render_limits(),
                            data=_limits.limits_report())
@@ -349,7 +397,7 @@ def health_action(action: str, *, text: str = "", days: int = 30,
                                data={"id": ev.id, "type": ev.event_type,
                                      "severity": ev.severity})
             if action == "timeline":
-                events = tl.timeline(limit=limit)
+                events = tl.timeline(limit=limit, recent=True)
                 if not events:
                     return _result("timeline", "health timeline is empty "
                                    "— <code>/health log &lt;text&gt;</code> "

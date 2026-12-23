@@ -238,3 +238,13 @@ __all__ = [
 ]
 
 from .chat import IMMUNE_USAGE, control_immune
+
+# corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
+from .department import (  # noqa: E402
+    department_status as immune_department_status,
+    health as immune_department_health,
+    qa_self_check as immune_qa_self_check,
+    record_immune_outcome,
+    run_immune_department,
+    self_proof as immune_self_proof,
+)

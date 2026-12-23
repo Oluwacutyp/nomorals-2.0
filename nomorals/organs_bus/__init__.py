@@ -15,6 +15,9 @@ from .department import (
     PIPELINE,
     SPECIALISTS,
     TOOL_SPEC,
+    capability_matrix,
+    department_status,
+    doctor,
     evolution_targets,
     health,
     learning_stats,
@@ -27,7 +30,10 @@ from .department import (
     register_sizing_hook,
     register_tool,
     resolve_workers,
+    run_organs_bus_department,
     self_proof,
+    specialist_registry,
+    speed_proof,
 )
 from .lanes import LaneFull, TopicLaneExecutor
 
@@ -55,4 +61,10 @@ __all__ = [
     "register_tool",
     "resolve_workers",
     "self_proof",
+    "capability_matrix",
+    "department_status",
+    "doctor",
+    "run_organs_bus_department",
+    "specialist_registry",
+    "speed_proof",
 ]

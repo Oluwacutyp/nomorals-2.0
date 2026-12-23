@@ -33,6 +33,7 @@ import contextlib
 import json
 import math
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -402,6 +403,11 @@ class StationStore:
         self.path = Path(path) if path else default_store_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._stations: dict[str, Station] = {}
+        # One lock for the index + persistence: parallel health
+        # sweeps / directory growth must never interleave a save
+        # (the shared .tmp name made concurrent saves corrupt
+        # each other) or lose an update.
+        self._lock = threading.RLock()
         self._load()
 
     # -- persistence -------------------------------------------------
@@ -430,53 +436,80 @@ class StationStore:
         self.save()
 
     def save(self) -> None:
-        payload = {
-            "checked": SEED_CHECKED,
-            "stations": [s.to_dict() for s in self._stations.values()],
-        }
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False),
-                       encoding="utf-8")
-        tmp.replace(self.path)
+        with self._lock:
+            payload = {
+                "checked": SEED_CHECKED,
+                "stations": [s.to_dict()
+                             for s in self._stations.values()],
+            }
+            tmp = self.path.with_name(
+                f"{self.path.name}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(payload, indent=1,
+                                      ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(self.path)
 
     # -- registry ----------------------------------------------------
     def add(self, station: Station) -> bool:
         """Add a station; False when its id or stream URL is already
         indexed (discovery never duplicates a station)."""
-        if station.id in self._stations:
-            return False
-        if any(s.stream_url.rstrip("/") == station.stream_url.rstrip("/")
-               for s in self._stations.values()):
-            return False
-        self._stations[station.id] = station
-        self.save()
-        return True
+        return self.add_many([station]) == 1
+
+    def add_many(self, stations: list[Station]) -> int:
+        """Add many stations with ONE save (directory growth used
+        to rewrite the whole index per station — O(n^2) writes).
+        Returns how many were new."""
+        with self._lock:
+            urls = {s.stream_url.rstrip("/")
+                    for s in self._stations.values()}
+            added = 0
+            for station in stations:
+                url = station.stream_url.rstrip("/")
+                if station.id in self._stations or url in urls:
+                    continue
+                self._stations[station.id] = station
+                urls.add(url)
+                added += 1
+            if added:
+                self.save()
+            return added
 
     def remove(self, station_id: str) -> bool:
-        if station_id not in self._stations:
-            return False
-        del self._stations[station_id]
-        self.save()
-        return True
+        with self._lock:
+            if station_id not in self._stations:
+                return False
+            del self._stations[station_id]
+            self.save()
+            return True
 
     def update(self, station: Station) -> None:
-        self._stations[station.id] = station
-        self.save()
+        self.update_many([station])
+
+    def update_many(self, stations: list[Station]) -> None:
+        """Persist many station updates with ONE save."""
+        with self._lock:
+            for station in stations:
+                self._stations[station.id] = station
+            if stations:
+                self.save()
 
     def get(self, station_id: str) -> Station | None:
-        return self._stations.get(station_id)
+        with self._lock:
+            return self._stations.get(station_id)
 
     def all(self) -> list[Station]:
-        return sorted(self._stations.values(),
-                      key=lambda s: (-s.votes, s.name.casefold()))
+        with self._lock:
+            return sorted(self._stations.values(),
+                          key=lambda s: (-s.votes, s.name.casefold()))
 
     def count(self) -> int:
-        return len(self._stations)
+        with self._lock:
+            return len(self._stations)
 
     def health_summary(self) -> dict[str, int]:
         summary: dict[str, int] = {"up": 0, "down": 0, "unknown": 0,
                                    "unchecked": 0}
-        for station in self._stations.values():
+        for station in self.all():
             summary[station.health] = summary.get(station.health, 0) + 1
         return summary
 
@@ -755,14 +788,17 @@ def grow_from_directory(store: StationStore, *,
     stations, which are the ones listeners actually use.  New
     stations only — discovery never duplicates one already indexed.
     Returns the counts, and the directory's error when it failed."""
+    from ._learning import record
+
     client = client or RadioBrowserClient()
     grown = client.top_voted(limit=limit)
     if not grown and client.last_error:
+        record("radio_grow", False, detail=str(client.last_error),
+               status="errored")
         return {"added": 0, "seen": 0, "error": client.last_error}
-    added = 0
-    for station in grown:
-        if store.add(station):
-            added += 1
+    added = store.add_many(list(grown))
+    record("radio_grow", True,
+           detail=f"added={added} seen={len(grown)}")
     return {"added": added, "seen": len(grown), "error": ""}
 
 
@@ -814,27 +850,62 @@ def check_station(store: StationStore, station_id: str, *,
     station.health = status
     station.checked_at = time.time()
     store.update(station)
+    from ._learning import record
+
+    record("radio_check", status == "up",
+           detail=f"{station.id}: {detail}",
+           status=None if status == "up" else "errored")
     return (status, detail)
 
 
 def check_all(store: StationStore, *,
               read_fn: Callable[[str], tuple[int, str, int, float]]
-              | None = None) -> dict[str, Any]:
-    """Probe every station in the index.  One dead stream never
-    stops the sweep."""
-    up = down = 0
-    failures: list[str] = []
-    for station in store.all():
+              | None = None,
+              workers: int | None = None,
+              owner: bool = False) -> dict[str, Any]:
+    """Probe every station IN PARALLEL on priority lanes.
+
+    The old sweep probed serially (each probe reads a live stream
+    for up to the timeout) AND rewrote the whole index after
+    every station. Independent stations now probe concurrently
+    (per-station key FIFO), verdicts persist in one batch save,
+    and one dead stream never stops the sweep. Failure order
+    follows the index order, exactly as the serial sweep.
+    """
+    stations = store.all()
+    if not stations:
+        return {"up": 0, "down": 0, "failures": []}
+
+    def _one(station: Station) -> tuple[Station, str, str]:
         status, detail = check_stream(station, read_fn=read_fn)
         station.health = status
         station.checked_at = time.time()
-        store.update(station)
-        if status == "up":
-            up += 1
-        else:
-            down += 1
-            failures.append(f"{station.name}: {detail}")
-    return {"up": up, "down": down, "failures": failures}
+        return station, status, detail
+
+    if len(stations) == 1:
+        results = [_one(stations[0])]
+    else:
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-radio-check") as lanes:
+            futures = [lanes.submit(
+                _one, station,
+                priority=INTERACTIVE if owner else STANDARD,
+                key=f"radio:{station.id}") for station in stations]
+            results = [future.result() for future in futures]
+    store.update_many([station for station, _s, _d in results])
+    up = sum(1 for _st, status, _d in results if status == "up")
+    failures = [f"{station.name}: {detail}"
+                for station, status, detail in results
+                if status != "up"]
+    from ._learning import record
+
+    record("radio_check_all", up > 0 or not results,
+           detail=f"up={up} down={len(results) - up}",
+           status=None if up else "errored")
+    return {"up": up, "down": len(results) - up, "failures": failures}
 
 
 # --------------------------------------------------------------------

@@ -2773,6 +2773,8 @@ def _seed(store: Any = None) -> SourceRegistry:
         # hosts were unregistered.  Domains are the hosts the chain
         # actually fetches (sources.py _BASE / API hosts).
         ("NG", "en", "netnaija.com", "NetNaija Music", ("music", "music-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Music chain host — WP ?s= search at netnaija.com (sources.py); thenetnaija.net above is the download-blog seed", 6),
+        ("NG", "en", "loadedhitz.com.ng", "LoadedHitz", ("music", "music-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Music chain host — Nigerian download blog; WP REST search (/wp-json/wp/v2/posts?search=) carries direct CDN MP3 (verified live 2026-12-02, sources.py); theme ?s= search returns zero results", 6),
+        ("US", "en", "api.audiomack.com", "Audiomack API", ("music", "music-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "Music chain host — Audiomack API search (sources.py); audiomack.com extraction seed above is the download view", 10),
         ("US", "en", "bandcamp.com", "Bandcamp", ("music", "music-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "HTML search, keyless; full tracks via yt-dlp bandcamp extractor", 10),
         ("US", "en", "archive.org", "Internet Archive", ("music", "music-search", "film", "film-search", "wisdom-archive"), Licence.UNKNOWN, TrustTier.COMMUNITY, "advancedsearch JSON; full downloadable files; the film chain searches mediatype:(movies) through the same API (media/film_sources.py, pass #93)", 10),
         ("GLOBAL", "en", "musicbrainz.org", "MusicBrainz", ("music", "music-search"), Licence.LICENSED, TrustTier.VERIFIED, "Metadata only — no audio; discovery, never download", 10),
@@ -2853,6 +2855,8 @@ def _seed(store: Any = None) -> SourceRegistry:
         # upload.wikimedia.org, audio-ssl.itunes.apple.com, Deezer
         # preview CDNs) to the chain source that served them.
         "netnaija.com": ("", (r"netnaija\.com",), (), True),
+        "loadedhitz.com.ng": ("", (r"loadedhitz\.com\.ng",), (), True),
+        "api.audiomack.com": ("", (r"audiomack\.com",), (), True),
         "bandcamp.com": ("", (r"bandcamp\.com",), (), True),
         "archive.org": ("", (r"archive\.org",), (), True),
         "musicbrainz.org": ("", (r"musicbrainz\.org",), (), False),

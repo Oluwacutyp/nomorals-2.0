@@ -97,6 +97,8 @@ class MasteryModel:
     skills: dict[str, float] = field(default_factory=dict)
 
     def __init__(self, sub_skills: list[str] | None = None) -> None:
+        # Empty list means "general", not an empty model whose
+        # weakest() crashes on min() of nothing.
         self.skills = {s: 0.5 for s in (sub_skills or ["general"])}
         self._bkt: dict[str, float] = {}
         self._bkt_params: dict[str, dict[str, float]] = {}
@@ -107,7 +109,8 @@ class MasteryModel:
     def update(self, skill: str, *, correct: bool,
                difficulty: float = 0.5) -> float:
         """Record an outcome. Returns the new mastery for the skill."""
-        weight = 0.5 + max(0.0, min(1.0, difficulty))
+        diff = difficulty if math.isfinite(difficulty) else 0.5
+        weight = 0.5 + max(0.0, min(1.0, diff))
         delta = (0.15 if correct else -0.20) * weight
         new = max(0.0, min(1.0, self.skills.get(skill, 0.5) + delta))
         self.skills[skill] = round(new, 3)
@@ -116,7 +119,17 @@ class MasteryModel:
     # -- Bayesian Knowledge Tracing ------------------------------------------
     def set_bkt_params(self, skill: str, **params: float) -> None:
         merged = dict(BKT_DEFAULTS)
-        merged.update({k: v for k, v in params.items() if k in merged})
+        for k, v in params.items():
+            if k not in merged:
+                continue
+            # Probabilities outside [0,1] / NaN corrupt the posterior
+            # silently; clamp to the valid range instead.
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fv):
+                merged[k] = max(0.0, min(1.0, fv))
         self._bkt_params[skill] = merged
 
     def _params(self, skill: str) -> dict[str, float]:
@@ -158,7 +171,11 @@ class MasteryModel:
         heuristic keeps the shape honest without pretending to be fitted."""
         now = time.time() if now is None else now
         h = self._halflife.get(skill, 1.0)
-        h = max(0.25, h * (2.0 if correct else 0.5))
+        if not math.isfinite(h) or h <= 0:
+            h = 1.0
+        # Cap growth at ~10 years: unbounded doubling overflowed to
+        # inf after ~1000 correct answers and recall_prob went NaN.
+        h = min(3650.0, max(0.25, h * (2.0 if correct else 0.5)))
         self._halflife[skill] = round(h, 3)
         self._hl_seen[skill] = now
         return self._halflife[skill]
@@ -175,9 +192,13 @@ class MasteryModel:
 
     # -- accessors -------------------------------------------------------------
     def weakest(self) -> str:
+        if not self.skills:
+            return "general"
         return min(self.skills, key=lambda s: self.skills[s])
 
     def strongest(self) -> str:
+        if not self.skills:
+            return "general"
         return max(self.skills, key=lambda s: self.skills[s])
 
     def weakest_bkt(self) -> str:
@@ -201,11 +222,19 @@ class MasteryModel:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "MasteryModel":
+        def _unit_map(raw: Any) -> dict[str, float]:
+            out: dict[str, float] = {}
+            for k, v in (raw or {}).items():
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv):
+                    out[str(k)] = max(0.0, min(1.0, fv))
+            return out
         m = cls(list((d.get("skills") or {}).keys()) or None)
-        m.skills.update({str(k): float(v)
-                         for k, v in (d.get("skills") or {}).items()})
-        m._bkt.update({str(k): float(v)
-                       for k, v in (d.get("bkt") or {}).items()})
+        m.skills.update(_unit_map(d.get("skills")))
+        m._bkt.update(_unit_map(d.get("bkt")))
         for k, v in (d.get("bkt_params") or {}).items():
             m._bkt_params[str(k)] = {pk: float(pv)
                                      for pk, pv in v.items()}
@@ -437,12 +466,25 @@ class SocraticEngine:
         if not student:
             return "wrong", "No answer yet — give it a shot, even a guess helps."
         overlap = student & expected
-        # Numeric answers: exact match on the number wins.
-        nums_s = {t for t in student if t.isdigit()}
-        nums_e = {t for t in expected if t.isdigit()}
-        if nums_e and nums_s == nums_e:
-            return "correct", "Exactly right."
-        if nums_e and not (nums_s & nums_e):
+        # Numeric answers: compare NUMBERS, not digit-token sets —
+        # "4.2" and "42" share digit tokens {4,2} but are different
+        # answers, and "-5" is not "5".
+        def _numbers(text: str) -> list[float]:
+            return [float(x) for x in
+                    re.findall(r"-?\d+(?:\.\d+)?", text or "")]
+        nums_s = _numbers(student_answer)
+        nums_e = _numbers(expected_answer)
+        if nums_e and len(nums_s) == len(nums_e) and all(
+                abs(a - b) <= 1e-9 * max(1.0, abs(b))
+                for a, b in zip(sorted(nums_s), sorted(nums_e))):
+            # Numbers match; still require the non-numeric content to
+            # not contradict (units/words) when there is any.
+            words_e = {t for t in expected if not t.isdigit()}
+            if not words_e or len(student & words_e) / len(words_e) >= 0.35:
+                return "correct", "Exactly right."
+        if nums_e and not any(
+                abs(a - b) <= 1e-9 * max(1.0, abs(b))
+                for a in nums_s for b in nums_e):
             return "wrong", "Check your number — the digits don't match."
         ratio = len(overlap) / len(expected)
         if ratio >= 0.7:
@@ -613,7 +655,10 @@ def _strip_fences(text: str) -> str:
 # ── tutor session ───────────────────────────────────────────────────────────
 
 def sessions_dir() -> Path:
-    return Path.home() / ".nomorals" / "learn" / "sessions"
+    # NM_HOME-aware: isolated homes (tests, sandboxes, profiles) must
+    # not leak sessions into the real ~/.nomorals.
+    from ..core.paths import nm_home
+    return nm_home() / "learn" / "sessions"
 
 
 class TutorSession:

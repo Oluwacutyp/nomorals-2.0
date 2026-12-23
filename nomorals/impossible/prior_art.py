@@ -191,23 +191,95 @@ def key_gated_sources() -> list[dict]:
     ]
 
 
-def prior_art(query: str, limit_per_source: int = 3, include_failed: bool = True) -> dict:
-    """Full prior-art pass across all free sources + failed-attempt query."""
+#: The free prior-art sources, in canonical report order.
+FREE_SEARCHERS = {
+    "openalex": search_openalex,
+    "arxiv": search_arxiv,
+    "semantic_scholar": search_semantic_scholar,
+    "pubmed": search_pubmed,
+    "crossref": search_crossref,
+    "patentsview": search_patentsview,
+}
+
+
+def prior_art(query: str, limit_per_source: int = 3,
+              include_failed: bool = True, *,
+              searchers: dict | None = None,
+              workers: int | None = None,
+              owner: bool = False) -> dict:
+    """Full prior-art pass across all free sources + failed-attempt
+    query, IN PARALLEL on priority lanes.
+
+    The old sweep queried six network sources (15 s timeout each)
+    plus the failed-attempt query SERIALLY — worst case ~105 s of
+    queueing behind dead endpoints for one dossier. Independent
+    sources now sweep concurrently (per-source key FIFO: one
+    endpoint never overlaps itself, respecting per-host rate
+    posture); report order is canonical regardless of completion
+    order. ``searchers`` injects fake backends for proof/tests —
+    no network, honest labels. One source raising lands as its
+    own unavailable slot, never a sunk sweep.
+    """
+    import time as _time
+
+    started = _time.perf_counter()
+    fns = dict(searchers) if searchers is not None else dict(FREE_SEARCHERS)
+    jobs: list[tuple[str, object, str]] = [
+        (name, fn, query) for name, fn in fns.items()]
+    fail_query = (f"{query} abandoned OR failed OR negative "
+                  "results OR discontinued")
+    if include_failed and "openalex" in fns:
+        jobs.append(("__failed__", fns["openalex"], fail_query))
+
+    def _one(job):
+        name, fn, q = job
+        try:
+            return name, list(fn(q, limit_per_source) or [])
+        except Exception as exc:  # noqa: BLE001 - one dead source
+            return name, [{"source": name, "status": "unavailable",
+                           "reason": f"Searcher raised "
+                                     f"{type(exc).__name__}: {exc}. "
+                                     "No results invented."}]
+
+    if len(jobs) <= 1:
+        outcomes = [_one(job) for job in jobs]
+    else:
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-prior-art") as lanes:
+            futures = [lanes.submit(
+                _one, job,
+                priority=INTERACTIVE if owner else STANDARD,
+                key=f"prior-art:{job[0]}") for job in jobs]
+            outcomes = [future.result() for future in futures]
+    by_name = dict(outcomes)
     results: dict[str, list[dict]] = {
-        "openalex": search_openalex(query, limit_per_source),
-        "arxiv": search_arxiv(query, limit_per_source),
-        "semantic_scholar": search_semantic_scholar(query, limit_per_source),
-        "pubmed": search_pubmed(query, limit_per_source),
-        "crossref": search_crossref(query, limit_per_source),
-        "patentsview": search_patentsview(query, limit_per_source),
-    }
+        name: by_name.get(name, []) for name in fns}
     failed: list[dict] = []
     if include_failed:
-        fail_query = f"{query} abandoned OR failed OR negative results OR discontinued"
-        failed = search_openalex(fail_query, limit_per_source)
-        failed = [f for f in failed if f.get("status") == "found"]
+        failed = [f for f in by_name.get("__failed__", [])
+                  if f.get("status") == "found"]
     found = sum(1 for v in results.values() for r in v if r.get("status") == "found")
     unavailable = [k for k, v in results.items() if any(r.get("status") == "unavailable" for r in v)]
+    from ._learning import record
+
+    latency = (_time.perf_counter() - started) * 1000
+    if found:
+        record("prior_art", True,
+               detail=f"found={found} unavailable={','.join(unavailable) or 'none'}",
+               latency_ms=latency)
+    elif unavailable and len(unavailable) == len(results):
+        record("prior_art", False,
+               detail=f"all sources unavailable: {','.join(unavailable)}",
+               latency_ms=latency, status="errored")
+    else:
+        # Searched honestly, found nothing: a real outcome, not
+        # success and not department failure.
+        record("prior_art", False,
+               detail=f"found=0 unavailable={','.join(unavailable) or 'none'}",
+               latency_ms=latency, status="pending")
     return {"query": query, "results": results, "failed_attempts": failed,
             "key_gated": key_gated_sources(),
             "summary": f"{found} prior-art hits across free sources; "

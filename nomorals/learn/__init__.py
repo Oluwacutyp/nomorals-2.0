@@ -216,3 +216,9 @@ __all__ = [
     "tutor_from_photo",
     "waec_grade",
 ]
+
+from .department import (
+    TOOL_SPEC as LEARN_TOOL_SPEC,
+    run_learn_department,
+)
+__all__ = [*__all__, "LEARN_TOOL_SPEC", "run_learn_department"]

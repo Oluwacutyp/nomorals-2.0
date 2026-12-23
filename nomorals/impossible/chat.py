@@ -25,7 +25,8 @@ _HELP = (
     "• `/impossible queue` · `status <id>` · `attempt <id>` · "
     "`dossier <id>` · `diagram <id>`\n"
     "• `/impossible sources [domain]` · `cross <problem>` · "
-    "`charter` · `lattice` · `examples`"
+    "`charter` · `lattice` · `examples`\n"
+    "• `/impossible department [health|metrics|learning|qa|capabilities]`"
 )
 
 
@@ -63,6 +64,15 @@ def control_impossible(text: str, context=None, chat_key: str = "chat",
         return _HELP
     parts = words.split(None, 1)
     cmd, rest = parts[0].lower(), (parts[1] if len(parts) > 1 else "")
+    if cmd == "department":
+        from .department import run_impossible_department
+
+        action = (rest.split()[0].lower() if rest else "health")
+        try:
+            out = run_impossible_department(action)
+        except ValueError as exc:
+            return f"{_TITLE}\n{exc}"
+        return f"{_TITLE} department {action}:\n{out['reply']}"
     imp = ImpossibleMadePossible()
     if cmd == "solve" and rest:
         domain = "software" if "--software" in rest else "hardware"

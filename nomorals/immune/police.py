@@ -421,13 +421,22 @@ class Police:
         returns a REPORT-ONLY receipt and takes NO rung 3–5 action,
         never blocks. System processes may escalate.
         """
-        event_owner = bool(_event_field(event, "owner_directed", default=False))
+        event_owner = _truthy_owner(
+            _event_field(event, "owner_directed", default=False))
         event_target_kind = _event_field(event, "target_kind", default=None)
         effective_target = target_kind or event_target_kind
+        # Normalise case/whitespace/separators: "Owner", " owner-work "
+        # and "owner.work" are owner work too — a spelling variant must
+        # never route owner work into enforcement rungs.
+        kind_norm = ""
+        if isinstance(effective_target, str):
+            kind_norm = effective_target.strip().lower().replace(
+                "-", "_").replace(".", "_").replace(" ", "_")
         is_owner_work = (
             owner_directed
             or event_owner
-            or (isinstance(effective_target, str) and effective_target in ("owner", "owner_work", "owner-directed"))
+            or kind_norm in ("owner", "owner_work", "owner_directed",
+                             "owner_task", "interactive")
         )
         target = _event_field(
             event, "target", "process_id", "grant_id", "id", default=""
@@ -493,9 +502,30 @@ class Police:
         )
 
 
+def _truthy_owner(value: Any) -> bool:
+    """Owner-directed flag from untrusted event data: explicit
+    false spellings are false, anything else truthy is owner work
+    (fail toward report-only, never toward enforcement)."""
+    if isinstance(value, str):
+        return value.strip().lower() not in (
+            "", "0", "false", "no", "off", "none")
+    return bool(value)
+
+
+def _finite_number(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number == number and abs(number) != float("inf") else 0.0
+
+
 def _exceeds_cancer(sample: Dict[str, Any]) -> bool:
-    spawned = sample.get("processes_spawned", 0) or 0
-    growth = sample.get("process_growth", sample.get("growth", 0)) or 0
+    if not isinstance(sample, dict):
+        return False
+    spawned = _finite_number(sample.get("processes_spawned", 0))
+    growth = _finite_number(
+        sample.get("process_growth", sample.get("growth", 0)))
     if sample.get("unbounded") is True:
         return True
     if CANCER_MAX_PROCESSES and spawned >= CANCER_MAX_PROCESSES:
@@ -519,6 +549,8 @@ def consult_then_enforce(
     call the injected ``enforce_fn`` and leave a receipt. Anything
     else: report only. This function never touches owner work.
     """
+    if not isinstance(sample, dict):
+        sample = {}
     if owner_directed:
         return Receipt(
             rung=1, action="report_only", target=str(sample.get("process_id", "")),

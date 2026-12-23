@@ -44,8 +44,10 @@ silently.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -196,25 +198,54 @@ class HonestyLedger:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else _default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Parallel submit/digest must never lose a claim or
+        # interleave a save (shared .tmp name corrupted both).
+        self._lock = threading.RLock()
         if not self.path.exists():
             self.path.write_text(json.dumps({"claims": []}, indent=2), encoding="utf-8")
 
     def _load(self) -> dict:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(
+                    data.get("claims"), list):
+                return data
+            raise ValueError("ledger store has no claims list")
+        except FileNotFoundError:
+            return {"claims": []}
         except (ValueError, OSError):
+            # Corrupt ledger: quarantine aside — silently emptying
+            # it and saving over the evidence destroys the record
+            # this organ exists to keep honest.
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            quarantine = self.path.with_name(
+                f"{self.path.name}.corrupt-{stamp}")
+            with contextlib.suppress(OSError):
+                self.path.rename(quarantine)
             return {"claims": []}
 
     def _save(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(
+            f"{self.path.name}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+
+    @staticmethod
+    def _find(claims: list, claim_id: str) -> dict | None:
+        """Exact id, else a UNIQUE prefix (ambiguous -> None,
+        never silently the first claim)."""
+        for c in claims:
+            if c["id"] == claim_id:
+                return c
+        matches = [c for c in claims if c["id"].startswith(claim_id)]
+        return matches[0] if len(matches) == 1 else None
 
     def record(self, claim: str, formulation: dict | None = None, classification: dict | None = None,
                prior_art: dict | None = None, transfer: dict | None = None,
                gate: dict | None = None, hypothesis: dict | None = None,
                reframed: dict | None = None, status: str = "hypothesis",
-               evidence_refs: Iterable[Any] | None = None) -> dict:
+               evidence_refs: Iterable[Any] | None = None,
+               domain: str = "", first_principles: dict | None = None) -> dict:
         """Record a claim. ``status`` is a CLAIM, gated like every
         status write (see the module docstring): refused outright if
         outside the lifecycle; recorded at the highest status the
@@ -237,6 +268,13 @@ class HonestyLedger:
             "classification": classification or {},
             "prior_art_summary": (prior_art or {}).get("summary", ""),
             "transfer_methods": list((transfer or {}).keys()),
+            # Full transfer + domain + first-principles ride the
+            # record so attempt() rebuilds the REAL dossier (it
+            # used to hardcode hardware + empty transfer, so a
+            # software claim was attempted as hardware).
+            "transfer": transfer or {},
+            "domain": domain or "hardware",
+            "first_principles": first_principles or {},
             "gate": {"verdict": (gate or {}).get("verdict"), "why": (gate or {}).get("why"),
                      "failed": (gate or {}).get("failed", [])},
             "hypothesis": hypothesis or {},
@@ -256,19 +294,20 @@ class HonestyLedger:
             "checked_by": "impossible-gate",
             "what_would_change_my_mind": "A test result contradicting the gate, or prior art showing the exact thing already built/failed.",
         }
-        data = self._load()
-        data["claims"].append(entry)
-        self._save(data)
+        with self._lock:
+            data = self._load()
+            data["claims"].append(entry)
+            self._save(data)
         return entry
 
     def get(self, claim_id: str) -> dict | None:
-        for c in self._load().get("claims", []):
-            if c["id"] == claim_id or c["id"].startswith(claim_id):
-                return c
-        return None
+        with self._lock:
+            claims = self._load().get("claims", [])
+        return self._find(claims, claim_id)
 
     def list(self, status: str | None = None) -> list[dict]:
-        claims = self._load().get("claims", [])
+        with self._lock:
+            claims = self._load().get("claims", [])
         return [c for c in claims
                 if status is None or earned_status_of(c) == status]
 
@@ -289,9 +328,16 @@ class HonestyLedger:
         if new_status is not None:
             _check_status(new_status)
         refs = _normalize_refs(evidence_refs)
+        with self._lock:
+            return self._record_attempt_locked(
+                claim_id, outcome, evidence, lesson, new_status, refs)
+
+    def _record_attempt_locked(self, claim_id, outcome, evidence,
+                               lesson, new_status, refs):
         data = self._load()
+        target = self._find(data.get("claims", []), claim_id)
         for c in data.get("claims", []):
-            if c["id"] == claim_id or c["id"].startswith(claim_id):
+            if target is not None and c["id"] == target["id"]:
                 attempt: dict[str, Any] = {
                     "outcome": outcome, "evidence": evidence,
                     "lesson": lesson, "at": time.time(),
@@ -326,28 +372,30 @@ class HonestyLedger:
 
     def add_conflict(self, claim_id: str, contradicting: str, evidence: str) -> dict | None:
         """Surface a contradiction — never average it away."""
-        data = self._load()
-        for c in data.get("claims", []):
-            if c["id"] == claim_id or c["id"].startswith(claim_id):
-                c["conflicts"].append({"contradicting": contradicting, "evidence": evidence, "at": time.time()})
-                self._save(data)
-                return c
-        return None
+        with self._lock:
+            data = self._load()
+            c = self._find(data.get("claims", []), claim_id)
+            if c is None:
+                return None
+            c["conflicts"].append({"contradicting": contradicting, "evidence": evidence, "at": time.time()})
+            self._save(data)
+            return c
 
     def record_digestion(self, claim_id: str, sources_read: list, hits: int,
                          summary: str) -> dict | None:
         """Record which digestion sources were read for a claim this tick.
         The digest is question-led; this is the audit trail of what it read."""
-        data = self._load()
-        for c in data.get("claims", []):
-            if c["id"] == claim_id or c["id"].startswith(claim_id):
-                c.setdefault("digestion_log", []).append(
-                    {"sources_read": list(sources_read), "hits": hits,
-                     "summary": summary, "at": time.time()})
-                c["updated_at"] = time.time()
-                self._save(data)
-                return c
-        return None
+        with self._lock:
+            data = self._load()
+            c = self._find(data.get("claims", []), claim_id)
+            if c is None:
+                return None
+            c.setdefault("digestion_log", []).append(
+                {"sources_read": list(sources_read), "hits": hits,
+                 "summary": summary, "at": time.time()})
+            c["updated_at"] = time.time()
+            self._save(data)
+            return c
 
     def next_attempt_hint(self, claim_id: str) -> str:
         c = self.get(claim_id)

@@ -183,6 +183,18 @@ ROUTE_INDEX = (
     "POST /mesh/reap-expired",
     "GET  /mesh/stats",
     "GET  /mesh/wait",
+    "POST /mesh/shard/accept",
+    "POST /mesh/shard/replica",
+    "POST /mesh/shard/membership",
+    "POST /mesh/shard/handoff",
+    "POST /mesh/shard/mark-handed-off",
+    "POST /mesh/shard/promote",
+    "GET  /mesh/shard/state",
+    "GET  /mesh/shard/membership",
+    "GET  /mesh/shard/ownership",
+    "GET  /mesh/shard/get",
+    "GET  /mesh/shard/snapshot",
+    "GET  /mesh/shard/health",
     "POST /sync/push",
     "GET  /sync/pull",
 )
@@ -317,6 +329,14 @@ class HubServer:
       unlimited). ``NM_HUB_MAX_BODY_BYTES`` overrides the default.
     * ``pull_max_limit`` — upper bound on one /sync/pull page (``0`` =
       unlimited). ``NM_HUB_PULL_MAX_LIMIT`` overrides the default.
+    * ``shard_box`` — the :class:`~nomorals.mesh.shard.ShardBox` the
+      ``/mesh/shard/*`` wire endpoints serve (cross-machine shard
+      forwarding).  Unset: a box is created lazily on first shard
+      call, named ``shard_node_id`` / ``NM_HUB_SHARD_NODE`` /
+      ``device_id``, stored beside the hub DB (``<db>.shard.db``,
+      ``NM_HUB_SHARD_DB`` overrides; in-memory hub → in-memory box).
+      ``NM_HUB_SHARD=0`` disables the shard endpoints honestly
+      (503 ``shard_disabled``), never a silent 404.
 
     Plain-argument config wins; when an argument is left at its default
     the matching ``NM_HUB_*`` env var (``TOKEN``, ``HOST``, ``PORT``,
@@ -340,6 +360,9 @@ class HubServer:
         max_wait: float = MAX_WAIT_SECONDS,
         max_body_bytes: int | None = None,
         pull_max_limit: int | None = None,
+        shard_box: Any = None,
+        shard_node_id: str = "",
+        shard_db_path: str = "",
     ) -> None:
         if db is None:
             raise ValueError("db is required")
@@ -390,6 +413,20 @@ class HubServer:
                          if rate_limit and rate_limit > 0 else None)
         self.transport = LocalTransport(db)
         self.sync_peer = LocalPeer(SyncStore(db, device_id=device_id))
+        # Shard wire endpoints (lazy: no box/lane threads until the
+        # first /mesh/shard/* call, so constructing a hub stays cheap).
+        self._shard_box = shard_box
+        self._shard_service: Any = None
+        self._shard_lock = threading.Lock()
+        self.shard_node_id = (
+            shard_node_id or os.environ.get("NM_HUB_SHARD_NODE")
+            or (shard_box.node_id if shard_box is not None else "")
+            or device_id)
+        self._shard_db_path = (
+            shard_db_path or os.environ.get("NM_HUB_SHARD_DB") or "")
+        self.shard_enabled = (
+            os.environ.get("NM_HUB_SHARD", "1").strip().lower()
+            not in ("0", "false", "no", "off"))
         self._started_at = time.time()
         self._metrics_lock = threading.Lock()
         self._req_total: dict[tuple[str, str], int] = {}
@@ -428,7 +465,42 @@ class HubServer:
             "max_wait_seconds": self.max_wait,
             "device_id": getattr(self.sync_peer, "device_id", None)
             if hasattr(self, "sync_peer") else None,
+            "shard": {
+                "enabled": self.shard_enabled,
+                "node_id": self.shard_node_id,
+                "serving": self._shard_service is not None,
+                "routes": [r for r in ROUTE_INDEX
+                           if "/mesh/shard/" in r],
+            },
         }
+
+    @property
+    def shard_service(self) -> Any:
+        """The hub's shard wire service, created on first use."""
+        if self._shard_service is None:
+            with self._shard_lock:
+                if self._shard_service is None:
+                    from ..mesh.shard import ShardBox, shard_sizing
+                    from ..mesh.shard_wire import HubShardService
+                    box = self._shard_box
+                    if box is None:
+                        db_path = self._shard_db_path
+                        if not db_path:
+                            hub_path = getattr(self.db, "path", None)
+                            db_path = (f"{hub_path}.shard.db"
+                                       if hub_path else ":memory:")
+                        box = ShardBox(self.shard_node_id,
+                                       db_path=db_path)
+                        self._shard_box = box
+                    width = max(2, min(8, shard_sizing()["workers"]))
+                    self._shard_service = HubShardService(
+                        box, workers=width)
+        return self._shard_service
+
+    @property
+    def shard_box(self) -> Any:
+        """The box behind the shard endpoints (creates it lazily)."""
+        return self.shard_service.box
 
     # ── auth / limits ────────────────────────────────────────────────────
 
@@ -662,6 +734,20 @@ class HubServer:
         if method == "GET" and path == "/mesh/wait":
             return self._wait_for_job(query)
 
+        # ── mesh: shard wire (cross-machine forwarding) ──
+        if path.startswith("/mesh/shard/"):
+            if not self.shard_enabled:
+                raise _HttpError(
+                    503, "shard_disabled",
+                    "shard endpoints disabled (NM_HUB_SHARD=0)")
+            status, data = self.shard_service.handle(
+                method, path, query, body)
+            if status >= 400:
+                raise _HttpError(
+                    status, str(data.get("code") or "shard_error"),
+                    str(data.get("detail") or data))
+            return data
+
         # ── sync ──
         if method == "POST" and path == "/sync/push":
             return self._sync_push(body)
@@ -858,11 +944,20 @@ class HubServer:
             comps["sync"] = {"status": "SERVING" if alive else "NOT_SERVING"}
         except Exception as exc:  # noqa: BLE001 - health must not raise
             comps["sync"] = {"status": "NOT_SERVING", "error": str(exc)}
+        # Shard wire: lazy service, so "ready" is the truthful state
+        # before the first shard call; disabled is reported, and
+        # does not fail readiness for mesh/sync-only hubs.
+        comps["shard"] = {
+            "status": "SERVING" if self.shard_enabled else "DISABLED",
+            "node_id": self.shard_node_id,
+            "serving": self._shard_service is not None,
+        }
         return comps
 
     def _health(self) -> dict[str, Any]:
         components = self._component_status()
-        ok = all(c["status"] == "SERVING" for c in components.values())
+        ok = all(c["status"] in ("SERVING", "DISABLED")
+                 for c in components.values())
         try:
             totals = self.transport.stats().get("totals", {})
         except Exception:  # noqa: BLE001 - health must not raise
@@ -890,7 +985,7 @@ class HubServer:
     def _ready(self) -> dict[str, Any]:
         components = self._component_status()
         failing = [name for name, comp in components.items()
-                   if comp["status"] != "SERVING"]
+                   if comp["status"] not in ("SERVING", "DISABLED")]
         if failing:
             raise _HttpError(503, "not_ready",
                              "failing components: " + ", ".join(failing))
@@ -1079,6 +1174,9 @@ class HubServer:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
+        if self._shard_service is not None:
+            self._shard_service.close()
+            self._shard_service = None
         if was_running:
             _emit("hub.stopped", {"host": self.host, "port": self.port,
                                   "url": self.url})
@@ -1100,13 +1198,17 @@ def serve(
     max_wait: float = MAX_WAIT_SECONDS,
     max_body_bytes: int | None = None,
     pull_max_limit: int | None = None,
+    shard_box: Any = None,
+    shard_node_id: str = "",
+    shard_db_path: str = "",
     background: bool = True,
 ) -> HubServer:
     """Start the hub server. Returns the server instance.
 
     Extra keyword arguments (``certfile``, ``keyfile``, ``rate_limit``,
     ``rate_window``, ``cors_origins``, ``request_timeout``, ``max_wait``,
-    ``max_body_bytes``, ``pull_max_limit``)
+    ``max_body_bytes``, ``pull_max_limit``, ``shard_box``,
+    ``shard_node_id``, ``shard_db_path``)
     are passed to :class:`HubServer`; unset values fall back to
     ``NM_HUB_*`` env vars.
     """
@@ -1117,6 +1219,9 @@ def serve(
                        cors_origins=cors_origins,
                        request_timeout=request_timeout, max_wait=max_wait,
                        max_body_bytes=max_body_bytes,
-                       pull_max_limit=pull_max_limit)
+                       pull_max_limit=pull_max_limit,
+                       shard_box=shard_box,
+                       shard_node_id=shard_node_id,
+                       shard_db_path=shard_db_path)
     server.start(background=background)
     return server

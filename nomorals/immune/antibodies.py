@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import threading
@@ -49,6 +50,8 @@ from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "AntibodyStore",
@@ -234,6 +237,7 @@ class AntibodyStore:
         self._lock = threading.RLock()
         self._store: Dict[str, Dict[str, Any]] = {}
         self._history: Dict[str, List[Dict[str, Any]]] = {}
+        self.load_error: str = ""
         if self.path is not None and self.path.exists():
             self.load()
 
@@ -258,20 +262,50 @@ class AntibodyStore:
             os.replace(tmp, self.path)
 
     def load(self) -> None:
+        """Load persisted memory. A corrupt/wrong-shaped file is
+        quarantined (renamed aside, never deleted) and the store
+        starts empty with the reason logged — like corpus/baseline,
+        one bad file must not kill the whole immune surface."""
         if self.path is None or not self.path.exists():
             return
-        with open(self.path, encoding="utf-8") as fh:
-            payload = json.load(fh)
-        self._store = {
-            str(ab["id"]): dict(ab) for ab in payload.get("antibodies", [])
-        }
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            if not isinstance(payload, dict):
+                raise ValueError("antibody store payload is not an object")
+            records = payload.get("antibodies", [])
+            if not isinstance(records, list):
+                raise ValueError("antibody store records are not a list")
+            store = {}
+            for ab in records:
+                if isinstance(ab, dict) and ab.get("id"):
+                    store[str(ab["id"])] = dict(ab)
+        except Exception as exc:  # noqa: BLE001 - recovery path
+            quarantine = self.path.with_suffix(
+                self.path.suffix + f".corrupt-{int(time.time())}")
+            try:
+                os.replace(self.path, quarantine)
+            except OSError:
+                quarantine = self.path
+            _log.warning(
+                "immune antibody store %s corrupt (%s) — quarantined "
+                "to %s, starting empty", self.path, exc, quarantine)
+            self._store = {}
+            self._history = {}
+            self.load_error = f"{type(exc).__name__}: {exc}"
+            return
+        self.load_error = ""
+        self._store = store
         # Records from a pre-P3 file keep their recorded standing;
         # normalization only fills lifecycle fields they never had.
         for record in self._store.values():
             _normalize_lifecycle(record)
+        raw_history = payload.get("history", {})
         self._history = {
-            str(k): [dict(entry) for entry in v]
-            for k, v in payload.get("history", {}).items()
+            str(k): [dict(entry) for entry in v if isinstance(entry, dict)]
+            for k, v in (raw_history.items()
+                         if isinstance(raw_history, dict) else [])
+            if isinstance(v, list)
         }
 
     # ── CRUD (no delete: immune memory is append-only) ───────────

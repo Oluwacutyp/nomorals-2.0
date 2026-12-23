@@ -551,7 +551,8 @@ class Course:
 
 
 def courses_dir() -> Path:
-    return Path.home() / ".nomorals" / "learn" / "courses"
+    from ..core.paths import nm_home
+    return nm_home() / "learn" / "courses"
 
 
 def _scope_topics(scope: CourseScope) -> list[SyllabusTopic]:
@@ -673,7 +674,8 @@ def _llm_lesson(board: dict[str, Any],
 
 
 def build_course(scope: CourseScope,
-                 llm_fn: Callable[[str, str], str] | None = None) -> Course:
+                 llm_fn: Callable[[str, str], str] | None = None,
+                 *, workers: int | None = None) -> Course:
     """Storyboard -> full course. Each lesson = explainer + worked examples
     + quiz. Quizzes feed the mistake notebook (#46) when the student gets
     them wrong.
@@ -686,17 +688,36 @@ def build_course(scope: CourseScope,
         raise ValueError(
             f"no syllabus topics matched '{scope.topic}' — try a subject "
             f"like 'physics' or browse with /course waec <subject>")
+    # Lessons fill in parallel lanes (order preserved): a 24-lesson
+    # course no longer queues 24 model calls behind each other.
+    # Owner pin NM_LEARN_WORKERS wins without limit; workers=1 serial.
+    def _fill(board: dict[str, Any]) -> dict[str, Any]:
+        if llm_fn is None:
+            return _stub_lesson(board)
+        try:
+            return _llm_lesson(board, llm_fn)
+        except Exception:  # noqa: BLE001 — one bad lesson, honest stub
+            _log.debug("lesson %s failed, stubbing", board["n"],
+                       exc_info=True)
+            return _stub_lesson(board)
+
+    width = workers
+    if width is None:
+        import os as _os
+        try:
+            width = int((_os.environ.get("NM_LEARN_WORKERS") or "8").strip())
+        except ValueError:
+            width = 8
+    width = max(1, min(len(boards), width))
+    if width > 1 and len(boards) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=width,
+                                thread_name_prefix="nm-learn-course") as pool:
+            filled_all = list(pool.map(_fill, boards))
+    else:
+        filled_all = [_fill(b) for b in boards]
     lessons: list[Lesson] = []
-    for board in boards:
-        if llm_fn is not None:
-            try:
-                filled = _llm_lesson(board, llm_fn)
-            except Exception:  # noqa: BLE001 — one bad lesson, honest stub
-                _log.debug("lesson %s failed, stubbing", board["n"],
-                           exc_info=True)
-                filled = _stub_lesson(board)
-        else:
-            filled = _stub_lesson(board)
+    for board, filled in zip(boards, filled_all):
         lessons.append(Lesson(
             n=board["n"], title=board["title"],
             syllabus_code=board["syllabus_code"],
@@ -704,6 +725,14 @@ def build_course(scope: CourseScope,
             explainer=filled["explainer"],
             worked_examples=filled["worked_examples"],
             quiz=filled["quiz"]))
+    try:
+        from .department import record_learn_outcome
+        record_learn_outcome(
+            "build_course", True,
+            detail=f"{scope.topic} lessons={len(lessons)} "
+                   f"model={'yes' if llm_fn else 'skeleton'}")
+    except Exception:  # noqa: BLE001 — learning never breaks teaching
+        pass
     title_bits = [scope.topic.title()]
     if scope.level != "both":
         title_bits.append(scope.level.upper())
@@ -905,8 +934,15 @@ WAEC_GRADES: tuple[tuple[str, int, int], ...] = (
 
 
 def waec_grade(pct: float) -> str:
-    for grade, lo, hi in WAEC_GRADES:
-        if lo <= pct <= hi:
+    """WAEC band for a percentage. Fractional marks land in the band
+    below the next threshold (74.5 is B2, not the old gap-fallthrough
+    F9); out-of-range clamps; NaN is F9 (no evidence of attainment)."""
+    import math as _math
+    if pct is None or not _math.isfinite(pct):
+        return "F9"
+    pct = max(0.0, min(100.0, float(pct)))
+    for grade, lo, _hi in WAEC_GRADES:
+        if pct >= lo:
             return grade
     return "F9"
 
@@ -1136,17 +1172,22 @@ class ExamSim:
         resp = (response or "").strip()
         if options:
             # MCQ: letter match or option-text match.
-            letters = "ABCD"
+            letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
             exp_letter = ""
             for i, opt in enumerate(options):
                 if str(opt).strip().lower() == expected.lower():
-                    exp_letter = letters[i] if i < 4 else ""
+                    exp_letter = letters[i] if i < len(letters) else ""
             rl = resp.upper().strip().rstrip(".)")
             if exp_letter and rl == exp_letter:
                 return "correct", "exact option match"
             if resp.lower() == expected.lower():
                 return "correct", "option text match"
-            if resp and expected.lower() in resp.lower():
+            # Whole-response containment only as partial when the
+            # response is not itself another option's text (choosing
+            # "not mitochondria" must not earn partial credit).
+            option_texts = {str(o).strip().lower() for o in options}
+            if (resp and expected.lower() in resp.lower()
+                    and resp.lower() not in option_texts):
                 return "partial", "contains the answer text"
             return "wrong", f"expected {exp_letter or expected}"
         # Theory: keyword overlap (honest heuristic).
@@ -1222,7 +1263,8 @@ class ExamSim:
 # ── study plans ──────────────────────────────────────────────────────────────
 
 def plans_dir() -> Path:
-    return Path.home() / ".nomorals" / "learn" / "plans"
+    from ..core.paths import nm_home
+    return nm_home() / "learn" / "plans"
 
 
 @dataclass
@@ -1289,8 +1331,18 @@ def study_plan(course: Course, exam_date: str, *,
         exam = _dt.date.fromisoformat(exam_date)
     except ValueError as exc:
         raise ValueError(f"exam_date must be YYYY-MM-DD, got {exam_date!r}") from exc
-    start = (_dt.date.fromisoformat(start_date) if start_date
-             else _dt.date.today())
+    try:
+        start = (_dt.date.fromisoformat(start_date) if start_date
+                 else _dt.date.today())
+    except ValueError as exc:
+        raise ValueError(
+            f"start_date must be YYYY-MM-DD, got {start_date!r}") from exc
+    if exam < start:
+        raise ValueError(
+            f"exam_date {exam_date} is before start {start.isoformat()} "
+            "— a plan into the past teaches nothing")
+    if minutes_per_day <= 0:
+        raise ValueError("minutes_per_day must be positive")
     days = max(1, (exam - start).days)
     lessons = list(course.lessons)
     sessions: list[dict[str, Any]] = []
@@ -1340,11 +1392,20 @@ def syllabus_coverage(course: Course) -> dict[str, Any]:
     # A lesson "covers" a topic when its syllabus_code mentions the topic code.
     covered = 0
     for t in topics:
-        if any(t.code in c or c in t.code for c in codes):
+        # Segment-exact code match: "1.1" must not "cover" topic
+        # "11.1" by substring, and vice versa.
+        def _match(code: str, topic_code: str) -> bool:
+            code = code.strip().lower()
+            topic_code = topic_code.strip().lower()
+            return (code == topic_code
+                    or code.startswith(topic_code + " ")
+                    or code.endswith(" " + topic_code)
+                    or f" {topic_code} " in f" {code} ")
+        if any(_match(c, t.code) for c in codes):
             covered += 1
-    pct = round(100.0 * covered / total, 1) if total else 0.0
+    pct = round(100.0 * covered / total, 1) if total else None
     return {"subject": course.scope.subject, "total_topics": total,
-            "covered": covered, "pct": pct,
+            "covered": covered, "pct": pct, "verified": total > 0,
             "codes": sorted(codes)}
 
 

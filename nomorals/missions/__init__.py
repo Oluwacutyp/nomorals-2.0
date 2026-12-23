@@ -147,6 +147,7 @@ __all__ = [
     "IdempotencyStore",
     "MAX_STAGE_FAILURES",
     "Mission",
+    "MissionPipeline",
     "MissionResult",
     "MissionRunner",
     "MissionStatus",
@@ -180,6 +181,9 @@ __all__ = [
     "mission_acceptance",
     "mission_idempotency_key",
     "mission_liveness",
+    "missions_department_health",
+    "missions_department_status",
+    "missions_sizing",
     "normalize_acceptance",
     "normalize_output",
     "output_step_order",
@@ -196,10 +200,35 @@ __all__ = [
     "render_results_text",
     "render_sparkline",
     "render_status_card",
+    "record_mission_outcome",
     "render_status_text",
+    "resume_parallel",
+    "run_missions_department",
     "run_render_tick_once",
     "stage_render_fn",
     "set_acceptance",
     "step_idempotency_key",
     "wired_runner",
 ]
+
+
+# Department organ surface, lazily loaded so
+# ``python -m nomorals.missions.department`` stays clean.
+_DEPARTMENT_EXPORTS = {
+    "MissionPipeline": "MissionPipeline",
+    "missions_sizing": "missions_sizing",
+    "record_mission_outcome": "record_mission_outcome",
+    "resume_parallel": "resume_parallel",
+    "run_missions_department": "run_missions_department",
+    "missions_department_status": "department_status",
+    "missions_department_health": "health",
+}
+
+
+def __getattr__(name: str):
+    target = _DEPARTMENT_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no "
+                             f"attribute {name!r}")
+    from . import department as _department
+    return getattr(_department, target)

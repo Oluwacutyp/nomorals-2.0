@@ -44,7 +44,8 @@ def MUSIC_SOURCES_USAGE() -> str:
         "  /music radio play <station> | /music radio play <place> [genre]\n"
         "  /music radio globe — one dot per city, sized by broadcasters\n"
         "  /music radio grow — pull the most-voted stations in\n"
-        "  /music radio health [station] | /music radio status"
+        "  /music radio health [station] | /music radio status\n"
+        "  /music department [health|metrics|learning|qa|capabilities]"
     )
 
 
@@ -86,6 +87,15 @@ def _control_music_sources(tail: str, context: Any = None,
         return _radio(rest, context, deliver_fn)
     if verb in ("registry-play", "play"):
         return _registry_play(play_mod, rest, context, deliver_fn)
+    if verb == "department":
+        from .department import run_music_sources_department
+
+        action = (rest.split()[0].lower() if rest else "health")
+        try:
+            out = run_music_sources_department(action)
+        except ValueError as exc:
+            return f"🎵 {exc}"
+        return f"🎵 music_sources department {action}:\n{out['reply']}"
     return MUSIC_SOURCES_USAGE()
 
 

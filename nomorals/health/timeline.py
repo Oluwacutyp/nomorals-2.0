@@ -213,9 +213,34 @@ class HealthTimeline:
         if not text:
             raise ValueError("health event text must not be empty")
         if severity is not None:
-            severity = int(severity)
+            # bool is an int subclass (True==1) and 3.9 truncates to
+            # 3 silently — both corrupt the record; reject honestly.
+            if isinstance(severity, bool) or (
+                    isinstance(severity, float)
+                    and not severity.is_integer()):
+                raise ValueError("severity must be an integer 1-5")
+            try:
+                severity = int(severity)
+            except (TypeError, ValueError):
+                raise ValueError("severity must be an integer 1-5") from None
             if not 1 <= severity <= 5:
                 raise ValueError("severity must be 1-5")
+        if ts is not None:
+            import math
+            try:
+                ts = float(ts)
+            except (TypeError, ValueError):
+                raise ValueError("ts must be a finite timestamp") from None
+            if not math.isfinite(ts):
+                raise ValueError("ts must be a finite timestamp")
+        # extra must be JSON-serialisable before it reaches the store,
+        # so a bad payload fails at the door with a named error
+        # instead of mid-write.
+        try:
+            import json as _json
+            _json.dumps(dict(extra))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"extra must be JSON-serialisable: {exc}") from None
         ev = HealthEvent(
             id=uuid.uuid4().hex[:12], event_type=event_type, text=text,
             ts=ts if ts is not None else time.time(),
@@ -241,8 +266,16 @@ class HealthTimeline:
 
     def timeline(self, *, since: float | None = None,
                  event_type: str | None = None,
-                 limit: int = 200) -> list[HealthEvent]:
-        """Chronological events, oldest first. Never raises."""
+                 limit: int = 200,
+                 recent: bool = False) -> list[HealthEvent]:
+        """Chronological events, oldest first. Never raises.
+
+        ``recent=True`` returns the LATEST ``limit`` events (still
+        oldest-first within the window). Without it a capped read
+        returns the oldest rows, so a long-lived timeline's recent
+        entries silently vanish from capped surfaces — the exact
+        stale-data shape vitals/symptom stats must never have.
+        ``limit <= 0`` = unlimited (owner override) either way."""
         try:
             table = self._events_table()
             if table is not None:
@@ -254,7 +287,9 @@ class HealthTimeline:
                 out = [self._row_to_event(r) for r in rows
                        if since is None or float(r["ts"]) >= since]
                 out.sort(key=lambda e: e.ts)
-                return out if limit <= 0 else out[:limit]  # 0 = all
+                if limit <= 0:
+                    return out
+                return out[-limit:] if recent else out[:limit]
             q = "SELECT * FROM health_events"
             clauses: list[str] = []
             args: list[Any] = []
@@ -266,6 +301,14 @@ class HealthTimeline:
                 args.append(event_type.strip().lower())
             if clauses:
                 q += " WHERE " + " AND ".join(clauses)
+            if recent and limit > 0:
+                # Latest window, re-sorted chronological in Python.
+                q += " ORDER BY ts DESC LIMIT ?"
+                args.append(limit)
+                rows = [self._row_to_event(r)
+                        for r in self._db.query(q, tuple(args))]
+                rows.sort(key=lambda e: e.ts)
+                return rows
             q += " ORDER BY ts ASC"
             if limit > 0:  # limit <= 0 = unlimited
                 q += " LIMIT ?"
@@ -317,12 +360,16 @@ class HealthTimeline:
                        and float(r["ts"]) >= since]
                 out.sort(key=lambda e: e.ts, reverse=True)
                 return out if limit <= 0 else out[:limit]
-            like = f"%{q}%"
+            # Escape LIKE wildcards: searching "50%" or "a_b" must
+            # match literally, not as a pattern over the whole log.
+            escaped = (q.replace("\\", "\\\\").replace("%", "\\%")
+                       .replace("_", "\\_"))
+            like = f"%{escaped}%"
             _lim = "" if limit <= 0 else " LIMIT ?"
             _args: tuple = (like, since) if limit <= 0 else (like, since, limit)
             rows = self._db.query(
                 "SELECT * FROM health_events "
-                "WHERE text LIKE ? AND ts >= ? "
+                "WHERE text LIKE ? ESCAPE '\\' AND ts >= ? "
                 "ORDER BY ts DESC" + _lim, _args)
             return [self._row_to_event(r) for r in rows]
         except Exception:  # noqa: BLE001
@@ -339,9 +386,9 @@ class HealthTimeline:
         Never raises.
         """
         try:
-            since = time.time() - days * 86400
+            since = None if days <= 0 else time.time() - days * 86400
             events = self.timeline(since=since, event_type="measurement",
-                                   limit=1000)
+                                   limit=0, recent=True)
             series: dict[str, list[VitalPoint]] = {}
             for ev in events:
                 parsed = parse_measurement(ev.value or ev.text,
@@ -373,9 +420,9 @@ class HealthTimeline:
         tracking math only, never a medical read. Never raises.
         """
         try:
-            since = time.time() - days * 86400
+            since = None if days <= 0 else time.time() - days * 86400
             events = self.timeline(since=since, event_type="symptom",
-                                   limit=1000)
+                                   limit=0, recent=True)
             groups: dict[str, list[HealthEvent]] = {}
             for ev in events:
                 key = _symptom_key(ev.text)

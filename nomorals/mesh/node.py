@@ -228,24 +228,34 @@ class NodeRegistry:
         nid = node_id or new_id()
         now = time.time()
         existing = self.get(nid)
-        labels_json = json.dumps({str(k): str(v) for k, v in (labels or {}).items()})
         if existing is not None:
-            # Re-registration refreshes metadata + heartbeat.
+            # Re-registration refreshes heartbeat; metadata not
+            # supplied (None) is preserved — a bare re-register
+            # used to silently wipe capabilities/labels, breaking
+            # selector routing for a node that only meant "I'm back".
+            new_caps = (existing.capabilities if capabilities is None
+                        else capabilities)
+            new_labels = (existing.labels if labels is None
+                          else {str(k): str(v)
+                                for k, v in labels.items()})
+            new_platform = platform or existing.platform
             self.db.execute(
                 f"""UPDATE {TABLE}
                     SET name=?, platform=?, capabilities=?, labels=?,
                         last_seen=?
                     WHERE node_id=?""",
-                (name, platform, json.dumps(capabilities or []),
-                 labels_json, now, nid),
+                (name, new_platform, json.dumps(new_caps),
+                 json.dumps(new_labels), now, nid),
             )
             existing.name = name
-            existing.platform = platform
-            existing.capabilities = capabilities or []
-            existing.labels = dict(labels or {})
+            existing.platform = new_platform
+            existing.capabilities = list(new_caps)
+            existing.labels = dict(new_labels)
             existing.last_seen = now
             _emit("mesh.node.reregistered", {"node_id": nid, "name": name})
             return existing
+        labels_json = json.dumps(
+            {str(k): str(v) for k, v in (labels or {}).items()})
         self.db.insert(
             TABLE,
             {

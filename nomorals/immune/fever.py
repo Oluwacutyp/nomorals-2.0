@@ -19,6 +19,8 @@ after it ends it is a no-op.
 
 from __future__ import annotations
 
+import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -52,6 +54,7 @@ class Fever:
         self.max_seconds: float = 0.0
         self.reason: str = ""
         self.actions_throttled: int = 0
+        self._lock = threading.Lock()
 
     def start(
         self,
@@ -67,21 +70,31 @@ class Fever:
             raise ValueError(
                 "fever must never be silent — start requires an announce_fn"
             )
-        if max_seconds is None or max_seconds <= 0:
-            raise ValueError("fever max_seconds must be positive")
+        try:
+            seconds = float(max_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("fever max_seconds must be positive") from None
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("fever max_seconds must be positive and finite")
         _cap = env_limit("NM_IMMUNE_FEVER_MAX_SECONDS", FEVER_MAX_SECONDS)
-        capped = (float(max_seconds) if _cap == 0
-                  else min(float(max_seconds), float(_cap)))
-        self.started_ts = now if now is not None else time.time()
-        self.max_seconds = capped
-        self.reason = str(reason)
-        self.actions_throttled = 0
-        self.active = True
+        capped = seconds if _cap == 0 else min(seconds, float(_cap))
         message = (
             f"I've throttled myself while I look at something: {reason}, "
             f"max {int(capped) if float(capped).is_integer() else capped}s"
         )
+        # Announce FIRST: if the announcer raises, no fever starts —
+        # a fever that is active but was never announced would break
+        # the never-silent rule. Restarting while active extends the
+        # window but keeps the throttled count (no silent reset).
         fn(message)
+        with self._lock:
+            restarting = self.is_active(now)
+            self.started_ts = now if now is not None else time.time()
+            self.max_seconds = capped
+            self.reason = str(reason)
+            if not restarting:
+                self.actions_throttled = 0
+            self.active = True
         return message
 
     def is_active(self, now: float | None = None) -> bool:
@@ -99,10 +112,11 @@ class Fever:
 
     def throttle(self, now: float | None = None) -> bool:
         """Count one throttled action if the fever is active, else no-op."""
-        if self.is_active(now):
-            self.actions_throttled += 1
-            return True
-        return False
+        with self._lock:
+            if self.is_active(now):
+                self.actions_throttled += 1
+                return True
+            return False
 
     def end(self, *, now: float | None = None, resolved: bool = False) -> FeverReport:
         ended = now if now is not None else time.time()

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -157,15 +158,20 @@ class FSRS:
         w = tuple(weights) if weights else FSRS_DEFAULT_W
         if len(w) < 17:
             raise ValueError("FSRS needs at least the 17 FSRS-4.5 weights")
-        self.w = w
-        self.request_retention = min(0.99, max(0.5, request_retention))
+        if any(not math.isfinite(float(x)) for x in w[:17]):
+            raise ValueError("FSRS weights must be finite")
+        self.w = tuple(float(x) for x in w)
+        retention = request_retention
+        if not math.isfinite(retention):
+            retention = 0.9
+        self.request_retention = min(0.99, max(0.5, retention))
 
     # -- core --------------------------------------------------------------
     def retrievability(self, stability: float, elapsed_days: float) -> float:
         """R(t, S) = (1 + FACTOR·t/S)^DECAY — the FSRS forgetting curve."""
-        if stability <= 0:
+        if not math.isfinite(stability) or stability <= 0:
             return 0.0
-        t = max(0.0, elapsed_days)
+        t = max(0.0, elapsed_days) if math.isfinite(elapsed_days) else 0.0
         return (1.0 + _FACTOR * t / stability) ** _DECAY
 
     def next_interval(self, stability: float) -> float:
@@ -307,7 +313,8 @@ def card_from_mistake(question: str, student_answer: str, correct: str,
 
 
 def notebooks_dir() -> Path:
-    return Path.home() / ".nomorals" / "learn" / "notebooks"
+    from ..core.paths import nm_home
+    return nm_home() / "learn" / "notebooks"
 
 
 class MistakeNotebook:
@@ -329,6 +336,7 @@ class MistakeNotebook:
         # tutor, /learn flashcards, JAMB) is durable and visible to all
         # of them instead of living only in one process's memory.
         self._path: Path | None = None
+        self._lock = threading.RLock()
 
     # -- recording ---------------------------------------------------------
     def record(self, question: str, student_answer: str, correct: str,
@@ -337,7 +345,15 @@ class MistakeNotebook:
         """Record a mistake and queue its flashcard. Returns the card."""
         card = card_from_mistake(question, student_answer, correct,
                                  why=why, topic=topic, tags=tags)
-        self._cards[card.id] = card
+        with self._lock:
+            # Same mistake recorded twice (tutor + chat surface) is one
+            # card, not two competing schedules for one error.
+            for existing in self._cards.values():
+                if (existing.question == card.question
+                        and existing.correct == card.correct
+                        and existing.student_answer == card.student_answer):
+                    return existing
+            self._cards[card.id] = card
         if self.scheduler is not None:
             try:
                 self.scheduler.schedule(card.id, f"{card.front}\n---\n{card.back}")
@@ -387,7 +403,8 @@ class MistakeNotebook:
             except Exception:  # noqa: BLE001
                 continue
         scored.sort(key=lambda pair: pair[0])
-        return [c for _, c in scored[: max(1, limit)]]
+        # limit <= 0 means all due cards (owner unlimited), not one.
+        return [c for _, c in (scored if limit <= 0 else scored[:limit])]
 
     def notebook(self, now: float | None = None) -> list[dict[str, Any]]:
         """All mistakes with their cards and review status, newest first."""
@@ -492,9 +509,14 @@ class MistakeNotebook:
              self._path or notebooks_dir() / "default.json")
         self._path = p
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(
-            {"cards": [c.to_dict() for c in self._cards.values()]},
-            indent=2), encoding="utf-8")
+        # Atomic: a crash mid-save must not truncate the notebook.
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        with self._lock:
+            payload = json.dumps(
+                {"cards": [c.to_dict() for c in self._cards.values()]},
+                indent=2)
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(p)
         return str(p)
 
     @classmethod

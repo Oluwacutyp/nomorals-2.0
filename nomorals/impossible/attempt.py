@@ -14,7 +14,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+import threading
 import time
 from pathlib import Path
 
@@ -28,51 +31,117 @@ class AttemptQueue:
         self.spec_dir = Path(spec_dir) if spec_dir else DEFAULT_SPECS
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.spec_dir.mkdir(parents=True, exist_ok=True)
+        # Parallel digest/submit must never lose an update or
+        # interleave a save (shared .tmp name corrupted both).
+        self._lock = threading.RLock()
         if not self.path.exists():
             self.path.write_text(json.dumps({"items": []}, indent=2), encoding="utf-8")
 
     def _load(self) -> dict:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(
+                    data.get("items"), list):
+                return data
+            raise ValueError("queue store has no items list")
+        except FileNotFoundError:
+            return {"items": []}
         except (ValueError, OSError):
+            # Corrupt store: quarantine aside, never silently
+            # empty it and then overwrite the evidence on save.
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            quarantine = self.path.with_name(
+                f"{self.path.name}.corrupt-{stamp}")
+            with contextlib.suppress(OSError):
+                self.path.rename(quarantine)
             return {"items": []}
 
     def _save(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(
+            f"{self.path.name}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
     def enqueue(self, claim_id: str, problem: str, dossier: dict | None = None) -> dict:
-        item = {"claim_id": claim_id, "problem": problem,
-                "dossier_ref": (dossier or {}).get("claim_id", claim_id),
-                "status": "open", "cycles_no_delta": 0, "attempts": 0,
-                "created_at": time.time(), "updated_at": time.time()}
-        data = self._load()
-        data["items"].append(item)
-        self._save(data)
-        return item
+        """Enqueue once per claim: a resubmit/retry of the same
+        claim returns the existing item instead of duplicating
+        queue work (the digest would then work it twice)."""
+        with self._lock:
+            data = self._load()
+            for item in data.get("items", []):
+                if item["claim_id"] == claim_id:
+                    return item
+            item = {"claim_id": claim_id, "problem": problem,
+                    "dossier_ref": (dossier or {}).get("claim_id", claim_id),
+                    "status": "open", "cycles_no_delta": 0, "attempts": 0,
+                    "created_at": time.time(), "updated_at": time.time()}
+            data["items"].append(item)
+            self._save(data)
+            return item
 
     def queue(self, status: str | None = None) -> list[dict]:
-        items = self._load().get("items", [])
+        with self._lock:
+            items = self._load().get("items", [])
         return [i for i in items if status is None or i["status"] == status]
 
     def get(self, claim_id: str) -> dict | None:
-        for i in self._load().get("items", []):
-            if i["claim_id"] == claim_id or i["claim_id"].startswith(claim_id):
+        """Exact id, else a UNIQUE prefix — an ambiguous prefix
+        returns None instead of silently picking the first claim."""
+        with self._lock:
+            items = self._load().get("items", [])
+        for i in items:
+            if i["claim_id"] == claim_id:
                 return i
-        return None
+        matches = [i for i in items
+                   if i["claim_id"].startswith(claim_id)]
+        return matches[0] if len(matches) == 1 else None
 
     def mark_cold(self, claim_id: str, cycles: int = 3) -> dict | None:
         """Dormancy rule: N cycles with no delta -> COLD, not dead."""
-        data = self._load()
-        for i in data.get("items", []):
-            if i["claim_id"] == claim_id:
-                i["cycles_no_delta"] = cycles
-                i["status"] = "cold"
-                i["updated_at"] = time.time()
-                self._save(data)
-                return i
-        return None
+        with self._lock:
+            data = self._load()
+            for i in data.get("items", []):
+                if i["claim_id"] == claim_id:
+                    i["cycles_no_delta"] = cycles
+                    i["status"] = "cold"
+                    i["updated_at"] = time.time()
+                    self._save(data)
+                    return i
+            return None
+
+    def record_no_delta(self, claim_id: str,
+                        cold_after: int = 3) -> dict | None:
+        """Persist one no-delta digest cycle; go cold at the limit.
+
+        The digest tick used to bump cycles_no_delta on its
+        in-memory copy only — never saved — so dormancy never
+        accumulated across ticks and nothing ever went cold.
+        """
+        with self._lock:
+            data = self._load()
+            for i in data.get("items", []):
+                if i["claim_id"] == claim_id:
+                    i["cycles_no_delta"] = int(
+                        i.get("cycles_no_delta") or 0) + 1
+                    if i["cycles_no_delta"] >= cold_after:
+                        i["status"] = "cold"
+                    i["updated_at"] = time.time()
+                    self._save(data)
+                    return i
+            return None
+
+    def record_delta(self, claim_id: str) -> dict | None:
+        """A problem that moved resets its dormancy counter."""
+        with self._lock:
+            data = self._load()
+            for i in data.get("items", []):
+                if i["claim_id"] == claim_id:
+                    if i.get("cycles_no_delta"):
+                        i["cycles_no_delta"] = 0
+                        i["updated_at"] = time.time()
+                        self._save(data)
+                    return i
+            return None
 
     def attempt(self, claim_id: str, dossier: dict, ledger=None) -> dict:
         """Run the next cheapest attempt for a queued problem.
@@ -82,6 +151,10 @@ class AttemptQueue:
         software build brief. Never claims a device was built."""
         item = self.get(claim_id)
         if item is None:
+            from ._learning import record
+
+            record("attempt", False,
+                   detail=f"unknown claim {claim_id!r}")
             return {"ok": False, "error": f"No queued problem with id '{claim_id}'. Submit it first."}
         hyp = dossier.get("hypothesis") or {}
         # Pick the best-ranked hypothesis not yet tried for this claim.
@@ -109,7 +182,10 @@ class AttemptQueue:
                 lesson_hint = learn_from_failure(entry)
         if is_hardware:
             spec = build_hardware_spec(claim_id, dossier, hypothesis=attempted_hyp)
-            spec_path = self.spec_dir / f"{claim_id}_spec.md"
+            # claim_id is caller-supplied: never let it walk out
+            # of the spec dir via path separators.
+            safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(claim_id)).strip("_") or "claim"
+            spec_path = self.spec_dir / f"{safe_id}_spec.md"
             spec_path.write_text(spec, encoding="utf-8")
             result = {"ok": True, "attempt": attempt_no, "kind": "hardware",
                       "action": "specification written — hardware deliverable is a spec, not a device",
@@ -131,24 +207,32 @@ class AttemptQueue:
                       "next": attempted_hyp.get("cheapest_killing_experiment", ""),
                       "remaining_hypotheses": remaining,
                       "lesson_hint": lesson_hint}
-        data = self._load()
-        for i in data.get("items", []):
-            if i["claim_id"] == claim_id:
-                i["attempts"] = attempt_no
-                i["status"] = "attempted"
-                i["updated_at"] = time.time()
-                tried_now = list(i.get("tried_hypotheses") or [])
-                angle = attempted_hyp.get("angle", "")
-                if angle and angle not in tried_now:
-                    tried_now.append(angle)
-                i["tried_hypotheses"] = tried_now
-        self._save(data)
+        with self._lock:
+            data = self._load()
+            for i in data.get("items", []):
+                if i["claim_id"] == claim_id:
+                    i["attempts"] = attempt_no
+                    i["status"] = "attempted"
+                    i["updated_at"] = time.time()
+                    tried_now = list(i.get("tried_hypotheses") or [])
+                    angle = attempted_hyp.get("angle", "")
+                    if angle and angle not in tried_now:
+                        tried_now.append(angle)
+                    i["tried_hypotheses"] = tried_now
+            self._save(data)
         if ledger is not None:
             ledger.record_attempt(claim_id, outcome="attempted",
                                   evidence=result.get("spec_file", result.get("build_brief", "")),
                                   lesson=f"Attempt {attempt_no} (hypothesis: {attempted_hyp.get('angle', '')}): "
                                          f"{result['action']}. Next: {result['next']}. "
                                          f"Remaining hypotheses: {', '.join(remaining) or 'none'}.")
+        from ._learning import record
+
+        # A spec/brief produced is a completed attempt step; the
+        # bench verdict itself stays pending in the ledger.
+        record("attempt", True,
+               detail=f"{result['kind']} attempt {attempt_no}: "
+                      f"{attempted_hyp.get('angle', '')}")
         return result
 
 

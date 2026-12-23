@@ -42,6 +42,18 @@ Routes (all JSON; POST bodies are JSON objects). ``/``, ``/health`` and
 * ``POST /sync/push``               ``{"records": [...]}`` → ``{"applied": n, "results": [...]}``
 * ``GET  /sync/pull?since_seq=N``   → ``{"records","last_seq","pending"}``
   (``since_ts=T`` supported; ``timeout=`` long-polls)
+* ``POST /mesh/shard/accept``       ``{"envelope": {...}}`` → receipt
+  (owner lane for ``owner_priority``; stale epoch → 409)
+* ``POST /mesh/shard/replica``      ``{"envelope","seq","epoch"}`` → ack
+* ``POST /mesh/shard/membership``   lease gossip → membership view
+* ``POST /mesh/shard/handoff``      install snapshot at epoch+1
+* ``POST /mesh/shard/mark-handed-off`` / ``promote``  fencing/promotion
+* ``GET  /mesh/shard/state|membership|ownership|get|snapshot|health``
+
+Shard endpoints serve this hub's own ``ShardBox`` (lazy; node id
+``NM_HUB_SHARD_NODE``/``device_id``, store beside the hub DB;
+``NM_HUB_SHARD=0`` disables with an honest 503).  The client half is
+``nomorals.mesh.shard_wire.ShardWireTransport``.
 
 Hardening: per-IP rate limiting (429 + ``Retry-After``), optional TLS
 (``certfile``/``keyfile``), optional CORS, env config via ``NM_HUB_*``.

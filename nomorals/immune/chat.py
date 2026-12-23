@@ -59,6 +59,7 @@ report-only receipt.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Dict, List
 
@@ -289,17 +290,24 @@ class _ImmuneState:
 
 
 _STATES: Dict[str, _ImmuneState] = {}
+_STATES_LOCK = threading.Lock()
 
 
 def get_immune_state(chat_key: str = "") -> _ImmuneState:
     key = chat_key or "default"
-    if key not in _STATES:
-        _STATES[key] = _ImmuneState()
-    return _STATES[key]
+    # Double-checked locking: two groups racing first-touch must get
+    # ONE state — a lost twin would silently drop injected
+    # scan_patterns/label_fn/police teeth for that chat.
+    state = _STATES.get(key)
+    if state is None:
+        with _STATES_LOCK:
+            state = _STATES.setdefault(key, _ImmuneState())
+    return state
 
 
 def reset_immune_state(chat_key: str = "") -> None:
-    _STATES.pop(chat_key or "default", None)
+    with _STATES_LOCK:
+        _STATES.pop(chat_key or "default", None)
     # The antibody store is shared organism memory (doc 20 P3), so
     # resetting a chat state also clears it — a reset that left
     # learned antibodies in place would not be a reset. Resetting
@@ -353,15 +361,40 @@ def control_immune(tail: str, context: Any = None, chat: Any = None,
     the state's police. Uninjected, disarm/arrest keep their
     honest unwired receipts.
     """
+    verb = ((tail or "").strip().split() or ["help"])[0].lower()
+    started = time.perf_counter()
     try:
-        return _control_immune(tail, chat_key=chat_key, context=context,
-                               event_sink=event_sink,
-                               scan_patterns=scan_patterns,
-                               label_fn=label_fn,
-                               revoke_fn=revoke_fn,
-                               kill_fn=kill_fn)
+        reply = _control_immune(tail, chat_key=chat_key, context=context,
+                                event_sink=event_sink,
+                                scan_patterns=scan_patterns,
+                                label_fn=label_fn,
+                                revoke_fn=revoke_fn,
+                                kill_fn=kill_fn)
     except Exception as exc:  # noqa: BLE001 — never raise from chat
+        _learn_immune(verb, False, f"errored: {exc}", "errored", started)
         return f"Immune hit an error ({exc})."
+    known = verb in ("help", "status", "scan", "antibodies", "corpus",
+                     "feeds", "mark-fp", "quarantine", "disarm",
+                     "arrest", "fever", "drift", "casefile", "gate",
+                     "department", "metrics", "learning", "qa")
+    if known:
+        _learn_immune(verb, True, f"immune {verb}", None, started)
+    else:
+        _learn_immune(verb, False, "denied: unknown verb", "denied",
+                      started)
+    return reply
+
+
+def _learn_immune(verb: str, success: bool, detail: str,
+                  status: str | None, started: float) -> None:
+    """Department learning, true labels, fail-open."""
+    try:
+        from .department import record_immune_outcome
+        record_immune_outcome(
+            f"chat_{verb}", success, detail=detail, status=status,
+            latency_ms=(time.perf_counter() - started) * 1000)
+    except Exception:  # noqa: BLE001 - learning never breaks chat
+        _log.debug("immune learning record failed", exc_info=True)
 
 
 def _monitor_for(context: Any = None):
@@ -438,6 +471,12 @@ def _control_immune(tail: str, *, chat_key: str = "",
         return _casefile(state, rest, context)
     if verb == "gate":
         return _gate(state, monitor, rest)
+    if verb in ("department", "metrics", "learning", "qa"):
+        from .department import run_immune_department, suppress_learning
+        with suppress_learning():
+            data = run_immune_department(
+                {"department": "health"}.get(verb, verb))
+        return f"immune {verb}: {'ok' if data.get('ok') else 'failed'}"
     return IMMUNE_USAGE()
 
 

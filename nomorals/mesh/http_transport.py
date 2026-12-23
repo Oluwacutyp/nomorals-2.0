@@ -112,6 +112,7 @@ class CircuitBreaker:
         self._state = self.CLOSED
         self._failures = 0
         self._opened_at = 0.0
+        self._probe_in_flight = False
         self._lock = threading.Lock()
 
     @property
@@ -138,16 +139,35 @@ class CircuitBreaker:
                         self.reset_timeout - (time.monotonic() - self._opened_at),
                     )},
                 )
+            if self._state == self.HALF_OPEN:
+                # Exactly one trial probe; concurrent callers fail
+                # fast instead of stampeding a recovering hub.
+                if self._probe_in_flight:
+                    raise CircuitOpen(
+                        "hub circuit half-open: trial probe in flight")
+                self._probe_in_flight = True
 
     def after_success(self) -> None:
         with self._lock:
             self._failures = 0
+            self._probe_in_flight = False
             if self._state != self.CLOSED:
                 _log.info("hub circuit closed (trial probe succeeded)")
             self._state = self.CLOSED
 
+    def after_reachable(self) -> None:
+        """Hub answered (e.g. 4xx): reachable, so a half-open probe
+        resolves closed — earlier a 404 probe left the circuit
+        half-open forever with unlimited trial calls."""
+        with self._lock:
+            self._probe_in_flight = False
+            if self._state == self.HALF_OPEN:
+                self._failures = 0
+                self._state = self.CLOSED
+
     def after_failure(self) -> None:
         with self._lock:
+            self._probe_in_flight = False
             self._failures += 1
             if self._state == self.HALF_OPEN:
                 self._open_locked("trial probe failed")
@@ -166,6 +186,7 @@ class CircuitBreaker:
         with self._lock:
             self._state = self.CLOSED
             self._failures = 0
+            self._probe_in_flight = False
 
     def describe(self) -> str:
         glyph = {self.CLOSED: "●", self.OPEN: "○",
@@ -175,14 +196,19 @@ class CircuitBreaker:
 
 
 class _KeepAlivePool:
-    """Minimal persistent-connection pool over stdlib http.client.
+    """Persistent-connection checkout pool over stdlib http.client.
 
-    One connection per (scheme, host, port); a broken connection is
-    dropped and rebuilt on next use. Thread-safe.
+    Connections are checked out per request and returned after, so
+    concurrent callers (parallel dispatch) never share one
+    connection's request/response stream — the earlier single
+    shared connection corrupted interleaved concurrent requests.
+    A broken connection is dropped, never returned to the pool.
     """
 
-    def __init__(self) -> None:
-        self._conns: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
+    def __init__(self, max_per_host: int = 8) -> None:
+        self._idle: dict[tuple[str, str, int],
+                         list[http.client.HTTPConnection]] = {}
+        self._max = max(1, int(max_per_host))
         self._lock = threading.Lock()
 
     def request(
@@ -202,25 +228,33 @@ class _KeepAlivePool:
                                         parts.query, ""))
 
         with self._lock:
-            conn = self._conns.get(key)
-            if conn is None:
-                conn = self._new_connection(scheme, host, port, timeout)
-                self._conns[key] = conn
-
+            idle = self._idle.setdefault(key, [])
+            conn = idle.pop() if idle else None
+        if conn is None:
+            conn = self._new_connection(scheme, host, port, timeout)
+        else:
+            conn.timeout = timeout
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
             raw = resp.read()
             status, resp_headers = resp.status, resp.headers
         except Exception:
-            # Drop the (probably half-dead) connection; the caller retries.
-            with self._lock:
-                self._conns.pop(key, None)
             try:
                 conn.close()
             except Exception:  # noqa: BLE001 - best effort
                 pass
             raise
+        with self._lock:
+            idle = self._idle.setdefault(key, [])
+            if len(idle) < self._max:
+                idle.append(conn)
+                conn = None  # type: ignore[assignment]
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - best effort
+                pass
         return status, resp_headers, raw
 
     @staticmethod
@@ -232,8 +266,8 @@ class _KeepAlivePool:
 
     def close(self) -> None:
         with self._lock:
-            conns, self._conns = self._conns, {}
-        for conn in conns.values():
+            idle, self._idle = self._idle, {}
+        for conn in [c for conns in idle.values() for c in conns]:
             try:
                 conn.close()
             except Exception:  # noqa: BLE001 - best effort
@@ -352,7 +386,9 @@ class HttpTransport(Transport):
 
             if 400 <= status <= 499:
                 # Answers, not blips: translate once, never retry, and don't
-                # trip the circuit for client-side mistakes.
+                # trip the circuit for client-side mistakes.  The hub
+                # is reachable, so a half-open probe resolves.
+                self.circuit.after_reachable()
                 raise self._translate_http_error(status, raw)
 
             self.circuit.after_success()
@@ -412,12 +448,14 @@ class HttpTransport(Transport):
         self, name: str, platform: str = "",
         capabilities: list[str] | None = None,
         node_id: str | None = None,
+        labels: dict[str, str] | None = None,
     ) -> MeshNode:
         data = self._request("POST", "/mesh/register", payload={
             "name": name,
             "platform": platform,
             "capabilities": capabilities or [],
             "node_id": node_id,
+            "labels": labels or {},
         })
         return MeshNode.from_dict(data.get("node") or {})
 
@@ -508,18 +546,20 @@ class HttpTransport(Transport):
         })
         return [MeshTask.from_dict(t) for t in (data.get("tasks") or [])]
 
-    def complete(self, job_id: str, result: Any = None) -> None:
-        self._request("POST", "/mesh/complete", payload={
-            "job_id": job_id,
-            "result": result,
-        })
+    def complete(self, job_id: str, result: Any = None, *,
+                 lease_token: str = "") -> None:
+        payload: dict[str, Any] = {"job_id": job_id, "result": result}
+        if lease_token:
+            payload["lease_token"] = lease_token
+        self._request("POST", "/mesh/complete", payload=payload)
 
-    def fail(self, job_id: str, error: str = "", *, retry: bool = True) -> None:
-        self._request("POST", "/mesh/fail", payload={
-            "job_id": job_id,
-            "error": error,
-            "retry": retry,
-        })
+    def fail(self, job_id: str, error: str = "", *, retry: bool = True,
+             lease_token: str = "") -> None:
+        payload: dict[str, Any] = {"job_id": job_id, "error": error,
+                                   "retry": retry}
+        if lease_token:
+            payload["lease_token"] = lease_token
+        self._request("POST", "/mesh/fail", payload=payload)
 
     def cancel(self, job_id: str) -> bool:
         raise MeshError(

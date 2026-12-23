@@ -35,21 +35,57 @@ class ImpossibleMadePossible:
         clarification questions instead of a guessed answer."""
         formulation = _formulate.formulate(problem)
         if formulation.underspecified:
+            from ._learning import record
+
+            record("submit", False,
+                   detail="needs_clarification", status="pending")
             return {"status": "needs_clarification",
                     "formulation": formulation.to_dict(),
                     "clarifications": formulation.clarifications,
                     "note": "Not guessing — answer the clarifications and resubmit."}
-        classification = _classify.classify(formulation)
-        art = _prior_art.prior_art(problem) if fetch_prior_art else {
-            "query": problem, "results": {}, "failed_attempts": [], "key_gated": _prior_art.key_gated_sources(),
-            "summary": "Prior-art fetch skipped (fetch_prior_art=False) — pass True for live sources.",
-            "novelty_note": "No prior-art fetch run."}
-        transfers = _transfer.transfer_all(formulation)
-        fp = _fp.decompose(problem, requirements=list(formulation.constraints), domain=domain)
-        gate_result = _feasible.gate(formulation, **gate_kwargs)
+        # Independent stages run IN PARALLEL on lanes: classify /
+        # transfer / first-principles / gate / common-sense depend
+        # only on the formulation, and the prior-art sweep (the
+        # network stage) depends only on the problem — none of
+        # them queues behind another. Hypothesis/reframe then
+        # consume gate+transfer exactly as before.
+        def _art():
+            if fetch_prior_art:
+                return _prior_art.prior_art(problem)
+            return {
+                "query": problem, "results": {}, "failed_attempts": [],
+                "key_gated": _prior_art.key_gated_sources(),
+                "summary": "Prior-art fetch skipped (fetch_prior_art=False) — pass True for live sources.",
+                "novelty_note": "No prior-art fetch run."}
+
+        stage_fns = {
+            "classification": lambda: _classify.classify(formulation),
+            "prior_art": _art,
+            "transfer": lambda: _transfer.transfer_all(formulation),
+            "first_principles": lambda: _fp.decompose(
+                problem,
+                requirements=list(formulation.constraints),
+                domain=domain),
+            "gate": lambda: _feasible.gate(formulation, **gate_kwargs),
+            "common_sense": lambda: _human.common_sense(problem),
+        }
+        from ..core.lanes import PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=min(len(stage_fns), 8),
+                thread_name_prefix="nm-impossible-submit") as lanes:
+            futures = {name: lanes.submit(fn, key=f"submit:{name}")
+                       for name, fn in stage_fns.items()}
+            stages = {name: future.result()
+                      for name, future in futures.items()}
+        classification = stages["classification"]
+        art = stages["prior_art"]
+        transfers = stages["transfer"]
+        fp = stages["first_principles"]
+        gate_result = stages["gate"]
         hyp = _hypothesis.hypothesize(formulation, gate_result, transfers)
         reframed = _hypothesis.reframe(formulation, gate_result)
-        common = _human.common_sense(problem)
+        common = stages["common_sense"]
         simulation = _human.mental_simulation(f"Build the reframed version: {reframed['reframed_goal'][:200]}")
         dossier = {
             "formulation": formulation.to_dict(),
@@ -68,11 +104,59 @@ class ImpossibleMadePossible:
         entry = self.ledger.record(claim=reframed["reframed_goal"], formulation=dossier["formulation"],
                                    classification=classification, prior_art=art, transfer=transfers,
                                    gate=gate_result, hypothesis=hyp, reframed=reframed,
-                                   status="hypothesis")
+                                   status="hypothesis", domain=domain,
+                                   first_principles=dossier["first_principles"])
         dossier["claim_id"] = entry["id"]
         self.queue.enqueue(entry["id"], problem, dossier)
         dossier["report"] = self._report(dossier)
+        from ._learning import record
+
+        record("submit", True,
+               detail=f"domain={domain} gate={gate_result.get('verdict')}")
         return dossier
+
+    def submit_many(self, problems, *, domain: str = "hardware",
+                    fetch_prior_art: bool = False,
+                    workers: int | None = None,
+                    owner: bool = False, **gate_kwargs) -> list[dict]:
+        """Submit many problems IN PARALLEL on priority lanes.
+
+        Different problems/groups never wait on each other; the
+        same problem text is per-key FIFO. Ledger/queue writes
+        are lock-guarded, so parallel submits lose nothing.
+        Input order preserved; one bad problem lands in its own
+        error slot instead of sinking the batch.
+        """
+        rows = list(problems)
+        if len(rows) <= 1:
+            return [self.submit(p, domain=domain,
+                                fetch_prior_art=fetch_prior_art,
+                                **gate_kwargs) for p in rows]
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+        def _one(problem):
+            try:
+                return self.submit(problem, domain=domain,
+                                   fetch_prior_art=fetch_prior_art,
+                                   **gate_kwargs)
+            except Exception as exc:  # noqa: BLE001 - isolated slot
+                from ._learning import record
+
+                record("submit", False,
+                       detail=f"{type(exc).__name__}: {exc}",
+                       status="errored")
+                return {"status": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "problem": problem}
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-impossible-many") as lanes:
+            futures = [lanes.submit(
+                _one, problem,
+                priority=INTERACTIVE if owner else STANDARD,
+                key=f"problem:{problem}") for problem in rows]
+            return [future.result() for future in futures]
 
     def dossier(self, claim_id: str) -> dict | None:
         entry = self.ledger.get(claim_id)
@@ -88,11 +172,17 @@ class ImpossibleMadePossible:
         entry = self.ledger.get(claim_id)
         if entry is None:
             return {"ok": False, "error": f"No claim with id '{claim_id}'."}
+        # Rebuild the REAL dossier from the ledger record: domain,
+        # transfer and first-principles are stored now (legacy
+        # records fall back honestly). Hardcoding hardware here
+        # attempted every software claim as hardware.
         dossier = {"formulation": entry.get("formulation", {}),
                    "gate": entry.get("gate", {}), "hypothesis": entry.get("hypothesis", {}),
                    "reframed": entry.get("reframed", {}),
-                   "transfer": {"triz": [], "inversion": []},
-                   "first_principles": {}, "domain": "hardware"}
+                   "transfer": entry.get("transfer")
+                   or {"triz": [], "inversion": []},
+                   "first_principles": entry.get("first_principles") or {},
+                   "domain": entry.get("domain") or "hardware"}
         return self.queue.attempt(claim_id, dossier, ledger=self.ledger)
 
     def status(self, claim_id: str) -> dict:

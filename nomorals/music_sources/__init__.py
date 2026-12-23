@@ -9,7 +9,8 @@ on every result.
 """
 
 from .chat import MUSIC_SOURCES_USAGE, control_music_sources
-from .downloader import DownloadPlan, DownloadResult, download, plan_download
+from .downloader import (DownloadPlan, DownloadResult, download,
+                         download_many, plan_download)
 from .enrichment import EnrichmentChain, EnrichmentResult
 from .focus_mixes import (
     FocusMix,
@@ -39,7 +40,7 @@ from .placements import (
     placements_for_clip,
     play_handoff,
 )
-from .play import PlayResult, play_via_registry, registry_play_text
+from .play import PlayResult, play_many, play_via_registry, registry_play_text
 from .radio import (
     DEFAULT_SAMPLE_SECONDS,
     RADIO_BROWSER_BASE,
@@ -81,6 +82,8 @@ from .registry import (
     by_licence,
     by_pack,
     health_due,
+    registry_integrity,
+    search_sources,
     validate,
 )
 
@@ -104,6 +107,10 @@ __all__ = [
     "DownloadResult",
     "plan_download",
     "download",
+    "download_many",
+    "play_many",
+    "search_sources",
+    "registry_integrity",
     "HealthStatus",
     "HealthProber",
     "PlayResult",

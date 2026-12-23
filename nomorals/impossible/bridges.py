@@ -158,22 +158,54 @@ def cross_query(problem: str, *, wisdom=None, books=None, bible=None) -> dict:
     from . import feasible as _feasible
     from . import formulate as _formulate
     formulation = _formulate.formulate(problem)
-    gate = None
+    wisdom_touched = touches_wisdom_domains(problem)
+    narrative_touched = touches_narrative(problem)
+    # The three knowledge systems are independent: ask them IN
+    # PARALLEL on lanes instead of serially behind each other.
+    jobs: dict = {}
     if not formulation.underspecified:
-        gate = _feasible.gate(formulation)
+        jobs["gate"] = lambda: _feasible.gate(formulation)
+    if wisdom_touched or wisdom is not None:
+        jobs["wisdomkeeper"] = lambda: query_wisdom(problem, corpus=wisdom)
+    if narrative_touched or books is not None or bible is not None:
+        jobs["bookforge"] = lambda: query_books(problem, library=books)
+    if bible is not None:
+        jobs["narrative_frame"] = lambda: narrative_frame(
+            problem, bible=bible)
+    outcomes: dict = {}
+    if len(jobs) <= 1:
+        outcomes = {name: fn() for name, fn in jobs.items()}
+    else:
+        from ..core.lanes import PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=min(len(jobs), 8),
+                thread_name_prefix="nm-cross-query") as lanes:
+            futures = {name: lanes.submit(fn, key=f"cross:{name}")
+                       for name, fn in jobs.items()}
+            outcomes = {name: future.result()
+                        for name, future in futures.items()}
+    gate = outcomes.get("gate")
     result: dict = {
         "problem": problem,
-        "touches_wisdom": touches_wisdom_domains(problem),
-        "touches_narrative": touches_narrative(problem),
+        "touches_wisdom": wisdom_touched,
+        "touches_narrative": narrative_touched,
         "impossible": ({"status": "gated", "gate_verdict": gate.get("verdict"),
                         "why": gate.get("why")} if gate else
                        {"status": "needs_clarification",
                         "clarifications": formulation.clarifications}),
     }
-    if result["touches_wisdom"] or wisdom is not None:
-        result["wisdomkeeper"] = query_wisdom(problem, corpus=wisdom)
-    if result["touches_narrative"] or books is not None or bible is not None:
-        result["bookforge"] = query_books(problem, library=books)
-        if bible is not None:
-            result["bookforge"]["narrative_frame"] = narrative_frame(problem, bible=bible)
+    if "wisdomkeeper" in outcomes:
+        result["wisdomkeeper"] = outcomes["wisdomkeeper"]
+    if "bookforge" in outcomes:
+        result["bookforge"] = outcomes["bookforge"]
+        if "narrative_frame" in outcomes:
+            result["bookforge"]["narrative_frame"] = outcomes[
+                "narrative_frame"]
+    from ._learning import record
+
+    gated = result["impossible"]["status"] == "gated"
+    record("cross_query", gated,
+           detail=f"sides={','.join(sorted(outcomes)) or 'none'}",
+           status=None if gated else "pending")
     return result

@@ -492,7 +492,10 @@ def fetch_from_source(key: str, query: str, limit: int = 3) -> list[dict]:
     return fn(query, limit)
 
 
-def digest_sources(query: str, limit_per_source: int = 2, domains: list[str] | None = None) -> dict:
+def digest_sources(query: str, limit_per_source: int = 2,
+                   domains: list[str] | None = None, *,
+                   fetch_fn=None, workers: int | None = None,
+                   owner: bool = False) -> dict:
     """Question-led digestion pass: read the FREE sources relevant to the
     query's domains (all free sources when domains is None). Returns hits
     per source + which sources were read. Key-gated/manual sources are
@@ -501,22 +504,59 @@ def digest_sources(query: str, limit_per_source: int = 2, domains: list[str] | N
         wanted = {s["key"] for s in sources() if set(domains) & set(s["domains"])}
     else:
         wanted = {s["key"] for s in free_sources()}
-    results: dict[str, list[dict]] = {}
-    read: list[str] = []
+    # Free sources are fetched IN PARALLEL on priority lanes: the
+    # old serial loop queued every source behind the slowest dead
+    # endpoint (14 free sources x network timeout). Per-source key
+    # FIFO keeps one endpoint from overlapping itself; results
+    # keep sorted-key order. fetch_fn injects a fake backend.
+    read = []
     skipped: list[dict] = []
     for key in sorted(wanted):
         entry = SOURCES[key]
         if entry["access"] != "free":
             skipped.append({"source": entry["name"], "status": entry["access"],
                             "reason": entry.get("notes") or ""})
-            continue
-        read.append(key)
+        else:
+            read.append(key)
+    fetch = fetch_fn or fetch_from_source
+
+    def _one(key: str):
         try:
-            results[key] = fetch_from_source(key, query, limit_per_source)
+            return key, fetch(key, query, limit_per_source)
         except Exception as exc:  # noqa: BLE001 — one dead source never kills digestion
-            results[key] = [{"source": entry["name"], "status": "unavailable",
-                             "reason": f"Fetcher raised: {exc}. No results invented."}]
+            return key, [{"source": SOURCES[key]["name"],
+                          "status": "unavailable",
+                          "reason": f"Fetcher raised: {exc}. No results invented."}]
+
+    if len(read) <= 1:
+        outcomes = [_one(key) for key in read]
+    else:
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-digest-sources") as lanes:
+            futures = [lanes.submit(
+                _one, key,
+                priority=INTERACTIVE if owner else STANDARD,
+                key=f"digest:{key}") for key in read]
+            outcomes = [future.result() for future in futures]
+    results = {key: rows for key, rows in outcomes}
     found = sum(1 for v in results.values() for r in v if r.get("status") == "found")
+    from ._learning import record
+
+    unavailable = [k for k, v in results.items()
+                   if any(r.get("status") == "unavailable" for r in v)]
+    if found:
+        record("digest_sources", True,
+               detail=f"found={found} read={len(read)}")
+    elif read and len(unavailable) == len(read):
+        record("digest_sources", False,
+               detail=f"all {len(read)} sources unavailable",
+               status="errored")
+    else:
+        record("digest_sources", False,
+               detail=f"found=0 read={len(read)}", status="pending")
     return {"query": query, "results": results, "sources_read": read,
             "sources_skipped_honest": skipped,
             "summary": f"{found} digestion hits across {len(read)} free sources read "

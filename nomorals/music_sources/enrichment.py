@@ -151,19 +151,54 @@ class EnrichmentChain:
         ) or mb_from_acoustid
 
         # Step 4: Discogs / TheAudioDB / Cover Art / AcousticBrainz,
-        # one hop, each independent: one failing does not stop others.
+        # one hop, each independent — so they run IN PARALLEL on
+        # lanes, not serially behind each other's network latency.
+        # Step records are reassembled in the canonical order, so
+        # the result shape is identical to the serial chain.
         hop_key = musicbrainz_id or acoustid_id or chain_key
-        discogs = self._run_step("discogs", self.discogs_fn, hop_key,
-                                 steps, missing)
-        audiodb = self._run_step("audiodb", self.audiodb_fn, hop_key,
-                                 steps, missing)
-        cover_art = self._run_step("cover_art", self.coverart_fn, hop_key,
-                                   steps, missing)
-        acousticbrainz = self._run_step(
-            "acousticbrainz", self.acousticbrainz_fn, hop_key,
-            steps, missing)
+        hop = (("discogs", self.discogs_fn),
+               ("audiodb", self.audiodb_fn),
+               ("cover_art", self.coverart_fn),
+               ("acousticbrainz", self.acousticbrainz_fn))
+        wired = [(name, fn) for name, fn in hop if fn is not None]
+        hop_values: Dict[str, Any] = {}
+        if len(wired) > 1:
+            from ..core.lanes import PriorityLaneExecutor
 
-        return EnrichmentResult(
+            def _one(item):
+                name, fn = item
+                local_steps: List[Dict[str, Any]] = []
+                local_missing: List[str] = []
+                value = self._run_step(name, fn, hop_key,
+                                       local_steps, local_missing)
+                return name, value, local_steps, local_missing
+
+            with PriorityLaneExecutor(
+                    workers=min(len(wired), 8),
+                    thread_name_prefix="nm-enrich-hop") as lanes:
+                for name, value, s, m in lanes.map(_one, wired):
+                    hop_values[name] = value
+                    steps.extend(s)
+                    missing.extend(m)
+            for name, fn in hop:
+                if fn is None:
+                    hop_values[name] = self._run_step(
+                        name, None, hop_key, steps, missing)
+            order = {name: i for i, (name, _fn) in enumerate(hop)}
+            steps.sort(key=lambda row: (
+                STEP_NAMES.index(row["step"])
+                if row["step"] in STEP_NAMES else 99))
+            missing.sort(key=lambda name: order.get(name, 99))
+        else:
+            for name, fn in hop:
+                hop_values[name] = self._run_step(
+                    name, fn, hop_key, steps, missing)
+        discogs = hop_values.get("discogs")
+        audiodb = hop_values.get("audiodb")
+        cover_art = hop_values.get("cover_art")
+        acousticbrainz = hop_values.get("acousticbrainz")
+
+        result = EnrichmentResult(
             fingerprint=fingerprint,
             acoustid_id=acoustid_id,
             musicbrainz_id=musicbrainz_id,
@@ -174,7 +209,47 @@ class EnrichmentChain:
             steps=steps,
             missing=missing,
         )
+        from ._learning import record
 
-    def resolve_batch(self, items: List[Any]) -> List[EnrichmentResult]:
-        """Map resolve() over a list of inputs."""
-        return [self.resolve(item) for item in items]
+        resolved = bool(result.musicbrainz_id or result.acoustid_id
+                        or result.discogs or result.audiodb)
+        errored = [s["step"] for s in steps if s["status"] == "error"]
+        if resolved:
+            record("enrich", True,
+                   detail=f"mbid={result.musicbrainz_id or '-'} "
+                          f"missing={','.join(missing) or 'none'}")
+        elif errored:
+            record("enrich", False,
+                   detail=f"steps errored: {','.join(errored)}",
+                   status="errored")
+        else:
+            # Nothing wired / nothing found: pending, never success.
+            record("enrich", False,
+                   detail=f"unresolved; missing={','.join(missing)}",
+                   status="pending")
+        return result
+
+    def resolve_batch(self, items: List[Any], *,
+                      workers: Optional[int] = None,
+                      owner: bool = False) -> List[EnrichmentResult]:
+        """Resolve many inputs IN PARALLEL on priority lanes.
+
+        Each item's chain is independent network latency; the old
+        serial map cost sum-of-all-chains. Per-input key FIFO (the
+        same input never overlaps itself), input order preserved,
+        one bad item never sinks the batch (resolve never raises
+        on a step, and lane failures land in their own slot).
+        """
+        rows = list(items)
+        if len(rows) <= 1:
+            return [self.resolve(item) for item in rows]
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+        with PriorityLaneExecutor(
+                workers=workers,
+                thread_name_prefix="nm-enrich-batch") as lanes:
+            futures = [lanes.submit(
+                self.resolve, item,
+                priority=INTERACTIVE if owner else STANDARD,
+                key=f"enrich:{item!r}") for item in rows]
+            return [future.result() for future in futures]

@@ -35,7 +35,8 @@ from .downloader import DownloadResult, download as _download
 from .enrichment import EnrichmentChain, EnrichmentResult
 from .registry import MusicSource, by_class, by_id
 
-__all__ = ["PlayResult", "play_via_registry", "registry_play_text"]
+__all__ = ["PlayResult", "play_via_registry", "registry_play_text",
+           "play_many"]
 
 
 @dataclass
@@ -53,6 +54,69 @@ class PlayResult:
 
 
 def play_via_registry(
+    query: str,
+    *,
+    search_fn: Optional[Callable[[str], Any]] = None,
+    download_fn: Optional[Callable[[MusicSource, str], DownloadResult]] = None,
+    enrich_chain: Optional[EnrichmentChain] = None,
+    source_id: Optional[str] = None,
+    registry: Any = None,
+) -> PlayResult:
+    """Registry play with true-label department learning.
+
+    ready=success; checkout/plan_only/no_search=pending (owner or
+    wiring still owes a step — never success, never failure);
+    error/no_source=failure. The journey itself is
+    :func:`_play_via_registry`.
+    """
+    import time as _time
+
+    started = _time.perf_counter()
+    result = _play_via_registry(
+        query, search_fn=search_fn, download_fn=download_fn,
+        enrich_chain=enrich_chain, source_id=source_id,
+        registry=registry)
+    from ._learning import record
+
+    latency = (_time.perf_counter() - started) * 1000
+    if result.status == "ready":
+        record("play", True, detail=result.source_id or "",
+               latency_ms=latency)
+    elif result.status in ("checkout", "plan_only", "no_search"):
+        record("play", False,
+               detail=f"{result.status}: {result.source_id or '-'}",
+               latency_ms=latency, status="pending")
+    else:
+        record("play", False,
+               detail=f"{result.status}: {result.detail}",
+               latency_ms=latency,
+               status="errored" if result.status == "error" else None)
+    return result
+
+
+def play_many(queries: List[str], *, workers: Optional[int] = None,
+              owner: bool = False, **kwargs: Any) -> List[PlayResult]:
+    """Play-resolve many queries IN PARALLEL on priority lanes.
+
+    Different queries/groups never wait on each other; the same
+    query is per-key FIFO. Input order preserved.
+    """
+    rows = list(queries)
+    if len(rows) <= 1:
+        return [play_via_registry(q, **kwargs) for q in rows]
+    from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+
+    with PriorityLaneExecutor(
+            workers=workers,
+            thread_name_prefix="nm-music-play") as lanes:
+        futures = [lanes.submit(
+            lambda q=q: play_via_registry(q, **kwargs),
+            priority=INTERACTIVE if owner else STANDARD,
+            key=f"play:{q}") for q in rows]
+        return [future.result() for future in futures]
+
+
+def _play_via_registry(
     query: str,
     *,
     search_fn: Optional[Callable[[str], Any]] = None,

@@ -102,6 +102,10 @@ def advance_render(store: Any, mission_id: str, *,
                 "done": True, "stage": None, "output": None}
     render = _render_state(mission)
     if mission.budget_exhausted:
+        from .department import record_mission_outcome
+        record_mission_outcome(
+            "render_stage", False, status="errored",
+            detail="render budget exhausted before the next stage")
         store.set_status(mission_id, MissionStatus.FAILED,
                          "render budget exhausted before the next stage")
         return {"mission_id": mission.id, "status": MissionStatus.FAILED,
@@ -124,7 +128,17 @@ def advance_render(store: Any, mission_id: str, *,
         render = _render_state(mission)
         stages = dict(render.get("stages") or {})
     started = time.monotonic()
-    result = render_fn(stage=stage, state=dict(render))
+    try:
+        result = render_fn(stage=stage, state=dict(render))
+    except Exception as exc:
+        # A crashed stage teaches as errored before it propagates;
+        # completed stages/checkpoints are untouched, retry resumes.
+        from .department import record_mission_outcome
+        record_mission_outcome(
+            "render_stage", False, status="errored",
+            detail=f"stage {stage}: {type(exc).__name__}: {exc}"[:200],
+            latency_ms=(time.monotonic() - started) * 1000)
+        raise
     output = result.get("output") if isinstance(result, dict) else None
     if not output:
         raise ValidationError(
@@ -156,6 +170,10 @@ def advance_render(store: Any, mission_id: str, *,
         status = MissionStatus.DONE
     else:
         status = MissionStatus.RUNNING
+    from .department import record_mission_outcome
+    record_mission_outcome(
+        "render_stage", True, detail=f"stage {stage} complete",
+        latency_ms=(time.monotonic() - started) * 1000)
     out: dict[str, Any] = {"mission_id": mission.id, "status": status,
                            "done": done, "stage": stage,
                            "output": str(output)}
