@@ -15,7 +15,7 @@ when running `scripts/count_claims.py` and the script prints the manual
 numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
-packages: 124
+packages: 125
 schema version: 97
 migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
@@ -24,7 +24,7 @@ cli commands: 253 (131 aliases)
 chat commands: 786 (338 public, all listed)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
-`__pycache__` (124) plus 6 top-level `.py` modules = 130 entries total;
+`__pycache__` (125) plus 6 top-level `.py` modules = 131 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
 (`MIGRATIONS`, 97 entries) and a freshly migrated database's
 `schema_migrations` table (97 rows, `integrity_check()` = ok);

@@ -1044,6 +1044,14 @@ class TelegramAdapter(ChatAdapter):
         #: Hard cap on the entity cache (mirrors EntityCache max; kept as
         #: a plain attribute for introspection).
         self._input_entity_cache_max = 2000
+        # Live-edit queue (wave 18): the userbot route edits its
+        # OWN messages via MTProto (messages.editMessage, docs:
+        # users and bots; MESSAGE_AUTHOR_REQUIRED for others').
+        # It had the edit_message verb but no throttled/coalescing
+        # seam, so progressive display bound only the Bot API
+        # adapters. Same queue as the bot/WhatsApp routes: ticks
+        # coalesce per message at ~1/s, flood waits back off.
+        self._live_edit = LiveEditQueue(self._send_live_edit)
 
     @property
     def companion_bot_ids(self) -> frozenset[int]:
@@ -3187,6 +3195,17 @@ class TelegramAdapter(ChatAdapter):
         # that the check ran, and an unresolvable sender stays
         # honestly unknown (False) rather than guessed.
         service_meta["sender_is_bot"] = bool(_sender_is_bot)
+        # Saved Messages is this surface's self-chat (wave 18
+        # generalization): stamp it with the same verdict the
+        # WhatsApp adapter stamps, so gateway owner tests, the
+        # system-notification exemption, and the runtime operator
+        # test agree on every surface instead of each re-deriving
+        # it from chat-id shape. Only the account's own id in a
+        # DM qualifies — a group id never does.
+        if kind == ChatKind.DM and getattr(self, "_me_id", None) \
+                and str(chat_id) == str(self._me_id):
+            service_meta["self_chat"] = True
+            service_meta["from_owner"] = True
         handler_msg = ChatMessage(
             chat=ChatRef(
                 platform=self.name,
@@ -4822,6 +4841,65 @@ class TelegramAdapter(ChatAdapter):
             self._edit_coro(chat, message_id, text, None,
                             parse_mode=parse_mode),
             "edit_message")
+
+    def _send_live_edit(self, chat_id: str, message_id: str,
+                        item) -> bool:
+        """The live-edit queue's send_fn (userbot route): one
+        MTProto edit of the account's OWN message. A tick (no
+        buttons/origin) edits text-only with an explicit empty
+        button list so no action lines are derived mid-stream; a
+        final render carries its buttons as action lines via
+        edit_message. FloodWait surfaces as LiveEditRateLimited
+        (queue backs off, never counts a failure); 'not modified'
+        counts as landed. Never raises past the queue contract."""
+        chat = item.context
+        if chat is None:
+            return False
+        buttons = item.buttons
+        if buttons is None and not getattr(item, "origin_command", ""):
+            buttons = []
+        verdict = self.edit_message(
+            chat, message_id, item.text, buttons=buttons,
+            parse_mode=getattr(item, "parse_mode", "") or "",
+            origin_command=getattr(item, "origin_command", "") or "")
+        if isinstance(verdict, dict) and verdict.get("ok"):
+            return True
+        error = str((verdict or {}).get("error") or "")
+        if "not modified" in error.lower() or \
+                "MessageNotModified" in error:
+            return True
+        from .live_edit import LiveEditRateLimited, _rate_limit_from_error
+
+        wait = _rate_limit_from_error(error)
+        if wait is not None:
+            raise LiveEditRateLimited(wait)
+        return False
+
+    def queue_live_edit(self, chat: ChatRef, message_id: str,
+                        text: str, **kwargs: Any) -> bool:
+        """Queued live edit (userbot route) — the countdown /
+        streaming verb the Bot API and WhatsApp adapters already
+        had. ``final=True`` marks the terminal render: ticks
+        after it are ignored and it is due immediately."""
+        try:
+            return bool(self._live_edit.submit(
+                str(chat.chat_id), str(message_id), text,
+                buttons=kwargs.get("buttons"),
+                parse_mode=kwargs.get("parse_mode") or "",
+                origin_command=kwargs.get("origin_command") or "",
+                context=chat, final=bool(kwargs.get("final"))))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def edit_progress(self, chat: ChatRef, message_id: str,
+                      new_text: str) -> dict[str, Any] | None:
+        """Queue a live progress edit; never blocks on the network
+        (the userbot twin of the Bot API adapter's verb)."""
+        if not message_id:
+            return None
+        if self.queue_live_edit(chat, message_id, new_text):
+            return {"ok": True, "queued": True}
+        return None
 
     async def _revoke_coro(self, chat: ChatRef,
                            message_id: str) -> None:
@@ -8812,6 +8890,58 @@ class TelegramBotAdapter(ChatAdapter):
                    description or data.get("error_code"))
         return False
 
+    def send_message_draft(self, chat: ChatRef, text: str, *,
+                           draft_id: int | None = None) -> bool:
+        """Stream an ephemeral draft (Bot API sendMessageDraft).
+
+        Docs-verified, live-unverified on this account (wave 18):
+        private chats only, the draft is a temporary preview and
+        the complete final MUST still be sent with sendMessage —
+        LiveEditSession(draft mode) owns that contract. Returns
+        False outside a DM / on refusal; a 429 raises
+        LiveEditRateLimited so the session backs off instead of
+        spending the flood budget. One stable draft_id per chat
+        so updates animate the same draft."""
+        if getattr(chat, "kind", "") != ChatKind.DM:
+            return False
+        try:
+            chat_id = int(chat.chat_id)
+        except (TypeError, ValueError):
+            return False
+        if draft_id is None:
+            drafts = getattr(self, "_draft_ids", None)
+            if drafts is None:
+                drafts = self._draft_ids = {}
+            draft_id = drafts.setdefault(
+                chat_id, 1_000_000 + (abs(chat_id) % 1_000_000))
+        try:
+            data = self._api_post_json(
+                _BOT_API.format(token=self.token,
+                                method="sendMessageDraft"),
+                {"chat_id": chat_id, "draft_id": int(draft_id),
+                 "text": (text or "")[:for_platform(
+                     "telegram-bot").max_text]},
+                method="sendMessageDraft")
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("telegram-bot: sendMessageDraft failed: %s", exc)
+            return False
+        if isinstance(data, dict) and data.get("ok"):
+            return True
+        if isinstance(data, dict) and data.get("error_code") == 429:
+            from .live_edit import LiveEditRateLimited
+
+            retry_after = (data.get("parameters") or {}).get(
+                "retry_after", 1)
+            try:
+                retry_after = int(retry_after)
+            except (TypeError, ValueError):
+                retry_after = 1
+            raise LiveEditRateLimited(max(1, retry_after))
+        _log.debug("telegram-bot: sendMessageDraft refused: %s",
+                   (data or {}).get("description")
+                   if isinstance(data, dict) else data)
+        return False
+
     def queue_live_edit(self, chat: ChatRef, message_id: str,
                         text: str, **kwargs: Any) -> bool:
         """The countdown's queued verb: prefer this over the
@@ -8829,7 +8959,7 @@ class TelegramBotAdapter(ChatAdapter):
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
                 origin_command=kwargs.get("origin_command") or "",
-                context=chat))
+                context=chat, final=bool(kwargs.get("final"))))
         except Exception:  # noqa: BLE001
             return False
 
@@ -8973,6 +9103,12 @@ class TelegramBotAdapter(ChatAdapter):
                         and amarkup is not plain_markup \
                         and _is_custom_emoji_refusal(exc):
                     continue
+                if "message is not modified" in str(exc).lower():
+                    # The final text IS showing: landed, not a
+                    # failure — returning None here made callers
+                    # send a duplicate final message.
+                    self._last_edit_error = ""
+                    return {"ok": True, "not_modified": True}
                 _log.debug("telegram-bot: edit_message failed: %s", exc)
                 # The refusal reason, kept for the caller: the
                 # live-session path journals it instead of

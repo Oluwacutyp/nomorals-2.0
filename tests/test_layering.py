@@ -136,6 +136,7 @@ LAYERS: dict[str, int] = {
     "capability_ladder": 5,
     "anticipation": 5,
     "tech_radar": 5,
+    "polyglot": 5,
     # craft/ is the cooperative foundation (docs 22+23 Stage A): the
     # CraftGraph projection, the universal receipt schema and the
     # capability-level mapping.  An L5 organ beside agents — it

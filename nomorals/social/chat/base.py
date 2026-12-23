@@ -828,6 +828,25 @@ class ChatAdapter(ABC):
         without such a guard ignore it.
         """
 
+    # ── live edits (wave 18) ────────────────────────────────────
+    # Every adapter answers these verbs; the base answer is the
+    # honest "this route cannot edit" (web/local/sms/webhook:
+    # append-only surfaces). Departments bind progress emitters
+    # to edit_progress without a capability check — before this
+    # default, a reporter on a no-edit surface raised
+    # AttributeError per tick instead of degrading to silence
+    # until the complete final send. Edit-capable routes
+    # override with their queue (see live_edit.ROUTE_CAPABILITIES).
+    def edit_progress(self, chat: ChatRef, message_id: str,
+                      new_text: str) -> dict[str, Any] | None:
+        """Queue a live progress edit. Base: route cannot edit."""
+        return None
+
+    def queue_live_edit(self, chat: ChatRef, message_id: str,
+                        text: str, **kwargs: Any) -> bool:
+        """Queue a coalesced live edit. Base: route cannot edit."""
+        return False
+
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "", reply_to: str = "") -> SendResult:
         # ``parse_mode`` (Formatting F7) is the caption's parse mode,

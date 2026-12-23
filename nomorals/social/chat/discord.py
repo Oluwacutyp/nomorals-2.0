@@ -39,8 +39,25 @@ from ...core.errors import ValidationError
 from ...core.logging_setup import get_logger
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult
 from .failures import record_failure
+from .live_edit import LiveEditQueue
 
 __all__ = ["DiscordAdapter"]
+
+
+def _is_command_text(text: str) -> bool:
+    """True when *text* parses as a registered Devon command —
+    the runtime's own verdict (``parse_control``), mirroring the
+    WhatsApp adapter's recognizer so an owner command promoted
+    here would actually dispatch there."""
+    if not (text or "").strip().startswith("/"):
+        return False
+    try:
+        from .control import parse_control
+
+        return parse_control(text) is not None
+    except Exception as exc:  # noqa: BLE001 - never breaks intake
+        record_failure("discord._is_command_text", exc)
+        return False
 
 _log = get_logger(__name__)
 
@@ -166,6 +183,74 @@ class DiscordAdapter(ChatAdapter):
         #: authored buttons but never derived any.
         self._last_command: dict[str, str] = {}
         self._last_inbound_was_command: dict[str, bool] = {}
+        # Live-edit queue (wave 18): own messages are editable
+        # (fetch + message.edit, view-carrying); the queue gives
+        # this route the same coalescing/throttle/final contract
+        # as Telegram/WhatsApp instead of unthrottled edits.
+        self._live_edit = LiveEditQueue(self._send_live_edit)
+        #: Message ids THIS adapter sent (wave 18): on a user
+        #: account Devon's own sends echo back through on_message
+        #: with author == us, exactly like the owner typing on
+        #: his phone. The id registry tells her echoes apart
+        #: from his typing — the loop guard the old
+        #: drop-everything-own filter bought by also silencing
+        #: every owner command. Bounded by count and age.
+        self._sent_ids: dict[str, float] = {}
+
+    def _note_sent_id(self, message_id: str) -> None:
+        message_id = str(message_id or "")
+        if not message_id:
+            return
+        now = time.time()
+        self._sent_ids[message_id] = now
+        if len(self._sent_ids) > 512:
+            stale = [k for k, ts in self._sent_ids.items()
+                     if now - ts > 600.0]
+            for k in stale:
+                self._sent_ids.pop(k, None)
+            while len(self._sent_ids) > 512:
+                oldest = min(self._sent_ids,
+                             key=lambda k: self._sent_ids[k])
+                self._sent_ids.pop(oldest, None)
+
+    def _own_message_verdict(self, *, message_id: str, text: str,
+                             kind: str,
+                             is_self_dm: bool) -> dict[str, Any]:
+        """Fate of a message authored by the paired account
+        itself (wave 18, the WhatsApp self-chat class on this
+        surface): the old guard dropped EVERY author==me
+        message, so a /help the owner typed on his phone — in
+        his Discord self-DM, a DM, or a server channel — earned
+        total silence while other surfaces answered.
+
+        * Devon's own acked send echoing back: persist-only
+          (``own_reply``), never a turn — no reply loop.
+        * Self-DM (the DM peer IS the account): first-class
+          owner surface, plain text and commands alike
+          (``self_chat``), like WhatsApp Message-yourself and
+          Telegram Saved Messages.
+        * A registered command in a DM/channel: an owner turn
+          (``owner_command``), the same summons as WhatsApp.
+        * Plain own conversation elsewhere: persist-only
+          own-echo with a named reason, never answered as-him.
+        Returns meta stamps plus ``incoming``."""
+        sent_ts = self._sent_ids.get(str(message_id or ""))
+        if sent_ts is not None and time.time() - sent_ts <= 600.0:
+            return {"incoming": False, "own_message": True,
+                    "own_reply": True, "from_owner": True,
+                    "own_ignored_reason": "own_reply_echo"}
+        if is_self_dm:
+            return {"incoming": True, "self_chat": True,
+                    "from_owner": True}
+        if _is_command_text(text):
+            return {"incoming": True, "owner_command": True,
+                    "from_owner": True}
+        return {"incoming": False, "own_message": True,
+                "from_owner": True,
+                "own_ignored_reason": (
+                    "unknown_command"
+                    if str(text or "").strip().startswith("/")
+                    else "plain_own_text")}
 
     def _dc(self) -> Any:
         """The discord module, however we can get it. Never raises."""
@@ -327,15 +412,10 @@ class DiscordAdapter(ChatAdapter):
         @bot.event
         async def on_message(message: Any) -> None:
             try:
-                if getattr(message.author, "bot", False):
-                    return
-                # Self-message loop guard: on a user account, messages we
-                # sent from another client (phone, desktop) arrive here with
-                # author == us. Processing them would make the brain reply to
-                # itself in a loop. The Telegram userbot has the same guard.
                 author_id = str(getattr(message.author, "id", "") or "")
                 me_id = self._me_id()
-                if me_id and author_id == me_id:
+                is_own = bool(me_id and author_id == me_id)
+                if getattr(message.author, "bot", False) and not is_own:
                     return
                 channel = message.channel
                 if isinstance(channel, discord.DMChannel):
@@ -347,7 +427,32 @@ class DiscordAdapter(ChatAdapter):
                     chat_id, kind, peer = str(channel.id), ChatKind.GROUP, str(message.author)
                 else:
                     return
-                if not self._allowed(chat_id, kind):
+                # Own-account messages (wave 18): author == us is
+                # the owner typing on another client OR Devon's
+                # own send echoing back. The old guard returned
+                # here for both — loop-safe and command-deaf: a
+                # /help in the Discord self-DM/DM/channel earned
+                # the same total silence as the WhatsApp
+                # self-chat. The verdict (sent-id loop guard,
+                # self-DM first-class, command promotion,
+                # persist-only plain conversation) is the
+                # WhatsApp/Telegram law on this surface, and own
+                # provenance bypasses the channel allowlist like
+                # Telegram's Saved Messages allow_check=False.
+                own_verdict: dict[str, Any] | None = None
+                if is_own:
+                    recipient = getattr(channel, "recipient", None)
+                    is_self_dm = kind == ChatKind.DM and bool(
+                        recipient is not None
+                        and str(getattr(recipient, "id", "")
+                                or "") == me_id)
+                    own_verdict = self._own_message_verdict(
+                        message_id=str(
+                            getattr(message, "id", "") or ""),
+                        text=str(getattr(message, "content", "")
+                                 or ""),
+                        kind=kind, is_self_dm=is_self_dm)
+                elif not self._allowed(chat_id, kind):
                     return
                 text = getattr(message, "content", "") or ""
                 media: list[MediaRef] = []
@@ -397,7 +502,9 @@ class DiscordAdapter(ChatAdapter):
                         title=str(getattr(channel, "name", "") or chat_id),
                         peer=display,
                     ),
-                    incoming=True,
+                    incoming=(own_verdict["incoming"]
+                              if own_verdict is not None
+                              else True),
                     text=text,
                     sender=display,
                     sender_id=stable_id,
@@ -417,6 +524,15 @@ class DiscordAdapter(ChatAdapter):
                 self._note_inbound_origin(chat_id, text)
                 dc_msg.meta["envelope"] = _discord_envelope(
                     message, text)
+                if own_verdict is not None:
+                    for _k, _v in own_verdict.items():
+                        if _k != "incoming":
+                            dc_msg.meta[_k] = _v
+                    if not own_verdict["incoming"]:
+                        _log.info(
+                            "discord: own message in %s "
+                            "persist-only (%s)", chat_id,
+                            own_verdict.get("own_ignored_reason"))
                 if getattr(message, "edited_at", None):
                     dc_msg.meta["edited"] = True
                 self._deliver(handler, dc_msg)
@@ -751,6 +867,7 @@ class DiscordAdapter(ChatAdapter):
 
                 message = self._run_on_loop(_do())
                 self.stats["sent"] += 1
+                self._note_sent_id(str(getattr(message, "id", "")))
                 return SendResult(ok=True, platform=self.name,
                                   message_id=str(getattr(message, "id", "")),
                                   seconds=time.perf_counter() - started)
@@ -812,6 +929,57 @@ class DiscordAdapter(ChatAdapter):
                               error=str(exc),
                               seconds=time.perf_counter() - started)
 
+    def _send_live_edit(self, chat_id: str, message_id: str,
+                        item) -> bool:
+        """The live-edit queue's send_fn: one fetch + edit of our
+        OWN message. A tick carries an explicit empty button list
+        (no derived view mid-stream; an existing view is left
+        untouched by edit_message), a final render carries its
+        view. A surfaced 429 raises LiveEditRateLimited so the
+        queue backs off; discord.py normally honours retry_after
+        internally before it ever surfaces."""
+        chat = item.context
+        if chat is None:
+            return False
+        buttons = item.buttons
+        if buttons is None and not getattr(item, "origin_command", ""):
+            buttons = []
+        result = self.edit_message(
+            chat, message_id, item.text, buttons=buttons,
+            origin_command=getattr(item, "origin_command", "") or "")
+        if getattr(result, "ok", False):
+            return True
+        from .live_edit import LiveEditRateLimited, _rate_limit_from_error
+
+        wait = _rate_limit_from_error(
+            str(getattr(result, "error", "") or ""))
+        if wait is not None:
+            raise LiveEditRateLimited(wait)
+        return False
+
+    def queue_live_edit(self, chat: ChatRef, message_id: str,
+                        text: str, **kwargs: Any) -> bool:
+        """Queued live edit (Discord route); ``final=True`` marks
+        the terminal render (ticks after it are ignored)."""
+        try:
+            return bool(self._live_edit.submit(
+                str(chat.chat_id), str(message_id), text,
+                buttons=kwargs.get("buttons"),
+                parse_mode=kwargs.get("parse_mode") or "",
+                origin_command=kwargs.get("origin_command") or "",
+                context=chat, final=bool(kwargs.get("final"))))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def edit_progress(self, chat: ChatRef, message_id: str,
+                      new_text: str) -> dict[str, Any] | None:
+        """Queue a live progress edit; never blocks on the network."""
+        if not message_id:
+            return None
+        if self.queue_live_edit(chat, message_id, new_text):
+            return {"ok": True, "queued": True}
+        return None
+
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "",
                    buttons: list[list[tuple[str, str]]] | None = None,
@@ -849,6 +1017,7 @@ class DiscordAdapter(ChatAdapter):
 
                 message = self._run_on_loop(_do())
                 self.stats["sent"] += 1
+                self._note_sent_id(str(getattr(message, "id", "")))
                 return SendResult(ok=True, platform=self.name,
                                   message_id=str(getattr(message, "id", "")),
                                   seconds=time.perf_counter() - started)

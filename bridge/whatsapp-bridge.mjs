@@ -1407,11 +1407,29 @@ async function connect() {
         // arrives ONLY as 'append', and dropping it whole left
         // the status family (viewing / saving / reacting) dead
         // for every post the live 'notify' path missed (truth
-        // pass, 2026-11-07).  Status posts — and only status
-        // posts — proceed from a non-notify upsert; the status
-        // branch below handles them and `continue`s, so nothing
-        // else in the backlog can leak through this door.
-        if (type !== 'notify' && jid !== 'status@broadcast') {
+        // pass, 2026-11-07).  Status posts proceed from a
+        // non-notify upsert; the status branch below handles
+        // them and `continue`s.
+        //
+        // The owner's OWN messages ride the same backlog
+        // (wave 18): a /help typed in the WhatsApp self-chat on
+        // the phone syncs to this linked device as an 'append'
+        // fromMe upsert, and this filter dropped it whole —
+        // total silence on the owner's command seat, while the
+        // Telegram surfaces answered. Fresh own messages
+        // therefore proceed too, into the own_message branch
+        // below: the adapter dedupes by platform id across
+        // branches (exactly once), stamps anything older than
+        // its stale window observed-never-answered, and
+        // persist-onlys Devon's own reply echoes. The freshness
+        // bound here is only the anti-flood gate for history
+        // sync replaying months of own typing at pairing; the
+        // adapter's stale stamp is the answering gate.
+        const ownFresh = Boolean(m.key.fromMe)
+          && tsMs <= Date.now() + 60_000
+          && Date.now() - tsMs < 15 * 60_000;
+        if (type !== 'notify' && jid !== 'status@broadcast'
+            && !ownFresh) {
           continue;
         }
         const actorId = m.key.participant
@@ -1475,11 +1493,29 @@ async function connect() {
         // owner's replies (double-reply discipline, per-chat profile).
         // Never processed as inbound — the brain stays silent on them.
         if (m.key.fromMe) {
+          // Parity with the Go bridge's own_message (wave 18):
+          // carry the sender identity, the full message key, and
+          // downloaded media. The adapter's self-chat verdict
+          // keys off the sender being the chat peer when status
+          // identity is missing/stale — without `from`/`key` a
+          // LID self-chat on this engine was unrecognisable and
+          // the owner's typing fell to persist-only silence;
+          // without media, a self-chat photo arrived as an empty
+          // turn. In a DM the sender is this account (meJid, or
+          // the chat itself when it is the self-chat under
+          // either identity); in a group it is the participant.
+          const ownSenderId = m.key.participant
+            ? jidNormalizedUser(m.key.participant)
+            : (jid === meJid || jid === meLid ? jid : meJid);
+          const ownMedia = await downloadInbound(mm);
           const ownOut = {
             type: 'own_message',
             id: m.key.id || '',
             chat: { id: jid, kind: kindOf(jid), title: chatTitles.get(jid) || '' },
+            from: { id: ownSenderId, name: m.pushName || '' },
+            key: m.key,
             text: textOf(mm),
+            media: ownMedia ? [ownMedia] : [],
             reply_to: replyToOf(mm),
             view_once: unwrapped.viewOnce,
             ts: tsMs,

@@ -640,6 +640,22 @@ def _wa_stamp_location(msg: ChatMessage, obj: dict[str, Any]) -> None:
     msg.meta["location"] = stamped
 
 
+def _wa_media_refs(obj: dict[str, Any]) -> list[MediaRef]:
+    """Media refs a bridge event carries (downloaded at arrival).
+    Owner turns use this too: a photo the owner drops in his
+    self-chat is a turn WITH media, exactly like anyone else's —
+    the own_message carve-outs used to build text-only turns and
+    silently drop the bytes the bridge had already fetched."""
+    return [
+        MediaRef(path=str(m.get("path") or ""),
+                 mime=str(m.get("mime") or ""),
+                 kind=str(m.get("kind") or "file"),
+                 is_voice=str(m.get("kind") or "") == "voice")
+        for m in (obj.get("media") or [])
+        if isinstance(m, dict) and m.get("path")
+    ]
+
+
 def _whatsapp_poll_shape_error(question: str,
                                options: list[str]) -> str:
     """WhatsApp's own poll shape rules, checked BEFORE any
@@ -801,6 +817,21 @@ class WhatsAppAdapter(ChatAdapter):
         #: its echo could still plausibly arrive.
         self._sent_ids: dict[str, float] = {}
         self._sent_ids_lock = threading.Lock()
+        #: Content marks for Devon's own sends, recorded at DISPATCH
+        #: (before the bridge ack): (chat user part, text hash) →
+        #: dispatch time. The id mark above only exists once the ack
+        #: lands, so an echo racing the ack — or a send whose ack was
+        #: lost, or one dispatched by a previous process — came back
+        #: through the self-chat carve-out as a fresh owner turn and
+        #: Devon answered herself (wave 18). The content mark closes
+        #: that race for plain reply text; command-shaped text is
+        #: never content-matched (see _was_own_reply), so an owner
+        #: /help can never be eaten by a guess. Bounded like
+        #: ``_sent_ids``; the window is short because an echo arrives
+        #: in seconds, and a longer window only risks eating the
+        #: owner typing the same words himself.
+        self._own_send_marks: dict[tuple[str, str], float] = {}
+        self._own_send_marks_lock = threading.Lock()
         #: Sends dispatched to the bridge whose ack was lost (a flap
         #: between the bridge send and its response): (chat jid, text)
         #: → dispatch time. A repeat of the same send inside the
@@ -2042,6 +2073,68 @@ class WhatsAppAdapter(ChatAdapter):
             ts = self._sent_ids.get(message_id)
         return ts is not None and (time.time() - ts) <= 600.0
 
+    #: How long a dispatch-time content mark can claim an echo.
+    _OWN_SEND_MARK_WINDOW_S = 180.0
+
+    @staticmethod
+    def _own_send_mark_key(chat_id: str, text: str) -> tuple[str, str]:
+        normalized = " ".join(str(text or "").split())
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        return (_jid_user_part(chat_id), digest)
+
+    def _note_own_send(self, chat_id: str, text: str) -> None:
+        """Mark one outbound send's content at dispatch time, so its
+        echo is recognised even when the ack (and its message id)
+        never lands. Never raises — marking must not break a send."""
+        if not chat_id or not str(text or "").strip():
+            return
+        try:
+            key = self._own_send_mark_key(chat_id, text)
+            now = time.time()
+            with self._own_send_marks_lock:
+                self._own_send_marks[key] = now
+                if len(self._own_send_marks) > 512:
+                    stale = [k for k, ts in self._own_send_marks.items()
+                             if now - ts > self._OWN_SEND_MARK_WINDOW_S]
+                    for k in stale:
+                        self._own_send_marks.pop(k, None)
+                    while len(self._own_send_marks) > 512:
+                        oldest = min(self._own_send_marks,
+                                     key=lambda k:
+                                     self._own_send_marks[k])
+                        self._own_send_marks.pop(oldest, None)
+        except Exception as exc:  # noqa: BLE001 - marking never breaks
+            record_failure(
+                "whatsapp.WhatsAppAdapter._note_own_send", exc)
+
+    def _was_own_reply(self, chat_id: str, text: str,
+                       message_id: str) -> bool:
+        """True when an own-account message is Devon's own reply
+        echoing back, not the owner typing.
+
+        Two proofs, strongest first: the bridge-assigned id this
+        adapter was acked with (``_was_sent_by_me``), then the
+        dispatch-time content mark for the same chat. The content
+        mark NEVER claims command-shaped text: if Devon once sent
+        the literal words "/help" and the owner then types /help in
+        the self-chat, the owner's command wins — a guessed echo
+        must never eat an explicit command (wave 18: the live
+        self-chat /help earned total silence). A command-shaped
+        echo with no acked id is therefore treated as the owner's,
+        which can at worst re-dispatch once; Devon's reply to it is
+        plain text and content-marked, so no loop forms."""
+        if self._was_sent_by_me(message_id):
+            return True
+        if not chat_id or not str(text or "").strip():
+            return False
+        if _is_command_text(text):
+            return False
+        key = self._own_send_mark_key(chat_id, text)
+        with self._own_send_marks_lock:
+            ts = self._own_send_marks.get(key)
+        return ts is not None and \
+            (time.time() - ts) <= self._OWN_SEND_MARK_WINDOW_S
+
     # ── unconfirmed dispatches (send-once across reconnects) ───────
     #: How long a dispatch with a lost ack stays guarded. Matches the
     #: ``_sent_ids`` window — the bridge's per-chat history reaches
@@ -2159,7 +2252,56 @@ class WhatsAppAdapter(ChatAdapter):
             name = _jid_user_part(self.user_jid)
         return name
 
-    def _is_self_chat(self, chat_id: str, kind: str) -> bool:
+    def _is_own_jid(self, jid: str) -> bool:
+        """True when *jid* is one of this account's own identities,
+        in any addressing form: device suffixes (``:4``) and the
+        ``@c.us`` / ``@s.whatsapp.net`` domain pair are addressing
+        detail, not identity — the exact-string match this replaces
+        missed ``234…:4@c.us`` against a status-learned
+        ``234…@s.whatsapp.net`` and filed the owner's own self-chat
+        /help as a stranger DM (wave 18). Domain-aware: an @lid
+        form is judged against the account LID, a phone form
+        against the phone JID, so a LID user part that happens to
+        equal a phone number proves nothing."""
+        jid = str(jid or "").strip()
+        user = _jid_user_part(jid)
+        if not user:
+            return False
+        if jid.endswith("@lid"):
+            return bool(self.user_lid) and \
+                user == _jid_user_part(self.user_lid)
+        if jid.endswith(("@s.whatsapp.net", "@c.us")):
+            return bool(self.user_jid) and \
+                user == _jid_user_part(self.user_jid)
+        return user in {_jid_user_part(self.user_jid),
+                        _jid_user_part(self.user_lid)} - {""}
+
+    def _learn_own_identity(self, *jids: str) -> None:
+        """Learn the account's own identities from a proven-own
+        event (an ``own_message`` feed entry, or a ``message``
+        whose key says fromMe): the sender of such an event IS the
+        paired account, so its JID forms are identity proof of the
+        same strength as a status event. Only fills blanks — a
+        status event stays authoritative and may replace — so a
+        bridge that never reports a LID in status still teaches the
+        adapter the LID the first time the owner writes from it,
+        instead of the self-chat staying unrecognised (and silent)
+        for the whole session."""
+        for jid in jids:
+            jid = str(jid or "").strip()
+            if not jid or not _jid_user_part(jid):
+                continue
+            if jid.endswith("@lid"):
+                if not self.user_lid:
+                    self.user_lid = jid
+            elif jid.endswith(("@s.whatsapp.net", "@c.us")):
+                if not self.user_jid:
+                    self.user_jid = jid
+
+    def _is_self_chat(self, chat_id: str, kind: str, *,
+                      proven_own: bool = False,
+                      sender_id: str = "",
+                      sender_alt: str = "") -> bool:
         """True when *chat_id* is this account's own "Message
         yourself" chat: a DM whose JID is one of the account's own
         identities — the phone JID (the ``user`` the bridge reports
@@ -2167,24 +2309,44 @@ class WhatsAppAdapter(ChatAdapter):
         account's LID (``lid`` in the same events): WhatsApp
         addresses the self-chat by whichever identity the account
         lives under, and the LID's user part never equals the
-        phone number, so both must be accepted. Groups and
-        broadcasts are never the self-chat, and while neither of
-        the account's own identities is known (no status event
-        yet, or a bridge that reports no LID) an @lid chat matches
-        nothing — the persist-only default is the safe side."""
-        if not chat_id or not (self.user_jid or self.user_lid):
+        phone number, so both must be accepted. Groups, channels
+        and broadcasts are never the self-chat.
+
+        Wave 18: status identity is no longer the ONLY proof. When
+        the event itself proves the paired account sent the
+        message (``proven_own`` — the bridge's own_message feed or
+        a key with fromMe) and the sender is the chat peer, the
+        chat can only be "Message yourself": nobody else is in it.
+        That proof holds before any status event, after an empty
+        status clobbered the learned identity, and on a LID
+        self-chat whose LID the bridge never reported — the three
+        shapes in which the owner's self-chat typing used to fall
+        to persist-only silence. Without proven_own, sender==chat
+        is just an ordinary DM and proves nothing."""
+        if not chat_id:
             return False
-        if (kind or "").strip().lower() == str(ChatKind.GROUP):
+        if (kind or "").strip().lower() in (
+                str(ChatKind.GROUP), str(ChatKind.CHANNEL)):
             return False
-        if chat_id.endswith("@g.us") or chat_id == "status@broadcast":
+        if chat_id.endswith(("@g.us", "@newsletter")) \
+                or chat_id == "status@broadcast":
             return False
-        chat_user = _jid_user_part(chat_id)
-        if not chat_user:
-            return False
-        return any(
-            mine and chat_user == mine
-            for mine in (_jid_user_part(self.user_jid),
-                         _jid_user_part(self.user_lid)))
+        if self._is_own_jid(chat_id):
+            return True
+        if proven_own:
+            chat_user = _jid_user_part(chat_id)
+            for sender in (sender_id, sender_alt):
+                sender = str(sender or "").strip()
+                if not sender or _jid_user_part(sender) != chat_user:
+                    continue
+                # Same user part in a compatible domain: phone
+                # forms (@c.us/@s.whatsapp.net) pair with each
+                # other, @lid pairs only with @lid.
+                chat_lid = chat_id.endswith("@lid")
+                sender_lid = sender.endswith("@lid")
+                if chat_lid == sender_lid:
+                    return True
+        return False
 
     # ── outbox ───────────────────────────────────────────────────────────
     def _chat_from_entry(self, entry: dict[str, Any]) -> ChatRef:
@@ -2341,8 +2503,31 @@ class WhatsAppAdapter(ChatAdapter):
         (_send_cmd_guarded): warm-up caps, burst refusal, and a
         latching stop on the first WhatsApp warning. Everything
         else (reads, edits, admin) goes straight to the raw path."""
-        if str((cmd or {}).get("cmd") or "") in _GUARD_SEND_CMDS:
-            return self._send_cmd_guarded(cmd, timeout=timeout)
+        # Dispatch-time own-reply mark (wave 18): record the content
+        # BEFORE the bridge can echo it back, so the echo is known
+        # even if it races the ack or the ack is lost. Every send
+        # path funnels through here — direct, outbox flush, media
+        # captions — so this is the one seam that sees them all.
+        _verb = str((cmd or {}).get("cmd") or "")
+        if _verb in _GUARD_SEND_CMDS:
+            # Every message-bearing verb, not just send/send_media:
+            # a poll Devon posts in the self-chat, a location, a
+            # forwarded message — each echoes back as an
+            # own_message, and an unmarked echo is a fresh owner
+            # turn she answers (the reply loop, generalized).
+            self._note_own_send(
+                str((cmd or {}).get("chat")
+                    or (cmd or {}).get("dest") or ""),
+                str((cmd or {}).get("text")
+                    or (cmd or {}).get("caption")
+                    or (cmd or {}).get("question")
+                    or (cmd or {}).get("name") or ""))
+            response = self._send_cmd_guarded(cmd, timeout=timeout)
+            # Acked ids from ANY send verb are own-reply proof
+            # (send_poll/send_location used to return their id to
+            # the caller without ever registering it here).
+            self._note_sent_ids(response)
+            return response
         return self._send_cmd_raw(cmd, timeout=timeout)
 
     def _send_cmd_guarded(self, cmd: dict[str, Any], *, timeout: float = 25.0) -> dict[str, Any]:
@@ -2473,24 +2658,38 @@ class WhatsAppAdapter(ChatAdapter):
         finally:
             self.connected.clear()
 
-    def _seen_inbound_redelivery(self, message_id: str) -> bool:
+    def _seen_inbound_redelivery(self, message_id: str,
+                                 chat_id: str = "") -> bool:
         """True when this platform message id already arrived
         inside the window — a bridge redelivery (reconnect
         replay), not a new message. Bounded (1024 ids, 600s);
         the window runs from first sight, so a replay an hour
-        later is a new event, not a drop. Never raises."""
+        later is a new event, not a drop. Never raises.
+
+        The key is chat-scoped (wave 18): WhatsApp stanza ids are
+        only unique inside a chat, and the bare-id key let an
+        unrelated group message eat the owner's self-chat /help
+        whole when the ids collided — one platform message, one
+        turn, but only within its own chat. The self-chat's two
+        addressing forms (phone JID / LID) canonicalise to one
+        scope, so the same self-chat message delivered under both
+        forms still dedupes exactly once."""
         from collections import OrderedDict
 
         seen = getattr(self, "_seen_inbound", None)
         if seen is None:
             seen = self._seen_inbound = OrderedDict()
+        scope = _jid_user_part(chat_id)
+        if scope and self._is_own_jid(chat_id):
+            scope = "self-chat"
+        key = f"{scope}\x00{message_id}" if scope else message_id
         now = time.time()
         try:
             while seen and next(iter(seen.values())) < now - 600.0:
                 seen.popitem(last=False)
-            if message_id in seen:
+            if key in seen:
                 return True
-            seen[message_id] = now
+            seen[key] = now
             while len(seen) > 1024:
                 seen.popitem(last=False)
         except Exception:  # noqa: BLE001 - dedupe never breaks intake
@@ -2511,8 +2710,22 @@ class WhatsAppAdapter(ChatAdapter):
                     pending[0].set()
             return
         if kind == "status":
-            self.user_jid = str(obj.get("user") or "")
-            self.user_lid = str(obj.get("lid") or "")
+            # Never clobber a learned identity with an empty one:
+            # both bridges broadcast status for closed/reconnecting/
+            # parked states, and before the first open (or after a
+            # flap) those payloads carry user=""/lid="". Assigning
+            # them wiped the identity the self-chat verdict keys
+            # off, so the owner's next self-chat message fell to
+            # persist-only silence until another open status
+            # happened to land (wave 18). An empty field means
+            # "not reported", never "the account has none" — the
+            # same rule user_name already followed below.
+            _user = str(obj.get("user") or "").strip()
+            if _user:
+                self.user_jid = _user
+            _lid = str(obj.get("lid") or "").strip()
+            if _lid:
+                self.user_lid = _lid
             # Bridge build identity (2026-11-12 view-once
             # diagnostic): record the program marker + build
             # block the bridge reports, so /health and /pair can
@@ -2628,7 +2841,7 @@ class WhatsAppAdapter(ChatAdapter):
             # first sight and both branches consult the one set.
             # One platform message, one turn.
             _mid = str(obj.get("id") or "")
-            if _mid and self._seen_inbound_redelivery(_mid):
+            if _mid and self._seen_inbound_redelivery(_mid, chat_id):
                 _log.info(
                     "whatsapp: dropping redelivered own_message %s",
                     _mid)
@@ -2641,9 +2854,28 @@ class WhatsAppAdapter(ChatAdapter):
             chat_kind = _kind_for_jid(
                 chat_id, str(chat.get("kind") or ""))
             message_id = str(obj.get("id") or "")
-            sent_by_me = self._was_sent_by_me(message_id)
-            if not sent_by_me and \
-                    self._is_self_chat(chat_id, chat_kind):
+            # The sender of an own_message IS the paired account —
+            # that provenance is identity proof. Learn from it
+            # (fills blanks only) and use it for the self-chat
+            # verdict, so recognition no longer depends solely on
+            # a status event having landed first (wave 18).
+            _own_from = obj.get("from") or {}
+            _own_sender = str(_own_from.get("id") or "")
+            _own_alt = str(_own_from.get("alt") or "")
+            _own_key = _wa_message_key(obj) or {}
+            if not _own_sender:
+                _own_sender = str(_own_key.get("participant") or "")
+            if not _own_alt:
+                _own_alt = str(_own_key.get("participantAlt") or "")
+            self._learn_own_identity(_own_sender, _own_alt)
+            _own_sender_id = self.user_jid or _own_sender or _own_alt
+            sent_by_me = self._was_own_reply(
+                chat_id, str(obj.get("text") or ""), message_id)
+            _is_status = chat_id == "status@broadcast"
+            if not sent_by_me and not _is_status and \
+                    self._is_self_chat(
+                        chat_id, chat_kind, proven_own=True,
+                        sender_id=_own_sender, sender_alt=_own_alt):
                 turn = ChatMessage(
                     chat=ChatRef(
                         platform=self.name,
@@ -2655,12 +2887,16 @@ class WhatsAppAdapter(ChatAdapter):
                     incoming=True,
                     text=str(obj.get("text") or ""),
                     sender=self._own_display_name(obj),
-                    sender_id=self.user_jid,
+                    sender_id=_own_sender_id,
                     message_id=message_id,
+                    media=_wa_media_refs(obj),
+                    reply_to=str(obj.get("reply_to") or ""),
                     ts=ts,
                 )
                 turn.meta["from_owner"] = True
                 turn.meta["self_chat"] = True
+                if obj.get("view_once"):
+                    turn.meta["view_once"] = True
                 _wa_stamp_quoted(turn, obj)
                 # A pin dropped in the self-chat is the
                 # WhatsApp shape of Flow B: it must reach the
@@ -2675,7 +2911,7 @@ class WhatsAppAdapter(ChatAdapter):
                     turn.meta["stale_replay"] = True
                 self._deliver(handler, turn)
                 return
-            if not sent_by_me \
+            if not sent_by_me and not _is_status \
                     and (chat_kind or "").strip().lower() in (
                         str(ChatKind.GROUP), str(ChatKind.DM)) \
                     and _is_command_text(str(obj.get("text") or "")):
@@ -2690,8 +2926,9 @@ class WhatsAppAdapter(ChatAdapter):
                     incoming=True,
                     text=str(obj.get("text") or ""),
                     sender=self._own_display_name(obj),
-                    sender_id=self.user_jid,
+                    sender_id=_own_sender_id,
                     message_id=message_id,
+                    media=_wa_media_refs(obj),
                     reply_to=str(obj.get("reply_to") or ""),
                     ts=ts,
                 )
@@ -2721,6 +2958,30 @@ class WhatsAppAdapter(ChatAdapter):
                 ts=ts,
             )
             msg.meta["own_message"] = True
+            # No silent swallow (wave 18): a persist-only own
+            # message names WHY it was not promoted, on the record
+            # and in the log, so a "she never answered" report is
+            # diagnosable from the journal instead of guesswork.
+            # The reasons are the deliberate disciplines: Devon's
+            # own reply echo, a status/channel surface that is
+            # never a command seat, or the owner's own conversation
+            # in a third-party chat (plain text / unknown slash).
+            if sent_by_me:
+                msg.meta["own_reply"] = True
+                _ignored = "own_reply_echo"
+            elif _is_status:
+                _ignored = "status_broadcast"
+            elif (chat_kind or "").strip().lower() == \
+                    str(ChatKind.CHANNEL):
+                _ignored = "channel"
+            elif str(obj.get("text") or "").strip().startswith("/"):
+                _ignored = "unknown_command"
+            else:
+                _ignored = "plain_own_text"
+            msg.meta["own_ignored_reason"] = _ignored
+            _log.info(
+                "whatsapp: own_message in %s persist-only (%s)",
+                chat_id, _ignored)
             # Owner-replied suppression (register #28): the quoted
             # target rides along so the runtime's ledger can mark
             # that exact message answered-by-owner.
@@ -2855,6 +3116,15 @@ class WhatsAppAdapter(ChatAdapter):
             msg.meta["service"] = "status_post"
             if poster_alt_id:
                 msg.meta["poster_alt_id"] = poster_alt_id
+            if self._is_own_jid(poster_id) \
+                    or self._is_own_jid(poster_alt_id):
+                # Both bridges drop the account's own statuses,
+                # but a bridge that forwards one must not get it
+                # saved/reacted to as somebody else's post: stamp
+                # the provenance so downstream can ignore it as
+                # our own system surface, never conversation.
+                msg.meta["own_message"] = True
+                msg.meta["from_owner"] = True
             if obj.get("view_once"):
                 msg.meta["view_once"] = True
             # Media the bridge reported WITHOUT a local path
@@ -2933,6 +3203,50 @@ class WhatsAppAdapter(ChatAdapter):
                 msg.meta["edited"] = True
                 msg.meta["envelope"] = _wa_envelope(
                     obj, msg.text)
+                # Own-account edits (wave 18 generalization): the
+                # edit feed carried no owner verdict at all, so
+                # (a) Devon editing her own progress message in
+                # the self-chat re-entered as an incoming turn,
+                # and (b) the owner editing a self-chat message
+                # INTO a command was a stranger DM edit — silent.
+                # Same verdicts as the message branch: Devon's
+                # acked/content-marked edit is persist-only; the
+                # owner's self-chat edit is a self-chat turn; his
+                # group/DM command edit is an owner command.
+                _edit_key = _wa_message_key(obj) or {}
+                _edit_proven = bool(_edit_key.get("fromMe"))
+                _edit_sender = msg.sender_id or str(
+                    _edit_key.get("participant") or "")
+                _edit_alt = str((obj.get("from") or {}).get("alt")
+                                or _edit_key.get(
+                                    "participantAlt") or "")
+                if _edit_proven:
+                    self._learn_own_identity(
+                        _edit_sender, _edit_alt)
+                if _edit_proven or self._is_own_jid(_edit_sender) \
+                        or self._is_own_jid(_edit_alt):
+                    msg.meta["from_owner"] = True
+                    if self._was_own_reply(chat_id, msg.text, mid):
+                        msg.incoming = False
+                        msg.meta["own_message"] = True
+                        msg.meta["own_reply"] = True
+                        msg.meta["own_ignored_reason"] = \
+                            "own_reply_echo"
+                    elif chat_id == "status@broadcast":
+                        msg.incoming = False
+                        msg.meta["own_message"] = True
+                        msg.meta["own_ignored_reason"] = \
+                            "status_broadcast"
+                    elif self._is_self_chat(
+                            chat_id, str(ref.kind or ""),
+                            proven_own=_edit_proven,
+                            sender_id=_edit_sender,
+                            sender_alt=_edit_alt):
+                        msg.meta["self_chat"] = True
+                    elif str(ref.kind or "").strip().lower() in (
+                            str(ChatKind.GROUP), str(ChatKind.DM)) \
+                            and _is_command_text(msg.text):
+                        msg.meta["owner_command"] = True
                 self._deliver(handler, msg)
         elif kind == "view_once_withheld":
             # The empty envelope (Nov 2026): a view-once reached
@@ -2943,14 +3257,14 @@ class WhatsAppAdapter(ChatAdapter):
             # trace row, so /vv can name it instead of reporting
             # "zero trace rows". Not conversation: empty text,
             # no media — the runtime consumes it after journaling.
-            _mid = str(obj.get("id") or "")
-            if _mid and self._seen_inbound_redelivery(_mid):
-                _log.info("whatsapp: dropping redelivered "
-                          "withheld view-once %s", _mid)
-                return
             chat = obj.get("chat") or {}
             chat_id = str(chat.get("id") or "")
             if not chat_id:
+                return
+            _mid = str(obj.get("id") or "")
+            if _mid and self._seen_inbound_redelivery(_mid, chat_id):
+                _log.info("whatsapp: dropping redelivered "
+                          "withheld view-once %s", _mid)
                 return
             ts = obj.get("ts") or 0
             try:
@@ -2980,9 +3294,7 @@ class WhatsAppAdapter(ChatAdapter):
             wa_msg.meta["view_once_media_missing"] = True
             wa_msg.meta["view_once_download_error"] = \
                 "withheld_by_whatsapp"
-            _own_ids = {v for v in (self.user_jid, self.user_lid)
-                        if v}
-            if _from_id and _from_id in _own_ids:
+            if _from_id and self._is_own_jid(_from_id):
                 wa_msg.meta["own_message"] = True
             self._deliver(handler, wa_msg)
         elif kind == "message":
@@ -2993,14 +3305,14 @@ class WhatsAppAdapter(ChatAdapter):
             # event kind and are never dropped here (the antiedit
             # layer owns them); the reply-claims content key
             # catches a redelivery that minted a fresh id.
-            _mid = str(obj.get("id") or "")
-            if _mid and self._seen_inbound_redelivery(_mid):
-                _log.info("whatsapp: dropping redelivered message %s",
-                          _mid)
-                return
             chat = obj.get("chat") or {}
             chat_id = str(chat.get("id") or "")
             if not chat_id:
+                return
+            _mid = str(obj.get("id") or "")
+            if _mid and self._seen_inbound_redelivery(_mid, chat_id):
+                _log.info("whatsapp: dropping redelivered message %s",
+                          _mid)
                 return
             ts = obj.get("ts") or 0
             try:
@@ -3095,12 +3407,75 @@ class WhatsAppAdapter(ChatAdapter):
             # own_message carve-out applies). Plain own text
             # stays as-him conversation — commands only.
             _from_id = str((obj.get("from") or {}).get("id") or "")
-            _own_ids = {v for v in (self.user_jid, self.user_lid)
-                        if v}
-            if _from_id and (_from_id in _own_ids
-                             or (_alt and _alt in _own_ids)):
+            # Wave 18 — the fromMe shape, first-class. Three proofs
+            # the sender is the paired account, any one sufficient:
+            # the key's own fromMe flag (the bridge's provenance,
+            # previously read for reactions and ignored here), or
+            # from.id / its alt form matching a learned own
+            # identity by user part (device suffix and @c.us forms
+            # included — the exact-string match missed both and
+            # filed the owner's self-chat /help as a stranger DM).
+            _key = _wa_key or {}
+            _proven_own = bool(_key.get("fromMe"))
+            _participant = str(_key.get("participant") or "")
+            _participant_alt = str(
+                _key.get("participantAlt") or "")
+            if _proven_own:
+                self._learn_own_identity(
+                    _from_id, _alt, _participant, _participant_alt)
+            _sender_own = _proven_own or self._is_own_jid(_from_id) \
+                or self._is_own_jid(_alt) \
+                or (_proven_own and (
+                    self._is_own_jid(_participant)
+                    or self._is_own_jid(_participant_alt)))
+            if _sender_own:
                 wa_msg.meta["from_owner"] = True
-                if _is_command_text(wa_msg.text):
+                _chat_kind = str(wa_msg.chat.kind or "")
+                _is_status = chat_id == "status@broadcast"
+                if self._was_own_reply(
+                        chat_id, wa_msg.text, wa_msg.message_id):
+                    # Devon's own reply echoing through the
+                    # message branch (the own_message branch always
+                    # checked this; this branch never did, so a
+                    # command-shaped echo re-dispatched as an owner
+                    # command — the reply loop). Persist-only,
+                    # exactly like the own_message echo.
+                    wa_msg.incoming = False
+                    wa_msg.meta["own_message"] = True
+                    wa_msg.meta["own_reply"] = True
+                    wa_msg.meta["own_ignored_reason"] = \
+                        "own_reply_echo"
+                    _log.info(
+                        "whatsapp: own reply echo in %s "
+                        "persist-only (message branch)", chat_id)
+                elif _is_status:
+                    # A status is never a command seat: the
+                    # account's own status text must not dispatch
+                    # as an owner command answered to
+                    # status@broadcast.
+                    wa_msg.incoming = False
+                    wa_msg.meta["own_message"] = True
+                    wa_msg.meta["own_ignored_reason"] = \
+                        "status_broadcast"
+                elif self._is_self_chat(
+                        chat_id, _chat_kind,
+                        proven_own=_proven_own,
+                        sender_id=_from_id or _participant,
+                        sender_alt=_alt or _participant_alt):
+                    # The self-chat arriving through the message
+                    # branch is the same first-class owner surface
+                    # as through own_message: stamp it, so gateway
+                    # and runtime owner verdicts agree on either
+                    # shape. Plain text is conversation here, not
+                    # only commands.
+                    wa_msg.meta["self_chat"] = True
+                    if not wa_msg.sender:
+                        wa_msg.sender = self._own_display_name(obj)
+                    if not wa_msg.sender_id:
+                        wa_msg.sender_id = self.user_jid or _from_id
+                elif _chat_kind.strip().lower() in (
+                        str(ChatKind.GROUP), str(ChatKind.DM)) \
+                        and _is_command_text(wa_msg.text):
                     wa_msg.meta["owner_command"] = True
             if ts and (time.time() - ts) > STALE_INBOUND_S:
                 # Offline-delivered / history-replayed on (re)connect:

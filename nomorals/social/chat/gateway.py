@@ -1157,7 +1157,38 @@ class ChatGateway:
             for name, a in self._snapshot_adapters().items()
             if "bot" in name or "personal" in name
         } - {""}
-        if is_own_system_notification(
+        # Owner commands are never system notifications (wave 18):
+        # a self-chat / owner_command turn whose text is a slash
+        # command is an explicit summons, even when the ledger
+        # fingerprint matches content Devon sent before (a menu
+        # line, an echoed "/help") or the text carries a banner
+        # shape. Eating it here was a silent no-reply on the
+        # owner's own command seat. The exemption needs the
+        # adapter's provenance stamps (self_chat / owner_command —
+        # only the paired account's own messages earn them) and
+        # yields to explicit system meta stamps, which only our
+        # own notification machinery sets. Plain banner/template
+        # text in the self-chat stays ignored exactly as before:
+        # that is the notification-echo shape this filter exists
+        # for, and the adapter already persist-onlys Devon's own
+        # reply echoes before they reach here.
+        _meta = message.meta or {}
+        # Generalized across surfaces (Stephanie: a report is an
+        # example of a class): the stamps are the WhatsApp shape,
+        # but the owner typing a slash command on ANY surface —
+        # Telegram Saved Messages / bot DM, Discord self-DM,
+        # local console — is the same explicit summons. is_owner
+        # here is the gateway's own verdict (owner chat DM,
+        # owner sender id, learned owner, adapter stamps), never
+        # a stranger's claim.
+        _owner_command_turn = bool(
+            message.incoming
+            and is_owner
+            and str(message.text or "").strip().startswith("/")
+            and not any(_meta.get(k) for k in (
+                "system_notification", "notification_event_id",
+                "notification_class", "own_system_notification")))
+        if not _owner_command_turn and is_own_system_notification(
                 message, own_sender_ids=_own_bot_ids,
                 ledger=getattr(self, "notification_ledger", None)):
             mark_system_notification(message)
@@ -1247,6 +1278,30 @@ class ChatGateway:
                 handler(message)
             except Exception as exc:  # noqa: BLE001 - brain errors must not kill the feed
                 _log.exception("inbound brain failed for %s: %s", message.chat.key, exc)
+                # No silent no-reply (wave 18): an owner command on
+                # his own seat (WhatsApp self-chat / owner_command)
+                # that dies in the brain earns one honest error
+                # ack in the same chat, not total silence. Scoped
+                # to owner-provenance turns only — a stranger's
+                # failed turn gets no new outbound surface — and
+                # best-effort: the ack itself must never raise
+                # into the feed. The adapter marks the ack as an
+                # own send, so its echo cannot loop back as a turn.
+                _meta = message.meta or {}
+                if message.incoming and is_owner and (
+                        _meta.get("self_chat") is True
+                        or _meta.get("owner_command") is True
+                        or str(getattr(message.chat, "kind", "")
+                               or "") == "dm"):
+                    try:
+                        self.send(
+                            message.chat.platform, message.chat,
+                            "⚠️ I hit an error handling that — "
+                            "it's logged. Try again in a moment.")
+                    except Exception as ack_exc:  # noqa: BLE001
+                        _log.debug(
+                            "owner error ack failed for %s: %s",
+                            message.chat.key, ack_exc)
         # Console mirror: rich inbound card on the local terminal.
         # Best-effort, never raises, never blocks.
         mirror = self.console_mirror

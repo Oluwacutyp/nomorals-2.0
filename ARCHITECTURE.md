@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 124 packages, 175 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 125 packages, 175 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-22, wave-14M): 253 `nm` CLI commands with
@@ -309,7 +309,7 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 124 packages (measured 2026-12-22, wave-14 layering sync;
+`nomorals/` holds 125 packages (measured 2026-12-22, wave-14 layering sync;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
 re-asserts the count and that every package has a layer on every run;
 `music/` shipped unmapped and was layered L4 in the 2026-12-12
