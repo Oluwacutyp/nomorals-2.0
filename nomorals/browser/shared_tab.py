@@ -188,16 +188,75 @@ class TabControlLease:
 
 
 class _Call:
-    """One marshalled call: the work + where the answer goes."""
+    """One marshalled call: the work + where the answer goes.
 
-    __slots__ = ("fn", "args", "kwargs", "result")
+    ``priority`` orders the owner-thread queue (close > owner/read >
+    mutation, aging below the close band so nothing starves);
+    ``deadline`` is when the caller stops waiting — a call still
+    queued past it is SKIPPED, never executed late (a click landing
+    a minute after its caller gave up is a side effect nobody
+    asked for anymore); ``mutating`` calls re-check the lease at
+    execution time, not just queue time.
+    """
+
+    __slots__ = ("fn", "args", "kwargs", "result", "priority",
+                 "deadline", "mutating", "enqueued_at", "seq")
 
     def __init__(self, fn: Any, args: tuple[Any, ...],
-                 kwargs: dict[str, Any]) -> None:
+                 kwargs: dict[str, Any], *, priority: int = 0,
+                 deadline: float = 0.0, mutating: bool = False,
+                 seq: int = 0) -> None:
         self.fn = fn
         self.args = args
         self.kwargs = kwargs
         self.result: queue.Queue = queue.Queue(maxsize=1)
+        self.priority = int(priority)
+        self.deadline = float(deadline or 0.0)
+        self.mutating = bool(mutating)
+        self.enqueued_at = time.monotonic()
+        self.seq = int(seq)
+
+
+class _CallQueue:
+    """Priority queue for the tab owner thread, with aging."""
+
+    def __init__(self) -> None:
+        self._items: list[_Call] = []
+        self._cond = threading.Condition()
+        self._seq = 0
+
+    def put(self, call: _Call) -> None:
+        with self._cond:
+            self._seq += 1
+            call.seq = self._seq
+            self._items.append(call)
+            self._cond.notify_all()
+
+    def get(self, timeout: float = 0.2) -> _Call:
+        with self._cond:
+            if not self._items:
+                self._cond.wait(timeout=timeout)
+            if not self._items:
+                raise queue.Empty
+            now = time.monotonic()
+            def eff(c: _Call) -> float:
+                if c.priority >= 100:
+                    return float(c.priority)
+                aged = c.priority + (now - c.enqueued_at) / 5.0
+                return min(99.0, aged)
+            best = min(range(len(self._items)),
+                       key=lambda i: (-eff(self._items[i]),
+                                      self._items[i].seq))
+            return self._items.pop(best)
+
+    def drain_pending(self) -> list[_Call]:
+        with self._cond:
+            items, self._items = self._items, []
+            return items
+
+    def depth(self) -> int:
+        with self._cond:
+            return len(self._items)
 
 
 class SharedTab:
@@ -229,7 +288,9 @@ class SharedTab:
         self._tab = tab
         self._timeout = max(1.0, float(call_timeout_s))
         self.lease = lease or TabControlLease()
-        self._queue: queue.Queue[Any] = queue.Queue()
+        self.stats = {"calls": 0, "errors": 0, "skipped_expired": 0,
+                      "lease_refused": 0, "timeouts": 0}
+        self._queue = _CallQueue()
         self._closed = threading.Event()
         self._thread = threading.Thread(
             target=self._owner_loop, daemon=True,
@@ -267,7 +328,9 @@ class SharedTab:
         shared._tab = None
         shared._timeout = max(1.0, float(call_timeout_s))
         shared.lease = TabControlLease()
-        shared._queue: queue.Queue[Any] = queue.Queue()
+        shared.stats = {"calls": 0, "errors": 0, "skipped_expired": 0,
+                        "lease_refused": 0, "timeouts": 0}
+        shared._queue = _CallQueue()
         shared._closed = threading.Event()
         shared._thread = threading.Thread(
             target=shared._owner_loop, daemon=True,
@@ -306,8 +369,24 @@ class SharedTab:
                 call = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if call is self._STOP:
+            if call.fn is self._STOP:
                 return
+            if call.deadline and time.monotonic() > call.deadline:
+                self.stats["skipped_expired"] += 1
+                call.result.put(("error", ControlError(
+                    "tab call expired in queue — skipped, not "
+                    "executed late")))
+                continue
+            if call.mutating:
+                # Lease re-check at EXECUTION: a mutation queued
+                # while the agent held the lease must not land after
+                # the owner took the tab back.
+                try:
+                    self.lease.require(HOLDER_AGENT)
+                except ControlError as exc:
+                    self.stats["lease_refused"] += 1
+                    call.result.put(("error", exc))
+                    continue
             try:
                 fn = call.fn
                 if isinstance(fn, str):
@@ -317,11 +396,15 @@ class SharedTab:
                     outcome = fn(*call.args, **call.kwargs)
                 else:
                     raise TypeError(f"not callable: {fn!r}")
+                self.stats["calls"] += 1
                 call.result.put(("ok", outcome))
             except BaseException as exc:  # noqa: BLE001 - re-raised
+                self.stats["errors"] += 1
                 call.result.put(("error", exc))
 
-    def call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    def call(self, fn: Any, *args: Any, priority: int = 0,
+             owner: bool = False, mutating: bool = False,
+             **kwargs: Any) -> Any:
         """Run ``fn`` on the owner thread and return its result.
 
         ``fn`` is a method name on the wrapped tab, or any
@@ -331,11 +414,15 @@ class SharedTab:
         if self._closed.is_set() or not self._thread.is_alive():
             raise ControlError(
                 "the tab's owner thread is gone — the tab is closed")
-        work = _Call(fn, args, kwargs)
+        work = _Call(fn, args, kwargs,
+                     priority=50 if owner else priority,
+                     deadline=time.monotonic() + self._timeout,
+                     mutating=mutating)
         self._queue.put(work)
         try:
             kind, value = work.result.get(timeout=self._timeout)
         except queue.Empty as exc:
+            self.stats["timeouts"] += 1
             raise ControlError(
                 f"tab call {fn!r} timed out after "
                 f"{self._timeout:g}s — the tab may be stuck") from exc
@@ -355,8 +442,17 @@ class SharedTab:
             return
         self._closed.set()
         tab, self._tab = self._tab, None
+        # Pending callers fail fast instead of waiting out their
+        # full call timeout behind a closing tab.
+        for pending in self._queue.drain_pending():
+            try:
+                pending.result.put_nowait(("error", ControlError(
+                    "tab closed while the call was queued")))
+            except queue.Full:
+                pass
         if tab is not None and self._thread.is_alive():
-            work = _Call(lambda tab=tab: tab.close(), (), {})
+            work = _Call(lambda tab=tab: tab.close(), (), {},
+                         priority=100)
             self._queue.put(work)
             try:
                 work.result.get(timeout=10)
@@ -364,8 +460,16 @@ class SharedTab:
                 pass
             except Exception:  # noqa: BLE001 - close never raises
                 _log.debug("shared tab close failed", exc_info=True)
-        self._queue.put(self._STOP)
+        self._queue.put(_Call(self._STOP, (), {}, priority=100))
         self._thread.join(timeout=5)
+
+    def queue_depth(self) -> int:
+        return self._queue.depth()
+
+    def metrics(self) -> dict[str, Any]:
+        return {**self.stats, "queue_depth": self.queue_depth(),
+                "holder": self.lease.holder,
+                "closed": self._closed.is_set()}
 
     # -- lease-guarded proxy ----------------------------------------------------
     @property
@@ -418,7 +522,9 @@ class SharedTab:
         if tab is None or self._closed.is_set() \
                 or not self._thread.is_alive():
             raise ControlError("the tab is closed")
-        work = _Call(lambda tab=tab: getattr(tab, name), (), {})
+        work = _Call(lambda tab=tab: getattr(tab, name), (), {},
+                     priority=5,
+                     deadline=time.monotonic() + self._timeout)
         self._queue.put(work)
         try:
             kind, value = work.result.get(timeout=self._timeout)
@@ -448,14 +554,14 @@ class SharedTab:
             return self._read_attr(name)
         if name in READ_METHODS:
             def _read_call(*args: Any, **kwargs: Any) -> Any:
-                return self.call(name, *args, **kwargs)
+                return self.call(name, *args, priority=5, **kwargs)
             return _read_call
 
         def _guarded_call(*args: Any, **kwargs: Any) -> Any:
             # Devon is the only Playwright caller: a mutating call
             # needs her lease, or it never reaches the tab.
             self.lease.require(HOLDER_AGENT)
-            return self.call(name, *args, **kwargs)
+            return self.call(name, *args, mutating=True, **kwargs)
         return _guarded_call
 
     # -- agent bracket ------------------------------------------------------------

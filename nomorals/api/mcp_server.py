@@ -430,8 +430,33 @@ class _Subscription:
     def __init__(self, sub_id: str, filter_: dict[str, Any]) -> None:
         self.id = sub_id
         self.filter = filter_
-        self.queue: queue.Queue = queue.Queue()
+        # Bounded with drop-oldest: a slow/dead subscriber used to
+        # grow this queue without limit (memory DoS by notification
+        # flood).  1000 frames is far past any live consumer's lag;
+        # drops are counted, never silent.  Owner override via
+        # NM_MCP_SUBSCRIPTION_QUEUE (0 = unbounded).
+        try:
+            bound = int(os.environ.get(
+                "NM_MCP_SUBSCRIPTION_QUEUE", "1000") or 1000)
+        except ValueError:
+            bound = 1000
+        self.queue: queue.Queue = queue.Queue(maxsize=max(0, bound))
+        self.dropped = 0
         self.closed = threading.Event()
+
+    def offer(self, frame: dict[str, Any]) -> None:
+        try:
+            self.queue.put_nowait(frame)
+        except queue.Full:
+            try:
+                self.queue.get_nowait()
+            except queue.Empty:
+                pass
+            self.dropped += 1
+            try:
+                self.queue.put_nowait(frame)
+            except queue.Full:
+                pass
 
 
 class MCPServer:
@@ -708,8 +733,8 @@ class MCPServer:
             meta[_META_SUBSCRIPTION_ID] = sub.id
             tagged["_meta"] = meta
             try:
-                sub.queue.put_nowait({"jsonrpc": "2.0", "method": method,
-                                      "params": tagged})
+                sub.offer({"jsonrpc": "2.0", "method": method,
+                           "params": tagged})
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1091,15 +1116,76 @@ class MCPServer:
                      principal: Any = None,
                      session: _Session | None = None,
                      headers: dict[str, Any] | None = None) -> Any:
-        if isinstance(msgs, list):
-            if not msgs:
-                return self._err(None, INVALID_REQUEST, "empty batch")
-            out = [self.dispatch(m, emit, principal=principal,
+        """One message or a batch.  Batch members run in parallel on
+        priority lanes (responses keep input order): a slow tools/call
+        no longer serialises every other request in the batch, ping
+        rides the reserved interactive lane, same-tool calls keep FIFO
+        (one tool, never overlapped with itself), and ordering-
+        sensitive methods (initialize, notifications/*,
+        subscriptions/listen) are sequential barriers exactly as
+        before."""
+        if not isinstance(msgs, list):
+            return self.dispatch(msgs, emit, principal=principal,
                                  session=session, headers=headers)
-                   for m in msgs]
+        if not msgs:
+            return self._err(None, INVALID_REQUEST, "empty batch")
+        if len(msgs) == 1:
+            out = [self.dispatch(msgs[0], emit, principal=principal,
+                                 session=session, headers=headers)]
             return [r for r in out if r is not None]
-        return self.dispatch(msgs, emit, principal=principal,
-                             session=session, headers=headers)
+        barriers = ("initialize", "subscriptions/listen")
+        results: list[Any] = [None] * len(msgs)
+        segment: list[int] = []
+
+        def flush() -> None:
+            if not segment:
+                return
+            if len(segment) == 1:
+                i = segment[0]
+                results[i] = self.dispatch(
+                    msgs[i], emit, principal=principal,
+                    session=session, headers=headers)
+            else:
+                from ..core.lanes import (INTERACTIVE, STANDARD,
+                                          PriorityLaneExecutor)
+
+                lanes = PriorityLaneExecutor(
+                    workers=min(len(segment), 32),
+                    thread_name_prefix="mcp-batch")
+                try:
+                    futures = {}
+                    for i in segment:
+                        m = msgs[i] if isinstance(msgs[i], dict) else {}
+                        method = str(m.get("method") or "")
+                        params = m.get("params") or {}
+                        tool = (str(params.get("name") or "")
+                                if method == "tools/call"
+                                and isinstance(params, dict) else "")
+                        futures[i] = lanes.submit(
+                            self.dispatch, msgs[i], emit,
+                            principal=principal, session=session,
+                            headers=headers,
+                            priority=(INTERACTIVE if method in
+                                      ("ping", "server/discover")
+                                      else STANDARD),
+                            key=f"mcp:{tool}" if tool else None)
+                    for i, future in futures.items():
+                        results[i] = future.result()
+                finally:
+                    lanes.shutdown(wait=True)
+            segment.clear()
+
+        for i, m in enumerate(msgs):
+            method = str(m.get("method") or "") if isinstance(m, dict) else ""
+            if method in barriers or method.startswith("notifications/"):
+                flush()
+                results[i] = self.dispatch(
+                    m, emit, principal=principal, session=session,
+                    headers=headers)
+            else:
+                segment.append(i)
+        flush()
+        return [r for r in results if r is not None]
 
     # ── method handlers ────────────────────────────────────────────────
     def _handle(self, method: str, params: dict[str, Any],
@@ -1360,12 +1446,18 @@ class MCPServer:
         self._report_progress(progress_token, 1, message=f"running {name}")
         try:
             if handler is not None:
-                return handler(arguments)
-            # Native registry tool (strip the configured prefix).
-            prefix = str(self._opt("server_tool_prefix", "") or "")
-            tool_name = name[len(prefix):] if prefix and \
-                name.startswith(prefix) else name
-            return self._call_registry_tool(tool_name, arguments)
+                result = handler(arguments)
+            else:
+                # Native registry tool (strip the configured prefix).
+                prefix = str(self._opt("server_tool_prefix", "") or "")
+                tool_name = name[len(prefix):] if prefix and \
+                    name.startswith(prefix) else name
+                result = self._call_registry_tool(tool_name, arguments)
+            if isinstance(result, dict) and result.get("isError"):
+                # Error results returned (not raised) must still
+                # surface on the logging channel the client opted into.
+                self._notify("error", f"tool {name} failed")
+            return result
         except (_InputRequired, _ListenStream):
             # Not failures: an input_required result is the answer,
             # and a listen stream belongs to the transport loop.
@@ -1374,7 +1466,10 @@ class MCPServer:
             if exc.code == MISSING_CAPABILITY:
                 # Protocol-level: the client lacks a capability the
                 # request needs. That is a JSON-RPC error, not a tool
-                # result — let dispatch turn it into one.
+                # result — let dispatch turn it into one.  Still log-
+                # notify: a silently failing tool call is exactly what
+                # logging/setLevel exists to surface.
+                self._notify("error", f"tool {name} failed: {exc}")
                 raise
             self._notify("error", f"tool {name} failed: {exc}")
             return self._tool_error(str(exc))
@@ -2033,9 +2128,21 @@ class MCPServer:
         concurrency = str(self._opt("server_concurrency",
                                     "concurrent")).lower()
         max_workers = int(self._opt("server_max_workers", 0) or 0)
-        semaphore = (threading.Semaphore(max_workers)
-                     if max_workers > 0 else None)
-        workers: list[threading.Thread] = []
+        # Priority lanes, not a thread per message behind a semaphore:
+        # the old shape spawned unbounded threads (kept in a list that
+        # only grew) and ping queued behind slow tool calls on a
+        # semaphore with no priority.  Lanes give profile-aware width
+        # (server_max_workers pins it), a reserved interactive lane so
+        # ping/initialize/cancel never starve, per-tool FIFO, aging
+        # so background work is delayed, never starved forever.
+        lanes = None
+        if concurrency != "sequential":
+            from ..core.lanes import PriorityLaneExecutor
+
+            lanes = PriorityLaneExecutor(
+                workers=max_workers or None,
+                thread_name_prefix="mcp-stdio")
+        futures: list[Any] = []
 
         def handle(msg: Any) -> None:
             try:
@@ -2105,19 +2212,26 @@ class MCPServer:
                         ("result" in msg or "error" in msg):
                     self.handle_client_response(session, msg)
                     continue
-                if concurrency == "sequential":
+                if concurrency == "sequential" or lanes is None:
                     handle(msg)
                 else:
-                    def _run(m: Any = msg) -> None:
-                        if semaphore is not None:
-                            with semaphore:
-                                handle(m)
-                        else:
-                            handle(m)
-                    worker = threading.Thread(
-                        target=_run, name="mcp-stdio-worker", daemon=True)
-                    workers.append(worker)
-                    worker.start()
+                    from ..core.lanes import INTERACTIVE, STANDARD
+
+                    method = (str(msg.get("method") or "")
+                              if isinstance(msg, dict) else "")
+                    params = (msg.get("params") or {}
+                              if isinstance(msg, dict) else {})
+                    tool = (str(params.get("name") or "")
+                            if method == "tools/call"
+                            and isinstance(params, dict) else "")
+                    futures[:] = [f for f in futures if not f.done()]
+                    futures.append(lanes.submit(
+                        handle, msg,
+                        priority=(INTERACTIVE if method in (
+                            "ping", "initialize", "server/discover",
+                            "notifications/cancelled",
+                            "notifications/initialized") else STANDARD),
+                        key=f"mcp-stdio:{tool}" if tool else None))
         except (BrokenPipeError, ConnectionResetError):
             _log.info("mcp: stdio client disconnected")
         # EOF: tell listen streams the client is gone, then drain
@@ -2125,8 +2239,8 @@ class MCPServer:
         # reading responses. No timeout: the client owns
         # the process lifetime and can kill a hung tool.
         self._shutdown.set()
-        for worker in workers:
-            worker.join()
+        if lanes is not None:
+            lanes.shutdown(wait=True)  # drain in-flight, then stop
         _log.info("mcp: stdio EOF, shutting down")
         return 0
 

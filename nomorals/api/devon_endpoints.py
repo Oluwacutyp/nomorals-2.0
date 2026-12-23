@@ -59,7 +59,7 @@ means unlimited, which is the default):
   ``DEVON_ENDPOINTS_ALLOW_MOCK=1`` (let the deterministic offline mock
   provider answer chat — for tests and offline boxes; never on by default),
   ``DEVON_ENDPOINTS_MAX_BODY_MB`` (default 0 = unlimited),
-  ``DEVON_ENDPOINTS_WORKERS`` (default 4 job workers),
+  ``DEVON_ENDPOINTS_WORKERS`` (default 0 = profile-aware lane width),
   ``DEVON_ENDPOINTS_JOB_TTL_HOURS`` (default 0 = keep jobs until deleted).
 
 Run it: ``python -m nomorals.api.devon_endpoints [--host H] [--port P]``.
@@ -81,7 +81,6 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -145,7 +144,7 @@ class Config:
     token: str = ""
     allow_mock: bool = False
     max_body_mb: int = 0  # 0 = unlimited (the default: no hard caps)
-    workers: int = 4
+    workers: int = 0  # 0 = profile-aware lane width
     job_ttl_hours: int = 0  # 0 = keep until deleted
 
     @classmethod
@@ -157,7 +156,7 @@ class Config:
             allow_mock=os.environ.get(
                 "DEVON_ENDPOINTS_ALLOW_MOCK", "") == "1",
             max_body_mb=_env_int("DEVON_ENDPOINTS_MAX_BODY_MB", 0),
-            workers=max(1, _env_int("DEVON_ENDPOINTS_WORKERS", 4)),
+            workers=max(0, _env_int("DEVON_ENDPOINTS_WORKERS", 0)),
             job_ttl_hours=_env_int("DEVON_ENDPOINTS_JOB_TTL_HOURS", 0),
         )
 
@@ -202,7 +201,10 @@ class JobStore:
     def _write(self, job: dict[str, Any]) -> None:
         job["updated_at"] = time.time()
         path = self.jobs_dir / f"{job['id']}.json"
-        tmp = path.with_suffix(".tmp")
+        # Unique tmp per writer: a shared .tmp name let concurrent
+        # updates interleave into a torn job file.
+        tmp = path.with_name(
+            f".{job['id']}.{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(job, indent=2, default=str),
                        encoding="utf-8")
         tmp.replace(path)
@@ -218,19 +220,52 @@ class JobStore:
         except Exception:
             return None
 
+    #: Terminal states are final: a cancelled job must not flip to
+    #: completed when its worker finishes, nor a completed job to
+    #: cancelled by a late DELETE.
+    TERMINAL = frozenset({"completed", "failed", "cancelled"})
+
     def update(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
         with self._lock:
             job = self.get(job_id)
             if job is None:
                 return None
+            if job.get("status") in self.TERMINAL and \
+                    fields.get("status") not in (None, job.get("status")):
+                return job  # terminal wins; late transitions ignored
             job.update(fields)
             self._write(job)
             return job
 
+    def recover_orphans(self) -> int:
+        """Fail jobs a previous process left queued/running.
+
+        Their worker died with that process; without recovery they
+        poll as running forever — a stale outcome never graded.
+        Called once at service start, before any new job exists."""
+        recovered = 0
+        for job in self.list(limit=100000):
+            if job.get("status") in ("queued", "running"):
+                self.update(
+                    job["id"], status="failed",
+                    error={"code": "interrupted_by_restart",
+                           "message": "job was "
+                           f"{job.get('status')} when the service "
+                           "restarted; resubmit to run it again"})
+                recovered += 1
+        return recovered
+
     def list(self, kind: str = "", limit: int = 50) -> list[dict[str, Any]]:
         out = []
+
+        def _mtime(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0.0  # deleted mid-listing: sort last, skip below
+
         for path in sorted(self.jobs_dir.glob("*.json"),
-                           key=lambda p: p.stat().st_mtime, reverse=True):
+                           key=_mtime, reverse=True):
             try:
                 job = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
@@ -442,16 +477,62 @@ class DevonEndpoints:
         self.config = config or Config.from_env()
         self.config.check_bind()
         self.jobs = JobStore(self.config.home)
+        self.recovered_jobs = self.jobs.recover_orphans()
         self._router: Any = None
         self._router_error: str = ""
-        self._executor = ThreadPoolExecutor(
-            max_workers=self.config.workers,
+        # Priority lanes: long video renders must not starve image /
+        # download jobs behind one FIFO pool; per-kind FIFO, aging,
+        # reserved interactive lane, profile-aware width (explicit
+        # DEVON_ENDPOINTS_WORKERS pins it, owner override).
+        from ..core.lanes import PriorityLaneExecutor
+
+        self._executor = PriorityLaneExecutor(
+            workers=self.config.workers or None,
             thread_name_prefix="devon-endpoints-job")
         self._started = time.time()
 
     # -- plumbing ------------------------------------------------------
 
+    def _submit_job(self, kind: str, fn: Any, job_id: str) -> Any:
+        from ..core.lanes import STANDARD
+
+        return self._executor.submit(
+            fn, job_id, priority=STANDARD, key=f"devon-job:{kind}")
+
     def dispatch(self, method: str, request: Request) -> tuple[int, str, bytes]:
+        started = time.monotonic()
+        try:
+            status, ctype, body = self._dispatch_inner(method, request)
+        except HttpError as exc:
+            self._learn(method, request.path, exc.status, started)
+            raise
+        except Exception:
+            self._learn(method, request.path, 500, started)
+            raise
+        self._learn(method, request.path, status, started)
+        return status, ctype, body
+
+    @staticmethod
+    def _learn(method: str, path: str, status: int,
+               started: float) -> None:
+        """Every Devon-endpoint outcome teaches the api department,
+        true labels (401 denied=access, 5xx errored, 4xx failure).
+        /health probes do no work and are not recorded."""
+        if path in ("/health", "/ready"):
+            return
+        try:
+            from .department import note_dispatch
+
+            # Collapse id segments so job ids cannot explode the
+            # learning ledger's action cardinality.
+            route = re.sub(r"/(image|video|download)_[0-9a-f]+",
+                           r"/{job_id}", path)
+            note_dispatch(method, route, status,
+                          latency_ms=(time.monotonic() - started) * 1000)
+        except Exception:  # noqa: BLE001 - learning never breaks serving
+            pass
+
+    def _dispatch_inner(self, method: str, request: Request) -> tuple[int, str, bytes]:
         """Route one request. Returns ``(status, content_type, body)``."""
         if not self._authorized(request):
             raise HttpError(401, "unauthorized",
@@ -771,7 +852,7 @@ class DevonEndpoints:
                   "width": width, "height": height,
                   "seed": body.get("seed")}
         job = self.jobs.new("image", params)
-        self._executor.submit(self._run_image_job, job["id"])
+        self._submit_job("image", self._run_image_job, job["id"])
         return 202, "application/json", _json_bytes({
             "id": job["id"], "object": "image.job", "status": "queued",
             "poll": f"/v1/jobs/{job['id']}",
@@ -914,7 +995,7 @@ class DevonEndpoints:
         params = {"prompt": prompt, "model": model, "seconds": seconds,
                   "size": size, "input_reference": input_reference}
         job = self.jobs.new("video", params)
-        self._executor.submit(self._run_video_job, job["id"])
+        self._submit_job("video", self._run_video_job, job["id"])
         return 202, "application/json", _json_bytes(
             self._video_object(job))
 
@@ -1261,7 +1342,7 @@ class DevonEndpoints:
                               "yt-dlp is not installed on this box",
                               "pip install yt-dlp") from None
         job = self.jobs.new("download", {"url": url})
-        self._executor.submit(self._run_download_job, job["id"])
+        self._submit_job("download", self._run_download_job, job["id"])
         return 202, "application/json", _json_bytes({
             "id": job["id"], "object": "download.job", "status": "queued",
             "poll": f"/v1/jobs/{job['id']}"})

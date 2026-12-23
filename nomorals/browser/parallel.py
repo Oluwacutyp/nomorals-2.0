@@ -75,7 +75,9 @@ class LongTask:
 def parallel_reads(urls: list[str], *,
                    fetch: Callable[[str], dict[str, Any]],
                    guard: Callable[[str], Any] | None = None,
-                   workers: int | None = None) -> list[dict[str, Any]]:
+                   workers: int | None = None,
+                   owner: bool = False,
+                   timeout: float | None = None) -> list[dict[str, Any]]:
     """Independent READS in parallel — really parallel.
 
     One worker thread per URL by default (``workers`` caps the pool
@@ -90,9 +92,15 @@ def parallel_reads(urls: list[str], *,
     urls = list(urls or [])
     if not urls:
         return []
+    # Dedupe identical URLs: fetching the same page N times in one
+    # batch wastes slots other groups could use.  Order preserved,
+    # every input position gets its row.
+    unique = list(dict.fromkeys(urls))
     if guard is None:
         from .concurrency import shared_limiter
-        guard = shared_limiter().slot
+        limiter = shared_limiter()
+        def guard(url: str) -> Any:  # type: ignore[no-redef]
+            return limiter.slot(url, timeout=timeout, owner=owner)
 
     def _one(url: str) -> dict[str, Any]:
         try:
@@ -102,14 +110,16 @@ def parallel_reads(urls: list[str], *,
             return {"ok": False, "url": url,
                     "error": f"{type(exc).__name__}: {exc}"}
 
-    pool_size = len(urls) if not workers or int(workers) <= 0 \
-        else min(int(workers), len(urls))
+    pool_size = len(unique) if not workers or int(workers) <= 0 \
+        else min(int(workers), len(unique))
     if pool_size == 1:
-        return [_one(urls[0])]
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=pool_size,
-                            thread_name_prefix="browser-read") as pool:
-        return list(pool.map(_one, urls))
+        rows = {unique[0]: _one(unique[0])}
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=pool_size,
+                                thread_name_prefix="browser-read") as pool:
+            rows = dict(zip(unique, pool.map(_one, unique)))
+    return [rows[url] for url in urls]
 
 
 class LongTaskRunner:
@@ -148,11 +158,22 @@ class LongTaskRunner:
             task.state.update(result.get("state", {}) or {})
             task.step += 1
             if self._checkpoint is not None:
-                self._checkpoint(task)
+                try:
+                    self._checkpoint(task)
+                except Exception as exc:  # noqa: BLE001
+                    # Checkpoint failure is reported, not fatal and
+                    # never silent: the step ran, durability did not.
+                    result = {**result,
+                              "checkpoint_error":
+                                  f"{type(exc).__name__}: {exc}"}
             if self._on_progress is not None:
-                self._on_progress({"task": task.name, "step": task.step,
-                                   "of": len(task.steps),
-                                   "ok": bool(result.get("ok", True))})
+                try:
+                    self._on_progress(
+                        {"task": task.name, "step": task.step,
+                         "of": len(task.steps),
+                         "ok": bool(result.get("ok", True))})
+                except Exception:  # noqa: BLE001 - progress is a bonus
+                    pass
             if not result.get("ok", True):
                 if result.get("needs_owner"):
                     return {"ok": False, "handoff": DesignedHandoff(

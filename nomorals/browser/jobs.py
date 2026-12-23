@@ -535,7 +535,22 @@ class BrowserJobManager:
 
     def __init__(self, *, notifier: Notifier | None = None,
                  db: Any = None,
-                 recipe_store: Any = None) -> None:
+                 recipe_store: Any = None,
+                 max_concurrent: int = 0,
+                 retention: int = 200) -> None:
+        # max_concurrent=0 = unlimited (owner default: many browsers
+        # at once, no hard cap).  When set, jobs queue in fair lanes:
+        # owner first, then priority+aging — never FIFO head-of-line
+        # behind one long run while slots sit reserved.  retention
+        # bounds terminal jobs kept in memory (0 = keep all); the
+        # durable record store is unaffected.
+        self.max_concurrent = max(0, int(max_concurrent or 0))
+        self.retention = max(0, int(retention or 0))
+        self._pending: list[tuple[Any, Runner, int, float]] = []
+        self._running = 0
+        self._stats = {"started": 0, "completed": 0, "failed": 0,
+                       "cancelled": 0, "queued_peak": 0,
+                       "records_coalesced": 0}
         self._notifier = notifier
         self._lock = threading.Lock()
         self._jobs: dict[str, BrowserRunJob] = {}
@@ -555,9 +570,15 @@ class BrowserJobManager:
         # and written in order, so a job thread never blocks on the
         # database on its way into the runner, and transitions can
         # never land out of order.
-        import queue as _queue
-
-        self._record_queue: _queue.Queue = _queue.Queue()
+        # Coalescing record writer: only the LATEST snapshot per job
+        # matters, so pending snapshots live in a dict keyed by
+        # run_id — a slow database can no longer build an unbounded
+        # FIFO of stale transitions behind one head-of-line write,
+        # and flush barriers are generation counters, not queue items.
+        self._record_pending: dict[str, dict[str, Any]] = {}
+        self._record_cond = threading.Condition()
+        self._record_generation = 0
+        self._record_written_generation = 0
         self._record_writer: threading.Thread | None = None
         self._record_writer_lock = threading.Lock()
 
@@ -587,7 +608,12 @@ class BrowserJobManager:
                 "updated_at": time.time(),
             }
         self._ensure_record_writer()
-        self._record_queue.put(snapshot)
+        with self._record_cond:
+            if snapshot["run_id"] in self._record_pending:
+                self._stats["records_coalesced"] += 1
+            self._record_pending[snapshot["run_id"]] = snapshot
+            self._record_generation += 1
+            self._record_cond.notify_all()
 
     def _ensure_record_writer(self) -> None:
         with self._record_writer_lock:
@@ -601,31 +627,42 @@ class BrowserJobManager:
     def _record_writer_loop(self) -> None:
         store = self._records
         while True:
-            item = self._record_queue.get()
-            try:
-                if isinstance(item, threading.Event):
-                    item.set()  # flush barrier
-                    continue
-                if store is not None:
-                    store.record(item)
-            except Exception as exc:  # noqa: BLE001 - fail-open
-                record_failure("browser.jobs.record", exc)
-            finally:
-                self._record_queue.task_done()
+            with self._record_cond:
+                while not self._record_pending:
+                    self._record_cond.wait(timeout=1.0)
+                batch = list(self._record_pending.values())
+                self._record_pending.clear()
+                generation = self._record_generation
+            for item in batch:
+                try:
+                    if store is not None:
+                        store.record(item)
+                except Exception as exc:  # noqa: BLE001 - fail-open
+                    record_failure("browser.jobs.record", exc)
+            with self._record_cond:
+                self._record_written_generation = max(
+                    self._record_written_generation, generation)
+                self._record_cond.notify_all()
 
     def flush_records(self, timeout: float = 5.0) -> bool:
         """Wait until every queued record snapshot has been written
-        (tests + orderly shutdown; production never needs to wait —
-        the writer drains within milliseconds)."""
+        (tests + orderly shutdown)."""
         if self._records is None:
             return True
-        barrier = threading.Event()
         self._ensure_record_writer()
-        self._record_queue.put(barrier)
-        return barrier.wait(timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._record_cond:
+            target = self._record_generation
+            while self._record_written_generation < target:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._record_cond.wait(timeout=min(0.5, remaining))
+            return True
 
     def start(self, url: str, goal: str, runner: Runner, *,
-              force: bool = False) -> tuple[BrowserRunJob, bool]:
+              force: bool = False, priority: int = 0,
+              owner: bool = False) -> tuple[BrowserRunJob, bool]:
         """Start a job on a daemon thread.
 
         Returns ``(job, duplicate)`` — ``duplicate`` is True when an
@@ -646,15 +683,118 @@ class BrowserJobManager:
                                 _notify=self._notifier)
             job._on_change = lambda j=job: self._record_job(j)
             self._jobs[job_id] = job
-            self._keys[key] = job_id
+            # A forced duplicate must not steal the dedupe key from
+            # the still-live original (later starts would dedupe to
+            # the forced job and lose track of the first).
+            existing = self._jobs.get(self._keys.get(key) or "")
+            if existing is None or existing.status not in _ACTIVE \
+                    or existing is job:
+                self._keys[key] = job_id
+            self._stats["started"] += 1
+            effective = 10 if owner else int(priority or 0)
+            launch_now = (self.max_concurrent == 0
+                          or self._running < self.max_concurrent
+                          or owner)
+            if launch_now:
+                self._running += 1
+            else:
+                self._pending.append((job, runner, effective,
+                                      time.time()))
+                self._stats["queued_peak"] = max(
+                    self._stats["queued_peak"], len(self._pending))
         self._record_job(job)
-        thread = threading.Thread(target=self._run, args=(job, runner),
-                                  name=f"browser-run-{job_id}",
-                                  daemon=True)
-        thread.start()
+        if launch_now:
+            self._launch(job, runner)
         return job, False
 
+    def _launch(self, job: BrowserRunJob, runner: Runner) -> None:
+        thread = threading.Thread(target=self._run, args=(job, runner),
+                                  name=f"browser-run-{job.job_id}",
+                                  daemon=True)
+        thread.start()
+
+    def _dispatch_pending(self) -> None:
+        """Start queued jobs as slots free: owner band first, then
+        priority + aging (background cannot starve)."""
+        while True:
+            with self._lock:
+                if not self._pending:
+                    return
+                if self.max_concurrent and \
+                        self._running >= self.max_concurrent:
+                    return
+                now = time.time()
+                def eff(entry: tuple) -> float:
+                    _j, _r, prio, enqueued = entry
+                    aged = prio + (now - enqueued) / 60.0
+                    return aged if prio >= 10 else min(9.0, aged)
+                self._pending.sort(key=lambda e: (-eff(e), e[3]))
+                job, runner, _prio, _enq = self._pending.pop(0)
+                if job.cancel_requested():
+                    # Resolve cancelled queued jobs without consuming
+                    # a slot; loop for the next.
+                    launch = None
+                else:
+                    self._running += 1
+                    launch = (job, runner)
+            if launch is None:
+                self._run_inner(job, runner)  # cancelled; no slot used
+                continue
+            self._launch(*launch)
+
+    def _prune(self) -> None:
+        if not self.retention:
+            return
+        with self._lock:
+            terminal = sorted(
+                (j for j in self._jobs.values()
+                 if j.status in _TERMINAL),
+                key=lambda j: j.created_at)
+            excess = len(terminal) - self.retention
+            for job in terminal[:max(0, excess)]:
+                self._jobs.pop(job.job_id, None)
+                for key, jid in list(self._keys.items()):
+                    if jid == job.job_id:
+                        del self._keys[key]
+
+    def manager_stats(self) -> dict[str, Any]:
+        with self._lock:
+            by_status: dict[str, int] = {}
+            for j in self._jobs.values():
+                by_status[j.status] = by_status.get(j.status, 0) + 1
+            return {"jobs": len(self._jobs), "by_status": by_status,
+                    "running": self._running,
+                    "pending": len(self._pending),
+                    "max_concurrent": self.max_concurrent,
+                    **self._stats}
+
     def _run(self, job: BrowserRunJob, runner: Runner) -> None:
+        try:
+            self._run_inner(job, runner)
+        finally:
+            with self._lock:
+                self._running = max(0, self._running - 1)
+                if job.status == STATUS_DONE:
+                    self._stats["completed"] += 1
+                elif job.status == STATUS_FAILED:
+                    self._stats["failed"] += 1
+                elif job.status == STATUS_CANCELLED:
+                    self._stats["cancelled"] += 1
+            try:
+                from .department import record_browser_outcome
+                record_browser_outcome(
+                    "browser_run", job.status == STATUS_DONE,
+                    status=(None if job.status == STATUS_DONE else
+                            "denied" if job.status in
+                            (STATUS_BLOCKED, STATUS_CANCELLED)
+                            else "errored"),
+                    detail=f"status={job.status}")
+            except Exception:  # noqa: BLE001 - learning fail-open
+                pass
+            self._prune()
+            self._dispatch_pending()
+
+    def _run_inner(self, job: BrowserRunJob, runner: Runner) -> None:
         if job.cancel_requested():
             # Cancelled while queued: the runner is never invoked,
             # so this confirmation is the manager's own, not a hope.
@@ -683,7 +823,19 @@ class BrowserJobManager:
             job.fail(exc)
             return
         self._maybe_compile_recipe(job, result)
-        job.finish(result)
+        try:
+            job.finish(result)
+        except BaseException as exc:  # noqa: BLE001
+            # A finish-path crash must still resolve the job: _done
+            # unset would hang every waiter forever.
+            _log.warning("browser run job %s finish failed",
+                         job.job_id, exc_info=True)
+            try:
+                job.fail(exc)
+            except Exception:  # noqa: BLE001
+                with job._lock:
+                    job.status = STATUS_FAILED
+                    job._done.set()
 
     def _maybe_compile_recipe(self, job: BrowserRunJob,
                               result: dict[str, Any]) -> str:

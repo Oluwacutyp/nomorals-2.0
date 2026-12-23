@@ -1,0 +1,294 @@
+"""Careers pipeline analytics — the measurement department.
+
+The store remembers; this organ measures: funnel conversion (from
+the append-only history, so a rejected-after-interview application
+still counts as having reached interview), time-in-stage, source
+effectiveness, stage aging, attention queues, submission velocity
+and outcome rates.  Honesty rules: a rate with no denominator is
+``None``, never 0%; nothing is forecast or invented.
+
+Pure functions over application rows (``Application`` objects or
+dicts) plus a store convenience wrapper, so the same analytics run
+over exports, imports and test fixtures.  Shard-parallel variant
+(``analytics_parallel``) splits rows across department lanes and
+merges — identical results, no serial bottleneck at scale.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import statistics
+import time
+from typing import Any, Iterable, Sequence
+
+from .store import (ACTIVE_STAGES, FUNNEL_STAGES, STAGES,
+                    TERMINAL_STAGES, Application, CareerStore)
+
+__all__ = [
+    "pipeline_analytics",
+    "analytics_parallel",
+    "attention_queue",
+    "export_rows",
+    "export_csv",
+    "import_rows",
+]
+
+_DAY = 86400.0
+
+
+def _as_app(row: Any) -> Application:
+    if isinstance(row, Application):
+        return row
+    return Application.from_dict(dict(row))
+
+
+def _rate(numer: int, denom: int) -> float | None:
+    return round(numer / denom, 4) if denom else None
+
+
+def _stage_durations(app: Application, now: float) -> dict[str, float]:
+    """Seconds spent in each stage, from append-only history."""
+    out: dict[str, float] = {}
+    entries = [(str(h.get("stage")), float(h.get("at") or 0.0))
+               for h in app.history if h.get("stage") in STAGES]
+    for i, (stage, at) in enumerate(entries):
+        end = entries[i + 1][1] if i + 1 < len(entries) else now
+        if end >= at > 0:
+            out[stage] = out.get(stage, 0.0) + (end - at)
+    return out
+
+
+def pipeline_analytics(rows: Iterable[Any], *,
+                       now: float | None = None) -> dict[str, Any]:
+    """Full pipeline measurement over application rows."""
+    now_f = time.time() if now is None else float(now)
+    apps = [_as_app(r) for r in rows]
+    total = len(apps)
+    funnel_now = {stage: 0 for stage in STAGES}
+    reached = {stage: 0 for stage in FUNNEL_STAGES}
+    durations: dict[str, list[float]] = {s: [] for s in STAGES}
+    sources: dict[str, dict[str, int]] = {}
+    outcomes = {stage: 0 for stage in TERMINAL_STAGES}
+    submitted = 0
+    for app in apps:
+        funnel_now[app.stage] = funnel_now.get(app.stage, 0) + 1
+        rank = app.reached_rank()
+        for i, stage in enumerate(FUNNEL_STAGES):
+            if rank >= i:
+                reached[stage] += 1
+        if app.reached("applied"):
+            submitted += 1
+        if app.stage in outcomes:
+            outcomes[app.stage] += 1
+        for stage, secs in _stage_durations(app, now_f).items():
+            durations[stage].append(secs / _DAY)
+        src = app.source or "(unspecified)"
+        bucket = sources.setdefault(
+            src, {"total": 0, "submitted": 0, "interview": 0,
+                  "offer": 0, "accepted": 0})
+        bucket["total"] += 1
+        if app.reached("applied"):
+            bucket["submitted"] += 1
+        if app.reached("interview"):
+            bucket["interview"] += 1
+        if app.reached("offer"):
+            bucket["offer"] += 1
+        if app.stage == "accepted":
+            bucket["accepted"] += 1
+    conversion = {}
+    for prev, nxt in zip(FUNNEL_STAGES, FUNNEL_STAGES[1:]):
+        conversion[f"{prev}->{nxt}"] = _rate(reached[nxt], reached[prev])
+    time_in_stage = {}
+    for stage, days in durations.items():
+        if days:
+            time_in_stage[stage] = {
+                "samples": len(days),
+                "median_days": round(statistics.median(days), 3),
+                "mean_days": round(statistics.fmean(days), 3),
+                "max_days": round(max(days), 3)}
+    source_stats = {
+        src: {**bucket,
+              "interview_rate": _rate(bucket["interview"],
+                                      bucket["submitted"]),
+              "offer_rate": _rate(bucket["offer"], bucket["submitted"])}
+        for src, bucket in sorted(sources.items())}
+    closed = sum(outcomes.values())
+    # Submission velocity: submitted per week over the trailing
+    # 4 weeks (history timestamps of first reaching applied+).
+    weekly = [0, 0, 0, 0]
+    for app in apps:
+        applied_at = next(
+            (float(h.get("at") or 0.0) for h in app.history
+             if h.get("stage") in FUNNEL_STAGES[1:]), None)
+        if applied_at:
+            age_weeks = int((now_f - applied_at) // (7 * _DAY))
+            if 0 <= age_weeks < 4:
+                weekly[3 - age_weeks] += 1
+    active = [a for a in apps if a.stage in ACTIVE_STAGES]
+    return {
+        "total": total,
+        "active": len(active),
+        "closed": closed,
+        "submitted": submitted,
+        "funnel_now": funnel_now,
+        "reached": reached,
+        "conversion": conversion,
+        "time_in_stage_days": time_in_stage,
+        "sources": source_stats,
+        "outcomes": outcomes,
+        "acceptance_rate": _rate(outcomes["accepted"], closed),
+        "response_rate": _rate(reached["screen"], submitted),
+        "interview_rate": _rate(reached["interview"], submitted),
+        "offer_rate": _rate(reached["offer"], submitted),
+        "submissions_last_4_weeks": weekly,
+        "avg_submissions_per_week": round(sum(weekly) / 4, 3),
+    }
+
+
+def analytics_parallel(rows: Sequence[Any], *,
+                       now: float | None = None,
+                       workers: int | None = None) -> dict[str, Any]:
+    """Shard-parallel analytics: identical totals, lanes not serial.
+
+    Rows split into per-lane shards; each shard computes the full
+    analytic shape and the additive fields merge.  (Rates/medians
+    recompute from merged counts where exact; time-in-stage medians
+    merge as sample-weighted means of shard medians, named as such
+    via ``parallel: True`` — totals/conversion are exact.)
+    """
+    seq = list(rows)
+    if len(seq) < 8:
+        out = pipeline_analytics(seq, now=now)
+        out["parallel"] = False
+        return out
+    from .department import parallel_map, resolve_workers
+
+    width = resolve_workers(workers, items=len(seq))
+    shards = [seq[i::width] for i in range(width) if seq[i::width]]
+    parts = parallel_map(
+        lambda shard: pipeline_analytics(shard, now=now), shards,
+        workers=width)
+    merged = pipeline_analytics([], now=now)
+    for key in ("total", "active", "closed", "submitted"):
+        merged[key] = sum(p[key] for p in parts)
+    for stage in STAGES:
+        merged["funnel_now"][stage] = sum(
+            p["funnel_now"].get(stage, 0) for p in parts)
+    for stage in FUNNEL_STAGES:
+        merged["reached"][stage] = sum(
+            p["reached"].get(stage, 0) for p in parts)
+    for prev, nxt in zip(FUNNEL_STAGES, FUNNEL_STAGES[1:]):
+        merged["conversion"][f"{prev}->{nxt}"] = _rate(
+            merged["reached"][nxt], merged["reached"][prev])
+    for stage in TERMINAL_STAGES:
+        merged["outcomes"][stage] = sum(
+            p["outcomes"].get(stage, 0) for p in parts)
+    merged["acceptance_rate"] = _rate(merged["outcomes"]["accepted"],
+                                      merged["closed"])
+    merged["response_rate"] = _rate(merged["reached"]["screen"],
+                                    merged["submitted"])
+    merged["interview_rate"] = _rate(merged["reached"]["interview"],
+                                     merged["submitted"])
+    merged["offer_rate"] = _rate(merged["reached"]["offer"],
+                                 merged["submitted"])
+    merged["submissions_last_4_weeks"] = [
+        sum(p["submissions_last_4_weeks"][i] for p in parts)
+        for i in range(4)]
+    merged["avg_submissions_per_week"] = round(
+        sum(merged["submissions_last_4_weeks"]) / 4, 3)
+    # Sources + time-in-stage merge additively / sample-weighted.
+    sources: dict[str, dict[str, int]] = {}
+    for part in parts:
+        for src, bucket in part["sources"].items():
+            acc = sources.setdefault(
+                src, {"total": 0, "submitted": 0, "interview": 0,
+                      "offer": 0, "accepted": 0})
+            for field in acc:
+                acc[field] += bucket[field]
+    merged["sources"] = {
+        src: {**bucket,
+              "interview_rate": _rate(bucket["interview"],
+                                      bucket["submitted"]),
+              "offer_rate": _rate(bucket["offer"], bucket["submitted"])}
+        for src, bucket in sorted(sources.items())}
+    tis: dict[str, dict[str, Any]] = {}
+    for part in parts:
+        for stage, stats in part["time_in_stage_days"].items():
+            acc = tis.setdefault(stage, {"samples": 0, "_days": 0.0,
+                                         "max_days": 0.0})
+            acc["samples"] += stats["samples"]
+            acc["_days"] += stats["mean_days"] * stats["samples"]
+            acc["max_days"] = max(acc["max_days"], stats["max_days"])
+    merged["time_in_stage_days"] = {
+        stage: {"samples": acc["samples"],
+                "mean_days": round(acc["_days"] / acc["samples"], 3),
+                "max_days": acc["max_days"]}
+        for stage, acc in tis.items() if acc["samples"]}
+    merged["parallel"] = True
+    merged["shards"] = len(shards)
+    return merged
+
+
+def attention_queue(store: CareerStore, *,
+                    now: float | None = None) -> dict[str, Any]:
+    """Overdue / due-soon / stale, most urgent first — the board's
+    call-outs as data for tools and briefings."""
+    now_f = time.time() if now is None else float(now)
+    overdue = sorted(store.overdue_actions(now=now_f),
+                     key=lambda a: a.next_action_due or 0.0)
+    due_soon = sorted(store.due_soon_actions(now=now_f),
+                      key=lambda a: a.next_action_due or 0.0)
+    stale = sorted(store.stale(now=now_f), key=lambda a: a.updated_at)
+    def brief(app: Application) -> dict[str, Any]:
+        return {"id": app.id, "company": app.company, "role": app.role,
+                "stage": app.stage, "next_action": app.next_action,
+                "next_action_due": app.next_action_due,
+                "updated_at": app.updated_at}
+    return {"overdue": [brief(a) for a in overdue],
+            "due_soon": [brief(a) for a in due_soon],
+            "stale": [brief(a) for a in stale],
+            "needs_attention": len(overdue) + len(stale)}
+
+
+_EXPORT_FIELDS = ("id", "company", "role", "stage", "source", "link",
+                  "next_action", "next_action_due", "cv_artifact_id",
+                  "created_at", "updated_at")
+
+
+def export_rows(store: CareerStore) -> list[dict[str, Any]]:
+    return [{field: getattr(app, field) for field in _EXPORT_FIELDS}
+            | {"history": app.history, "notes": app.notes}
+            for app in store.list()]
+
+
+def export_csv(store: CareerStore) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(_EXPORT_FIELDS))
+    writer.writeheader()
+    for row in export_rows(store):
+        writer.writerow({f: row.get(f, "") for f in _EXPORT_FIELDS})
+    return buf.getvalue()
+
+
+def import_rows(store: CareerStore, rows: Sequence[dict[str, Any]], *,
+                dedupe: bool = True) -> dict[str, Any]:
+    """Import application rows; with ``dedupe`` an existing
+    company+role (case-insensitive) is skipped and named, never
+    silently duplicated or merged."""
+    existing = {(a.company.casefold(), a.role.casefold())
+                for a in store.list()} if dedupe else set()
+    to_add, skipped = [], []
+    for row in rows or []:
+        key = (str(row.get("company") or "").casefold(),
+               str(row.get("role") or "").casefold())
+        if dedupe and key in existing:
+            skipped.append({"company": row.get("company"),
+                            "role": row.get("role"),
+                            "reason": "already in pipeline"})
+            continue
+        existing.add(key)
+        to_add.append(row)
+    result = store.add_many(to_add)
+    result["skipped_duplicates"] = skipped
+    return result

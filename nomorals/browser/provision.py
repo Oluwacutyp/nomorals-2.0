@@ -52,6 +52,8 @@ __all__ = [
     "playwright_usable",
     "reset_browser_launch_cooldown",
     "run_browser_work",
+    "launch_lane_stats",
+    "launch_workers",
 ]
 
 #: One self-provision attempt per process — a missing engine is
@@ -304,6 +306,34 @@ _LAUNCH_DEAD_UNTIL = 0.0
 _LAUNCH_DEAD_REASON = ""
 _LAUNCH_THREAD_LOCAL = threading.local()
 _LAUNCH_EXECUTOR: ThreadPoolExecutor | None = None
+_OWNER_EXECUTOR: ThreadPoolExecutor | None = None
+_LAUNCH_PROBE_IN_FLIGHT = False
+_LAUNCH_STATS = {"submitted": 0, "owner_submitted": 0, "completed": 0,
+                 "failed": 0, "probes": 0}
+
+
+def launch_workers() -> int:
+    """Parallel launch lanes: NM_BROWSER_LAUNCH_WORKERS (default 4,
+    0 = unlimited-ish, sized to the machine).  One-shot browser work
+    creates, uses and closes its Playwright objects on the worker
+    thread that runs it, so lanes are independent — the old single
+    worker serialised every screenshot/launch behind every other,
+    however many sessions/groups were waiting."""
+    try:
+        n = int(os.environ.get("NM_BROWSER_LAUNCH_WORKERS", "4") or 0)
+    except ValueError:
+        return 4
+    if n == 0:
+        return max(4, min(32, (os.cpu_count() or 4) * 2))
+    return max(1, n)
+
+
+def launch_lane_stats() -> dict[str, Any]:
+    with _LAUNCH_LOCK:
+        return {**_LAUNCH_STATS, "workers": launch_workers(),
+                "owner_lane": 1,
+                "cooldown_active": bool(_LAUNCH_DEAD_REASON),
+                "probe_in_flight": _LAUNCH_PROBE_IN_FLIGHT}
 
 
 def is_engine_dead_error(exc: BaseException | str) -> bool:
@@ -313,19 +343,28 @@ def is_engine_dead_error(exc: BaseException | str) -> bool:
     return any(marker in msg for marker in _ENGINE_DEAD_MARKERS)
 
 
-def check_browser_launch_allowed(label: str = "browser") -> None:
+def check_browser_launch_allowed(label: str = "browser", *,
+                                 claim_probe: bool = True) -> None:
     """Raise :class:`BrowserLaunchUnavailable` with the cached reason
     while the dead-engine cooldown runs; a lapsed cooldown clears and
     allows exactly the probe that follows."""
-    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
+    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON, _LAUNCH_PROBE_IN_FLIGHT
     with _LAUNCH_LOCK:
         if not _LAUNCH_DEAD_REASON:
             return
         if time.monotonic() >= _LAUNCH_DEAD_UNTIL:
-            _LAUNCH_DEAD_UNTIL = 0.0
-            _LAUNCH_DEAD_REASON = ""
-            return
-        reason = _LAUNCH_DEAD_REASON
+            if _LAUNCH_PROBE_IN_FLIGHT and claim_probe:
+                # Single-flight probe: exactly one caller tests the
+                # engine after cooldown; the rest fail fast with the
+                # cached reason instead of stampeding a dead engine.
+                reason = _LAUNCH_DEAD_REASON
+            else:
+                if claim_probe:
+                    _LAUNCH_PROBE_IN_FLIGHT = True
+                    _LAUNCH_STATS["probes"] += 1
+                return
+        else:
+            reason = _LAUNCH_DEAD_REASON
     raise BrowserLaunchUnavailable(
         f"{label}: browser engine unavailable (launch failed, "
         f"retrying after cooldown): {reason}")
@@ -337,8 +376,11 @@ def note_browser_launch_failure(
     the cooldown. Page-level failures return False, unrecorded."""
     global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
     if not is_engine_dead_error(exc):
+        with _LAUNCH_LOCK:
+            _LAUNCH_PROBE_IN_FLIGHT = False
         return False
     with _LAUNCH_LOCK:
+        _LAUNCH_PROBE_IN_FLIGHT = False
         _LAUNCH_DEAD_REASON = str(exc)
         _LAUNCH_DEAD_UNTIL = time.monotonic() + LAUNCH_COOLDOWN_S
     _log.warning(
@@ -349,10 +391,11 @@ def note_browser_launch_failure(
 
 def note_browser_launch_success() -> None:
     """A launch worked — the engine is alive, clear any dead state."""
-    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
+    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON, _LAUNCH_PROBE_IN_FLIGHT
     with _LAUNCH_LOCK:
         _LAUNCH_DEAD_UNTIL = 0.0
         _LAUNCH_DEAD_REASON = ""
+        _LAUNCH_PROBE_IN_FLIGHT = False
 
 
 def reset_browser_launch_cooldown() -> None:
@@ -400,21 +443,42 @@ def _launch_executor() -> ThreadPoolExecutor:
                 _LAUNCH_THREAD_LOCAL.is_launch_thread = True
 
             _LAUNCH_EXECUTOR = ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="devon-browser-launch",
+                max_workers=launch_workers(),
+                thread_name_prefix="devon-browser-launch",
                 initializer=_init)
         return _LAUNCH_EXECUTOR
 
 
-def run_browser_work(fn: Callable[[], Any],
-                     label: str = "browser") -> Any:
-    """Run one-shot browser work on the dedicated launch worker.
+def _owner_executor() -> ThreadPoolExecutor:
+    """Reserved owner lane: owner-interactive browser work never
+    queues behind a saturated background launch backlog."""
+    global _OWNER_EXECUTOR
+    with _LAUNCH_LOCK:
+        if _OWNER_EXECUTOR is None:
+            def _init() -> None:
+                _LAUNCH_THREAD_LOCAL.is_launch_thread = True
 
-    Single worker = launches are serial (one Chromium at a time on a
-    small box) and never on a caller's asyncio loop thread. Inside
-    the dead-engine cooldown the cached reason is raised and *fn*
-    never runs. Nested calls from the worker run directly.
+            _OWNER_EXECUTOR = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="devon-browser-owner",
+                initializer=_init)
+        return _OWNER_EXECUTOR
+
+
+def run_browser_work(fn: Callable[[], Any],
+                     label: str = "browser", *,
+                     owner: bool = False) -> Any:
+    """Run one-shot browser work on a launch lane.
+
+    Lanes run in parallel (``NM_BROWSER_LAUNCH_WORKERS``, default 4,
+    0 = machine-sized): each call's Playwright objects are born, used
+    and closed on its own lane thread, never on a caller's asyncio
+    loop thread.  ``owner=True`` uses the reserved owner lane.
+    Inside the dead-engine cooldown the cached reason is raised and
+    *fn* never runs.  Nested calls from a lane run directly.
     """
-    check_browser_launch_allowed(label)
+    # Peek without claiming: the guard on the lane thread claims
+    # the single-flight probe, so pre-check + guard don't collide.
+    check_browser_launch_allowed(label, claim_probe=False)
 
     def _guarded() -> Any:
         with browser_launch_guard(label):
@@ -422,4 +486,17 @@ def run_browser_work(fn: Callable[[], Any],
 
     if getattr(_LAUNCH_THREAD_LOCAL, "is_launch_thread", False):
         return _guarded()
-    return _launch_executor().submit(_guarded).result()
+    with _LAUNCH_LOCK:
+        _LAUNCH_STATS["submitted"] += 1
+        if owner:
+            _LAUNCH_STATS["owner_submitted"] += 1
+    executor = _owner_executor() if owner else _launch_executor()
+    try:
+        result = executor.submit(_guarded).result()
+    except BaseException:
+        with _LAUNCH_LOCK:
+            _LAUNCH_STATS["failed"] += 1
+        raise
+    with _LAUNCH_LOCK:
+        _LAUNCH_STATS["completed"] += 1
+    return result

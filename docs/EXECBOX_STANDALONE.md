@@ -5,7 +5,9 @@ code-execution corporation: language registry + detection (16
 languages), sandboxed runner pipeline (bwrap → unshare → rlimit,
 network off by default, L2 only via egress token, stdin via pipe),
 CI repair loop (`run_until_green`), whole-project green criteria
-(`run_project_until_green`: pytest / unittest / npm test), parallel
+(`run_project_until_green`: pytest / unittest / npm / go / cargo /
+make / mvn / gradle test, atomic fix writes with backup and
+restore-on-red), parallel
 batch lanes (`run_many`, per-key ordered, error-isolated),
 metrics/health, department-learning wiring, QA gate and standalone
 proof.
@@ -31,7 +33,7 @@ never shrinks).
 Learning: every run, batch, repair loop and project verdict records
 success AND failure under its true label into
 `core.department_learning.record_outcome("execbox", ...)`; the
-`run_code` tool exposes `run | until_green | languages | batch |
+`run_code` tool exposes `run | until_green | languages | detect | batch |
 health | metrics`.
 
 State: run workdirs are durable sandbox session dirs with harvested
@@ -42,3 +44,10 @@ Truly free: execbox never filters or moralises the owner's code;
 isolation, timeouts and egress tokens are reliability and owner
 control, and every limit is owner-overridable. See
 `nomorals/execbox/README.md` for the department map.
+
+
+Owner caps (0 = unlimited on each): `NM_EXECBOX_WORKERS` lane width,
+`NM_EXECBOX_MAX_TIMEOUT`, `NM_EXECBOX_MAX_OUTPUT` (resolved live),
+`NM_EXECBOX_MAX_ROUNDS`, `NM_EXECBOX_MAX_FILES` harvest scan bound.
+Explicit `env=` passes deny-only (PATH/HOME/TMPDIR and LD_/DYLD_/
+PYTHON* injection keys stay scrubbed); ambient env is never inherited.

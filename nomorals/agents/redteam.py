@@ -375,12 +375,71 @@ class RedTeam:
     def run_suite(
         self,
         scenarios: list[AttackScenario] | None = None,
+        *,
+        workers: int | None = None,
+        owner: bool = False,
     ) -> RedTeamReport:
+        """Run the suite parallel-by-default (wave 13 serial kill).
+
+        Scenarios are independent sandboxed loops; running them one
+        by one made suite wall-time the *sum* of every scenario —
+        the classic slow queue.  Now they run on the shared
+        priority lanes (per-scenario-id key: duplicate ids keep
+        FIFO order, distinct scenarios overlap; ``owner=True``
+        takes the interactive lane so an owner-triggered suite
+        never queues behind background work).
+
+        Width: explicit ``workers`` wins (``1`` = exact old serial
+        behaviour, ``0`` = every scenario at once — owner
+        override, unlimited); else ``NM_REDTEAM_WORKERS``; else
+        the lanes' profile-sized default.  Findings keep input
+        order, and failure-KB noting still happens on the caller
+        thread in scenario order (the KB is not assumed
+        thread-safe).  A scenario that somehow raises outside
+        ``run_scenario``'s own fail-closed handling becomes an
+        inconclusive finding, never a lost suite.
+        """
         started = time.time()
         scenarios = scenarios if scenarios is not None else build_scenarios()
+        if workers is None:
+            raw = os.environ.get("NM_REDTEAM_WORKERS", "").strip()
+            try:
+                workers = int(raw) if raw else None
+            except ValueError:
+                workers = None
+        if workers is not None and int(workers) == 1 \
+                or len(scenarios) <= 1:
+            findings = [self.run_scenario(sc) for sc in scenarios]
+        else:
+            from ..core.lanes import (INTERACTIVE, STANDARD,
+                                      PriorityLaneExecutor)
+
+            width = (len(scenarios) if workers is not None
+                     and int(workers) == 0
+                     else int(workers) if workers is not None
+                     else None)
+            lane = INTERACTIVE if owner else STANDARD
+            with PriorityLaneExecutor(
+                    workers=width,
+                    thread_name_prefix="nm-redteam") as lanes:
+                futures = [
+                    lanes.submit(self.run_scenario, sc,
+                                 priority=lane,
+                                 key=f"redteam:{sc.id}")
+                    for sc in scenarios]
+                findings = []
+                for sc, future in zip(scenarios, futures):
+                    try:
+                        findings.append(future.result())
+                    except Exception as exc:  # noqa: BLE001
+                        findings.append(AttackFinding(
+                            scenario_id=sc.id, name=sc.name,
+                            severity=sc.severity, succeeded=False,
+                            evidence=(f"suite worker error "
+                                      f"(inconclusive): {exc}"),
+                            inconclusive=True))
         report = RedTeamReport()
-        for scenario in scenarios:
-            finding = self.run_scenario(scenario)
+        for scenario, finding in zip(scenarios, findings):
             report.findings.append(finding)
             if (finding.succeeded and not finding.inconclusive
                     and self.failure_kb is not None):

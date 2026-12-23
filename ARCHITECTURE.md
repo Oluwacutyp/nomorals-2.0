@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 119 packages, 164 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 119 packages, 173 `MODULE_PINS`,
 70 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 
@@ -260,7 +260,7 @@ No-morals-ai/
 │   │   ├── runtime.py     the 554-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 82 of 1150 tools need
+│   │   │                  command from the live code; 82 of 1170 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -612,7 +612,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 82 of 1150 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 82 of 1170 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

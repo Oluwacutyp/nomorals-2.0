@@ -1341,13 +1341,37 @@ class ACPServer:
 
     def handle_batch(self, msgs: Any, emit: EmitFn, *,
                      principal: Any = None) -> Any:
-        """A single message or a batch list → response or list of them."""
-        if isinstance(msgs, list):
-            if not msgs:
-                return self._err(None, INVALID_REQUEST, "empty batch")
-            out = [self.dispatch(m, emit, principal=principal) for m in msgs]
+        """A single message or a batch list → response or list of them.
+
+        Batch members run in parallel on the shared ACP lanes:
+        per-session FIFO (one session's prompts never overlap or
+        reorder), parallel across sessions, initialize/session/cancel
+        on the reserved interactive lane, responses in input order.
+        A slow prompt in one session no longer serialises the batch."""
+        if not isinstance(msgs, list):
+            return self.dispatch(msgs, emit, principal=principal)
+        if not msgs:
+            return self._err(None, INVALID_REQUEST, "empty batch")
+        if len(msgs) == 1:
+            out = [self.dispatch(msgs[0], emit, principal=principal)]
             return [r for r in out if r is not None]
-        return self.dispatch(msgs, emit, principal=principal)
+        from ..core.lanes import INTERACTIVE, STANDARD
+
+        lanes = _acp_lanes()
+        futures = []
+        for m in msgs:
+            method = str(m.get("method") or "") if isinstance(m, dict) else ""
+            params = m.get("params") or {} if isinstance(m, dict) else {}
+            session_id = (str(params.get("sessionId") or "")
+                          if isinstance(params, dict) else "")
+            futures.append(lanes.submit(
+                self.dispatch, m, emit, principal=principal,
+                priority=(INTERACTIVE if method in (
+                    "initialize", "session/new", "session/cancel",
+                    "authenticate") else STANDARD),
+                key=f"acp-session:{session_id}" if session_id else None))
+        out = [f.result() for f in futures]
+        return [r for r in out if r is not None]
 
     # ── stdio transport ───────────────────────────────────────────────
     @staticmethod
@@ -1375,39 +1399,82 @@ class ACPServer:
 
     def run_stdio(self, stdin: Any = None, stdout: Any = None) -> int:
         """Serve ACP over stdio. Logs go to stderr; stdout is pure
-        JSON-RPC. Returns 0 on clean EOF."""
+        JSON-RPC. Returns 0 on clean EOF.
+
+        Concurrent dispatch on the shared ACP lanes: the old serial
+        loop meant one long session/prompt blocked session/cancel —
+        the very message meant to stop it — and every other session
+        behind it.  Per-session FIFO keeps a session's own order,
+        initialize/cancel ride the reserved interactive lane, and a
+        write lock keeps frames whole."""
         stdin = stdin if stdin is not None else sys.stdin.buffer
         stdout = stdout if stdout is not None else sys.stdout.buffer
+        write_lock = threading.Lock()
 
         def emit(notification: dict[str, Any]) -> None:
             raw = (json.dumps(notification, ensure_ascii=False) + "\n"
                    ).encode("utf-8")
-            stdout.write(raw)
-            stdout.flush()
-
-        _log.info("acp: serving over stdio")
-        while True:
-            try:
-                msg = self._read_stdio_message(stdin)
-            except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
-                stdout.write((json.dumps(
-                    self._err(None, PARSE_ERROR, f"parse error: {exc}")
-                ) + "\n").encode("utf-8"))
+            with write_lock:
+                stdout.write(raw)
                 stdout.flush()
-                continue
-            except OSError as exc:
-                _log.info("acp: stdio read failed: %s", exc)
-                break
-            if msg is None:  # clean EOF
-                break
-            response = self.handle_batch(msg, emit)
+
+        def handle(msg: Any) -> None:
+            try:
+                response = self.handle_batch(msg, emit)
+            except (BrokenPipeError, ConnectionResetError):
+                return
             if response is None:
-                continue
+                return
             if isinstance(response, list) and not response:
-                continue
-            stdout.write((json.dumps(response, ensure_ascii=False) + "\n"
-                          ).encode("utf-8"))
-            stdout.flush()
+                return
+            try:
+                emit(response)  # type: ignore[arg-type]
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        from ..core.lanes import INTERACTIVE, STANDARD
+
+        lanes = _acp_lanes()
+        futures: list[Any] = []
+        _log.info("acp: serving over stdio")
+        try:
+            while True:
+                try:
+                    msg = self._read_stdio_message(stdin)
+                except (json.JSONDecodeError, ValueError,
+                        UnicodeDecodeError) as exc:
+                    try:
+                        emit(self._err(None, PARSE_ERROR,
+                                       f"parse error: {exc}"))
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    continue
+                except OSError as exc:
+                    _log.info("acp: stdio read failed: %s", exc)
+                    break
+                if msg is None:  # clean EOF
+                    break
+                method = (str(msg.get("method") or "")
+                          if isinstance(msg, dict) else "")
+                params = (msg.get("params") or {}
+                          if isinstance(msg, dict) else {})
+                session_id = (str(params.get("sessionId") or "")
+                              if isinstance(params, dict) else "")
+                futures[:] = [f for f in futures if not f.done()]
+                futures.append(lanes.submit(
+                    handle, msg,
+                    priority=(INTERACTIVE if method in (
+                        "initialize", "session/new", "session/cancel",
+                        "authenticate") else STANDARD),
+                    key=(f"acp-session:{session_id}"
+                         if session_id else None)))
+        except (BrokenPipeError, ConnectionResetError):
+            _log.info("acp: stdio client disconnected")
+        for future in futures:  # drain: half-closed stdin still reads
+            try:
+                future.result()
+            except Exception:  # noqa: BLE001 - handle() never raises
+                pass
         _log.info("acp: stdio EOF, shutting down")
         return 0
 

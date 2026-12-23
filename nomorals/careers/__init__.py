@@ -11,6 +11,9 @@ interviews, offers.
 
 from __future__ import annotations
 
+from .analytics import (analytics_parallel, attention_queue,
+                        export_csv, export_rows, import_rows,
+                        pipeline_analytics)
 from .store import (
     ACTIVE_STAGES,
     FUNNEL_STAGES,
@@ -33,4 +36,10 @@ __all__ = [
     "CareerError",
     "CareerStore",
     "careers_path",
+    "pipeline_analytics",
+    "analytics_parallel",
+    "attention_queue",
+    "export_rows",
+    "export_csv",
+    "import_rows",
 ]

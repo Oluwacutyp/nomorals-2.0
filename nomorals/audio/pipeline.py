@@ -882,6 +882,17 @@ class VoicePipeline:
         return [s for s in STAGES if s in self._stages]
 
     # -- run ------------------------------------------------------------------
+    @staticmethod
+    def _learn(success: bool, stage: str, detail: str = "") -> None:
+        """True-label department learning, fail-open."""
+        try:
+            from .department import record_audio_outcome
+            record_audio_outcome(
+                f"pipeline:{stage}", success, detail=detail[:200],
+                status=None if success else "errored")
+        except Exception:  # noqa: BLE001
+            pass
+
     def run(self, audio: str | os.PathLike[str],
             config: PipelineConfig | dict[str, Any] | None = None,
             ) -> dict[str, Any]:
@@ -891,6 +902,7 @@ class VoicePipeline:
                 else PipelineConfig.from_dict(config)
             p = Path(audio)
             if not p.exists():
+                self._learn(False, "input", f"no such audio: {audio}")
                 return {"ok": False, "stage": "input",
                         "reason": f"no such audio: {audio}"}
             workdir = Path(cfg.workdir or tempfile.gettempdir())
@@ -901,12 +913,27 @@ class VoicePipeline:
 
             cur = str(p)
             stage_results: dict[str, Any] = {}
+
+            def _degraded() -> list[str]:
+                """Stages that degraded instead of doing their work
+                (note/filter=none/lufs=None) — named, never hidden
+                behind an overall ok."""
+                out = []
+                for name, r in stage_results.items():
+                    if isinstance(r, dict) and (
+                            r.get("note") or r.get("filter") == "none"
+                            or (name == "master"
+                                and r.get("lufs") is None)):
+                        out.append(name)
+                return out
             transcript_text = ""
             words: list[dict[str, Any]] = []
 
             def _fail(stage: str, reason: str) -> dict[str, Any]:
+                self._learn(False, stage, reason)
                 return {"ok": False, "stage": stage, "reason": reason,
-                        "stages": stage_results, "audio": cur}
+                        "stages": stage_results, "audio": cur,
+                        "degraded": _degraded()}
 
             # 1. denoise
             if cfg.denoise:
@@ -971,12 +998,17 @@ class VoicePipeline:
                 stage_results["master"] = r
                 cur = r.get("audio", cur)
 
+            degraded = _degraded()
+            self._learn(True, "pipeline",
+                        f"degraded={degraded}" if degraded else "")
             return {"ok": True, "audio": cur,
                     "transcript": transcript_text,
                     "stages": stage_results,
+                    "degraded": degraded,
                     "profile": self.registry.profile,
                     "audience": cfg.audience}
         except Exception as exc:  # noqa: BLE001
+            self._learn(False, "pipeline", str(exc))
             return {"ok": False, "stage": "pipeline", "reason": str(exc)}
 
 

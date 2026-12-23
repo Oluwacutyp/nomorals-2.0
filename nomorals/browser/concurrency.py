@@ -29,6 +29,7 @@ above are real when set and absent when not.
 from __future__ import annotations
 
 import threading
+import time
 import urllib.parse
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -91,11 +92,14 @@ class DomainConcurrency:
         self.max_per_domain = _validate("max_per_domain", max_per_domain)
         self.global_cap = _validate("global_cap", global_cap)
         self._lock = threading.Lock()
-        self._global = (threading.BoundedSemaphore(self.global_cap)
-                        if self.global_cap > 0 else None)
+        self._global = None  # condition-based counter below
+        self._global_cond = threading.Condition()
         self._domain_semaphores: dict[str, threading.Semaphore] = {}
         self._in_use: dict[str, int] = {}
         self._global_in_use = 0
+        self._owner_in_use = 0
+        self._stats = {"acquired": 0, "timeouts": 0, "released": 0,
+                       "owner_acquired": 0, "wait_seconds": 0.0}
 
     @property
     def unlimited(self) -> bool:
@@ -113,38 +117,100 @@ class DomainConcurrency:
                 self._in_use.setdefault(domain, 0)
             return sem
 
-    def _count(self, domain: str, delta: int) -> None:
+    def _count(self, domain: str, delta: int, *,
+               owner: bool = False) -> None:
         with self._lock:
             self._in_use[domain] = self._in_use.get(domain, 0) + delta
             if self._in_use[domain] <= 0:
                 del self._in_use[domain]
+                # Prune the semaphore too: the domain dict grew
+                # forever (one entry per host ever seen).
+                if delta < 0:
+                    self._domain_semaphores.pop(domain, None)
             self._global_in_use = max(0, self._global_in_use + delta)
+            if owner:
+                self._owner_in_use = max(0, self._owner_in_use + delta)
+
+    def _acquire_global(self, *, owner: bool,
+                        timeout: float | None) -> bool:
+        """Global slot with owner reserve: background work may fill
+        all but one slot (cap > 1), so an owner acquisition always
+        finds the reserved slot free instead of queueing behind a
+        saturated background fleet."""
+        if self.global_cap <= 0:
+            return True
+        # Owner reserve = one slot BEYOND the cap: background work
+        # keeps the full cap it was promised, and the owner still
+        # never queues behind a saturated fleet.
+        limit = self.global_cap + 1 if owner else self.global_cap
+        with self._global_cond:
+            def ready() -> bool:
+                with self._lock:
+                    return self._global_in_use < limit
+            if timeout is None:
+                while not ready():
+                    self._global_cond.wait(timeout=0.5)
+                return True
+            deadline = time.monotonic() + max(0.0, timeout)
+            while not ready():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._global_cond.wait(timeout=min(0.5, remaining))
+            return True
+
+    def _release_global(self) -> None:
+        with self._global_cond:
+            self._global_cond.notify_all()
 
     # -- acquire / release -------------------------------------------------------
-    def try_acquire(self, domain_or_url: str, *, timeout: float = 0.0) -> bool:
-        """Try to take a slot. Returns True on success, False on timeout
-        (never blocks past ``timeout`` seconds). Raises ConcurrencyError
-        on a bad domain. Unlimited caps always succeed immediately."""
+    def try_acquire(self, domain_or_url: str, *, timeout: float = 0.0,
+                    owner: bool = False) -> bool:
+        """Try to take a slot within ONE deadline budget.
+
+        Returns True on success, False on timeout (never blocks past
+        ``timeout`` seconds total — the old code waited the full
+        timeout on the domain semaphore and then the full timeout
+        again on the global one, doubling the caller's budget).
+        Owner work uses a reserved slot beyond the cap, so the
+        owner is never locked out by a saturated background fleet
+        while background work keeps the full cap.  (Per-domain
+        politeness caps still apply to everyone — they protect the
+        target site, and the owner can set them to 0 = unlimited.)
+        """
         domain = _normalize_domain(domain_or_url)
         sem = self._semaphore_for(domain)
-        wait = max(0.0, float(timeout or 0.0))
-        # Domain first, then global: a thread holding a global slot while
-        # waiting on a domain slot would starve other domains.
-        if sem is not None and not sem.acquire(timeout=wait):
+        deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
+        started = time.monotonic()
+        def remaining() -> float:
+            return max(0.0, deadline - time.monotonic())
+        if sem is not None and not sem.acquire(timeout=remaining()):
+            with self._lock:
+                self._stats["timeouts"] += 1
             return False
-        if self._global is not None and not self._global.acquire(timeout=wait):
+        if not self._acquire_global(owner=owner, timeout=remaining()):
             if sem is not None:
                 sem.release()
+            with self._lock:
+                self._stats["timeouts"] += 1
             return False
-        self._count(domain, +1)
+        self._count(domain, +1, owner=owner)
+        with self._lock:
+            self._stats["acquired"] += 1
+            if owner:
+                self._stats["owner_acquired"] += 1
+            self._stats["wait_seconds"] += time.monotonic() - started
         return True
 
-    def acquire(self, domain_or_url: str, *, timeout: float | None = None) -> str:
+    def acquire(self, domain_or_url: str, *, timeout: float | None = None,
+                owner: bool = False) -> str:
         """Block until a slot is free (``timeout=None`` = wait forever),
         or raise ConcurrencyError on timeout."""
         domain = _normalize_domain(domain_or_url)
         sem = self._semaphore_for(domain)
         wait = None if timeout is None else max(0.0, float(timeout))
+        deadline = None if wait is None else time.monotonic() + wait
+        started = time.monotonic()
         if sem is not None:
             acquired = sem.acquire() if wait is None else sem.acquire(timeout=wait)
             if not acquired:
@@ -153,9 +219,11 @@ class DomainConcurrency:
                     f"(max {self.max_per_domain}/domain; "
                     f"NM_BROWSER_CONCURRENCY_PER_DOMAIN=0 removes the cap)")
         try:
-            if self._global is not None:
-                global_ok = (self._global.acquire() if wait is None
-                             else self._global.acquire(timeout=wait))
+            if True:
+                remaining = (None if deadline is None else
+                             max(0.0, deadline - time.monotonic()))
+                global_ok = self._acquire_global(
+                    owner=owner, timeout=remaining)
                 if not global_ok:
                     raise ConcurrencyError(
                         f"timed out waiting for a global slot "
@@ -169,10 +237,15 @@ class DomainConcurrency:
             if sem is not None:
                 sem.release()
             raise
-        self._count(domain, +1)
+        self._count(domain, +1, owner=owner)
+        with self._lock:
+            self._stats["acquired"] += 1
+            if owner:
+                self._stats["owner_acquired"] += 1
+            self._stats["wait_seconds"] += time.monotonic() - started
         return domain
 
-    def release(self, domain_or_url: str) -> None:
+    def release(self, domain_or_url: str, *, owner: bool = False) -> None:
         """Release one slot. Releasing a domain with no held slot raises
         — a release/acquire imbalance is a bug, not a no-op."""
         domain = _normalize_domain(domain_or_url)
@@ -181,21 +254,31 @@ class DomainConcurrency:
             if held <= 0:
                 raise ConcurrencyError(
                     f"release without acquire for domain {domain!r}")
-        self._count(domain, -1)
-        sem = self._semaphore_for(domain)
+            # Claim the release atomically under the lock: two
+            # concurrent releases of one held slot used to both pass
+            # the check and over-release both semaphores.
+            sem = self._domain_semaphores.get(domain)
+            self._in_use[domain] = held - 1
+            if self._in_use[domain] <= 0:
+                del self._in_use[domain]
+                self._domain_semaphores.pop(domain, None)
+            self._global_in_use = max(0, self._global_in_use - 1)
+            if owner:
+                self._owner_in_use = max(0, self._owner_in_use - 1)
+            self._stats["released"] += 1
         if sem is not None:
             sem.release()
-        if self._global is not None:
-            self._global.release()
+        self._release_global()
 
     @contextmanager
-    def slot(self, domain_or_url: str, *, timeout: float | None = None) -> Iterator[str]:
+    def slot(self, domain_or_url: str, *, timeout: float | None = None,
+             owner: bool = False) -> Iterator[str]:
         """``with limiter.slot(url): ...`` — acquire, run, always release."""
-        domain = self.acquire(domain_or_url, timeout=timeout)
+        domain = self.acquire(domain_or_url, timeout=timeout, owner=owner)
         try:
             yield domain
         finally:
-            self.release(domain)
+            self.release(domain, owner=owner)
 
     # -- observability --------------------------------------------------------------
     def stats(self) -> dict[str, Any]:
@@ -210,6 +293,8 @@ class DomainConcurrency:
                                for d, n in sorted(self._in_use.items()) if n > 0},
                 "max_per_domain": self.max_per_domain,
                 "unlimited": self.unlimited,
+                "owner_in_use": self._owner_in_use,
+                "stats": dict(self._stats),
             }
 
 

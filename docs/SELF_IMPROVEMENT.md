@@ -72,3 +72,25 @@ Demo runs QA (verified/unverified discrimination, owner force),
 the evolution brief, and a complete native
 collect→curate→train→evaluate→promote run in an isolated temp
 home — no credentials, no network.
+
+## Wave 12 hardening (`self_improvement`)
+
+- Resume legs drive on parallel lanes with per-mission job clones;
+  every claim is released even if one mission raises (no leaked
+  in-flight starvation), every result is reported (`resumed`), and
+  owner force can be supplied fresh on `resume`/`resume_all`
+  (per-call, cleared afterwards, never sticky, token never persisted).
+- Evaluate reuse still runs deep-eval when its evidence is missing
+  (crash between gate persistence and deep-eval can no longer skip
+  the blocking leg); deep-eval evidence computes concurrently with
+  golden grading. Retraining invalidates stale gate/deep-eval
+  verdicts; measured training failures mark the run failed.
+- Evolution brief merge keys on (kind, name, shape, department) —
+  same-kind targets no longer collapse — with a per-source timeout
+  (`NM_SELF_IMPROVEMENT_BRIEF_TIMEOUT_S`, `0` = unlimited) so a hung
+  source cannot starve training.
+- Metrics are durable (atomic snapshot under
+  `$NM_HOME/self_improvement/`, recovered on restart) and
+  label-aware: pending/denied/permission count as neither success
+  nor failure. Force-promotion records as `permission`, never
+  success; refused force records as `denied`.

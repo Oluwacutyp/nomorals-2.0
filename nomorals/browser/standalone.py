@@ -255,6 +255,12 @@ def browser_status(*, pool: Any = None,
         report["proxy"] = _proxy(pool)
     except Exception as exc:  # noqa: BLE001
         report["proxy"] = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        from .provision import launch_lane_stats
+        report["spine"] = {"launch_lanes": launch_lane_stats(),
+                           "concurrency": report.get("concurrency")}
+    except Exception as exc:  # noqa: BLE001
+        report["spine"] = {"error": f"{type(exc).__name__}: {exc}"}
     report["playbooks"] = _playbooks()
     report["downloads"] = _downloads()
     report["session_health"] = _session_health()

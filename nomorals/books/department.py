@@ -33,9 +33,9 @@ from typing import Any
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
     "TOOL_SPEC", "specialist_registry", "capability_matrix",
-    "record_books_outcome", "learning_stats",
+    "record_books_outcome", "learning_stats", "metrics", "doctor",
     "department_status", "health", "qa_self_check", "speed_proof",
-    "demo", "main",
+    "demo", "run_books_department", "main",
 ]
 
 DEPARTMENT = "books"
@@ -170,10 +170,14 @@ SPECIALISTS = (
 
 TOOL_SPEC = {
     "name": "books_department",
-    "description": "Books department: status, health, QA, speed, "
-                   "demo, learning, capabilities.",
-    "actions": ["status", "health", "qa", "speed", "demo",
-                "learning", "capabilities"],
+    "description": "Books department: health, metrics, learning, "
+                   "QA, status, capabilities, demo, speed proof, "
+                   "specialists, doctor. Complete corporation, "
+                   "standalone-proven, learns success and failure.",
+    "actions": ["health", "metrics", "learning", "qa", "status",
+                "capabilities", "demo", "speed-proof",
+                "specialists", "doctor"],
+    "handler": "nomorals.books.department.run_books_department",
     "department": DEPARTMENT,
 }
 
@@ -297,10 +301,82 @@ def demo() -> dict[str, Any]:
             "ingest_formats": status.get("ingest", {}).get("formats")}
 
 
+def metrics() -> dict[str, Any]:
+    """Department metrics: coverage counts + learning ledger."""
+    matrix = capability_matrix()
+    return {"department": DEPARTMENT, "schema": SCHEMA,
+            "modules": len(MODULES),
+            "specialists": len(SPECIALISTS),
+            "capabilities": len(CAPABILITIES),
+            "uncovered_capabilities": matrix["uncovered"],
+            "learning": learning_stats()}
+
+
+def doctor() -> dict[str, Any]:
+    """Doctor: health + QA + metrics in one honest report."""
+    qa = qa_self_check()
+    return {"ok": qa["ok"], "department": DEPARTMENT,
+            "health": {"ok": qa["ok"],
+                       "checks_failed": [c["name"]
+                                         for c in qa["checks"]
+                                         if not c["ok"]]},
+            "qa": qa, "metrics": metrics()}
+
+
 def department_status() -> dict[str, Any]:
     return {"department": DEPARTMENT, "schema": SCHEMA,
             "capability_matrix": capability_matrix(),
             "learning": learning_stats()}
+
+
+def run_books_department(action: str = "health",
+                         args: str = "") -> dict[str, Any]:
+    """Dispatch one department action for the books_department tool.
+
+    Full surface (wave-13; previously TOOL_SPEC existed with no
+    registered tool and no dispatch): health, metrics, learning,
+    qa, status, capabilities, demo, speed-proof, specialists,
+    doctor. Every dispatch records its true outcome; an unknown
+    action raises ValueError naming the real actions.
+    """
+    act = (action or "health").strip().lower().replace("_", "-")
+    started = time.perf_counter()
+    handlers = {
+        "health": health, "metrics": metrics,
+        "learning": learning_stats, "qa": qa_self_check,
+        "status": department_status,
+        "department-status": department_status,
+        "capabilities": capability_matrix, "demo": demo,
+        "speed-proof": speed_proof, "speed": speed_proof,
+        "specialists": lambda: {
+            "specialists": specialist_registry()},
+        "doctor": doctor,
+    }
+    if act not in handlers:
+        record_books_outcome(
+            act or "unknown", False,
+            detail="unknown department action", status="errored")
+        raise ValueError(
+            f"unknown books department action {action!r} — "
+            + " | ".join(TOOL_SPEC["actions"]))
+    try:
+        payload = handlers[act]()
+    except Exception as exc:  # noqa: BLE001 - failure teaches too
+        record_books_outcome(
+            act, False,
+            detail=f"{type(exc).__name__}: {exc}"[:200],
+            status="errored",
+            latency_ms=(time.perf_counter() - started) * 1000)
+        return {"ok": False, "action": act,
+                "error": f"{type(exc).__name__}: {exc}"}
+    ok = payload.get("ok", True) if isinstance(payload, dict) \
+        else True
+    record_books_outcome(
+        act, bool(ok),
+        latency_ms=(time.perf_counter() - started) * 1000,
+        status=None if ok else "errored")
+    return {"ok": bool(ok), "action": act, "result": payload,
+            "reply": json.dumps(payload, indent=2, default=str)}
 
 
 def health() -> dict[str, Any]:
@@ -314,13 +390,17 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     verb = args[0] if args else "health"
     verbs = {"health": health, "qa": qa_self_check,
-             "speed": speed_proof, "demo": demo,
-             "learning": learning_stats,
-             "status": department_status,
+             "speed": speed_proof, "speed-proof": speed_proof,
+             "demo": demo, "learning": learning_stats,
+             "status": department_status, "metrics": metrics,
+             "doctor": doctor,
+             "specialists": lambda: {
+                 "specialists": specialist_registry()},
              "capabilities": capability_matrix}
     if verb not in verbs:
         print("usage: python -m nomorals.books.department "
-              "[health|qa|speed|demo|learning|status|capabilities]")
+              "[health|metrics|learning|qa|status|capabilities|"
+              "demo|speed-proof|specialists|doctor]")
         return 2
     data = verbs[verb]()
     print(json.dumps(data, indent=2, default=str))

@@ -260,3 +260,10 @@ __all__ = [
     "vibrato",
     "write_mono_wav",
 ]
+
+from .department import capability_matrix as audio_capability_matrix
+from .department import health as audio_health
+from .department import record_audio_outcome
+
+__all__ += ["record_audio_outcome", "audio_health",
+            "audio_capability_matrix"]

@@ -131,10 +131,20 @@ def write_mono_wav(path: str | os.PathLike[str], samples: Sequence[float],
 
 def resample(samples: Sequence[float], src_sr: int,
              dst_sr: int) -> array:
-    """Linear resample. Total."""
+    """Linear resample.
+
+    Invalid sample rates raise ``ValueError``: silently returning
+    the input would let a caller believe audio was resampled when
+    it was not (dishonest success).  Valid rates never raise."""
+    if not (math.isfinite(float(src_sr)) and float(src_sr) > 0
+            and math.isfinite(float(dst_sr)) and float(dst_sr) > 0):
+        raise ValueError(
+            f"sample rates must be positive, got {src_sr!r} -> "
+            f"{dst_sr!r}")
     from .fingerprint import _resample_linear
 
-    return _resample_linear(array("d", samples), src_sr, dst_sr)
+    return _resample_linear(array("d", samples), int(src_sr),
+                            int(dst_sr))
 
 
 # ---------------------------------------------------------------------------
@@ -144,11 +154,17 @@ def resample(samples: Sequence[float], src_sr: int,
 def normalize_peak(samples: Sequence[float], target: float = 0.89) -> array:
     """Peak-normalize to ``target``. Total."""
     try:
-        peak = max((abs(s) for s in samples), default=0.0)
+        if not math.isfinite(float(target)) or float(target) <= 0:
+            record_failure("dsp.normalize_peak",
+                           ValueError(f"bad target {target!r}"))
+            return array("d", samples)
+        peak = max((abs(s) for s in samples
+                    if math.isfinite(s)), default=0.0)
         if peak <= _SAMPLE_EPS:
             return array("d", samples)
         g = target / peak
-        return array("d", (s * g for s in samples))
+        return array("d", (s * g if math.isfinite(s) else 0.0
+                           for s in samples))
     except Exception as exc:  # noqa: BLE001
         record_failure("dsp.normalize_peak", exc)
         return array("d", samples)
@@ -290,8 +306,14 @@ def telephone(samples: Sequence[float], sr: int) -> array:
 def gain_db(samples: Sequence[float], sr: int, db: float = 0.0) -> array:
     """Static gain in dB. Total."""
     try:
+        if not math.isfinite(float(db)):
+            # NaN/inf gain used to poison the whole buffer silently.
+            record_failure("dsp.gain_db",
+                           ValueError(f"non-finite gain {db!r}"))
+            return array("d", samples)
         g = 10.0 ** (float(db) / 20.0)
-        return array("d", (s * g for s in samples))
+        return array("d", (s * g if math.isfinite(s) else 0.0
+                           for s in samples))
     except Exception as exc:  # noqa: BLE001
         record_failure("dsp.gain_db", exc)
         return array("d", samples)

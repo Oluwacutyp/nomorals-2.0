@@ -1,5 +1,22 @@
-"""Assets — vehicle / device / appliance maintenance (MORE_TO_ADD gap 7)."""
+"""Assets — vehicle / device / appliance maintenance (MORE_TO_ADD gap 7).
 
-from .maintenance import Asset, AssetLedger, Reminder, ServiceRecord
+Domain: :mod:`.maintenance` (registry, service records, reminders,
+forecasts, auditable costs, durable/recovery ledger). Corporation:
+:mod:`.department` (lanes, metrics, learning, QA, standalone proof).
+Surface: :mod:`.surface` (tool registration + API-shaped dispatch).
+"""
 
-__all__ = ["Asset", "AssetLedger", "Reminder", "ServiceRecord"]
+from .maintenance import (
+    ASSET_KINDS,
+    Asset,
+    AssetLedger,
+    Reminder,
+    ServiceRecord,
+    known_kinds,
+    register_kind,
+)
+
+__all__ = [
+    "ASSET_KINDS", "Asset", "AssetLedger", "Reminder", "ServiceRecord",
+    "known_kinds", "register_kind",
+]

@@ -34,9 +34,12 @@ retrying a closed application is a NEW application.
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,18 @@ from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
 
 _log = get_logger("nomorals.careers")
+
+# One lock per store path, shared across instances in this process:
+# parallel lanes adding/moving applications at once must lose
+# nothing (load-modify-save is one critical section).
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.RLock:
+    key = str(path.resolve()) if path.parent.exists() else str(path)
+    with _PATH_LOCKS_GUARD:
+        return _PATH_LOCKS.setdefault(key, threading.RLock())
 
 __all__ = [
     "ACTIVE_STAGES",
@@ -115,10 +130,27 @@ def careers_path(settings: Any = None) -> Path:
     settings home when one is in force, else ``~/.nomorals``.
     """
     if settings is not None:
-        home = getattr(settings, "home_path", None)
+        home = getattr(settings, "home_path", None) or getattr(
+            settings, "home", None)
         if home is not None:
             return Path(home) / "careers" / "applications.json"
-    return Path.home() / ".nomorals" / "careers" / "applications.json"
+    # NM_HOME is the system-wide data-home override (config layer,
+    # department learning, failure store all honour it); the careers
+    # store ignoring it wrote to the real home under isolated runs.
+    raw = (os.environ.get("NM_HOME") or "").strip()
+    home = Path(raw).expanduser() if raw else Path.home() / ".nomorals"
+    return home / "careers" / "applications.json"
+
+
+def _as_float_or_none(value: Any) -> float | None:
+    """Numeric field or None; 0 is a real timestamp, not absence,
+    and a corrupt string must not crash the whole store read."""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -170,6 +202,10 @@ class Application:
         stage = str(data.get("stage", "saved") or "saved")
         if stage not in STAGES:
             stage = "saved"
+        # History is the audit truth: if the mirrored stage field
+        # diverged from the last history entry, history wins.
+        if history and history[-1].get("stage") in STAGES:
+            stage = str(history[-1]["stage"])
         return cls(
             id=str(data.get("id", "")),
             company=str(data.get("company", "")),
@@ -181,11 +217,11 @@ class Application:
             notes=[dict(n) for n in data.get("notes") or []
                    if isinstance(n, dict)],
             next_action=str(data.get("next_action", "") or ""),
-            next_action_due=(float(data["next_action_due"])
-                             if data.get("next_action_due") else None),
+            next_action_due=_as_float_or_none(
+                data.get("next_action_due")),
             cv_artifact_id=str(data.get("cv_artifact_id", "") or ""),
-            created_at=float(data.get("created_at", 0) or 0),
-            updated_at=float(data.get("updated_at", 0) or 0),
+            created_at=_as_float_or_none(data.get("created_at")) or 0.0,
+            updated_at=_as_float_or_none(data.get("updated_at")) or 0.0,
         )
 
     # ── derived facts ────────────────────────────────────────────
@@ -223,6 +259,38 @@ class Application:
         return self.stage in TERMINAL_STAGES
 
 
+def _locked(fn):
+    """Serialize one whole store operation on the per-path lock."""
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Unique tmp + fsync + replace + dir fsync (durable, and
+    concurrent writers never collide on one shared tmp name)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=1, ensure_ascii=False))
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    try:
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 class CareerStore:
     """Persistent application registry.  JSON file, finance-shape."""
 
@@ -235,12 +303,36 @@ class CareerStore:
         #: bytes with an empty-image rewrite (data-loss family guard,
         #: the finance GoalStore precedent).
         self._unreadable: BaseException | None = None
+        self._lock = _path_lock(self.path)
+        #: True when the last load recovered from the .bak copy.
+        self.recovered_from_backup = False
 
     # ── persistence ──────────────────────────────────────────────
+    def _backup_path(self) -> Path:
+        return self.path.with_suffix(self.path.suffix + ".bak")
+
     def _load(self) -> dict[str, dict[str, Any]]:
         data, exc = read_json_file(
             self.path, site="careers.store._load", logger=_log)
         if exc is not None:
+            bak_data, bak_exc = read_json_file(
+                self._backup_path(), site="careers.store._load.bak",
+                logger=_log)
+            if bak_exc is None and isinstance(bak_data, dict):
+                apps = bak_data.get("applications")
+                if isinstance(apps, dict):
+                    self._unreadable = None
+                    self.recovered_from_backup = True
+                    _log.warning(
+                        "career store %s unreadable (%s); recovered "
+                        "%d applications from backup",
+                        self.path, exc, len(apps))
+                    try:
+                        _atomic_write_json(self.path, {
+                            "version": 1, "applications": apps})
+                    except OSError:
+                        pass
+                    return apps
             self._unreadable = exc
             return {}
         if data is not None:
@@ -259,12 +351,14 @@ class CareerStore:
                 f"career store {self.path} is unreadable "
                 f"({unreadable}); original bytes quarantined to "
                 f"{self.path.name}.corrupt — refusing to overwrite them")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"version": 1, "applications": apps}, indent=1),
-            encoding="utf-8")
-        tmp.replace(self.path)
+        payload = {"version": 1, "applications": apps}
+        _atomic_write_json(self.path, payload)
+        if (os.environ.get("NM_CAREERS_BACKUP") or "1").strip() \
+                not in ("0", "false", "no"):
+            try:
+                _atomic_write_json(self._backup_path(), payload)
+            except OSError as exc:  # insurance, not the save itself
+                _log.warning("career store backup failed: %s", exc)
 
     def _mutate(self, app: Application) -> Application:
         apps = self._load()
@@ -279,6 +373,7 @@ class CareerStore:
         return app
 
     # ── CRUD ─────────────────────────────────────────────────────
+    @_locked
     def add(
         self,
         company: str,
@@ -317,6 +412,7 @@ class CareerStore:
         )
         return self._mutate(app)
 
+    @_locked
     def get(self, app_id: str) -> Application | None:
         raw = self._load().get(app_id or "")
         if not raw:
@@ -326,6 +422,7 @@ class CareerStore:
         except Exception:  # noqa: BLE001
             return None
 
+    @_locked
     def list(self, *, include_closed: bool = True) -> list[Application]:
         """Every application, board order (filed order)."""
         out = []
@@ -339,6 +436,7 @@ class CareerStore:
             out.append(app)
         return sorted(out, key=lambda a: a.created_at)
 
+    @_locked
     def remove(self, app_id: str) -> bool:
         apps = self._load()
         if app_id not in apps:
@@ -348,6 +446,7 @@ class CareerStore:
         return True
 
     # ── pipeline movement ────────────────────────────────────────
+    @_locked
     def move(
         self,
         app_id: str,
@@ -385,6 +484,7 @@ class CareerStore:
             app.next_action_due = None
         return self._mutate(app)
 
+    @_locked
     def set_next_action(
         self,
         app_id: str,
@@ -404,6 +504,7 @@ class CareerStore:
         app.updated_at = time.time() if now is None else now
         return self._mutate(app)
 
+    @_locked
     def add_note(
         self, app_id: str, text: str, *, now: float | None = None,
     ) -> Application:
@@ -417,6 +518,7 @@ class CareerStore:
         app.updated_at = ts
         return self._mutate(app)
 
+    @_locked
     def attach_cv(
         self, app_id: str, artifact_id: str, *, now: float | None = None,
     ) -> Application:
@@ -430,6 +532,7 @@ class CareerStore:
         return self._mutate(app)
 
     # ── derived views ────────────────────────────────────────────
+    @_locked
     def funnel_counts(self) -> dict[str, int]:
         """Applications at each stage right now (all stages named)."""
         counts = {stage: 0 for stage in STAGES}
@@ -437,6 +540,7 @@ class CareerStore:
             counts[app.stage] = counts.get(app.stage, 0) + 1
         return counts
 
+    @_locked
     def submitted_since(self, since: float) -> int:
         """Applications filed at/after ``since`` that were actually
         submitted (their history reached ``applied`` or beyond)."""
@@ -446,6 +550,7 @@ class CareerStore:
                 n += 1
         return n
 
+    @_locked
     def by_company(self) -> dict[str, list[Application]]:
         """The per-employer records: applications grouped by company
         (normalised name), each with its full stage history — the
@@ -455,6 +560,7 @@ class CareerStore:
             out.setdefault(app.company.casefold(), []).append(app)
         return out
 
+    @_locked
     def overdue_actions(self, *, now: float) -> list[Application]:
         """Active applications whose next action is past due."""
         out = []
@@ -464,6 +570,7 @@ class CareerStore:
                 out.append(app)
         return out
 
+    @_locked
     def due_soon_actions(
         self, *, now: float, within: float = 48 * 3600,
     ) -> list[Application]:
@@ -475,6 +582,7 @@ class CareerStore:
                 out.append(app)
         return out
 
+    @_locked
     def stale(self, *, now: float,
               days: int = STALE_DAYS) -> list[Application]:
         """Active applications sitting untouched: no next action
@@ -488,3 +596,149 @@ class CareerStore:
             if app.updated_at < cutoff:
                 out.append(app)
         return out
+
+    # ── bulk + search + doctor (wave-12 surface) ─────────────────
+    @_locked
+    def add_many(self, rows: list[dict[str, Any]], *,
+                 now: float | None = None) -> dict[str, Any]:
+        """Bulk add in ONE load-modify-save transaction.
+
+        Per-row error isolation: a bad row is named in ``errors``
+        and never sinks the batch; good rows commit together.
+        """
+        apps = self._load()
+        added: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        ts = time.time() if now is None else now
+        for i, row in enumerate(rows or []):
+            try:
+                if not isinstance(row, dict):
+                    raise CareerError("row must be a mapping")
+                company = str(row.get("company") or "").strip()
+                role = str(row.get("role") or "").strip()
+                stage = str(row.get("stage") or "saved")
+                if not company or not role:
+                    raise CareerError("row needs company and role")
+                if stage not in STAGES:
+                    raise CareerError(f"unknown stage {stage!r}")
+                app_id = "app_" + uuid.uuid4().hex[:12]
+                while app_id in apps:
+                    app_id = "app_" + uuid.uuid4().hex[:12]
+                app = Application(
+                    id=app_id, company=company, role=role, stage=stage,
+                    source=str(row.get("source") or "").strip(),
+                    link=str(row.get("link") or "").strip(),
+                    history=[{"stage": stage, "at": ts,
+                              "note": "filed (bulk)"}],
+                    next_action=str(row.get("next_action") or "").strip(),
+                    next_action_due=_as_float_or_none(
+                        row.get("next_action_due")),
+                    created_at=ts, updated_at=ts)
+                apps[app.id] = app.to_dict()
+                added.append(app.to_dict())
+            except Exception as exc:  # noqa: BLE001 — isolate per row
+                errors.append({"index": i,
+                               "error": f"{type(exc).__name__}: {exc}"})
+        if added:
+            self._save(apps)
+        return {"ok": not errors, "added": added, "errors": errors,
+                "total": len(rows or [])}
+
+    @_locked
+    def move_many(self, moves: list[dict[str, Any]], *,
+                  now: float | None = None) -> dict[str, Any]:
+        """Bulk stage moves, one transaction, per-move isolation.
+        Each move: ``{id|app_id, stage, note?}``.  Same refusals as
+        :meth:`move` (closed / same-stage / unknown), named per row."""
+        apps = self._load()
+        moved: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        ts = time.time() if now is None else now
+        for i, row in enumerate(moves or []):
+            try:
+                if not isinstance(row, dict):
+                    raise CareerError("move must be a mapping")
+                app_id = str(row.get("id") or row.get("app_id") or "")
+                stage = str(row.get("stage") or "")
+                if stage not in STAGES:
+                    raise CareerError(f"unknown stage {stage!r}")
+                raw = apps.get(app_id)
+                if not raw:
+                    raise CareerError(f"unknown application {app_id!r}")
+                app = Application.from_dict(raw)
+                if app.closed:
+                    raise CareerError(
+                        f"{app.company} — {app.role} is closed "
+                        f"({app.stage})")
+                if stage == app.stage:
+                    raise CareerError(f"already at {stage}")
+                app.history.append({
+                    "stage": stage, "at": ts,
+                    "note": str(row.get("note") or "").strip()})
+                app.stage = stage
+                app.updated_at = ts
+                if app.closed:
+                    app.next_action = ""
+                    app.next_action_due = None
+                apps[app.id] = app.to_dict()
+                moved.append(app.to_dict())
+            except Exception as exc:  # noqa: BLE001 — isolate per row
+                errors.append({"index": i,
+                               "error": f"{type(exc).__name__}: {exc}"})
+        if moved:
+            self._save(apps)
+        return {"ok": not errors, "moved": moved, "errors": errors,
+                "total": len(moves or [])}
+
+    @_locked
+    def search(self, query: str = "", *, stage: str = "",
+               source: str = "",
+               include_closed: bool = True) -> list[Application]:
+        """Filter by free text (company/role/notes/next action),
+        stage and/or source.  Empty query = everything matching."""
+        needle = (query or "").casefold()
+        out = []
+        for app in self.list(include_closed=include_closed):
+            if stage and app.stage != stage:
+                continue
+            if source and app.source.casefold() != source.casefold():
+                continue
+            if needle:
+                hay = " ".join([
+                    app.company, app.role, app.source, app.next_action,
+                    " ".join(str(n.get("text", ""))
+                             for n in app.notes)]).casefold()
+                if needle not in hay:
+                    continue
+            out.append(app)
+        return out
+
+    @_locked
+    def find_duplicates(self) -> list[dict[str, Any]]:
+        """Same company+role filed more than once (case-insensitive),
+        named with ids/stages so the owner decides — never auto-merged."""
+        groups: dict[tuple[str, str], list[Application]] = {}
+        for app in self.list():
+            key = (app.company.casefold(), app.role.casefold())
+            groups.setdefault(key, []).append(app)
+        return [{"company": apps[0].company, "role": apps[0].role,
+                 "count": len(apps),
+                 "applications": [{"id": a.id, "stage": a.stage}
+                                  for a in apps]}
+                for apps in groups.values() if len(apps) > 1]
+
+    @_locked
+    def doctor(self) -> dict[str, Any]:
+        """Store health: counts, backup, recovery, duplicates."""
+        apps = self.list()
+        return {
+            "ok": self._unreadable is None,
+            "path": str(self.path),
+            "applications": len(apps),
+            "funnel": self.funnel_counts(),
+            "backup_exists": self._backup_path().exists(),
+            "recovered_from_backup": self.recovered_from_backup,
+            "unreadable": (str(self._unreadable)
+                           if self._unreadable else None),
+            "duplicates": self.find_duplicates(),
+        }

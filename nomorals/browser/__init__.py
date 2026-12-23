@@ -468,3 +468,19 @@ try:
     from . import learn as _learn  # noqa: F401
 except Exception as _learn_exc:  # noqa: BLE001 — recorded, not raised
     BROWSER_LEARN_BOOTSTRAP_ISSUES.append(f"learn: {_learn_exc}")
+
+# Wave 11D spine department organ.
+from .department import (  # noqa: E402
+    capability_matrix as browser_capability_matrix,
+    department_status as browser_department_status,
+    health as browser_department_health,
+    qa_self_check as browser_qa_self_check,
+    record_browser_outcome,
+    speed_proof as browser_speed_proof,
+)
+
+__all__ += [
+    "browser_capability_matrix", "browser_department_status",
+    "browser_department_health", "browser_qa_self_check",
+    "record_browser_outcome", "browser_speed_proof",
+]

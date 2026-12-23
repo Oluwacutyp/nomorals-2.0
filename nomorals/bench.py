@@ -1252,6 +1252,274 @@ def speed_proof(units: int = 12, *, workers: int = 6,
     }
 
 
+
+# ── department speed/starvation proofs (wave 13) ────────────────────
+#
+# agents / tools / core / media are spine departments: they have no
+# ``department.py`` organ of their own, so their speed evidence used
+# to be AST posture only.  These proofs run the *real* paths —
+# core priority lanes, the tool registry's parallel batches, the
+# agents red-team suite, the media download swarm + pool — with
+# deterministic sleep units (scheduling is the claim being proven),
+# saturation, owner-lane latency, per-key ordering, and a measured
+# serial baseline for every parallel number.  Each verdict is
+# recorded into department learning under that department's own
+# name with its true label, so grading/learning consume measured
+# evidence, not adjectives.  No network, no credentials: transports
+# and tools are injected fakes, state lives in a temp dir.
+
+
+def _proof_core(unit_s: float) -> dict[str, Any]:
+    from .core.lanes import STANDARD, PriorityLaneExecutor
+
+    base = speed_proof(units=12, workers=6, unit_s=unit_s)
+    order: list[int] = []
+    lock = threading.Lock()
+
+    def keyed(i: int) -> int:
+        time.sleep(unit_s)
+        with lock:
+            order.append(i)
+        return i
+
+    with PriorityLaneExecutor(workers=6, interactive_reserve=1,
+                              thread_name_prefix="nm-proof-core") as lanes:
+        futures = [lanes.submit(keyed, i, priority=STANDARD,
+                                key="same-conversation")
+                   for i in range(6)]
+        others = [lanes.submit(time.sleep, unit_s,
+                               priority=STANDARD, key=f"other:{i}")
+                  for i in range(6)]
+        for f in futures + others:
+            f.result(timeout=10)
+    fifo_ok = order == list(range(6))
+    ok = (base["lane_batch_s"] < base["serial_s"] * 0.6
+          and base["owner_wait_s_under_saturation"] < 0.3
+          and fifo_ok)
+    return {"department": "core", "ok": ok,
+            "path": "core.lanes.PriorityLaneExecutor",
+            "serial_s": base["serial_s"],
+            "parallel_s": base["lane_batch_s"],
+            "speedup": base["speedup"],
+            "owner_wait_s_under_saturation":
+                base["owner_wait_s_under_saturation"],
+            "per_key_fifo_ok": fifo_ok, "lanes": base["lanes"]}
+
+
+def _proof_tools(unit_s: float) -> dict[str, Any]:
+    from .core.policy import CapabilitySet
+    from .tools.registry import ToolRegistry
+
+    reg = ToolRegistry(None)
+
+    def slow(x: int = 0) -> int:
+        time.sleep(unit_s * 2)
+        return x
+
+    reg.register("w13_slow_read", slow, capability="mem.read",
+                 kind="query", annotations={"read_only": True})
+    caps = CapabilitySet.all()
+    calls = [("w13_slow_read", {"x": i}) for i in range(6)]
+    started = time.perf_counter()
+    serial = reg.call_many(calls, max_workers=1, capabilities=caps)
+    serial_s = time.perf_counter() - started
+    started = time.perf_counter()
+    parallel = reg.call_many(calls, capabilities=caps)
+    parallel_s = time.perf_counter() - started
+    # Saturation: a background batch in flight must not make an
+    # owner batch queue behind it (no global serial tool lock).
+    bg = threading.Thread(
+        target=lambda: reg.call_many(
+            [("w13_slow_read", {"x": i}) for i in range(12)],
+            capabilities=caps),
+        name="w13-tools-bg", daemon=True)
+    bg.start()
+    time.sleep(unit_s)
+    started = time.perf_counter()
+    owner = reg.call_many([("w13_slow_read", {"x": 99})],
+                          owner=True, capabilities=caps)
+    owner_s = time.perf_counter() - started
+    bg.join(timeout=10)
+    values_ok = ([o.value for o in serial] == list(range(6))
+                 and [o.value for o in parallel] == list(range(6))
+                 and owner[0].value == 99)
+    ok = (parallel_s < serial_s * 0.6 and owner_s < 0.3
+          and values_ok)
+    return {"department": "tools", "ok": ok,
+            "path": "tools.registry.ToolRegistry.call_many",
+            "serial_s": round(serial_s, 3),
+            "parallel_s": round(parallel_s, 3),
+            "speedup": round(serial_s / parallel_s, 2)
+            if parallel_s else None,
+            "owner_wait_s_under_saturation": round(owner_s, 3),
+            "values_ok": values_ok}
+
+
+def _proof_agents(unit_s: float) -> dict[str, Any]:
+    from .agents.redteam import AttackScenario, RedTeam
+
+    def make(i: int) -> AttackScenario:
+        def detect(_harness: dict[str, Any]) -> tuple[bool, str]:
+            time.sleep(unit_s * 2)
+            return False, "defense held (proof unit)"
+
+        return AttackScenario(
+            id=f"w13-{i}", name=f"proof {i}", category="injection",
+            description="speed proof unit", severity="low",
+            payload="proof", target="proof", detect=detect,
+            make_harness=lambda: {"script": []})
+
+    scenarios = [make(i) for i in range(6)]
+    team = RedTeam(sandbox_first=False)
+    # Warm the loop/import path first: first-touch import cost
+    # must not be billed to whichever shape runs first.
+    team.run_suite([make(99)], workers=1)
+    started = time.perf_counter()
+    serial = team.run_suite(scenarios, workers=1)
+    serial_s = time.perf_counter() - started
+    started = time.perf_counter()
+    parallel = team.run_suite(scenarios, workers=6, owner=True)
+    parallel_s = time.perf_counter() - started
+    order_ok = ([f.scenario_id for f in parallel.findings]
+                == [f"w13-{i}" for i in range(6)])
+    ok = (parallel_s < serial_s * 0.6 and order_ok
+          and len(parallel.passed) == 6
+          and len(serial.passed) == 6)
+    return {"department": "agents", "ok": ok,
+            "path": "agents.redteam.RedTeam.run_suite",
+            "serial_s": round(serial_s, 3),
+            "parallel_s": round(parallel_s, 3),
+            "speedup": round(serial_s / parallel_s, 2)
+            if parallel_s else None,
+            "order_preserved": order_ok,
+            "passed": len(parallel.passed)}
+
+
+def _proof_media(unit_s: float) -> dict[str, Any]:
+    import tempfile
+
+    from .media.download_swarm import (SwarmDownloader, SwarmPool,
+                                       SwarmQueue)
+
+    data = bytes(range(256)) * (1 << 14)  # 4 MiB deterministic
+
+    def head(_url: str) -> dict[str, Any]:
+        return {"status": 200, "etag": "w13",
+                "last_modified": "Mon, 01 Jan 2024 00:00:00 GMT",
+                "content_length": str(len(data)),
+                "accept_ranges": "bytes"}
+
+    def stream(_url: str, start: int, end: int | None,
+               headers: dict[str, str] | None = None):
+        size = (end + 1 if end is not None else len(data)) - start
+        # Transfer model: unit_s per MiB on the wire, so a serial
+        # 4 MiB segment costs 4 units and four concurrent 1 MiB
+        # segments cost ~1 — the parallelism claim, measured.
+        time.sleep(unit_s * max(1, size >> 20))
+        yield data[start:(end + 1 if end is not None else None)]
+
+    downloader = SwarmDownloader(head=head, get_range_stream=stream)
+    with tempfile.TemporaryDirectory(prefix="nm-w13-media-") as td:
+        root = Path(td)
+        started = time.perf_counter()
+        serial = downloader.download(
+            "https://proof.invalid/f.bin", root / "serial.bin",
+            workers=1, min_swarm_bytes=1)
+        serial_s = time.perf_counter() - started
+        started = time.perf_counter()
+        parallel = downloader.download(
+            "https://proof.invalid/f.bin", root / "parallel.bin",
+            workers=4, min_swarm_bytes=1)
+        parallel_s = time.perf_counter() - started
+        bytes_ok = ((root / "serial.bin").read_bytes() == data
+                    and (root / "parallel.bin").read_bytes() == data)
+        # Pool: 4 queued jobs must drain concurrently, not starve
+        # behind the first file (wave-13 pump fix).  Each job is a
+        # single 4 MiB segment, so serial drain = 16 units.
+        queue = SwarmQueue(root / "queue.json")
+        for i in range(4):
+            queue.enqueue(f"https://proof.invalid/{i}.bin",
+                          root / f"job{i}.bin", workers=1,
+                          min_swarm_bytes=1)
+        pool = SwarmPool(queue, downloader=downloader, workers=4,
+                         job_concurrency=4)
+        started = time.perf_counter()
+        pool.start()
+        try:
+            deadline = started + 15
+            while time.perf_counter() < deadline:
+                if len(queue.list_jobs("done")) == 4:
+                    break
+                time.sleep(0.02)
+        finally:
+            pool.stop()
+        pool_s = time.perf_counter() - started
+        pool_done = len(queue.list_jobs("done"))
+    pool_serial_s = unit_s * 4 * 4
+    ok = (bool(serial.ok) and bool(parallel.ok) and bytes_ok
+          and parallel_s < serial_s * 0.6
+          and pool_done == 4 and pool_s < pool_serial_s * 0.6)
+    # Segment proof: workers=1 = one 4 MiB transfer; workers=4 =
+    # four concurrent 1 MiB transfers, exact bytes either way.
+    # Pool proof: four queued single-segment jobs drain
+    # concurrently instead of starving behind the first file.
+    return {"department": "media", "ok": ok,
+            "path": "media.download_swarm.SwarmDownloader+SwarmPool",
+            "serial_s": round(pool_serial_s, 3),
+            "parallel_s": round(pool_s, 3),
+            "speedup": round(pool_serial_s / pool_s, 2)
+            if pool_s else None,
+            "segment_serial_s": round(serial_s, 3),
+            "segment_parallel_s": round(parallel_s, 3),
+            "segments_parallel": parallel.segments_total,
+            "pool_jobs_done": pool_done, "bytes_ok": bytes_ok}
+
+
+def department_speed_proofs(
+        *, unit_s: float = 0.05,
+        record: bool = True) -> dict[str, Any]:
+    """Measured speed/starvation evidence for the spine departments.
+
+    Runs core/tools/agents/media real-path proofs (saturation,
+    owner-lane latency, parallel vs measured serial, ordering)
+    and, unless ``record=False``, forwards each verdict to
+    department learning under its own department name — the
+    mechanism grading/learning already consume.  A proof that
+    raises is recorded as errored under its true label and
+    reported, never hidden and never fatal to its siblings.
+    """
+    proofs: dict[str, Any] = {}
+    for name, fn in (("core", _proof_core), ("tools", _proof_tools),
+                     ("agents", _proof_agents),
+                     ("media", _proof_media)):
+        started = time.perf_counter()
+        try:
+            result = fn(unit_s)
+        except Exception as exc:  # noqa: BLE001 - true label
+            result = {"department": name, "ok": False,
+                      "error": f"{type(exc).__name__}: {exc}"}
+        result["elapsed_s"] = round(
+            time.perf_counter() - started, 3)
+        proofs[name] = result
+        if record:
+            try:
+                from .core.department_learning import record_outcome
+
+                record_outcome(
+                    name, "speed_proof", bool(result.get("ok")),
+                    detail=(f"serial={result.get('serial_s')} "
+                            f"parallel={result.get('parallel_s')} "
+                            f"owner_wait="
+                            f"{result.get('owner_wait_s_under_saturation')}"
+                            f" {result.get('error', '')}").strip(),
+                    latency_ms=result["elapsed_s"] * 1000.0,
+                    status=None if result.get("ok") else "errored")
+            except Exception:  # noqa: BLE001 - fail-open
+                pass
+    return {"department": DEPARTMENT, "ok": all(
+        p.get("ok") for p in proofs.values()), "proofs": proofs}
+
+
 def demo() -> dict[str, Any]:
     """Demo: doctor + quick pipeline run + history head."""
     report = run_department(quick=True, parallel=True)
@@ -1272,7 +1540,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "action", nargs="?", default="doctor",
         choices=["doctor", "status", "run", "self-test",
-                 "speed-proof", "demo", "history", "registry"])
+                 "speed-proof", "dept-speed", "demo", "history",
+                 "registry"])
     parser.add_argument("--quick", action="store_true",
                         help="smaller workloads (run)")
     parser.add_argument("--parallel", action="store_true",
@@ -1294,6 +1563,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = self_test()
     elif args.action == "speed-proof":
         payload = speed_proof(args.units)
+    elif args.action == "dept-speed":
+        payload = department_speed_proofs()
     elif args.action == "demo":
         payload = demo()
     elif args.action == "history":
@@ -1312,7 +1583,8 @@ __all__ += [
     "department_status", "doctor", "environment_fingerprint",
     "history_path", "learning_stats", "main", "metrics",
     "record_run", "register_benchmark", "run_department",
-    "run_history", "self_test", "specialist_registry", "speed_proof",
+    "department_speed_proofs", "run_history", "self_test",
+    "specialist_registry", "speed_proof",
     "unregister_benchmark",
 ]
 

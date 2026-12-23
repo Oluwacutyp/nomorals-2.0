@@ -155,6 +155,13 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                         "responsibility": "standalone /v1 OpenAI-shaped + "
                                           "/v1/devon/* endpoints, async "
                                           "jobs, honest 503s"},
+    "surface_docs": {"module": "nomorals.api.surface",
+                     "responsibility": "human markdown docs from the "
+                                       "live table, docs-coverage QA "
+                                       "(handler-name fallback named "
+                                       "undocumented), public-route "
+                                       "audit, drift detection, "
+                                       "parallel render/QA many"},
     "catalog": {"module": "nomorals.api.department",
                 "responsibility": "live route catalog, OpenAPI 3.1 "
                                   "rendering, route-table QA, principal "
@@ -862,6 +869,10 @@ _API_ROUTES = [
     ("POST", "/api/batch",
      "Parallel batch dispatch on priority lanes (per-key FIFO, "
      "owner-interactive lane; inner routes enforce own capability)"),
+    ("GET", "/api/docs",
+     "Human markdown docs generated from the live route table"),
+    ("GET", "/api/surface-qa",
+     "Surface/docs QA: coverage, undocumented routes, public audit"),
 ]
 
 
@@ -933,6 +944,23 @@ def register_api_department_routes(server: Any, context: Any) -> Any:
                      query: dict[str, str]) -> dict[str, Any]:
         _guard()
         return {"ok": True, **learning_stats()}
+
+    @server.route("GET", "/api/docs", description=_API_ROUTES[9][2])
+    def api_docs(body: dict[str, Any],
+                 query: dict[str, str]) -> dict[str, Any]:
+        _guard()
+        from .surface import docs_fingerprint, render_markdown_docs
+        return {"ok": True, "markdown": render_markdown_docs(server),
+                "fingerprint": docs_fingerprint(server)}
+
+    @server.route("GET", "/api/surface-qa",
+                  description=_API_ROUTES[10][2])
+    def api_surface_qa(body: dict[str, Any],
+                       query: dict[str, str]) -> dict[str, Any]:
+        _guard()
+        from .surface import docs_qa, public_route_audit
+        return {"ok": True, "qa": docs_qa(server),
+                "public_audit": public_route_audit(server)}
 
     @server.route("POST", "/api/batch", description=_API_ROUTES[8][2])
     def api_batch(body: dict[str, Any],

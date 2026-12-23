@@ -116,7 +116,7 @@ def _record(*, service_label: str, session: str, tab: Any,
     }
 
 
-def live_sessions() -> list[dict[str, Any]]:
+def live_sessions(*, probe_timeout_s: float = 2.0) -> list[dict[str, Any]]:
     """Every live tab in this process, as records.
 
     Rendered tabs first (they are the live pages), then plain-HTTP
@@ -126,6 +126,7 @@ def live_sessions() -> list[dict[str, Any]]:
     """
     with _lock:
         services = list(_services)
+    specs: list[tuple[str, str, Any, str, Any, Any]] = []
     out: list[dict[str, Any]] = []
     for svc in services:
         try:
@@ -141,9 +142,8 @@ def live_sessions() -> list[dict[str, Any]]:
             try:
                 session = (_safe_str(getattr(tab, "session_name", ""))
                            or "rendered")
-                out.append(_record(service_label=label, session=session,
-                                   tab=tab, kind="rendered",
-                                   pause=pause, resume=resume))
+                specs.append((label, session, tab, "rendered",
+                              pause, resume))
             except Exception:  # noqa: BLE001 - one bad tab never sinks
                 continue
         try:
@@ -157,12 +157,43 @@ def live_sessions() -> list[dict[str, Any]]:
             except Exception:  # noqa: BLE001 - no live tab in session
                 continue
             try:
-                out.append(_record(service_label=label,
-                                   session=_safe_str(name), tab=tab,
-                                   kind="http", pause=pause,
-                                   resume=resume))
+                specs.append((label, _safe_str(name), tab, "http",
+                              pause, resume))
             except Exception:  # noqa: BLE001 - one bad tab never sinks
                 continue
+    # Building a record reads tab.url/title — for a SharedTab that
+    # marshals through its owner queue, so one stuck tab used to
+    # block the whole listing serially (up to the 60s call timeout
+    # per tab).  Probe in parallel with a bounded wait; a tab that
+    # does not answer in time is listed with blank url/title,
+    # never allowed to starve the watch surface.
+    def _build(spec: tuple) -> dict[str, Any]:
+        label, session, tab, kind, pause, resume = spec
+        return _record(service_label=label, session=session, tab=tab,
+                       kind=kind, pause=pause, resume=resume)
+    if len(specs) <= 1:
+        out = [_build(spec) for spec in specs]
+    else:
+        from concurrent.futures import (ThreadPoolExecutor,
+                                        TimeoutError as _FutTimeout)
+        pool = ThreadPoolExecutor(
+            max_workers=min(16, len(specs)),
+            thread_name_prefix="browser-session-probe")
+        futures = [pool.submit(_build, spec) for spec in specs]
+        for spec, fut in zip(specs, futures):
+            try:
+                out.append(fut.result(timeout=max(0.1, probe_timeout_s)))
+            except _FutTimeout:
+                label, session, tab, kind, pause, resume = spec
+                out.append({
+                    "service": label, "session": session,
+                    "tab_id": _safe_str(getattr(tab, "tab_id", "")),
+                    "url": "", "title": "", "kind": kind, "tab": tab,
+                    "pause": pause, "resume": resume,
+                    "probe_timed_out": True})
+            except Exception:  # noqa: BLE001 - one bad tab never sinks
+                continue
+        pool.shutdown(wait=False, cancel_futures=True)
     seen: dict[str, int] = {}
     for rec in out:
         seen[rec["session"]] = seen.get(rec["session"], 0) + 1

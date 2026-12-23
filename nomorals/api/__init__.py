@@ -36,12 +36,24 @@ __all__ = [
     "record_outcome",
     "register_tool",
     "self_proof",
+    "docs_qa",
+    "public_route_audit",
+    "render_markdown_docs",
+    "docs_drift",
 ]
+
+_SURFACE_EXPORTS = frozenset(
+    {"docs_qa", "public_route_audit", "render_markdown_docs",
+     "docs_drift"})
 
 _DEPARTMENT_EXPORTS = frozenset(__all__)
 
 
 def __getattr__(name: str) -> Any:
+    if name in _SURFACE_EXPORTS:
+        from . import surface
+
+        return getattr(surface, name)
     if name in _DEPARTMENT_EXPORTS:
         from . import department
 
