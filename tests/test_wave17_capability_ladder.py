@@ -55,7 +55,7 @@ def test_baseline_scores_and_learning_delta_are_measured(report):
         assert failure["strategy_changed"]
         assert failure["categories"] == mission["before"]["failure_categories"]
     baseline = report["baseline"]
-    assert baseline["missions_passed_heldout"] == 14
+    assert baseline["missions_passed_heldout"] == 15
     assert baseline["learning_delta_mean"] > 0
 
 
@@ -125,7 +125,7 @@ def test_variants_are_seeded_and_heldout_differs():
 
 def test_different_seed_still_passes_heldout(tmp_path):
     other = run_ladder(seed=4242, root=tmp_path / "s4242", repo_root=REPO)
-    assert other["baseline"]["missions_passed_heldout"] == 14
+    assert other["baseline"]["missions_passed_heldout"] == 15
     assert other["baseline"]["learning_delta_mean"] > 0
 
 

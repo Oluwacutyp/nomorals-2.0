@@ -1759,10 +1759,15 @@ class Scheduler:
                 _log.debug("scheduler firing-claim column ensure failed: %s", exc)
 
     # ── minimal grants (CR-9) ────────────────────────────────────────────
-    def grant_for_tool(self, tool: str) -> CapabilitySet:
+    def grant_for_tool(self, tool: str,
+                       args: dict[str, Any] | None = None) -> CapabilitySet:
         """The grant a scheduled call of ``tool`` runs with.
 
-        ``"minimal"`` (default): exactly the tool's declared
+        ``"minimal"`` (default): exactly the call's effective
+        capability — the per-action narrowed capability when the
+        tool declares ``action_capabilities`` (wave-23 contract:
+        a scheduled ``trendops propose`` runs on fs.write, not the
+        declared net.download maximum), else the declared
         capability, looked up live in the registry — a named, minimal
         grant, never ``all()``. Unknown / capability-less / ``"owner"``
         / ``"none"`` tools get ``CapabilitySet.none()`` (deny-closed).
@@ -1790,7 +1795,16 @@ class Scheduler:
                     spec = getter(tool)
                 except Exception:  # noqa: BLE001 - lookup failure is deny-closed
                     spec = None
-        cap = str(getattr(spec, "capability", "") or "").strip() if spec is not None else ""
+        cap = ""
+        if spec is not None:
+            capability_for = getattr(spec, "capability_for", None)
+            if callable(capability_for):
+                try:
+                    cap = str(capability_for(args or {}) or "").strip()
+                except Exception:  # noqa: BLE001 - deny-closed below
+                    cap = ""
+            if not cap:
+                cap = str(getattr(spec, "capability", "") or "").strip()
         if cap and cap not in ("owner", "none"):
             return CapabilitySet.of(cap)
         return CapabilitySet.none()
@@ -6262,7 +6276,8 @@ class Scheduler:
         if _call_context is not None and "context" not in args \
                 and "context" not in _authority:
             _call_kw["context"] = _call_context
-        outcome = tools.call(tool, capabilities=self.grant_for_tool(tool),
+        outcome = tools.call(
+            tool, capabilities=self.grant_for_tool(tool, args),
                              **_authority, **args, **_call_kw)
         if not outcome.ok:
             raise RuntimeError(f"tool {tool} failed: {getattr(outcome.error, 'message', outcome.error)}")

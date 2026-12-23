@@ -38,6 +38,20 @@ Signals carry provenance (``raw``: producer / provenance /
 fetcher / url) and ``published_at`` so the adoption-lag inputs in
 :func:`~.producers.ladder_inputs` measure real external lag.
 Dedupe is the radar ledger's job, as with every producer.
+
+Wave 24 fills :func:`default_watchlist` with research-verified
+entries only (every URL opened live 2026-12-23; evidence table in
+``docs/WAVE24_RADAR.md``): platform changelogs (Telegram Bot API,
+Discord), model-provider changelogs (Anthropic, Gemini, OpenAI,
+OpenRouter RSS), Python/FFmpeg/Chrome feeds, commit/tag Atom feeds
+for upstreams that publish no GitHub releases (whatsmeow, TDLib,
+discord.py), and tagged :class:`RepoWatch` entries for real
+upstream repos (Baileys, aiogram, yt-dlp, Playwright, tdesktop).
+Entries that could not be verified as fetchable official feeds
+(WhatsApp changelog -- 403 to automated fetch; MTProto layer page
+-- heading shape unproven; MT5 -- forum topics only, no feed;
+Telethon -- moved off GitHub) ship disabled with honest notes
+instead of guessed URLs.  Network stays OFF by default.
 """
 from __future__ import annotations
 
@@ -64,6 +78,7 @@ from .producers import (PROVENANCE_LIVE, LiveFetcherProducer,
 __all__ = [
     "FetchError", "FetchRequest", "FetchResponse", "UrllibTransport",
     "HttpClient", "parse_datetime", "PackageWatch", "FeedWatch",
+    "RepoWatch",
     "ProviderWatch", "WatchlistConfig", "default_watchlist",
     "declared_packages", "load_watchlist", "config_from_env",
     "PyPIFetcher", "GitHubReleasesFetcher", "FeedFetcher",
@@ -368,15 +383,23 @@ def parse_datetime(value: Any) -> float:
             return parsed.timestamp()
     except (TypeError, ValueError):
         pass
-    for fmt in ("%B %d, %Y", "%d %B %Y", "%b %d, %Y", "%Y-%m-%d"):
+    # Ordinal days ("November 20th, 2026", FFmpeg news titles) and
+    # month-year headings ("December, 2026", OpenAI changelog)
+    # are real changelog shapes; normalize, never invent a day
+    # beyond the month start the heading itself states.
+    cleaned = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", text)
+    for fmt in ("%B %d, %Y", "%d %B %Y", "%b %d, %Y", "%Y-%m-%d",
+                "%B, %Y", "%B %Y", "%b %Y"):
         try:
-            return datetime.strptime(text, fmt).replace(
+            return datetime.strptime(cleaned, fmt).replace(
                 tzinfo=timezone.utc).timestamp()
         except ValueError:
             continue
     match = re.search(
-        r"(\d{4}-\d{2}-\d{2}|[A-Z][a-z]+ \d{1,2}, \d{4}|"
-        r"\d{1,2} [A-Z][a-z]+ \d{4})", text)
+        r"(\d{4}-\d{2}-\d{2}|[A-Z][a-z]+ \d{1,2}(?:st|nd|rd|th)?, "
+        r"\d{4}|\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \d{4}|"
+        r"(?:January|February|March|April|May|June|July|August|"
+        r"September|October|November|December),? \d{4})", text)
     if match and match.group(1) != text:
         return parse_datetime(match.group(1))
     return 0.0
@@ -452,6 +475,27 @@ class FeedWatch:
 
 
 @dataclass(frozen=True)
+class RepoWatch:
+    """One watched GitHub repo with department/capability tags
+    (wave 24).  A bare ``"owner/repo"`` string in config still
+    works and normalizes to this with core defaults."""
+
+    repo: str                      # "owner/repo"
+    kind: str = "tool"             # SignalKind value
+    departments: tuple[str, ...] = ("core",)
+    capabilities: tuple[str, ...] = ()
+    trust: float = 0.9
+    enabled: bool = True
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if not _REPO_RE.match(str(self.repo)):
+            raise ValueError(
+                f"github repo must be 'owner/repo', got {self.repo!r}")
+        SignalKind(str(self.kind).lower())  # validate kind early
+
+
+@dataclass(frozen=True)
 class ProviderWatch:
     """OpenAI-compatible provider.  ``api_key_env`` is the env var
     NAME only -- the value is read at fetch time and never stored
@@ -486,7 +530,9 @@ class WatchlistConfig:
     enabled: bool = False
     # None = declared deps from pyproject; () = watch no packages.
     pypi_packages: Optional[tuple[PackageWatch, ...]] = None
-    github_repos: tuple[str, ...] = ()
+    # Entries may be bare "owner/repo" strings (wave 23 shape);
+    # they normalize to RepoWatch in __post_init__.
+    github_repos: tuple[RepoWatch, ...] = ()
     github_format: str = "json"    # json | atom
     feeds: tuple[FeedWatch, ...] = ()
     providers: tuple[ProviderWatch, ...] = ()
@@ -502,10 +548,10 @@ class WatchlistConfig:
     def __post_init__(self) -> None:
         if self.github_format not in ("json", "atom"):
             raise ValueError("github_format must be 'json' or 'atom'")
-        for repo in self.github_repos:
-            if not _REPO_RE.match(repo):
-                raise ValueError(
-                    f"github repo must be 'owner/repo', got {repo!r}")
+        object.__setattr__(self, "github_repos", tuple(
+            repo if isinstance(repo, RepoWatch)
+            else RepoWatch(repo=str(repo))
+            for repo in self.github_repos))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -516,7 +562,12 @@ class WatchlistConfig:
                   "installed_version": p.installed_version,
                   "groups": list(p.groups)}
                  for p in self.pypi_packages]),
-            "github_repos": list(self.github_repos),
+            "github_repos": [
+                {"repo": r.repo, "kind": r.kind,
+                 "departments": list(r.departments),
+                 "capabilities": list(r.capabilities),
+                 "trust": r.trust, "enabled": r.enabled,
+                 "note": r.note} for r in self.github_repos],
             "github_format": self.github_format,
             "feeds": [{"name": f.name, "url": f.url, "kind": f.kind,
                        "departments": list(f.departments),
@@ -558,8 +609,18 @@ class WatchlistConfig:
         return cls(
             enabled=bool(data.get("enabled", False)),
             pypi_packages=packages,
-            github_repos=tuple(str(r) for r in
-                               data.get("github_repos", ())),
+            github_repos=tuple(
+                r if isinstance(r, RepoWatch)
+                else RepoWatch(
+                    repo=str(r["repo"]),
+                    kind=str(r.get("kind", "tool")),
+                    departments=tuple(r.get("departments", ("core",))),
+                    capabilities=tuple(r.get("capabilities", ())),
+                    trust=float(r.get("trust", 0.9)),
+                    enabled=bool(r.get("enabled", True)),
+                    note=str(r.get("note", "")))
+                if isinstance(r, Mapping) else RepoWatch(repo=str(r))
+                for r in data.get("github_repos", ())),
             github_format=str(data.get("github_format", "json")),
             feeds=tuple(
                 f if isinstance(f, FeedWatch) else FeedWatch(
@@ -596,33 +657,232 @@ class WatchlistConfig:
 
 
 def default_watchlist() -> WatchlistConfig:
-    """Sensible defaults, network OFF.  PyPI watches the declared
-    deps; the Telegram Bot API changelog is a feed entry; the
-    WhatsApp platform-changes entry ships disabled with no URL --
-    its official feed/changelog URL was not verified in this wave,
-    so the owner sets it instead of Devon guessing one.  GitHub
-    repos are owner-added (no guessed owners).  Providers are the
-    OpenAI-compatible shapes keyed by env var name; a provider with
-    no key in env is skipped without a request."""
+    """Research-verified defaults, network OFF (wave 24).
+
+    Every URL below was opened live on 2026-12-23 and confirmed
+    as the official changelog/feed/releases source for its entry;
+    the evidence table (URL, source, verified how/date, format,
+    parser route) is ``docs/WAVE24_RADAR.md``.  Nothing here is a
+    guessed URL: sources that could not be verified as fetchable
+    official feeds ship disabled with an honest note instead
+    (WhatsApp changelog 403s automated fetch; the MTProto layer
+    page's heading shape is unproven; MT5 updates are forum topics
+    with no feed; Telethon moved off GitHub to Codeberg and is
+    covered by the PyPI declared-dep watch).
+
+    PyPI watches the declared deps (which already cover Telethon,
+    discord.py, yt-dlp and Playwright version signals); GitHub
+    repo watches add release notes for verified real upstreams;
+    upstreams with zero GitHub releases (whatsmeow, TDLib) and
+    discord.py (tags only) are watched via their Atom feeds.
+    Providers are the OpenAI-compatible shapes keyed by env var
+    name; a provider with no key in env is skipped without a
+    request.  Enabling the watchlist is still the owner's opt-in.
+    """
     return WatchlistConfig(
         enabled=False,
         pypi_packages=None,
-        github_repos=(),
+        github_repos=(
+            RepoWatch(
+                repo="WhiskeySockets/Baileys",
+                departments=("community", "social"),
+                capabilities=("whatsapp protocol", "whatsapp web"),
+                trust=0.8,
+                note="verified real upstream (active releases, "
+                     "v7.3.0 2026-12-22); UNOFFICIAL WhatsApp "
+                     "protocol library -- protocol-breakage and "
+                     "account-risk signal, not Meta-official"),
+            RepoWatch(
+                repo="aiogram/aiogram",
+                departments=("community",),
+                capabilities=("telegram bot api",),
+                trust=0.9,
+                note="verified real upstream; releases track Bot "
+                     "API versions (Bot API 10.5 support release "
+                     "seen 2026-12-23); not a declared dep"),
+            RepoWatch(
+                repo="yt-dlp/yt-dlp",
+                departments=("voice", "core"),
+                capabilities=("media extraction", "extractor fixes"),
+                trust=0.9,
+                note="verified official repo; release notes carry "
+                     "extractor changes the PyPI version signal "
+                     "does not"),
+            RepoWatch(
+                repo="microsoft/playwright",
+                departments=("browser",),
+                capabilities=("browser automation", "chromium roll"),
+                trust=0.9,
+                note="verified official repo; release notes name "
+                     "bundled Chromium/Firefox/WebKit versions"),
+            RepoWatch(
+                repo="telegramdesktop/tdesktop",
+                departments=("community", "social"),
+                capabilities=("mtproto layer", "telegram client"),
+                trust=0.9,
+                note="verified official Telegram Desktop repo; "
+                     "frequent releases carry MTProto layer bumps "
+                     "ahead of the layer docs"),
+        ),
         feeds=(
             FeedWatch(
                 name="telegram-bot-api-changelog",
                 url="https://core.telegram.org/bots/api-changelog",
-                kind="platform", departments=("community",),
+                kind="platform", departments=("community", "social"),
                 capabilities=("telegram bot api", "mtproto"),
                 trust=0.95,
-                note="official Bot API changelog (HTML headings)"),
+                note="official Bot API changelog, dated HTML "
+                     "headings (Bot API 10.5, 2026-11-22, seen "
+                     "2026-12-23)"),
+            FeedWatch(
+                name="discord-developer-change-log",
+                url="https://docs.discord.com/developers/change-log",
+                kind="platform", departments=("community", "social"),
+                capabilities=("discord api", "discord gateway"),
+                trust=0.95,
+                note="official Discord developer change log; "
+                     "undated h2 entry titles (top-level-heading "
+                     "parse), verified 2026-12-23"),
+            FeedWatch(
+                name="anthropic-release-notes",
+                url="https://platform.claude.com/docs/en/"
+                    "release-notes/overview",
+                kind="provider", departments=("llm",),
+                capabilities=("claude models", "anthropic api"),
+                trust=0.95,
+                note="official Claude Platform release notes, "
+                     "dated headings newest-first, verified "
+                     "2026-12-23"),
+            FeedWatch(
+                name="gemini-api-changelog",
+                url="https://ai.google.dev/gemini-api/docs/changelog",
+                kind="provider", departments=("llm",),
+                capabilities=("gemini models", "gemini api"),
+                trust=0.95,
+                note="official Gemini API changelog, dated "
+                     "headings, verified 2026-12-23"),
+            FeedWatch(
+                name="openai-api-changelog",
+                url="https://platform.openai.com/docs/changelog",
+                kind="provider", departments=("llm",),
+                capabilities=("openai models", "openai api"),
+                trust=0.95,
+                note="official OpenAI API changelog; month "
+                     "headings with dated entries in section text "
+                     "(summary digest re-emits intra-month "
+                     "updates), verified 2026-12-23"),
+            FeedWatch(
+                name="openrouter-changelog-rss",
+                url="https://openrouter.ai/docs/changelog/rss.xml",
+                kind="provider", departments=("llm",),
+                capabilities=("openrouter models", "openrouter api"),
+                trust=0.9,
+                note="official OpenRouter changelog RSS, dated "
+                     "items with guids, verified 2026-12-23"),
+            FeedWatch(
+                name="python-insider-rss",
+                url="https://blog.python.org/rss.xml",
+                kind="library", departments=("core",),
+                capabilities=("python releases", "cpython"),
+                trust=0.95,
+                note="official Python Insider RSS (release posts "
+                     "incl. alphas), verified 2026-12-23"),
+            FeedWatch(
+                name="ffmpeg-news-rss",
+                url="https://ffmpeg.org/main.rss",
+                kind="tool", departments=("voice", "core"),
+                capabilities=("ffmpeg", "media transcoding"),
+                trust=0.95,
+                note="official FFmpeg news RSS linked from "
+                     "ffmpeg.org, verified 2026-12-23"),
+            FeedWatch(
+                name="chrome-releases-atom",
+                url="https://chromereleases.googleblog.com/feeds/"
+                    "posts/default?redirect=false",
+                kind="platform", departments=("browser",),
+                capabilities=("chrome releases", "chromium"),
+                trust=0.9,
+                note="official Chrome Releases Atom; the plain "
+                     "feed URL redirects to a stale Feedburner "
+                     "copy, ?redirect=false serves the live feed "
+                     "(verified current 2026-12-23)"),
+            FeedWatch(
+                name="whatsmeow-commits-atom",
+                url="https://github.com/tulir/whatsmeow/commits.atom",
+                kind="protocol_layer",
+                departments=("community", "social"),
+                capabilities=("whatsapp protocol", "whatsmeow"),
+                trust=0.8,
+                note="verified real upstream but ZERO GitHub "
+                     "releases/tags, so commits Atom is the "
+                     "working route; UNOFFICIAL WhatsApp protocol "
+                     "library, noisy by nature"),
+            FeedWatch(
+                name="tdlib-commits-atom",
+                url="https://github.com/tdlib/td/commits.atom",
+                kind="protocol_layer",
+                departments=("community", "social"),
+                capabilities=("mtproto layer", "tdlib"),
+                trust=0.85,
+                note="official TDLib repo but ZERO GitHub "
+                     "releases, so commits Atom is the working "
+                     "route; noisy by nature"),
+            FeedWatch(
+                name="discord-py-tags-atom",
+                url="https://github.com/Rapptz/discord.py/tags.atom",
+                kind="library", departments=("community",),
+                capabilities=("discord.py", "discord api"),
+                trust=0.85,
+                note="verified real upstream; publishes NO GitHub "
+                     "releases (tags only), so tags Atom; version "
+                     "signal also covered by PyPI declared deps"),
+            # ---- disabled: honest gaps, never guessed URLs ----
             FeedWatch(
                 name="whatsapp-platform-changes",
-                url="", kind="platform", departments=("community",),
+                url="https://developers.facebook.com/documentation/"
+                    "business-messaging/whatsapp/changelog",
+                kind="platform", departments=("community", "social"),
                 capabilities=("whatsapp platform",),
+                trust=0.95, enabled=False,
+                note="official Meta WhatsApp changelog URL "
+                     "corroborated by multiple sources citing it "
+                     "verbatim, BUT automated fetch returned HTTP "
+                     "403 on 2026-12-23; enable only if deployment "
+                     "egress passes, else this would error every "
+                     "cycle"),
+            FeedWatch(
+                name="telegram-mtproto-layer-changelog",
+                url="https://core.telegram.org/api/layers",
+                kind="protocol_layer",
+                departments=("community", "social"),
+                capabilities=("mtproto layer",),
+                trust=0.95, enabled=False,
+                note="official layer changelog page verified to "
+                     "exist 2026-12-23, but its heading shape is "
+                     "unproven for the generic parser (prose + "
+                     "constructor lists, no dated headings "
+                     "observed); layer signal meanwhile via "
+                     "tdesktop releases + tdlib commits"),
+            FeedWatch(
+                name="mt5-platform-updates",
+                url="", kind="platform", departments=("core",),
+                capabilities=("metatrader 5", "mql5"),
                 trust=0.9, enabled=False,
-                note="owner: set the official WhatsApp platform "
-                     "changelog/feed URL, then enabled=true"),
+                note="no official MT5/MetaQuotes feed found "
+                     "2026-12-23: platform updates are MQL5 forum "
+                     "topics (e.g. build 6410, 2026-12-11); the "
+                     "mql5 blogs RSS is community trading blogs, "
+                     "not platform updates -- do not use it"),
+            FeedWatch(
+                name="telethon-upstream",
+                url="", kind="library", departments=("community",),
+                capabilities=("telethon", "mtproto"),
+                trust=0.85, enabled=False,
+                note="LonamiWebs/Telethon archived on GitHub "
+                     "2026-02-21 and moved to Codeberg "
+                     "(codeberg.org/Lonami/Telethon); no verified "
+                     "releases feed there -- release signal "
+                     "covered by the PyPI declared-dep watch"),
         ),
         providers=(
             ProviderWatch(name="openai",
@@ -850,14 +1110,15 @@ class GitHubReleasesFetcher(_BaseFetcher):
     surfaced in ``last_scan`` and a 403/429 is ``rate_limited``,
     never an empty release list."""
 
-    def __init__(self, client: HttpClient, repo: str, *,
+    def __init__(self, client: HttpClient,
+                 repo: "str | RepoWatch", *,
                  fmt: str = "json", **kw: Any) -> None:
         super().__init__(client, **kw)
-        if not _REPO_RE.match(repo):
-            raise ValueError(f"github repo must be 'owner/repo': {repo!r}")
-        self.repo = repo
+        self.watch = (repo if isinstance(repo, RepoWatch)
+                      else RepoWatch(repo=str(repo)))
+        self.repo = self.watch.repo
         self.fmt = fmt
-        self.name = f"github:{repo}"
+        self.name = f"github:{self.repo}"
 
     def __call__(self) -> list[Signal]:
         now = self._clock()
@@ -916,17 +1177,18 @@ class GitHubReleasesFetcher(_BaseFetcher):
             signals.append(_live_signal(
                 fetcher=self.name, fetch_url=url, now=now,
                 name=f"release: {self.repo} {tag}",
-                kind=SignalKind.TOOL,
+                kind=SignalKind(str(self.watch.kind).lower()),
                 external_id=f"github:{self.repo}:{tag}",
                 version=tag.lstrip("v"),
                 url=release["url"],
                 summary=release["summary"]
                         or f"{self.repo} released {tag}",
-                capabilities=(f"upgrade {self.repo.split('/')[-1]}",),
-                departments=("core",),
+                capabilities=self.watch.capabilities or
+                (f"upgrade {self.repo.split('/')[-1]}",),
+                departments=self.watch.departments,
                 maturity=(Maturity.BETA if release["prerelease"]
                           else Maturity.STABLE),
-                trust=0.9, cost=0.3,
+                trust=self.watch.trust, cost=0.3,
                 published_at=release["published_at"]))
             if len(signals) >= self.max_items:
                 break
@@ -1012,10 +1274,31 @@ _HEADING_RE = re.compile(
     r"<h([2-4])\b([^>]*)>(.*?)</h\1>", re.IGNORECASE | re.DOTALL)
 
 
+def _dated_or_top_level(
+        levelled: list[tuple[int, dict[str, Any]]],
+        ) -> list[dict[str, Any]]:
+    """Changelog heading filter, generic by shape.
+
+    Dated entries are the signal; undated navigation headings
+    ("Recent changes") are not -- keep dated ones when any exist.
+    When nothing is dated (e.g. Discord's change log, whose entry
+    titles are undated h2s with h3/h4 subheadings), keep only the
+    top heading level present so subheadings ("Why Are We Making
+    This Change?") do not become fake entries."""
+    dated = [item for _level, item in levelled
+             if item["published_at"]]
+    if dated:
+        return dated
+    if not levelled:
+        return []
+    top = min(level for level, _item in levelled)
+    return [item for level, item in levelled if level == top]
+
+
 def _parse_html_changelog(body: str,
                           url: str) -> list[dict[str, Any]]:
     matches = list(_HEADING_RE.finditer(body))
-    items = []
+    levelled: list[tuple[int, dict[str, Any]]] = []
     for index, match in enumerate(matches):
         title = _strip_markup(match.group(3), 300)
         if not title:
@@ -1025,35 +1308,30 @@ def _parse_html_changelog(body: str,
         section = body[match.end():end]
         anchor = re.search(r'id=["\']([^"\']+)["\']', match.group(2))
         link = url + (f"#{anchor.group(1)}" if anchor and url else "")
-        items.append({
+        levelled.append((int(match.group(1)), {
             "title": title, "link": link,
             "guid": link or title,
             "summary": _strip_markup(section),
             "published_at": parse_datetime(title),
-        })
-    # A changelog page's dated entries are the signal; undated
-    # navigation headings ("Recent changes") are not.  Keep dated
-    # ones when any exist.
-    dated = [item for item in items if item["published_at"]]
-    return dated or items
+        }))
+    return _dated_or_top_level(levelled)
 
 
 def _parse_markdown_changelog(body: str,
                               url: str) -> list[dict[str, Any]]:
     parts = re.split(r"^(#{2,4})\s+(.+)$", body, flags=re.MULTILINE)
-    items = []
+    levelled: list[tuple[int, dict[str, Any]]] = []
     # parts: [prelude, hashes, title, section, hashes, title, ...]
     for index in range(1, len(parts) - 2, 3):
         title = _strip_markup(parts[index + 1], 300)
         if not title:
             continue
-        items.append({
+        levelled.append((len(parts[index]), {
             "title": title, "link": url, "guid": title,
             "summary": _strip_markup(parts[index + 2]),
             "published_at": parse_datetime(title),
-        })
-    dated = [item for item in items if item["published_at"]]
-    return dated or items
+        }))
+    return _dated_or_top_level(levelled)
 
 
 class FeedFetcher(_BaseFetcher):
@@ -1081,8 +1359,13 @@ class FeedFetcher(_BaseFetcher):
             if self._too_old(item["published_at"], now):
                 skipped_old += 1
                 continue
+            # Summary in the digest: month-heading changelogs
+            # (OpenAI) and edited entries must re-emit when their
+            # content changes, not dedupe away under a stable
+            # guid/title.  An identical cycle still dedupes.
             digest = hashlib.sha256(
-                f"{item['guid']}|{item['title']}".encode()
+                f"{item['guid']}|{item['title']}|"
+                f"{item['summary']}".encode()
             ).hexdigest()[:16]
             signals.append(_live_signal(
                 fetcher=self.name, fetch_url=self.watch.url, now=now,
@@ -1233,11 +1516,13 @@ def build_live_producers(
         fetcher = PyPIFetcher(client, packages, **common)
         producers.append(LiveFetcherProducer("pypi", fetcher,
                                              trust=0.95))
-    for repo in config.github_repos:
+    for watch in config.github_repos:
+        if not watch.enabled:
+            continue
         fetcher = GitHubReleasesFetcher(
-            client, repo, fmt=config.github_format, **common)
+            client, watch, fmt=config.github_format, **common)
         producers.append(LiveFetcherProducer(
-            f"github:{repo}", fetcher, trust=0.9))
+            f"github:{watch.repo}", fetcher, trust=watch.trust))
     for watch in config.feeds:
         if not watch.enabled or not watch.url:
             continue

@@ -236,9 +236,11 @@ def test_bundle_writer_materialises_economy_and_standings(tmp_path):
     written = site.write_bundle(out, surface,
                                 bot_username="devonbot")
     names = sorted(str(p.relative_to(out)) for p in written)
-    # index + rules index + 2 rules pages (before) + economy index
-    # + 2 economy pages + standings index + 2 standings pages
-    assert len(names) == 10
+    # index + groups index + rules index + 2 rules pages (before)
+    # + economy index + 2 economy pages + standings index
+    # + 2 standings pages
+    assert len(names) == 11
+    assert "groups/index.html" in names
     assert "economy/index.html" in names
     assert "standings/index.html" in names
     assert sum(1 for n in names
@@ -391,30 +393,44 @@ def test_treasury_card_gains_economy_guide_link(tmp_path):
     from nomorals.social.chat.tgbot_buttons import ActionableMessage
     out = rt._control_treasury(_msg("telegram-bot", BOT_KEY))
     assert isinstance(out, ActionableMessage)
-    label, url = out.buttons[0][0]
-    assert label == "🪙 Economy guide"
+    flat = [btn for row in out.buttons for btn in row]
+    guide = [btn for btn in flat if btn[0] == "🪙 Economy guide"]
+    assert len(guide) == 1, flat
+    label, url = guide[0]
     assert url.startswith("https://devon.example/economy/group-")
     assert "1001234567" not in url
     out = rt._control_treasury(_msg("telegram", BOT_KEY))
-    assert isinstance(out, str)
-    assert "🪙 full economy guide: https://devon.example/economy/" in out
+    text = getattr(out, "text", out)
+    assert isinstance(text, str)
+    assert "🪙 full economy guide: https://devon.example/economy/" in text
 
 
 def test_cards_unchanged_without_a_base_url(tmp_path):
+    # Cards are ActionableMessages (game buttons) with or without a
+    # base URL; without one, no page link appears anywhere — not in
+    # the text, not as a button.
     rt = _bare_runtime(tmp_path, base_url="")
     _fund(rt._group_surface(), "ada", 150)
-    out = rt._control_top(_msg("telegram-bot", BOT_KEY))
-    assert isinstance(out, str)
-    assert "http" not in out
-    out = rt._control_treasury(_msg("telegram-bot", BOT_KEY))
-    assert isinstance(out, str)
-    assert "http" not in out
+    for out in (rt._control_top(_msg("telegram-bot", BOT_KEY)),
+                rt._control_treasury(_msg("telegram-bot", BOT_KEY))):
+        text = getattr(out, "text", out)
+        assert isinstance(text, str)
+        assert "http" not in text
+        for row in getattr(out, "buttons", []) or []:
+            for label, target in row:
+                assert "http" not in str(target), (label, target)
+                assert "Economy guide" not in label
 
 
 def test_page_links_skipped_for_unclaimed_rooms(tmp_path):
     rt = _bare_runtime(tmp_path,
                        base_url="https://devon.example/")
     out = rt._control_top(_msg("telegram-bot", FOREIGN_KEY))
-    assert isinstance(out, str)
-    assert "aren't running" in out or "economy is off" in out \
-        or "http" not in out
+    text = getattr(out, "text", out)
+    assert isinstance(text, str)
+    # An unclaimed room publishes nothing: no page link in the text
+    # or on any button, whatever the card itself says.
+    assert "http" not in text
+    for row in getattr(out, "buttons", []) or []:
+        for label, target in row:
+            assert "http" not in str(target), (label, target)

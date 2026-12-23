@@ -2420,8 +2420,9 @@ class RuntimeMediaMixin:
         if not result.ok:
             # The refusal is the canonical account: the service and
             # the reason, in plain words — never a bare "failed".
-            lines = [f"couldn't download {url[:80]}:",
-                     f"  {result.likely_cause}"]
+            lines = [f"couldn't download {url[:80]}:"]
+            if result.likely_cause:
+                lines.append(f"  likely cause: {result.likely_cause}")
             if result.hint:
                 lines.append(f"  {result.hint}")
             if result.stages:

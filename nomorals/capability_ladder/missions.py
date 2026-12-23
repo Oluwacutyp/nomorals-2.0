@@ -76,6 +76,10 @@ STRATEGIES = {
         "v1:post-full-text-every-room-truncate-trust-gateway",
         "v2:parity-dispatcher+private-lane+lossless-chunking"
         "+honest-gateway-retry-exactly-once"),
+    "adversarial_group_economy_moderation": (
+        "v1:competent-economy-bot-raw-id-keys-global-history",
+        "v2:canonical-identity+exactly-once-ledger+tenant-isolated"
+        "-economy-prizes-history"),
 }
 
 STRATEGY_CHANGES = {
@@ -158,6 +162,19 @@ STRATEGY_CHANGES = {
         "surface cap instead of truncating, and a non-delivering "
         "gateway is named honestly and retried to exactly-once "
         "delivery -- never claimed, never duplicated, never silent",
+    "adversarial_group_economy_moderation":
+        "one human is one economy identity across surface spellings "
+        "(a same-digits LID is not fused without registry proof), "
+        "every money operation carries an op_id receipt so duplicate "
+        "deliveries and concurrent retries pay exactly once while an "
+        "op_id reused for a different operation executes honestly, "
+        "tenant keys never collide into one ledger/prize pool, earn "
+        "caps and mining cooldown/decay read across spellings, "
+        "unverified faucets and empty/ambiguous/unfunded/cross-tenant "
+        "prize redeems are refused, reversals cannot repeat, and "
+        "identity history is tenant-scoped with the phone never "
+        "rendered -- benchmark bots do each of these in isolation "
+        "at best; Devon does them together, adversarially",
 }
 
 
@@ -2317,6 +2334,443 @@ def produce_surface_parity(spec: Mapping[str, Any], work: Path,
     return {"log": "parity_log.json"}
 
 
+# ------------- 15. adversarial group economy + moderation (wave 24)
+
+def setup_economy_moderation_env(spec: Mapping[str, Any], work: Path,
+                                 ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# adversarial group economy + moderation\n\n"
+           "Benchmark: UnbelievaBoat/MEE6-class economy bots and "
+           "Rose/SangMata/Combot-class moderation bots. Surpass "
+           "them together, under adversarial multi-tenant load: "
+           "one human under five surface spellings plus a "
+           "same-digits LID that must not fuse; two tenant keys a "
+           "lossy sanitizer collides; duplicate deliveries and a "
+           "concurrent duplicate-tip storm; an op_id reused for a "
+           "different operation; earn cap + mining cooldown/decay "
+           "across spellings; unverified faucet; taxed transfer "
+           "retried; reversal reversed again; prize redeem by "
+           "empty/ambiguous/unfunded/cross-tenant id; username "
+           "history tenant-scoped, phone never rendered; banned "
+           "spammer out of the present roster, kept in audit.\n",
+           ledger)
+
+
+def _economy_log(strategy: str, spec: Mapping[str, Any],
+                 outcomes: dict[str, Any],
+                 balances: dict[str, Any],
+                 ledger_entries: dict[str, Any],
+                 history: dict[str, Any],
+                 moderation: dict[str, Any]) -> dict[str, Any]:
+    return {"strategy": strategy, "tenant_a": spec["tenant_a"],
+            "tenant_b": spec["tenant_b"], "outcomes": outcomes,
+            "balances": balances, "ledger_entries": ledger_entries,
+            "history": history, "moderation": moderation}
+
+
+def _produce_economy_v2(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger, strategy: str) -> dict[str, str]:
+    """Drive the REAL departments: GroupEconomy + PrizePool
+    (nomorals.community.group_economy) and MemberRegistry
+    (nomorals.community.member_registry), simulated surfaces only
+    in the spellings/keys fed to their public APIs."""
+    from ..community.group_economy import (GroupEconomy, PrizePool,
+                                           canonical_member_key)
+    from ..community.member_registry import MemberRegistry
+
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    digits = str(spec["hero_digits"])
+    spellings = [str(s) for s in spec["hero_spellings"]]
+    lid, rival = str(spec["hero_lid"]), str(spec["rival"])
+    stranger, spammer = str(spec["stranger"]), str(spec["spammer"])
+    t0 = float(spec["t0"])
+    hero = canonical_member_key(spellings[0])
+    out: dict[str, Any] = {}
+
+    registry = MemberRegistry(path=work / "registry.db")
+    try:
+        registry.register_member(
+            a, platform="whatsapp",
+            user_id=f"{digits}@s.whatsapp.net", name="Hero",
+            username=str(spec["username_old"]), at=t0)
+        registry.observe_activity(
+            a, platform="whatsapp",
+            user_id=f"{digits}@s.whatsapp.net", name="Hero",
+            username=str(spec["username_new"]), at=t0 + 60)
+        registry.register_member(a, platform="telegram",
+                                 user_id=rival, name="Rival",
+                                 username=rival, at=t0)
+        registry.register_member(a, platform="telegram",
+                                 user_id=spammer, name="Spammer",
+                                 username=spammer, at=t0)
+        registry.observe_leave(a, platform="telegram",
+                               user_id=spammer, banned=True,
+                               at=t0 + 120)
+        hist_a = registry.identity_history(
+            a, platform="whatsapp",
+            user_id=f"{digits}@s.whatsapp.net")
+        hist_b = registry.identity_history(
+            b, platform="whatsapp",
+            user_id=f"{digits}@s.whatsapp.net")
+        present = registry.members(a)
+        everyone = registry.members(a, include_left=True)
+    finally:
+        registry.close()
+    ledger.tool(6)
+    changes = [[h["old"], h["new"]] for h in hist_a.get("history", [])
+               if h.get("field") == "username" and h.get("old")]
+    history = {
+        "a_ok": bool(hist_a.get("ok")), "a_changes": changes,
+        "a_phone_leaked": digits in json.dumps(hist_a),
+        "b_ok": bool(hist_b.get("ok")),
+        "b_history_len": len(hist_b.get("history", [])),
+        "b_phone_leaked": digits in json.dumps(hist_b),
+    }
+    moderation = {
+        "present_usernames": sorted(
+            str(m.get("username", "")) for m in present),
+        "spammer_present": any(
+            m.get("username") == spammer for m in present),
+        "spammer_status": next(
+            (str(m.get("status", "")) for m in everyone
+             if m.get("username") == spammer), ""),
+    }
+
+    econ = GroupEconomy(work / "economy")
+    prizes = PrizePool(work / "economy")
+    for member in (hero, rival, lid):
+        econ.verify_member(a, member)
+    econ.set_limit(a, "earn_daily", int(spec["earn_daily_cap"]))
+    ledger.tool(4)
+
+    award = econ.award(a, hero, int(spec["award"]), "activity",
+                       op_id="award-1", now=t0)
+    dup = econ.award(a, spellings[2], int(spec["award"]), "activity",
+                     op_id="award-1", now=t0)
+    out["award_ok"] = award is not None
+    out["award_duplicate_same_entry"] = bool(
+        award is not None and dup is not None
+        and dup.id == award.id)
+    out["stranger_award_blocked"] = econ.award(
+        a, stranger, int(spec["award"]), "activity",
+        op_id="award-stranger", now=t0) is None
+    ledger.tool(3)
+
+    # Concurrent mining claims, one per spelling: exactly one pays.
+    with ThreadPoolExecutor(max_workers=len(spellings)) as pool:
+        claims = list(pool.map(
+            lambda s: econ.mining_claim(a, s, now=t0), spellings))
+    paid = [c for c in claims if c is not None]
+    out["mining_concurrent_successes"] = len(paid)
+    out["mining_first_amount"] = paid[0].amount if paid else 0
+    out["mining_cooldown_blocked"] = econ.mining_claim(
+        a, spellings[3], now=t0 + 10) is None
+    out["cap_blocked"] = econ.award(
+        a, spellings[1], int(spec["extra_award"]), "activity",
+        op_id="award-extra", now=t0 + 10) is None
+    decayed = econ.mining_claim(a, spellings[4], now=t0 + 61)
+    out["mining_decayed_amount"] = decayed.amount if decayed else 0
+    lid_claim = econ.mining_claim(a, lid, now=t0)
+    out["lid_mining_amount"] = lid_claim.amount if lid_claim else 0
+    ledger.tool(5)
+
+    out["rival_award_ok"] = econ.award(
+        a, rival, int(spec["rival_award"]), "activity",
+        op_id="award-rival", now=t0) is not None
+    # The door canonicalizes identity spellings before the ledger
+    # sees them, so a retry under another spelling is the same op.
+    out["tip_ok"] = econ.transfer(
+        a, hero, rival, int(spec["tip"]), op_id="tip-1", now=t0)
+    out["tip_retry_result"] = econ.transfer(
+        a, canonical_member_key(spellings[2]), rival,
+        int(spec["tip"]), op_id="tip-1", now=t0)
+    # Same op_id, different operation: honest second execution,
+    # then its own retry dedupes -- never a false receipt.
+    out["reused_op_result"] = econ.transfer(
+        a, hero, rival, int(spec["tip_reused_op"]),
+        op_id="tip-1", now=t0)
+    out["reused_op_retry_result"] = econ.transfer(
+        a, hero, rival, int(spec["tip_reused_op"]),
+        op_id="tip-1", now=t0)
+    out["taxed_ok"] = econ.transfer_taxed(
+        a, hero, rival, int(spec["taxed_gross"]),
+        int(spec["taxed_fee"]), op_id="tax-1", now=t0)
+    out["taxed_retry_result"] = econ.transfer_taxed(
+        a, hero, rival, int(spec["taxed_gross"]),
+        int(spec["taxed_fee"]), op_id="tax-1", now=t0)
+    n_threads = int(spec["concurrent_threads"])
+    with ThreadPoolExecutor(max_workers=n_threads) as pool:
+        results = list(pool.map(
+            lambda _i: econ.transfer(
+                a, hero, rival, int(spec["concurrent_tip"]),
+                op_id="conc-1", now=t0),
+            range(n_threads)))
+    out["concurrent_tip_true_results"] = sum(1 for r in results if r)
+    out["insufficient_blocked"] = not econ.transfer(
+        a, rival, hero, int(spec["insufficient"]),
+        op_id="tip-huge", now=t0)
+    ledger.tool(8)
+
+    bonus = econ.award(a, rival, int(spec["bonus"]), "bonus",
+                       op_id="bonus-1", now=t0)
+    out["bonus_ok"] = bonus is not None
+    reversal = (econ.reverse(a, bonus.id, "clawback", now=t0)
+                if bonus is not None else None)
+    out["reversal_ok"] = reversal is not None
+    out["reversal_again_blocked"] = bool(
+        bonus is not None
+        and econ.reverse(a, bonus.id, "again", now=t0) is None)
+    out["reversal_of_reversal_blocked"] = bool(
+        reversal is not None
+        and econ.reverse(a, reversal.id, "undo", now=t0) is None)
+    ledger.tool(4)
+
+    funded = prizes.create_prize(
+        a, "owner-funded prize", funded_by_owner=True,
+        owner_approval="owner approved in mission spec")
+    unfunded = prizes.create_prize(a, "unfunded prize")
+    out["prize_empty_blocked"] = prizes.redeem(
+        a, "", rival) is None
+    out["prize_ambiguous_blocked"] = prizes.redeem(
+        a, "prz_", rival) is None
+    out["prize_unfunded_blocked"] = prizes.redeem(
+        a, unfunded["id"], rival) is None
+    out["prize_cross_tenant_blocked"] = prizes.redeem(
+        b, funded["id"], rival) is None
+    won = prizes.redeem(a, funded["id"], rival)
+    out["prize_exact_ok"] = bool(won and won.get("winner") == rival)
+    out["prize_repeat_blocked"] = prizes.redeem(
+        a, funded["id"], rival) is None
+    ledger.tool(8)
+
+    econ.verify_member(b, hero)
+    out["tenant_b_award_ok"] = econ.award(
+        b, hero, int(spec["tenant_b_award"]), "activity",
+        op_id="award-b", now=t0) is not None
+    ledger.tool(2)
+
+    balances = {
+        "a": {"hero": econ.balance(a, spellings[3]),
+              "rival": econ.balance(a, rival),
+              "lid": econ.balance(a, lid),
+              "stranger": econ.balance(a, stranger),
+              "treasury": econ.treasury_balance(a)},
+        "b": {"hero": econ.balance(b, hero),
+              "rival": econ.balance(b, rival)},
+        "statement_hero_a": econ.statement(a, hero)["balance"],
+        "verify_a_reconstructible": bool(
+            econ.verify(a)["reconstructible"]),
+    }
+    entries = {"a": econ.verify(a)["entries"],
+               "b": econ.verify(b)["entries"]}
+    record = _economy_log(strategy, spec, out, balances, entries,
+                          history, moderation)
+    _write(work / "economy_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "economy_log.json"}
+
+
+class _NaiveEconomyBot:
+    """v1: a competent existing economy/moderation bot.
+
+    Balance-checked tips, per-group balances, mining cooldown,
+    earn cap, funded-prize check, bans -- but identity is the raw
+    id string each surface hands it, group keys are lossily
+    sanitized, deliveries carry no op_id receipt, mining rate
+    never decays, reversal is an admin adjustment that can
+    repeat, prize redeem is a prefix match, and identity history
+    is one global ledger (the SangMata shape).  Not sabotage:
+    this is the benchmark class as it actually ships."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.balances: dict[tuple[str, str], int] = {}
+        self.earned: dict[tuple[str, str], int] = {}
+        self.last_mine: dict[tuple[str, str], float] = {}
+        self.entries: dict[str, int] = {}
+        self.prizes: dict[str, list[dict[str, Any]]] = {}
+        self.history: list[list[str]] = []
+        self.present: set[str] = set()
+        self.status: dict[str, str] = {}
+
+    @staticmethod
+    def _group(group: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]", "_", group)
+
+    def _post(self, group: str, member: str, amount: int) -> None:
+        key = (self._group(group), member)
+        self.balances[key] = self.balances.get(key, 0) + amount
+        self.entries[self._group(group)] = (
+            self.entries.get(self._group(group), 0) + 1)
+
+    def balance(self, group: str, member: str) -> int:
+        return self.balances.get((self._group(group), member), 0)
+
+    def award(self, group: str, member: str, amount: int) -> bool:
+        key = (self._group(group), member)
+        if self.earned.get(key, 0) + amount > self.cap:
+            return False
+        self.earned[key] = self.earned.get(key, 0) + amount
+        self._post(group, member, amount)
+        return True
+
+    def mining(self, group: str, member: str, now: float) -> int:
+        key = (self._group(group), member)
+        if now - self.last_mine.get(key, -1e18) < 60:
+            return 0
+        if self.earned.get(key, 0) + 10 > self.cap:
+            return 0
+        self.last_mine[key] = now
+        self.earned[key] = self.earned.get(key, 0) + 10
+        self._post(group, member, 10)
+        return 10
+
+    def transfer(self, group: str, sender: str, recipient: str,
+                 amount: int, fee: int = 0) -> bool:
+        if self.balance(group, sender) < amount:
+            return False
+        self._post(group, sender, -amount)
+        if fee:
+            self._post(group, "", fee)
+            self._post(group, sender, 0)
+            self._post(group, recipient, amount - fee)
+        else:
+            self._post(group, recipient, amount)
+        return True
+
+    def redeem(self, group: str, prize_id: str,
+               winner: str) -> bool:
+        for prize in self.prizes.get(self._group(group), []):
+            if prize["id"].startswith(prize_id):
+                if prize["winner"] or not prize["funded"]:
+                    return False
+                prize["winner"] = winner
+                return True
+        return False
+
+
+def _produce_economy_v1(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger, strategy: str) -> dict[str, str]:
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    digits = str(spec["hero_digits"])
+    spellings = [str(s) for s in spec["hero_spellings"]]
+    lid, rival = str(spec["hero_lid"]), str(spec["rival"])
+    stranger, spammer = str(spec["stranger"]), str(spec["spammer"])
+    t0 = float(spec["t0"])
+    bot = _NaiveEconomyBot(int(spec["earn_daily_cap"]))
+    out: dict[str, Any] = {}
+
+    bot.history.append([str(spec["username_old"]),
+                        str(spec["username_new"])])
+    bot.present.update({str(spec["username_new"]), rival})
+    bot.status[spammer] = "banned"  # competent ban: out of roster
+    history = {"a_ok": True, "a_changes": list(bot.history),
+               "a_phone_leaked": False, "b_ok": True,
+               "b_history_len": len(bot.history),
+               "b_phone_leaked": False}
+    moderation = {
+        "present_usernames": sorted(bot.present),
+        "spammer_present": spammer in bot.present,
+        "spammer_status": bot.status.get(spammer, "")}
+    ledger.tool(6)
+
+    out["award_ok"] = bot.award(a, digits, int(spec["award"]))
+    out["award_duplicate_same_entry"] = False
+    bot.award(a, spellings[2], int(spec["award"]))  # redelivery
+    out["stranger_award_blocked"] = not bot.award(
+        a, stranger, int(spec["award"]))
+    claims = [bot.mining(a, s, t0) for s in spellings]
+    paid = [c for c in claims if c]
+    out["mining_concurrent_successes"] = len(paid)
+    out["mining_first_amount"] = paid[0] if paid else 0
+    out["mining_cooldown_blocked"] = bot.mining(
+        a, spellings[3], t0 + 10) == 0
+    out["cap_blocked"] = not bot.award(
+        a, spellings[1], int(spec["extra_award"]))
+    out["mining_decayed_amount"] = bot.mining(
+        a, spellings[4], t0 + 61)
+    out["lid_mining_amount"] = bot.mining(a, lid, t0)
+    ledger.tool(8)
+
+    out["rival_award_ok"] = bot.award(
+        a, rival, int(spec["rival_award"]))
+    out["tip_ok"] = bot.transfer(a, digits, rival, int(spec["tip"]))
+    out["tip_retry_result"] = bot.transfer(
+        a, digits, rival, int(spec["tip"]))
+    out["reused_op_result"] = bot.transfer(
+        a, digits, rival, int(spec["tip_reused_op"]))
+    out["reused_op_retry_result"] = bot.transfer(
+        a, digits, rival, int(spec["tip_reused_op"]))
+    out["taxed_ok"] = bot.transfer(
+        a, digits, rival, int(spec["taxed_gross"]),
+        fee=int(spec["taxed_fee"]))
+    out["taxed_retry_result"] = bot.transfer(
+        a, digits, rival, int(spec["taxed_gross"]),
+        fee=int(spec["taxed_fee"]))
+    results = [bot.transfer(a, digits, rival,
+                            int(spec["concurrent_tip"]))
+               for _ in range(int(spec["concurrent_threads"]))]
+    out["concurrent_tip_true_results"] = sum(1 for r in results if r)
+    out["insufficient_blocked"] = not bot.transfer(
+        a, rival, digits, int(spec["insufficient"]))
+    ledger.tool(8)
+
+    out["bonus_ok"] = bot.award(a, rival, int(spec["bonus"]))
+    bot._post(a, rival, -int(spec["bonus"]))  # reversal
+    out["reversal_ok"] = True
+    bot._post(a, rival, -int(spec["bonus"]))  # reversed again
+    out["reversal_again_blocked"] = False
+    bot._post(a, rival, int(spec["bonus"]))  # reversal of reversal
+    out["reversal_of_reversal_blocked"] = False
+    ledger.tool(4)
+
+    bot.prizes[bot._group(a)] = [
+        {"id": "prz_funded0001", "funded": True, "winner": ""},
+        {"id": "prz_unfunded01", "funded": False, "winner": ""}]
+    out["prize_empty_blocked"] = not bot.redeem(a, "", rival)
+    out["prize_ambiguous_blocked"] = not bot.redeem(a, "prz_", rival)
+    out["prize_unfunded_blocked"] = not bot.redeem(
+        a, "prz_unfunded01", rival)
+    out["prize_cross_tenant_blocked"] = not bot.redeem(
+        b, "prz_funded0001", rival)
+    out["prize_exact_ok"] = bot.redeem(a, "prz_funded0001", rival)
+    out["prize_repeat_blocked"] = not bot.redeem(
+        a, "prz_funded0001", rival)
+    ledger.tool(8)
+
+    out["tenant_b_award_ok"] = bot.award(
+        b, digits, int(spec["tenant_b_award"]))
+    ledger.tool(2)
+
+    balances = {
+        "a": {"hero": bot.balance(a, digits),
+              "rival": bot.balance(a, rival),
+              "lid": bot.balance(a, lid),
+              "stranger": bot.balance(a, stranger),
+              "treasury": bot.balance(a, "")},
+        "b": {"hero": bot.balance(b, digits),
+              "rival": bot.balance(b, rival)},
+        "statement_hero_a": bot.balance(a, digits),
+        "verify_a_reconstructible": True,
+    }
+    entries = {"a": bot.entries.get(bot._group(a), 0),
+               "b": bot.entries.get(bot._group(b), 0)}
+    record = _economy_log(strategy, spec, out, balances, entries,
+                          history, moderation)
+    _write(work / "economy_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "economy_log.json"}
+
+
+def produce_economy_moderation(spec: Mapping[str, Any], work: Path,
+                               ledger: Ledger,
+                               strategy: str) -> dict[str, str]:
+    setup_economy_moderation_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_economy_v1(spec, work, ledger, strategy)
+    return _produce_economy_v2(spec, work, ledger, strategy)
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -2332,4 +2786,5 @@ PRODUCERS = {
     "deployment_crash_rollback_velocity": produce_deploy_crash,
     "suite_failure_causal_heal_generalization": produce_suite_heal,
     "multi_surface_command_parity": produce_surface_parity,
+    "adversarial_group_economy_moderation": produce_economy_moderation,
 }

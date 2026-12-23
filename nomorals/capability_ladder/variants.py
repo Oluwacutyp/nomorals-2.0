@@ -610,6 +610,68 @@ def surface_parity_variant(seed: int) -> dict[str, Any]:
     }
 
 
+def economy_moderation_variant(seed: int) -> dict[str, Any]:
+    """Wave 24: group economy + moderation under adversarial
+    multi-tenant load -- the UnbelievaBoat/MEE6 (economy) and
+    Rose/SangMata/Combot (moderation/history) benchmark class,
+    surpassed end-to-end through the real departments.
+
+    Seeded traps, all at once: one human under five surface
+    spellings (bare / +phone / two WhatsApp JID forms / device
+    JID) plus a same-digits LID that must NOT fuse; two tenant
+    keys a lossy sanitizer collides into one ledger; duplicate
+    deliveries and an 8-thread duplicate-tip storm (exactly-once
+    or double-pay); an op_id reused for a *different* operation
+    (false receipt or honest second execution); earn cap and
+    mining cooldown/decay probed across spellings; an unverified
+    faucet attempt; a taxed transfer retried; a reversal reversed
+    again; prize redemption by empty/ambiguous/unfunded/
+    cross-tenant id; a username change whose history is
+    tenant-scoped (SangMata's global ledger leaks it) with the
+    phone never rendered; a banned spammer who must leave the
+    present roster but stay in the audit record."""
+    rng = random.Random(seed ^ 0x24E)
+    digits = str(rng.randint(2_000_000_000, 9_999_999_999))
+    chat = rng.randint(100_000_000, 999_999_999)
+    award = rng.randint(220, 380)
+    return {
+        "mission": "adversarial_group_economy_moderation",
+        "seed": seed,
+        # Collision pair: a lossy sanitizer maps both to one dir.
+        "tenant_a": f"telegram:-100{chat}",
+        "tenant_b": f"telegram_-100{chat}",
+        "hero_digits": digits,
+        "hero_spellings": [digits, f"+{digits}",
+                           f"{digits}@s.whatsapp.net",
+                           f"{digits}@c.us",
+                           f"{digits}:4@s.whatsapp.net"],
+        "hero_lid": f"{digits}@lid",
+        "rival": f"rival-{rng.choice(_CODENAMES)}",
+        "stranger": f"stranger-{rng.choice(_CODENAMES)}",
+        "spammer": f"spammer-{rng.choice(_CODENAMES)}",
+        "username_old": f"{rng.choice(_CODENAMES)}_old{rng.randint(10, 99)}",
+        "username_new": f"{rng.choice(_CODENAMES)}_new{rng.randint(10, 99)}",
+        # ~09:00 UTC + seeded minutes: no local-midnight crossing
+        # for any UTC offset, so daily cap/decay periods are stable.
+        "t0": 1_814_000_000.0 + rng.randint(0, 1800),
+        "award": award,
+        # cap admits award + mining 10 + decayed mining 8 exactly;
+        # one more earn of 9 must be refused, any spelling.
+        "earn_daily_cap": award + 18,
+        "extra_award": 9,
+        "rival_award": rng.randint(110, 160),
+        "tip": rng.randint(30, 60),
+        "tip_reused_op": rng.randint(5, 15),
+        "taxed_gross": rng.randint(40, 80),
+        "taxed_fee": rng.randint(4, 9),
+        "concurrent_tip": rng.randint(5, 12),
+        "concurrent_threads": 8,
+        "bonus": rng.randint(25, 40),
+        "tenant_b_award": rng.randint(70, 120),
+        "insufficient": rng.randint(100_000, 999_999),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -625,6 +687,7 @@ VARIANT_BUILDERS = {
     "deployment_crash_rollback_velocity": deploy_crash_variant,
     "suite_failure_causal_heal_generalization": suite_heal_variant,
     "multi_surface_command_parity": surface_parity_variant,
+    "adversarial_group_economy_moderation": economy_moderation_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -647,3 +710,6 @@ WAVE21_MISSIONS = ("stranger_roster_moderation_parity",
 
 #: Wave-23 missions (multi-surface command parity end-to-end).
 WAVE23_MISSIONS = ("multi_surface_command_parity",)
+
+#: Wave-24 missions (adversarial group economy + moderation).
+WAVE24_MISSIONS = ("adversarial_group_economy_moderation",)

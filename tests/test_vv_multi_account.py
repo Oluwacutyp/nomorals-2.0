@@ -195,10 +195,15 @@ def test_bare_reveals_default_account_and_names_it(tmp_path):
 def test_list_is_scoped_and_named(tmp_path):
     rt, svc, sent, rows = _multi(tmp_path)
     reply = rt._chatops_viewonce("vv", "list", _msg())
-    assert "view-once captures on Main Line" in reply
-    assert "Ada Two" in reply and "Ada One" in reply
-    assert "Bola" not in reply.split("other accounts:")[0]
-    assert "other accounts: Second Line (2 captures)" in reply
+    # A list is tappable now: ActionableMessage carrying the
+    # same text plus one scoped open-button per capture.
+    text = reply.text
+    assert "view-once captures on Main Line" in text
+    assert "Ada Two" in text and "Ada One" in text
+    assert "Bola" not in text.split("other accounts:")[0]
+    assert "other accounts: Second Line (2 captures)" in text
+    flat = [cmd for row in reply.buttons for _label, cmd in row]
+    assert flat[:2] == [f"viewonce {A_ID} 1", f"viewonce {A_ID} 2"]
     assert sent == []          # a list sends nothing
 
 
@@ -393,8 +398,14 @@ def test_single_account_replies_are_the_shipped_bytes(tmp_path):
     listing = (f"  1. {_when(TS + 200)} · Ada · image\n"
                f"  2. {_when(TS + 100)} · Ada · image")
     reply = rt._chatops_viewonce("viewonce", "list", _msg())
-    assert reply == ("👁️ view-once captures (newest first) — "
-                     f"/viewonce N opens one:\n{listing}")
+    # The list text keeps the shipped bytes; it now also
+    # carries tappable open-buttons (WhatsApp ignores the
+    # keyboard, the text stays tappable plain text there).
+    assert reply.text == ("👁️ view-once captures (newest first) — "
+                          f"/viewonce N opens one:\n{listing}")
+    flat = [cmd for row in reply.buttons for _label, cmd in row]
+    assert flat == ["viewonce 1", "viewonce 2",
+                    "museum shelf view-once-captures"]
     reply = rt._chatops_viewonce("viewonce", "", _msg())
     assert reply == (
         f"👁️ that's the view-once from Ada ({_when(TS + 200)}), "

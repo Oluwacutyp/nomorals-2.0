@@ -151,6 +151,16 @@ def register(registry: Any) -> None:
             "sources=<list of paths>; output=<path to write>."
         ),
         capability=Capability.FS_WRITE,
+        # Per-action narrowing (wave-23 contract): the read-shaped
+        # actions need only fs.read; serve binds a loopback HTTP
+        # listener (net.out); everything that mutates a show or
+        # writes files keeps the declared fs.write maximum.
+        action_capabilities={
+            "list": Capability.FS_READ,
+            "status": Capability.FS_READ,
+            "events": Capability.FS_READ,
+            "serve": Capability.NET_OUT,
+        },
     )
     def show_tool(action: str = "status",
                   sources: list[str] | None = None,

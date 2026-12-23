@@ -96,6 +96,9 @@ def test_live_benchmark_rows_recorded(tmp_path):
     try:
         _chat(router)
         assert att.flush()
+        # Benchmark rows land via the DB agent's async submit queue,
+        # one hop past the learning writer flush() drains.
+        assert att.benchmarks.db.drain(timeout=10.0)
         rows = att.benchmarks.samples("a", "chat")
         assert rows, "expected live benchmark rows for provider a"
         assert all(r["source"] == "live" for r in rows)

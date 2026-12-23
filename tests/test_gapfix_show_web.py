@@ -377,8 +377,16 @@ def _tool_registry(tmp_path: Path):
     return registry
 
 
+def _grant(*caps):
+    from nomorals.core.policy import CapabilitySet
+    return CapabilitySet.of(*caps)
+
+
 def _tool(registry, **kwargs):
-    outcome = registry.call("show", **kwargs)
+    # Exact per-action grants: fs.write for create/web/unserve,
+    # net.out for serve (wave-23 narrowing contract).
+    outcome = registry.call(
+        "show", capabilities=_grant("fs.write", "net.out"), **kwargs)
     if getattr(outcome, "ok", False):
         return outcome.value
     raise AssertionError(
@@ -415,10 +423,29 @@ def test_tool_serve_unserve(tmp_path: Path) -> None:
 
 def test_tool_web_needs_output(tmp_path: Path) -> None:
     registry = _tool_registry(tmp_path)
-    outcome = registry.call("show", action="web", node="demo")
+    outcome = registry.call("show", capabilities=_grant("fs.write"),
+                            action="web", node="demo")
     assert not outcome.ok
     assert "web needs output" in str(
         getattr(outcome.error, "message", outcome.error))
+
+
+def test_tool_capability_narrowing(tmp_path: Path) -> None:
+    """Read grant lists but cannot export; no grant cannot web."""
+    registry = _tool_registry(tmp_path)
+    _tool(registry, action="create", node="demo")
+    listed = registry.call("show", capabilities=_grant("fs.read"),
+                           action="list")
+    assert listed.ok, listed
+    denied = registry.call("show", capabilities=_grant("fs.read"),
+                           action="web", node="demo",
+                           output=str(tmp_path / "demo"))
+    assert not denied.ok
+    assert "fs.write" in str(denied.error)
+    ungranted = registry.call("show", action="web", node="demo",
+                              output=str(tmp_path / "demo"))
+    assert not ungranted.ok
+    assert "fs.write" in str(ungranted.error)
 
 
 # -- wiring: CLI -------------------------------------------------------

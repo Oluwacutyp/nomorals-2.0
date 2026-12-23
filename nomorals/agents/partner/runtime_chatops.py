@@ -67,6 +67,22 @@ def _digits(value: Any) -> str:
     return "".join(c for c in str(value or "") if c.isdigit())
 
 
+def _row_in_chat_scope(row: dict, scope: set) -> bool:
+    """True when a capture row belongs to a conversation in
+    *scope* (digit-folded ids). The row's chat_key is the
+    conversation itself — in a group, counterpart_id is the
+    sender, so counterpart alone can never scope a group
+    capture to its room (wave 24). Legacy rows without
+    chat_key fall back to the counterpart match."""
+    if _digits(row.get("counterpart_id")) in scope:
+        return True
+    chat_key = str(row.get("chat_key") or "")
+    # chat_key is "<platform>:<chat id>"; digit-fold only the
+    # id half so a platform name can never contribute digits.
+    tail = chat_key.split(":", 1)[1] if ":" in chat_key else chat_key
+    return bool(tail) and _digits(tail) in scope
+
+
 def _scoped_reply_target(entries: list, message: Any,
                          reply_to: str,
                          account_id: str = "") -> dict | None:
@@ -110,7 +126,7 @@ def _scoped_reply_target(entries: list, message: Any,
     for row in matches:
         if not (_platform_ok(row) and _account_ok(row)):
             continue
-        if _digits(row.get("counterpart_id")) in scope:
+        if _row_in_chat_scope(row, scope):
             return row
     if self_chat:
         for row in matches:
@@ -158,7 +174,7 @@ def _reply_fallback_target(entries: list, message: Any,
         if not (_platform_ok(row) and _account_ok(row)):
             continue
         if not self_chat \
-                and _digits(row.get("counterpart_id")) not in scope:
+                and not _row_in_chat_scope(row, scope):
             continue
         try:
             ts = float(row.get("ts") or 0)

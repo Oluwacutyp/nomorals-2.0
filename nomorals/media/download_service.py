@@ -497,6 +497,25 @@ def _run_chain(req: DownloadRequest, result: DownloadResult,
     result.hint = str(getattr(report, "hint", "") or "")
     tried = getattr(report, "tried", None)
     result.stages = list(tried()) if callable(tried) else []
+    # Per-leg detail rides along: the chat refusal renders attempts,
+    # and a stage's note ("proxy pool unavailable …") or error is
+    # the honest account of that leg — dropping it left bare stage
+    # names. ANSI-stripped and capped like DownloadReport.summary.
+    from ..core.text import strip_ansi
+
+    attempts: list[str] = []
+    for stage in getattr(report, "stages", []) or []:
+        detail = (getattr(stage, "error", "")
+                  or getattr(stage, "note", "") or "")
+        if not detail:
+            continue
+        proxy = getattr(stage, "proxy", "") or ""
+        label = str(getattr(stage, "stage", "") or "stage")
+        if proxy:
+            label += f" [proxy {proxy}]"
+        attempts.append(
+            f"{label} — {strip_ansi(str(detail))[:160]}")
+    result.attempts = attempts
     _fill_file_facts(result, str(getattr(report, "path", "") or ""))
     return result
 

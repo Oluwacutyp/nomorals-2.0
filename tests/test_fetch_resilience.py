@@ -228,6 +228,10 @@ class PipelineIntakeTests(unittest.TestCase):
 
 
 class ShortLinkTests(unittest.TestCase):
+    def setUp(self):
+        from nomorals.media.download_failures import clear_failures
+        clear_failures()
+
     def test_is_short_link(self):
         from nomorals.media.downloader import is_short_link
         self.assertTrue(is_short_link("https://vt.tiktok.com/ZSgUWn3os/"))
@@ -427,6 +431,10 @@ LD_HTML = """
 
 
 class EmbeddedJsonTests(unittest.TestCase):
+    def setUp(self):
+        from nomorals.media.download_failures import clear_failures
+        clear_failures()
+
     def test_hydration_state_play_addr(self):
         from nomorals.media.downloader import _embedded_media_urls
         urls = _embedded_media_urls(TIKTOK_HTML)
@@ -479,6 +487,13 @@ class EmbeddedJsonTests(unittest.TestCase):
 
 
 class LegReportingTests(unittest.TestCase):
+    def setUp(self):
+        # The dead-link memory is process/file-global: a failure
+        # recorded by an earlier test for the same URL would make
+        # download() refuse at the guard before any leg runs.
+        from nomorals.media.download_failures import clear_failures
+        clear_failures()
+
     def test_strip_ansi(self):
         self.assertEqual(strip_ansi("\x1b[0;31mERROR:\x1b[0m boom"),
                          "ERROR: boom")
@@ -566,8 +581,15 @@ class LegReportingTests(unittest.TestCase):
                  "browser-session cookies")
         mixin = object.__new__(RuntimeMediaMixin)
         mixin.context = SimpleNamespace()
-        with patch("nomorals.media.downloader.MediaDownloader") as MD:
-            MD.return_value.download.return_value = report
+        # The produce body rides the canonical download service;
+        # drive its chain seam with the report so the stage notes
+        # must survive service -> result -> chat rendering.
+        from nomorals.media import download_service as ds
+        result = ds._run_chain(
+            ds.DownloadRequest(url="https://vt.tiktok.com/ZZZ/"),
+            ds.DownloadResult(url="https://vt.tiktok.com/ZZZ/"),
+            chain_fn=lambda req: report)
+        with patch.object(ds, "download_media", return_value=result):
             text, sent = mixin._download_produce(
                 "https://vt.tiktok.com/ZZZ/", False, None)
         self.assertFalse(sent)

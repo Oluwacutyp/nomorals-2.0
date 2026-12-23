@@ -4876,6 +4876,13 @@ class RuntimeMetaMixin:
                 members = getattr(_control_mod, m.group(1), None)
                 if members:
                     handled.update(str(x) for x in members)
+            # Pre-parse interceptions route a whole family through a
+            # regex alternation (``^/(cognition|agency|autonomy|
+            # braineval)\b``) so the full tail reaches the handler —
+            # every alternative is a dispatch branch.
+            for m in re.finditer(r"\^/\(([a-z0-9_|]+)\)", body):
+                handled.update(
+                    part for part in m.group(1).split("|") if part)
             missing = sorted(
                 k for k in CONTROL_COMMANDS
                 if k not in handled

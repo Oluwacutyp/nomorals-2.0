@@ -68,7 +68,8 @@ class TestVerticalSlice(unittest.TestCase):
         def big_report():
             return {"rows": [{"i": i, "note": "x" * 300} for i in range(40)]}
 
-        reg.register("big_report", big_report, description="big")
+        reg.register("big_report", big_report, description="big",
+                     capability="none", read_only=True)
         with correlation_context(request_id=request_id, run_id=run_id,
                                  mission_id="mission-slice-1"):
             outcome = reg.call("big_report", actor="owner")
@@ -136,8 +137,10 @@ class TestVerticalSlice(unittest.TestCase):
         def bad():
             raise RuntimeError("boom")
 
-        reg.register("good", good, description="good")
-        reg.register("bad", bad, description="bad")
+        reg.register("good", good, description="good",
+                     capability="none", read_only=True)
+        reg.register("bad", bad, description="bad",
+                     capability="none", read_only=True)
         loop = ToolCallingLoop(llm=None, registry=reg)
         obs_good = loop._invoke(ToolCall("good", {}), actor="owner")
         obs_bad = loop._invoke(ToolCall("bad", {}), actor="owner")

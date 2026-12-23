@@ -532,11 +532,22 @@ class SegmentTest(unittest.TestCase):
                          FOUND_MEDIA_TYPE)
         read = read_found([output])
         self.assertEqual(read, found)
-        # A name that is too long, a score outside 0..1 and control
-        # characters are dropped, not passed to the screen.
-        bad = Found(matched=True, score=2.0, name="x" * (MAX_NAME_CHARS + 1))
+        # A score outside 0..1 and control characters are dropped,
+        # not passed to the screen. The name cap is opt-in
+        # (NM_CRAFTLIBS_MAX_NAME_CHARS, default unlimited): a long
+        # name survives by default and is dropped only under a cap.
+        import os
+        from unittest import mock
+        bad = Found(matched=True, score=2.0, name="x" * 500)
         self.assertEqual(read_found([found_output(bad)]),
-                         Found(matched=True, score=None, name=None))
+                         Found(matched=True, score=None, name="x" * 500))
+        with mock.patch.dict(
+                os.environ, {"NM_CRAFTLIBS_MAX_NAME_CHARS": "8"}):
+            self.assertEqual(read_found([found_output(bad)]),
+                             Found(matched=True, score=None, name=None))
+        ctrl = Found(matched=True, score=0.5, name="a\x01b")
+        self.assertEqual(read_found([found_output(ctrl)]),
+                         Found(matched=True, score=0.5, name=None))
         self.assertIsNone(read_found([{"type": "output",
                                        "payload": Payload.text("hi")
                                        .to_dict()}]))
@@ -1224,6 +1235,28 @@ class HttpPolicyTest(unittest.TestCase):
         clean = scan_agents([tree / "llm", tree / "craftlibs" / "ai"])
         self.assertEqual(clean, [])
 
+    def test_stream_post_lines_loopback_ignores_env_proxy(self):
+        # The sanctioned streaming transport: loopback lines arrive
+        # even with a (dead) proxy in the environment — the proxy
+        # rule agent_for applies, for incremental SSE/NDJSON reads.
+        import os
+        from unittest import mock
+
+        from nomorals.craftlibs.ai.http import stream_post_lines
+        server = _ChatServer()
+        server.start()
+        try:
+            with mock.patch.dict(os.environ, {
+                    "HTTPS_PROXY": "http://127.0.0.1:9",
+                    "HTTP_PROXY": "http://127.0.0.1:9"}):
+                lines = list(stream_post_lines(
+                    server.base_url + "/chat/completions",
+                    {"model": "m", "messages": []}, timeout=10))
+        finally:
+            server.stop()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("hello from local", lines[0])
+
 
 def _tls_cafile_expected():
     from nomorals.core.http import tls_cafile
@@ -1271,12 +1304,56 @@ class ParityTest(unittest.TestCase):
 
 class AttributionTest(unittest.TestCase):
     def test_craftai_attribution_verifies_every_unit(self):
+        import hashlib
+        import tempfile
+        import tomllib
+
         from nomorals.craftlibs.attribution import verify_attribution
-        result = verify_attribution(
-            Path(__file__).resolve().parents[1] / "nomorals" / "craftlibs"
-            / "craftai-attribution.toml")
+        toml_path = (Path(__file__).resolve().parents[1] / "nomorals"
+                     / "craftlibs" / "craftai-attribution.toml")
+        result = verify_attribution(toml_path)
         self.assertEqual(result["failed"], [], result["failed"])
-        self.assertEqual(result["skipped"], [])
+        # Every asset is accounted for: verified where the upstream
+        # clone is present, honestly skipped (never silently
+        # passed) where it is absent — e.g. an isolated HOME.
+        assets = tomllib.loads(
+            toml_path.read_text(encoding="utf-8"))["assets"]
+        self.assertEqual(
+            result["verified"] + len(result["skipped"]), len(assets))
+        for entry in result["skipped"]:
+            self.assertIn("upstream clone lacks", entry["reason"])
+        # The verifier itself, hermetically: a synthetic clone with
+        # one matching, one mismatching and one missing upstream.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clone = root / "clones" / "repo-a"
+            clone.mkdir(parents=True)
+            (clone / "good.rs").write_text("good", encoding="utf-8")
+            (clone / "bad.rs").write_text("bad", encoding="utf-8")
+            synth = root / "attribution.toml"
+            synth.write_text(
+                "[[assets]]\n"
+                'id = "good"\nrepo = "repo-a"\n'
+                'upstream = "good.rs"\n'
+                f'sha256 = "{hashlib.sha256(b"good").hexdigest()}"\n'
+                "[[assets]]\n"
+                'id = "bad"\nrepo = "repo-a"\n'
+                'upstream = "bad.rs"\n'
+                f'sha256 = "{hashlib.sha256(b"other").hexdigest()}"\n'
+                "[[assets]]\n"
+                'id = "missing"\nrepo = "repo-a"\n'
+                'upstream = "missing.rs"\n'
+                f'sha256 = "{hashlib.sha256(b"x").hexdigest()}"\n',
+                encoding="utf-8")
+            checked = verify_attribution(
+                synth, clone_root=root / "clones")
+            self.assertEqual(checked["verified"], 1)
+            self.assertEqual(
+                [e["id"] for e in checked["failed"]], ["bad"])
+            self.assertIn("sha256 mismatch",
+                          checked["failed"][0]["reason"])
+            self.assertEqual(
+                [e["id"] for e in checked["skipped"]], ["missing"])
 
 
 class ToolCountTest(unittest.TestCase):

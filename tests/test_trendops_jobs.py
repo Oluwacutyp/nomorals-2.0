@@ -128,7 +128,17 @@ def test_tool_registered_and_binding_binds(tmp_path, _tmp_library):
     assert spec is not None, "trendops tool not registered"
     # The scheduler's exact call shape binds against the real signature.
     inspect.signature(spec.fn).bind(action="propose")
-    outcome = registry.call("trendops", action="propose")
+    # propose is local library work: an fs.write grant suffices and
+    # net.download (capture's capability) does NOT substitute.
+    from nomorals.core.policy import CapabilitySet
+    denied = registry.call(
+        "trendops", capabilities=CapabilitySet.of("net.download"),
+        action="propose")
+    assert not denied.ok
+    assert "fs.write" in str(denied.error)
+    outcome = registry.call(
+        "trendops", capabilities=CapabilitySet.of("fs.write"),
+        action="propose")
     assert outcome.ok, getattr(outcome.error, "message", outcome.error)
     body = outcome.unwrap()
     assert isinstance(body.get("proposals"), list)

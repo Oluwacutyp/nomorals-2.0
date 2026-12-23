@@ -164,7 +164,7 @@ class AdapterMarkupTests(unittest.TestCase):
             owner_only=True, owner_sender_ids=("7",),
             adapter_name="telegram-personal")
 
-    def test_both_markups_reply_keyboard_wins(self):
+    def test_both_markups_inline_buttons_win(self):
         import json as _json
         session = _FakeSession()
         adapter = self._adapter(session)
@@ -179,9 +179,15 @@ class AdapterMarkupTests(unittest.TestCase):
         markup = params["reply_markup"]
         if isinstance(markup, str):
             markup = _json.loads(markup)
-        # exactly one markup, and it is the reply keyboard
-        self.assertIn("keyboard", markup)
-        self.assertNotIn("inline_keyboard", markup)
+        # Exactly one markup, and it is the message's OWN inline
+        # buttons (owner order 2026-12-06: inline attaches to the
+        # bubble; a reply keyboard only carries the game menu or
+        # the remove verb, and the persistent keyboard already on
+        # the client is untouched by this message).
+        self.assertIn("inline_keyboard", markup)
+        self.assertNotIn("keyboard", markup)
+        self.assertEqual(
+            markup["inline_keyboard"][0][0]["text"], "Tap")
 
     def test_empty_reply_keyboard_is_the_remove_verb(self):
         import json as _json
@@ -434,8 +440,14 @@ class PipelineLawTests(unittest.TestCase):
     def test_presented_command_reply_carries_the_stamp(self):
         sends = self.drive(_msg("/joke", "telegram", ChatKind.DM,
                                 owner=True))
-        self.assertEqual(len(sends), 1)
-        self.assertIn(STAMP_TEXT_STYLED, sends[0])
+        # Exactly ONE reply; a progress placeholder may precede it
+        # (live surfaces edit it in place, the fake gateway records
+        # both sends). The reply itself carries the stamp.
+        self.assertTrue(1 <= len(sends) <= 2, sends)
+        for extra in sends[:-1]:
+            self.assertIn("joke", extra)
+            self.assertNotIn(STAMP_TEXT_STYLED, extra)
+        self.assertIn(STAMP_TEXT_STYLED, sends[-1])
 
 
 class ConversationalStampTests(unittest.TestCase):

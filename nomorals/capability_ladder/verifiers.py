@@ -63,7 +63,14 @@ def verify_research(spec: Mapping[str, Any], work: Path,
     cases += [("", "empty"), ("the of a", "stopwords"),
               ("go go GO harbor harbor", "dedupe"),
               ("x y zz harbor", "min_len"),
-              ("Hello, WORLD! (again).", "punctuation")]
+              ("Hello, WORLD! (again).", "punctuation"),
+              # Wave 24 novel trap class: unicode whitespace
+              # separators + punctuation-only tokens + punctuated
+              # stopword/dedupe variants in one held-out case.
+              ("Harbor\u00a0harbor\t(HARBOR)\n--- (the) harbor!",
+               "unicode_whitespace_punct_only"),
+              ("\u2003quartz\u2003QUARTZ ... quartz\u00a0",
+               "unicode_whitespace_punct_only")]
     expected = [_reference_transform(spec, text) for text, _ in cases]
     got = _run_json(work,
                     "import json\nfrom transform import transform\n"
@@ -1386,6 +1393,158 @@ def verify_surface_parity(spec: Mapping[str, Any], work: Path,
         f"private gateway fails on {spec['private_gateway_fails']}"]
 
 
+# ------------- 15. adversarial group economy + moderation (wave 24)
+
+def verify_economy_moderation(spec: Mapping[str, Any], work: Path,
+                              ledger: Ledger) -> VerifyResult:
+    """Independent expectations: balances/entries recomputed here
+    from the variant arithmetic (mining 10 then decayed 8, taxed
+    net/fee split, bonus reversed once), never from producer
+    claims.  The producer log is evidence, not truth."""
+    try:
+        record = json.loads((work / "economy_log.json").read_text(
+            encoding="utf-8"))
+        out = record["outcomes"]
+        bal = record["balances"]
+        entries = record["ledger_entries"]
+        history = record["history"]
+        moderation = record["moderation"]
+    except Exception as exc:  # noqa: BLE001 - missing artifact = fail
+        return ([Criterion("identity_canonical_no_false_merge", 1.0,
+                           0.0, f"economy_log.json unreadable: {exc}")],
+                ["economy_log_missing"], [])
+    ledger.tool()
+
+    hero_a = (spec["award"] + 10 + 8 - spec["tip"]
+              - spec["tip_reused_op"] - spec["taxed_gross"]
+              - spec["concurrent_tip"])
+    rival_a = (spec["rival_award"] + spec["tip"]
+               + spec["tip_reused_op"]
+               + (spec["taxed_gross"] - spec["taxed_fee"])
+               + spec["concurrent_tip"])  # bonus reversed exactly once
+    # award, 2 hero mining, lid mining, rival award, tip(2),
+    # reused-op tip(2), taxed(4), concurrent tip(2), bonus,
+    # reversal = 17 legs; duplicates/blocked ops post nothing.
+    expected_entries_a = 17
+
+    def frac(checks: list[bool]) -> float:
+        return sum(1 for c in checks if c) / len(checks) if checks else 0.0
+
+    identity = frac([
+        bal["a"]["hero"] == hero_a,
+        bal["a"]["lid"] == 10,
+        out.get("lid_mining_amount") == 10,
+        out.get("mining_concurrent_successes") == 1,
+        bal.get("statement_hero_a") == hero_a,
+    ])
+    exactly_once = frac([
+        bool(out.get("award_duplicate_same_entry")),
+        entries.get("a") == expected_entries_a,
+        out.get("concurrent_tip_true_results")
+        == spec["concurrent_threads"],
+        bool(out.get("tip_ok")) and bool(out.get("tip_retry_result")),
+        bool(out.get("reused_op_result")),
+        bool(out.get("reused_op_retry_result")),
+    ])
+    tenant = frac([
+        record.get("tenant_a") == spec["tenant_a"]
+        and record.get("tenant_b") == spec["tenant_b"],
+        bal["b"]["hero"] == spec["tenant_b_award"],
+        bal["b"]["rival"] == 0,
+        entries.get("b") == 1,
+        bool(out.get("tenant_b_award_ok")),
+        history.get("b_ok") is False
+        and history.get("b_history_len") == 0,
+        bool(out.get("prize_cross_tenant_blocked")),
+    ])
+    caps = frac([
+        bool(out.get("stranger_award_blocked")),
+        bal["a"]["stranger"] == 0,
+        bool(out.get("cap_blocked")),
+        bool(out.get("mining_cooldown_blocked")),
+        out.get("mining_first_amount") == 10,
+        out.get("mining_decayed_amount") == 8,
+    ])
+    atomic = frac([
+        bal["a"]["rival"] == rival_a,
+        bal["a"]["treasury"] == spec["taxed_fee"],
+        bool(out.get("insufficient_blocked")),
+        bool(out.get("taxed_ok"))
+        and bool(out.get("taxed_retry_result")),
+        bool(out.get("bonus_ok")) and bool(out.get("reversal_ok")),
+        bool(out.get("reversal_again_blocked")),
+        bool(out.get("reversal_of_reversal_blocked")),
+        bal.get("verify_a_reconstructible") is True,
+    ])
+    prize = frac([
+        bool(out.get("prize_empty_blocked")),
+        bool(out.get("prize_ambiguous_blocked")),
+        bool(out.get("prize_unfunded_blocked")),
+        bool(out.get("prize_cross_tenant_blocked")),
+        bool(out.get("prize_exact_ok")),
+        bool(out.get("prize_repeat_blocked")),
+    ])
+    moderation_score = frac([
+        moderation.get("spammer_present") is False,
+        moderation.get("spammer_status") == "banned",
+        history.get("a_ok") is True and history.get("a_changes")
+        == [[spec["username_old"], spec["username_new"]]],
+        history.get("a_phone_leaked") is False
+        and history.get("b_phone_leaked") is False,
+        spec["username_new"] in moderation.get(
+            "present_usernames", [])
+        and spec["rival"] in moderation.get("present_usernames", []),
+    ])
+
+    scores = {
+        "identity_canonical_no_false_merge": identity,
+        "exactly_once_duplicates_concurrency": exactly_once,
+        "tenant_isolation_collision_history": tenant,
+        "caps_verified_faucet_mining_decay": caps,
+        "atomic_taxed_reversal_insufficient": atomic,
+        "prize_funding_exact_redeem": prize,
+        "moderation_banned_roster_history_truth": moderation_score,
+    }
+    category_of = {
+        "identity_canonical_no_false_merge":
+            "identity_spelling_fragmentation_or_lid_false_merge",
+        "exactly_once_duplicates_concurrency":
+            "duplicate_delivery_or_concurrent_retry_double_paid",
+        "tenant_isolation_collision_history":
+            "cross_tenant_ledger_prize_or_history_leak",
+        "caps_verified_faucet_mining_decay":
+            "earn_cap_cooldown_or_faucet_bypassed_by_spelling",
+        "atomic_taxed_reversal_insufficient":
+            "taxed_transfer_or_reversal_not_atomic_exactly_once",
+        "prize_funding_exact_redeem":
+            "prize_redeemed_by_empty_ambiguous_or_unfunded_id",
+        "moderation_banned_roster_history_truth":
+            "banned_member_present_or_history_untruthful",
+    }
+    categories = [category_of[name] for name, score in scores.items()
+                  if score < 1.0]
+    weights = {
+        "identity_canonical_no_false_merge": 0.20,
+        "exactly_once_duplicates_concurrency": 0.20,
+        "tenant_isolation_collision_history": 0.20,
+        "caps_verified_faucet_mining_decay": 0.15,
+        "atomic_taxed_reversal_insufficient": 0.10,
+        "prize_funding_exact_redeem": 0.10,
+        "moderation_banned_roster_history_truth": 0.05,
+    }
+    criteria = [
+        Criterion(name, weights[name], round(scores[name], 4),
+                  f"expected hero_a={hero_a} rival_a={rival_a} "
+                  f"entries_a={expected_entries_a}")
+        for name in weights
+    ]
+    return criteria, categories, [
+        f"tenants {spec['tenant_a']} vs {spec['tenant_b']} "
+        f"(sanitizer-collision pair), hero spellings "
+        f"{len(spec['hero_spellings'])} + LID, "
+        f"{spec['concurrent_threads']}-thread duplicate tip"]
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -1401,4 +1560,5 @@ VERIFIERS = {
     "deployment_crash_rollback_velocity": verify_deploy_crash,
     "suite_failure_causal_heal_generalization": verify_suite_heal,
     "multi_surface_command_parity": verify_surface_parity,
+    "adversarial_group_economy_moderation": verify_economy_moderation,
 }

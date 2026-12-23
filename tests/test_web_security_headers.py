@@ -216,13 +216,14 @@ class TestApiHeaders:
             httpd.shutdown()
             httpd.server_close()
 
-    def test_csp_is_set_at_all_three_send_sites(self):
-        # _respond (JSON + errors), the site page, the pairing page —
-        # one send_header per site, or a later edit silently drops a
-        # surface.
+    def test_csp_is_set_at_every_send_site(self):
+        # One helper owns the security-header block; every response
+        # site calls it. A hand-copied block (the old nine) is how
+        # a surface silently drops a header.
         text = API_SERVER_PY.read_text(encoding="utf-8")
-        count = text.count('send_header("Content-Security-Policy", CSP)')
-        assert count == 3, f"expected 3 CSP send sites, found {count}"
+        assert text.count('send_header("Content-Security-Policy"') == 1
+        calls = text.count("self._send_security_headers(")
+        assert calls >= 9, f"expected >=9 helper call sites, found {calls}"
         assert "script-src 'none'" in API_CSP
 
 
@@ -235,7 +236,14 @@ class TestTakeoverHeaders:
             TakeoverManager,
         )
 
-        mgr = TakeoverManager(TakeoverConfig())
+        # H-28: the default config refuses a loopback-only link;
+        # the header test opts into the legacy warn mode explicitly.
+        with pytest.raises(RuntimeError, match="NM_TAKEOVER_BASE_URL"):
+            TakeoverManager(TakeoverConfig()).request_takeover(
+                session_id="test-session", url="https://example.com",
+                task_label="test", signal_kind="test",
+                attempts=[], resume_state={}, tab=None)
+        mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
         grant = mgr.request_takeover(
             session_id="test-session", url="https://example.com",
             task_label="test", signal_kind="test",

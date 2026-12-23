@@ -3,9 +3,12 @@
 The label path is draft → beat → tone → sung vocal → critique →
 listen-back → mix + master, with the match going both ways
 (song-first and beat-first). The draft is faked (no model on this
-box); everything downstream of it is real: the Producer bed, the
-DiffSinger vocal, the tone verdict, the listen-back ears, the mix
-and the master.
+box) and the vocal renderer is a hermetic double (no DiffSinger
+voicebank in an isolated HOME — the real bank's absence must
+refuse honestly, never fake a vocal; that refusal is pinned
+separately). Everything else downstream is real: the Producer
+bed, the tone verdict, the listen-back ears, the mix and the
+master. The stage record names the vocal as a double.
 """
 import math
 import os
@@ -71,6 +74,45 @@ def _fake_draft_fn(topic, *, style="afrobeats", tempo=0, key="", **kw):
     if key:
         d["key"] = key
     return SongDraft.from_dict(d)
+
+
+def _fake_vocal_fn(notes, tone, steps=20):
+    """Hermetic vocal double: pitched harmonic bursts per note.
+
+    Renders the draft's actual notes (pitch, duration, dynamics;
+    SP rests silent) to a real WAV the listen-back ears can judge
+    — onsets, pitch movement and level are genuinely present.
+    It is NOT a DiffSinger bank and never claims to be one.
+    """
+    import tempfile
+    sr = 44100
+    samples = array("h")
+    for note in notes:
+        n = max(1, int(float(note.duration_s) * sr))
+        if str(getattr(note, "lyric", "")) == "SP" or not note.dynamics:
+            samples.extend([0] * n)
+            continue
+        freq = 440.0 * (2.0 ** ((int(note.midi) - 69) / 12.0))
+        gain = 0.95 * max(0.35, min(1.0, float(note.dynamics)))
+        # Articulation gap: the last 35% of each note is silence —
+        # real sung lines breathe between syllables, and the
+        # listen-back silence floor/onset measurement needs those
+        # quiet windows to judge against.
+        sung = max(1, int(n * 0.65))
+        for i in range(sung):
+            env = min(1.0, i / (0.02 * sr)) * min(
+                1.0, (n - i) / (0.05 * sr))
+            t = i / sr
+            val = (math.sin(2 * math.pi * freq * t)
+                   + 0.4 * math.sin(4 * math.pi * freq * t)
+                   + 0.15 * math.sin(6 * math.pi * freq * t)) / 1.55
+            samples.append(int(gain * 32767 * env * val))
+        samples.extend([0] * (n - sung))
+    fd, path = tempfile.mkstemp(prefix="label-vocal-double-",
+                                suffix=".wav")
+    os.close(fd)
+    _write_wav(path, samples, sr)
+    return {"path": path, "sample_rate": sr}
 
 
 def _ctx(tmp_path):
@@ -380,12 +422,15 @@ def test_listen_back_fails_a_silent_vocal(tmp_path):
 def test_run_label_song_first(tmp_path):
     res = run_label("lagos nights", style="afrobeats", ctx=_ctx(tmp_path),
                     workdir=tmp_path / "out", steps=8,
-                    draft_fn=_fake_draft_fn, judge_fn=judge_draft)
+                    draft_fn=_fake_draft_fn, judge_fn=judge_draft,
+                    vocal_fn=_fake_vocal_fn)
     assert res["ok"], res.get("reason")
     assert res["direction"] == "song-first"
     assert os.path.exists(res["path"]) and os.path.getsize(res["path"]) > 0
     assert os.path.exists(res["manifest_path"])
-    assert "Devon's original" in res["card"]
+    import unicodedata
+    card_folded = unicodedata.normalize("NFKC", res["card"])
+    assert "Devon's original" in card_folded
     assert res["listen_back"].ok
     import json
     with open(res["manifest_path"], encoding="utf-8") as fh:
@@ -393,6 +438,10 @@ def test_run_label_song_first(tmp_path):
     assert manifest["licence"] == "Devon's original"
     assert manifest["direction"] == "song-first"
     assert manifest["tone"]["tone"] == "smooth"
+    vocal_stage = [s for s in manifest["stages"]
+                   if s["name"] == "vocal"][0]
+    assert vocal_stage["status"] == "double"
+    assert "test double" in vocal_stage["detail"]
 
 
 @pytest.mark.slow
@@ -400,7 +449,8 @@ def test_run_label_beat_first(tmp_path):
     res = run_label("lagos nights", style="afrobeats", ctx=_ctx(tmp_path),
                     workdir=tmp_path / "out", steps=8, beat_first=True,
                     beat_key="A minor", beat_tempo=102.0,
-                    draft_fn=_fake_draft_fn, judge_fn=judge_draft)
+                    draft_fn=_fake_draft_fn, judge_fn=judge_draft,
+                    vocal_fn=_fake_vocal_fn)
     assert res["ok"], res.get("reason")
     assert res["direction"] == "beat-first"
     # the beat-first draft's key/tempo equal the beat's

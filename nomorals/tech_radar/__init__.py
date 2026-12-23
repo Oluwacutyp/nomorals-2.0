@@ -36,6 +36,7 @@ from .sandbox import Sandbox
 from .fetchers import (FeedFetcher, FeedWatch, FetchError,
                        GitHubReleasesFetcher, HttpClient, PackageWatch,
                        ProviderModelsFetcher, ProviderWatch, PyPIFetcher,
+                       RepoWatch,
                        WatchlistConfig, build_live_producers,
                        config_from_env, declared_packages,
                        default_watchlist, load_watchlist,
@@ -65,7 +66,7 @@ __all__ = [
     # wave 23 live fetchers (opt-in network)
     "FeedFetcher", "FeedWatch", "FetchError", "GitHubReleasesFetcher",
     "HttpClient", "PackageWatch", "ProviderModelsFetcher",
-    "ProviderWatch", "PyPIFetcher", "WatchlistConfig",
+    "ProviderWatch", "PyPIFetcher", "RepoWatch", "WatchlistConfig",
     "build_live_producers", "config_from_env", "declared_packages",
     "default_watchlist", "load_watchlist", "run_live_fetchers",
 ]

@@ -87,10 +87,12 @@ def test_default_watchlist_shape_and_env_opt_in():
     feeds = {f.name: f for f in config.feeds}
     assert feeds["telegram-bot-api-changelog"].url.startswith(
         "https://core.telegram.org/")
-    # WhatsApp entry exists as config but ships disabled with no
-    # guessed URL -- the owner sets the official one.
+    # WhatsApp entry: wave 24 verified the official changelog URL
+    # by corroboration but automated fetch 403s, so it still ships
+    # disabled (docs/WAVE24_RADAR.md) -- never a guessed live feed.
     wa = feeds["whatsapp-platform-changes"]
-    assert wa.enabled is False and wa.url == ""
+    assert wa.enabled is False
+    assert wa.url.startswith("https://developers.facebook.com/")
     assert {p.api_key_env for p in config.providers} == {
         "OPENAI_API_KEY", "OPENROUTER_API_KEY"}
     assert config_from_env({}).enabled is False
@@ -466,7 +468,7 @@ def test_build_live_producers_one_per_source():
 def test_surface_parity_mission_registered_and_daily():
     assert WAVE23_MISSIONS == ("multi_surface_command_parity",)
     assert set(WAVE23_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 14
+    assert len(MISSIONS) == 15
     # Daily ladder runs MISSIONS when no subset is named.
     default = inspect.signature(run_ladder).parameters[
         "missions"].default

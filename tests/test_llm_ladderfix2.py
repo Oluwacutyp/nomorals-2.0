@@ -16,6 +16,17 @@ These tests pin the follow-up: embed and vision walk under the same
 classification chat uses, the breaker is shared across operations (a
 provider marked down by embed is down for chat and vice versa), and
 the availability window honors breaker reset times.
+
+Wave 24 repin: the walk pins originally rode Groq's chat roster,
+but Groq has no embeddings endpoint and its chat models cannot
+see — capability honesty (declared_capabilities + pinned
+embed_model/vision_model) correctly refuses to walk chat models
+to /embeddings or with image payloads, and Groq vision rides its
+pinned multimodal id (qwen) first and only. The walk machinery is
+therefore pinned on a provider that honestly declares an
+embed/vision roster, and Groq's refusal/pin is pinned separately
+(CapabilityHonestyTests) — same walk assertions, plus the honesty
+the old shape violated.
 """
 
 from __future__ import annotations
@@ -84,11 +95,40 @@ def _groq(script: dict[str, list], **kw) -> GroqProvider:
     return provider
 
 
+class _RosterProvider(OpenAICompatProvider):
+    """A provider whose roster honestly serves embed + vision.
+
+    The walk pins need a roster that may legally walk: every id
+    can embed and see. Groq's roster cannot (see
+    CapabilityHonestyTests), so it no longer carries these pins.
+    """
+
+    name = "roster"
+    declared_capabilities = frozenset(
+        {"chat", "complete", "stream", "tools", "embed", "vision"})
+
+    def _fallback_models(self) -> list[str]:
+        return list(ROSTER)
+
+    def _is_free_model(self, model_id: str) -> bool:
+        # Local test roster: zero-cost, so the router budget
+        # gate (required mode) does not block the walk pin.
+        return True
+
+
+def _roster(script: dict[str, list], **kw) -> _RosterProvider:
+    provider = _RosterProvider(
+        base_url="http://localhost:9/v1", api_key="<redacted>",
+        model=PRIMARY, **kw)
+    provider.http = _ScriptedHttp(script)  # type: ignore[assignment]
+    return provider
+
+
 # ── embed model walk ─────────────────────────────────────────────────────
 
 class EmbedWalkTests(unittest.TestCase):
     def test_rate_limited_primary_walks_to_sibling(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [RateLimited("429 quota", retry_after=60.0)],
             SECOND: [_FakeResponse(_embed_payload([[0.5, 0.25]]))],
         })
@@ -97,7 +137,7 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY, SECOND])
 
     def test_dead_id_skipped(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [ProviderError("model not found",
                                     details={"http_status": 404})],
             SECOND: [_FakeResponse(_embed_payload([[1.0]]))],
@@ -111,7 +151,7 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.model, PRIMARY)
 
     def test_auth_never_walks(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [ProviderError("invalid api key",
                                     details={"http_status": 401})],
             SECOND: [_FakeResponse(_embed_payload([[1.0]]))],
@@ -121,7 +161,7 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY])  # exactly one POST
 
     def test_explicit_model_never_walks(self):
-        provider = _groq({
+        provider = _roster({
             "custom/embed": [RateLimited("429 quota", retry_after=60.0)],
             SECOND: [_FakeResponse(_embed_payload([[1.0]]))],
         })
@@ -130,7 +170,7 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, ["custom/embed"])
 
     def test_short_retry_after_retries_in_leg(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [RateLimited("429 quota", retry_after=0.5),
                       _FakeResponse(_embed_payload([[0.5]]))],
             SECOND: [_FakeResponse(_embed_payload([[9.9]]))],
@@ -142,7 +182,7 @@ class EmbedWalkTests(unittest.TestCase):
         sleep.assert_called_once_with(0.5)
 
     def test_empty_data_walks_then_serves(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [_FakeResponse({"data": []})],
             SECOND: [_FakeResponse(_embed_payload([[0.5]]))],
         })
@@ -151,14 +191,14 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY, SECOND])
 
     def test_empty_data_everywhere_is_model_error(self):
-        provider = _groq({m: [_FakeResponse({"data": []})] for m in ROSTER})
+        provider = _roster({m: [_FakeResponse({"data": []})] for m in ROSTER})
         with self.assertRaises(ModelError) as ctx:
             provider.embed(["hello"])
         self.assertIn("0 vectors", str(ctx.exception))
         self.assertEqual(provider.http.calls, ROSTER)
 
     def test_partial_count_is_contract_error_no_walk(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [_FakeResponse(_embed_payload([[0.5]]))],
             SECOND: [_FakeResponse(_embed_payload([[0.5], [0.6]]))],
         })
@@ -167,8 +207,9 @@ class EmbedWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY])
 
     def test_single_model_provider_terminal_shape_unchanged(self):
-        provider = OpenAICompatProvider(
-            base_url="http://localhost:9/v1", api_key="k", model="only")
+        provider = _RosterProvider(
+            base_url="http://localhost:9/v1", api_key="k", model="only",
+            fallback_models=[])
         provider.http = _ScriptedHttp({  # type: ignore[assignment]
             "only": [RateLimited("429 quota", retry_after=60.0)],
         })
@@ -181,7 +222,7 @@ class EmbedWalkTests(unittest.TestCase):
 
 class VisionWalkTests(unittest.TestCase):
     def test_rate_limited_primary_walks_to_sibling(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [RateLimited("429 quota", retry_after=60.0)],
             SECOND: [_FakeResponse(_vision_payload(SECOND, "from 20b"))],
         })
@@ -192,7 +233,7 @@ class VisionWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY, SECOND])
 
     def test_dead_id_walks_without_healing(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [ProviderError("model not found",
                                     details={"http_status": 404})],
             SECOND: [_FakeResponse(_vision_payload(SECOND))],
@@ -206,7 +247,7 @@ class VisionWalkTests(unittest.TestCase):
         self.assertEqual(provider.model, PRIMARY)
 
     def test_auth_aborts_with_provider_error(self):
-        provider = _groq({
+        provider = _roster({
             PRIMARY: [ProviderError("invalid api key",
                                     details={"http_status": 401})],
             SECOND: [_FakeResponse(_vision_payload(SECOND))],
@@ -217,7 +258,7 @@ class VisionWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, [PRIMARY])
 
     def test_all_rate_limited_raises_provider_error(self):
-        provider = _groq({
+        provider = _roster({
             m: [RateLimited("429 quota", retry_after=60.0)] for m in ROSTER
         })
         with self.assertRaises(ProviderError) as ctx:
@@ -226,7 +267,7 @@ class VisionWalkTests(unittest.TestCase):
         self.assertEqual(provider.http.calls, ROSTER)
 
     def test_vision_model_pinned_never_walks(self):
-        provider = _groq(
+        provider = _roster(
             {
                 "vision-x": [RateLimited("429 quota", retry_after=60.0)],
                 PRIMARY: [_FakeResponse(_vision_payload(PRIMARY))],
@@ -236,6 +277,57 @@ class VisionWalkTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             provider.describe_image(b"\x89PNG")
         self.assertEqual(provider.http.calls, ["vision-x"])
+
+
+# ── capability honesty: chat rosters never walk to embed/vision ─────
+
+class CapabilityHonestyTests(unittest.TestCase):
+    def test_groq_embed_refuses_without_a_post(self):
+        # Groq has no embeddings endpoint: embed must refuse
+        # before any POST, naming the pin that would enable it —
+        # never walk chat models to /embeddings.
+        provider = _groq({m: [_FakeResponse(_embed_payload([[1.0]]))]
+                          for m in ROSTER})
+        self.assertNotIn("embed", provider.capabilities)
+        with self.assertRaises(ModelError) as ctx:
+            provider.embed(["hello"])
+        self.assertIn("no embeddings model pinned", str(ctx.exception))
+        self.assertEqual(provider.http.calls, [])
+
+    def test_groq_vision_rides_pinned_qwen_first_and_only(self):
+        # Groq vision is the pinned multimodal id, not the chat
+        # roster: qwen first, and a 429 there does not walk to
+        # text-only siblings.
+        provider = _groq({
+            "qwen/qwen3.8-27b": [RateLimited("429 quota",
+                                             retry_after=60.0)],
+            PRIMARY: [_FakeResponse(_vision_payload(PRIMARY))],
+        })
+        self.assertIn("vision", provider.capabilities)
+        with self.assertRaises(ProviderError):
+            provider.describe_image(b"\x89PNG")
+        self.assertEqual(provider.http.calls, ["qwen/qwen3.8-27b"])
+
+    def test_generic_provider_without_pins_refuses_both(self):
+        provider = OpenAICompatProvider(
+            base_url="http://localhost:9/v1", api_key="<redacted>",
+            model="only")
+        provider.http = _ScriptedHttp({})  # type: ignore[assignment]
+        with self.assertRaises(ModelError):
+            provider.embed(["hello"])
+        with self.assertRaises(ModelError):
+            provider.describe_image(b"\x89PNG")
+        self.assertEqual(provider.http.calls, [])
+
+    def test_pinned_embed_model_is_the_single_chain(self):
+        provider = _groq(
+            {"embed-x": [RateLimited("429 quota", retry_after=60.0)],
+             PRIMARY: [_FakeResponse(_embed_payload([[1.0]]))]},
+            embed_model="embed-x")
+        self.assertIn("embed", provider.capabilities)
+        with self.assertRaises(RateLimited):
+            provider.embed(["hello"])
+        self.assertEqual(provider.http.calls, ["embed-x"])
 
 
 # ── router: one breaker across embed / vision / chat ─────────────────────
@@ -269,7 +361,7 @@ class SharedBreakerTests(unittest.TestCase):
     def test_router_embed_in_provider_walk_notes_no_failure(self):
         # A generic compat provider (advertises embed) whose explicit
         # fallback roster the registry would have built from config.
-        provider = OpenAICompatProvider(
+        provider = _RosterProvider(
             base_url="http://localhost:9/v1", api_key="k", model=PRIMARY,
             fallback_models=[SECOND])
         provider.http = _ScriptedHttp({  # type: ignore[assignment]
@@ -291,16 +383,22 @@ class SharedBreakerTests(unittest.TestCase):
         router.add(provider, name="bad", primary=True)
         # Chat-only fallback: embed has nowhere to fail over TO, chat does.
         router.add(_ChatOnly(model="good"), name="good")
-        with self.assertRaises(ProviderUnavailable):
-            router.embed(["x"])
-        with self.assertRaises(ProviderUnavailable):
-            router.embed(["x"])  # 2nd failure → cooldown + breaker open
+        # H-15: router.embed never raises; embed_safe is the
+        # typed-error twin and names the failure.
+        vectors, error = router.embed_safe(["x"])
+        self.assertEqual(vectors, [])
+        self.assertIn("embed boom", error)
+        vectors, error = router.embed_safe(["x"])
+        self.assertEqual(vectors, [])  # 2nd → cooldown + breaker
+        self.assertIn("embed boom", error)
         self.assertEqual(provider.embed_calls, 2)
         # Third embed: skipped without touching the provider, and the
         # error names the skip instead of an empty "last error".
-        with self.assertRaises(ProviderUnavailable) as ctx:
-            router.embed(["x"])
-        self.assertIn("cooling down", str(ctx.exception))
+        vectors, error = router.embed_safe(["x"])
+        self.assertEqual(vectors, [])
+        self.assertIn("cooling down", error)
+        # The never-raises wrapper agrees.
+        self.assertEqual(router.embed(["x"]), [])
         self.assertEqual(provider.embed_calls, 2)
         # Chat to the same provider is ALSO down (shared breaker):
         # dispatch skips it and serves via the healthy provider.

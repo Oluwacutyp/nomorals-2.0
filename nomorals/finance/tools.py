@@ -19,7 +19,7 @@ from .limits import clamp_window, env_window_days
 _log = get_logger(__name__)
 
 
-def _ledger_budgets(context: Any) -> tuple[Ledger, BudgetStore]:
+def _ledger_budgets(context: Any = None) -> tuple[Ledger, BudgetStore]:
     settings = getattr(context, "settings", None)
     ledger_path, budgets_path = finance_paths(settings)
     return Ledger(ledger_path), BudgetStore(budgets_path)
@@ -41,13 +41,22 @@ def register(registry: Any) -> None:
             "kind": "str — spend|income (default spend)",
         },
     )
+    def _resolve_context(context: Any = None) -> Any:
+        # Tools read the per-call context from the registry (the
+        # ``context=`` call kwarg is the override seam, never a tool
+        # parameter — declaring it required made every registry
+        # dispatch fail with a missing positional argument). A
+        # direct caller may still pass a context explicitly.
+        return context if context is not None else registry.context
+
     def finance_log(
-        context: Any,
-        amount: Any,
+        context: Any = None,
+        amount: Any = "",
         category: str = "",
         note: str = "",
         kind: str = "spend",
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         ledger, _ = _ledger_budgets(context)
         kobo = parse_amount(str(amount)) if not isinstance(amount, int) else int(amount) * 100
         if kobo is None or kobo <= 0:
@@ -74,8 +83,9 @@ def register(registry: Any) -> None:
         },
     )
     def finance_summary(
-        context: Any, period: str = "month", category: str = ""
+        context: Any = None, period: str = "month", category: str = ""
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         import time
 
         ledger, budgets = _ledger_budgets(context)
@@ -106,8 +116,9 @@ def register(registry: Any) -> None:
         },
     )
     def finance_budget(
-        context: Any, action: str = "list", category: str = "", amount: Any = ""
+        context: Any = None, action: str = "list", category: str = "", amount: Any = ""
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         _, budgets = _ledger_budgets(context)
         action = (action or "list").lower()
         if action == "set":
@@ -140,8 +151,9 @@ def register(registry: Any) -> None:
             "limit": "int — max results (default 20; 0 = all)",
         },
     )
-    def finance_search(context: Any, query: str = "",
+    def finance_search(context: Any = None, query: str = "",
                        limit: int = 20) -> dict[str, Any]:
+        context = _resolve_context(context)
         ledger, _ = _ledger_budgets(context)
         hits = ledger.search(query, limit=int(limit) if limit else 0)
         return {"ok": True, "count": len(hits), "query": query,
@@ -170,9 +182,10 @@ def register(registry: Any) -> None:
             "kind": "str — spend|income (default spend)",
         },
     )
-    def finance_import(context: Any, path: str = "", date_col: str = "",
+    def finance_import(context: Any = None, path: str = "", date_col: str = "",
                        amount_col: str = "", note_col: str = "",
                        kind: str = "spend") -> dict[str, Any]:
+        context = _resolve_context(context)
         ledger, _ = _ledger_budgets(context)
         if not path:
             return {"ok": False, "error": "path is required"}
@@ -198,8 +211,9 @@ def register(registry: Any) -> None:
             "days": "int — upcoming window in days (default 14)",
         },
     )
-    def finance_recurring(context: Any, action: str = "list",
+    def finance_recurring(context: Any = None, action: str = "list",
                           days: int = 14) -> dict[str, Any]:
+        context = _resolve_context(context)
         import time as _t
 
         from .insights import detect_recurring, render_recurring, upcoming_bills
@@ -269,9 +283,10 @@ def register(registry: Any) -> None:
             "date": "str — YYYY-MM-DD last-used date for used (default today)",
         },
     )
-    def finance_subscriptions(context: Any, action: str = "list",
+    def finance_subscriptions(context: Any = None, action: str = "list",
                               days: int = 7, merchant: str = "",
                               date: str = "") -> dict[str, Any]:
+        context = _resolve_context(context)
         import time as _t
         from datetime import date as _date
 
@@ -382,9 +397,10 @@ def register(registry: Any) -> None:
         },
     )
     def finance_send(
-        context: Any, to: str = "", amount: Any = "", note: str = "",
+        context: Any = None, to: str = "", amount: Any = "", note: str = "",
         override_warning: bool = False,
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .send import send_money
         # video-defects 2026-11-19: the brain's tool loop gives the
         # LLM the full registry with no per-tool intent check, so a
@@ -446,8 +462,9 @@ def register(registry: Any) -> None:
         },
     )
     def finance_confirm_send(
-        context: Any, staged_id: str = "", biometric_token: str = "",
+        context: Any = None, staged_id: str = "", biometric_token: str = "",
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .send import RecipientStore, confirm_send
         paystack = getattr(context, "paystack", None)
         return confirm_send(staged_id, biometric_token or None,
@@ -469,7 +486,8 @@ def register(registry: Any) -> None:
             "rails": "str — optional comma-separated rail subset",
         },
     )
-    def finance_balances(context: Any, rails: str = "") -> dict[str, Any]:
+    def finance_balances(context: Any = None, rails: str = "") -> dict[str, Any]:
+        context = _resolve_context(context)
         from .overview import BalanceCache, collect_balances, render_overview, snapshot_net_worth
         try:
             from ..accounts.vault import open_vault
@@ -525,10 +543,11 @@ def register(registry: Any) -> None:
         },
     )
     def finance_alert(
-        context: Any, action: str = "list", kind: str = "",
+        context: Any = None, action: str = "list", kind: str = "",
         target: str = "", threshold: float = 0.0, market: str = "crypto",
         alert_id: str = "", snooze_days: float = 7.0, deliver: bool = False,
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .alerts import AlertStore, add_alert, evaluate_alerts, render_alerts, sync_bill_alerts
         action = (action or "list").lower()
         store = AlertStore(finance_store_path(getattr(context, "settings", None), "alerts.json"))
@@ -592,7 +611,8 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={"days": "int — analysis window in days (default 30)"},
     )
-    def finance_insights(context: Any, days: int = 30) -> dict[str, Any]:
+    def finance_insights(context: Any = None, days: int = 30) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .insights import compute_insights, render_insights, safe_to_spend
         ledger, _ = _ledger_budgets(context)
         days = clamp_window(int(days or 30))
@@ -638,10 +658,11 @@ def register(registry: Any) -> None:
         },
     )
     def finance_goal(
-        context: Any, action: str = "list", name: str = "",
+        context: Any = None, action: str = "list", name: str = "",
         amount: Any = "", deadline: str = "", goal_type: str = "target",
         goal_id: str = "", snooze_days: float = 30.0,
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .goals import GoalStore, create_goal, goal_progress, render_goals
         ledger, _ = _ledger_budgets(context)
         store = GoalStore(finance_store_path(getattr(context, "settings", None), "goals.json"))
@@ -683,9 +704,10 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={},
     )
-    def finance_digest(context: Any) -> dict[str, Any]:
+    def finance_digest(context: Any = None) -> dict[str, Any]:
         # The composition lives in finance/digest.py (AA-45): one
         # canonical weekly digest for the tool and the cron surfaces.
+        context = _resolve_context(context)
         from .digest import compose_weekly_digest
 
         return compose_weekly_digest(context)
@@ -714,11 +736,12 @@ def register(registry: Any) -> None:
         },
     )
     def finance_mandate(
-        context: Any, action: str = "list", scope: str = "transfer",
+        context: Any = None, action: str = "list", scope: str = "transfer",
         per_txn: Any = "", per_day: Any = "", per_week: Any = "",
         per_month: Any = "", ttl_days: float = 30.0,
         mandate_id: str = "",
     ) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .mandate import MandateStore, issue_mandate, mandate_remaining
 
         def _kobo(v: Any) -> int | None:
@@ -784,7 +807,8 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={},
     )
-    def finance_status(context: Any) -> dict[str, Any]:
+    def finance_status(context: Any = None) -> dict[str, Any]:
+        context = _resolve_context(context)
         from .standalone import finance_status as _status
         from .standalone import render_finance_status
 
@@ -826,7 +850,7 @@ def register(registry: Any) -> None:
         },
     )
     def finance_trade(
-        context: Any, action: str = "stats", instrument: str = "",
+        context: Any = None, action: str = "stats", instrument: str = "",
         side: str = "", volume: float = 0.0, entry: float = 0.0,
         stop_loss: float = 0.0, take_profit: float = 0.0,
         position_id: str = "", risk_pct: float = 0.0,
@@ -835,6 +859,7 @@ def register(registry: Any) -> None:
         # Feed-validation actions first: they need no Exness
         # connector (the quarantine state is the point), so an
         # unavailable execution rung must never hide them.
+        context = _resolve_context(context)
         verb = (action or "stats").strip().lower()
         from .feed_validation import FEED_TOOL_ACTIONS, feed_tool_action
 

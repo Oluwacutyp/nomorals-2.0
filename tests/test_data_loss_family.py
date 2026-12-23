@@ -409,10 +409,16 @@ def test_music_save_success_has_no_warning():
                                lambda *a, **k: revised), \
              mock.patch.object(song_draft_mod, "save_draft",
                                lambda d: None), \
+             mock.patch.object(song_draft_mod, "judge_draft",
+                               lambda d: {"verdict": "VERDICT3"}), \
              mock.patch.object(song_draft_mod, "render_notebook",
                                lambda d: "NOTEBOOK3"):
             out = M._revise("make it darker", key, None)
-        assert out == "NOTEBOOK3"  # happy path byte-identical
+        # Save succeeded AND the draft was judged: notebook + verdict,
+        # no save/judge warning of either kind.
+        assert out == "NOTEBOOK3\n\nVERDICT3"
+        assert "couldn't save" not in out
+        assert "couldn't judge" not in out
     finally:
         M._ACTIVE_DRAFTS.pop(key, None)
 

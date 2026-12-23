@@ -1062,6 +1062,19 @@ def register(registry: Any) -> None:
             "remove|prune."
         ),
         capability=Capability.NET_DOWNLOAD,
+        # Per-action narrowing (wave-23 contract): only capture
+        # downloads; formats/propose/apply/remove/prune are local
+        # library work (the TrendOps constructor seeds/mkdirs the
+        # library, apply renders, remove/prune delete) — fs.write.
+        # The scheduler's propose job therefore runs on an fs.write
+        # routine grant, never net.download.
+        action_capabilities={
+            "formats": Capability.FS_WRITE,
+            "propose": Capability.FS_WRITE,
+            "apply": Capability.FS_WRITE,
+            "remove": Capability.FS_WRITE,
+            "prune": Capability.FS_WRITE,
+        },
     )
     def trendops(*, action: str = "formats", format_name: str = "",
                  footage: str = "", music: str = "", caption: str = "",

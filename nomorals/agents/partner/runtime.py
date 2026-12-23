@@ -1291,9 +1291,22 @@ class PartnerRuntime(
                     "controls": 0}
         lock = getattr(self, "_stats_lock", None)
         if lock is None:
-            return dict(stats)
-        with lock:
-            return dict(stats)
+            snapshot = dict(stats)
+        else:
+            with lock:
+                snapshot = dict(stats)
+        # The group lanes hold redeliveries at intake, before any
+        # runtime counter moves — surface their counters here or
+        # the hold is invisible to status/doctor.
+        group_runtime = getattr(self, "_group_runtime", None)
+        if group_runtime is not None:
+            try:
+                for key, value in (group_runtime.stats()
+                                   .get("stats") or {}).items():
+                    snapshot[f"group_{key}"] = int(value)
+            except Exception:  # noqa: BLE001 - stats never break status
+                pass
+        return snapshot
 
     def _bump_arbitration(self, key: str, amount: int = 1) -> None:
         """Count one double-send arbitration event

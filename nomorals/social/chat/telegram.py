@@ -7092,6 +7092,11 @@ class TelegramBotAdapter(ChatAdapter):
 
     name = "telegram-bot"
     supported_kinds = (ChatKind.DM, ChatKind.GROUP, ChatKind.CHANNEL)
+    # Class-level defaults (the _fresh_origin defensive-read rule):
+    # a partially-constructed adapter answers "gated bot", never
+    # AttributeError, on the send/send_media button-derivation path.
+    owner_only = False
+    partner_context = False
 
     #: Bot API text limit per message.
     MAX_TEXT = for_platform("telegram-bot").max_text

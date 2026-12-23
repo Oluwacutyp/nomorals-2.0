@@ -352,6 +352,56 @@ def test_vv_browsing_forms_stay_intentionally_global(tmp_path):
     assert sent[0]["kind"] == "image"
 
 
+def test_vv_group_capture_resolves_by_its_room_not_sender(tmp_path):
+    """Wave-24 sibling of Finding E: in a group the capture's
+    counterpart is the SENDER, so reply scoping by counterpart
+    alone could never match the room — and the capture dedupe
+    key (account, message_id) ate a second chat's same-id
+    capture. The row now carries chat_key and the dedupe key
+    carries the chat."""
+    from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
+
+    rt, svc = _chatops_runtime(tmp_path, view_once=True)
+    personal = svc["personal"]
+    group = "120363000000000000@g.us"
+    for chat_key, counterpart, name, fname in (
+            (f"whatsapp:{group}", CHAT_A, "Ada", "g.jpg"),
+            (f"whatsapp:{CHAT_B}", CHAT_B, "Bola", "d.jpg")):
+        personal.observe_message(
+            "whatsapp", chat_key=chat_key,
+            counterpart_id=counterpart, sender_id=counterpart,
+            sender_name=name, message_id="7", text="",
+            media=[{"path": _media_file(tmp_path, fname),
+                    "kind": "image"}],
+            view_once=True, ts=time.time())
+    saved = [r for r in personal.vault.saved_entries()
+             if r.get("kind") == "view_once"]
+    # Same message id, two chats: BOTH captures survive.
+    assert len(saved) == 2
+    # A true redelivery in the SAME chat still dedupes.
+    personal.observe_message(
+        "whatsapp", chat_key=f"whatsapp:{group}",
+        counterpart_id=CHAT_A, sender_id=CHAT_A,
+        sender_name="Ada", message_id="7", text="",
+        media=[{"path": _media_file(tmp_path, "g2.jpg"),
+                "kind": "image"}],
+        view_once=True, ts=time.time())
+    saved = [r for r in personal.vault.saved_entries()
+             if r.get("kind") == "view_once"]
+    assert len(saved) == 2
+    sent: list = []
+    rt.gateway = _recording_gateway(sent)
+    msg = ChatMessage(
+        chat=ChatRef(platform="whatsapp", chat_id=group,
+                     kind=ChatKind.GROUP, peer=group),
+        incoming=True, text="/vv", sender="Owner",
+        sender_id=OWNER_JID, reply_to="7",
+        message_id="cmd-group", ts=time.time())
+    reply = rt._chatops_viewonce("vv", "", msg)
+    assert "view-once from Ada" in reply
+    assert len(sent) == 1
+
+
 def test_gateway_hands_the_adapter_a_mediaref_of_the_kind(tmp_path):
     """The transport verb seam: through the REAL gateway, a
     declared image kind reaches the adapter's send_media as a
@@ -408,7 +458,11 @@ def test_diagnostics_fresh_whatsapp_room_names_the_unmet(tmp_path):
     assert diag["ledger_frozen"] is None
     assert diag["ledger_entries"] == 0
     unmet = " ".join(diag["unmet"])
-    assert "has not designated" in unmet
+    # Multi-tenant wording: THIS group's admins are the remedy,
+    # named with the exact door — stronger than the old
+    # owner-centric "has not designated".
+    assert "admins have not designated this room yet" in unmet
+    assert "any group admin can switch Devon on" in unmet
     assert "not a verified admin" in unmet
 
 
@@ -469,7 +523,8 @@ def test_gsettings_panel_shows_the_diagnostics(tmp_path):
     assert "designated no" in text
     assert "ledger: healthy" in text
     assert "unmet:" in text
-    assert "has not designated" in text
+    assert "admins have not designated this room yet" in text
+    assert "any group admin can switch Devon on" in text
 
 
 def test_gsettings_panel_designated_room_shows_on(tmp_path):

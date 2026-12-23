@@ -25,11 +25,10 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
-import urllib.request
 from typing import Any, Iterable, Iterator, Mapping
 
 from ..core.errors import ProviderError
-from ..core.http import http_error, tls_cafile
+from ..core.http import http_error
 from .base import LLMResponse, StreamChunk, ToolCall, Usage, split_reasoning
 
 __all__ = [
@@ -54,20 +53,16 @@ def post_stream_lines(
     ``ProviderError`` on transport failure, so callers classify stream
     failures exactly like blocking ones.
     """
-    body = json.dumps(dict(payload)).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST")
-    request.add_header("Content-Type", "application/json")
-    request.add_header("Accept", "text/event-stream, application/x-ndjson")
-    for key, value in (headers or {}).items():
-        request.add_header(key, value)
-    context = None
-    cafile = tls_cafile()
-    if cafile:
-        import ssl
+    # Transport rides core.http.stream_post_lines: the one TLS
+    # policy + proxy rule (loopback never proxied — a local
+    # Ollama/llama.cpp stream must not ride an env proxy). Error
+    # translation stays here so stream failures classify exactly
+    # like blocking ones.
+    from ..core.http import stream_post_lines
 
-        context = ssl.create_default_context(cafile=cafile)
     try:
-        response = urllib.request.urlopen(request, timeout=timeout, context=context)
+        yield from stream_post_lines(
+            url, payload, headers=headers, timeout=timeout)
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -78,9 +73,6 @@ def post_stream_lines(
                          headers=dict(exc.headers or {})) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ProviderError(f"stream transport failed: {exc}") from exc
-    with response:
-        for raw in response:
-            yield raw.decode("utf-8", "replace").rstrip("\r\n")
 
 
 def _usage_from(raw: Any) -> Usage:

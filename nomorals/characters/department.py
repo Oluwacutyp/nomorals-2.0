@@ -687,8 +687,13 @@ def qa_self_check() -> dict[str, Any]:
         try:
             breaker.call(lambda: (_ for _ in ()).throw(ValueError("x")),
                          action="qa_circuit")
-        except ValueError:
-            pass
+        except ValueError as exc:
+            # The probe's own ValueError("x") is the expected
+            # failure being counted; anything else is a QA
+            # problem, never silently swallowed (E103).
+            if str(exc) != "x":
+                problems.append(
+                    f"circuit breaker probe raised {exc!r}")
     if breaker.state not in ("open", "half_open"):
         problems.append("circuit breaker did not open")
     if breaker.call(lambda: "ok", action="qa_circuit") != "ok" \

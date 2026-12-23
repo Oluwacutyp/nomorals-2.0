@@ -49,6 +49,7 @@ __all__ = [
     "loopback_proxy",
     "proxy_for",
     "scan_agents",
+    "stream_post_lines",
     "tls_cafile",
     "tls_context",
 ]
@@ -121,6 +122,23 @@ def agent_for(base: str) -> HttpClient:
                       allow_private_ips=is_loopback,
                       force_direct=is_loopback)
 
+
+def stream_post_lines(url: str, payload, *, headers=None,
+                      timeout: float = 120.0):
+    """POST JSON and yield response lines as they arrive (SSE/NDJSON).
+
+    The streaming twin of :func:`agent_for`, delegating to the one
+    core transport (:func:`nomorals.core.http.stream_post_lines`):
+    same single TLS policy, same proxy rule (loopback never
+    proxied, hosted keeps the environment's proxy). Core owns it
+    so L3 providers share it without an upward import. Transport
+    errors propagate as ``urllib.error`` exceptions for the caller
+    to classify; nothing is swallowed or retried here.
+    """
+    from ...core.http import stream_post_lines as _core_stream
+
+    yield from _core_stream(url, payload, headers=headers,
+                            timeout=timeout)
 
 def scan_agents(paths) -> list:
     """Fail if any Python file under ``paths`` opens a URL directly

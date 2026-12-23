@@ -220,7 +220,8 @@ class LivenessTests(unittest.TestCase):
             payload = payloads[f"{slot}-pulse"]
             self.assertEqual(payload["tool"], "pulse")
             self.assertEqual(payload["args"],
-                             {"action": "run", "slot": slot})
+                             {"action": "run", "scope": "owner",
+                              "slot": slot})
         # and the registered payload really delivers a talk end-to-end
         reg = _FakeRegistry(ctx)
         mp.register(reg)

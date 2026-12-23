@@ -952,7 +952,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
               beat_groove: dict[str, Any] | None = None,
               explicit_tone: str = "", seed: int = 7, steps: int = 20,
               draft_fn: Any = None, judge_fn: Any = None,
-              tone_fn: Any = None,
+              tone_fn: Any = None, vocal_fn: Any = None,
               fetch_lyrics_fn: Any = None,
               study: dict[str, Any] | None = None,
               genre_tags: list[str] | None = None,
@@ -963,8 +963,10 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
     bed_path, manifest_path, card, tone, listen_back, send_backs}.
     ok=False → {reason} naming what failed and what was tried — a
     stage that cannot run fails the run, never fakes its part.
-    ``draft_fn``/``judge_fn``/``tone_fn`` inject test doubles; None
-    means the real organs. ``study``: a beat-study record — the
+    ``draft_fn``/``judge_fn``/``tone_fn``/``vocal_fn`` inject test
+    doubles; None means the real organs. An injected vocal renderer
+    is named as a double in the stage record — never passed off as
+    the DiffSinger bank. ``study``: a beat-study record — the
     beat stage composes FROM it. ``genre_tags``: listener tags for
     the catalogue (the owner's ear, e.g. "emo Afro") — genre is
     tagged by feel, not only by which pattern library produced it.
@@ -1094,17 +1096,23 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                            energies=[n.dynamics for n in raw_notes])
         if not notes:
             return {"ok": False, "reason": "the draft has no singable notes"}
+        sing = vocal_fn or _sing_label_vocal
         try:
-            vocal_res = _sing_label_vocal(notes, tone, steps=steps)
+            vocal_res = sing(notes, tone, steps=steps)
         except RuntimeError as exc:
             return {"ok": False, "reason": str(exc)}
         vocal_raw = str(wd / "vocal.wav")
         vocal_path = vocal_raw
         shutil.copy2(vocal_res["path"], vocal_raw)
-        stages.append({"name": "vocal", "status": "real", "path": vocal_path,
-                       "detail": f"{len(notes)} notes, "
-                       f"{tone.voice or 'default bank'}, "
-                       f"{vocal_res.get('sample_rate', 0)} Hz"})
+        stages.append({
+            "name": "vocal",
+            "status": "double" if vocal_fn is not None else "real",
+            "path": vocal_path,
+            "detail": f"{len(notes)} notes, "
+            + ("injected vocal renderer (test double), "
+               if vocal_fn is not None
+               else f"{tone.voice or 'default bank'}, ")
+            + f"{vocal_res.get('sample_rate', 0)} Hz"})
         # ── 5. the beat (song-first) ──
         if not beat_first:
             bed_res = _produce_beat(
@@ -1299,7 +1307,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             if action == "vocal-resing":
                 # the vocal fights the beat — sing it again, finer
                 try:
-                    vocal_res = _sing_label_vocal(notes, tone, steps=40)
+                    vocal_res = sing(notes, tone, steps=40)
                 except RuntimeError as exc:
                     return {"ok": False,
                             "reason": "listen-back sent the vocal back "

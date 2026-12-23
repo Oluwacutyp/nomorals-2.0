@@ -340,7 +340,16 @@ def test_job_registration_idempotent():
     assert first["spec"] == tm.OWN_DOMAIN_MAIL_SPEC
     assert first["payload"] == {"tool": tm.OWN_DOMAIN_MAIL_TOOL,
                                 "args": {}}
-    assert tm.ensure_own_domain_mail_job(sched) is first
+    # ensure_job returns a fresh status dict per call (identity is
+    # explicitly not promised); idempotence = one stored job, the
+    # second call reporting "unchanged" for the same job.
+    second = tm.ensure_own_domain_mail_job(sched)
+    assert second["name"] == first["name"]
+    assert second["spec"] == first["spec"]
+    assert second["payload"] == first["payload"]
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    assert len(sched.jobs) == 1
 
 
 def test_tick_registers_under_tool_name():

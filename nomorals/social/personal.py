@@ -271,7 +271,8 @@ class PersonalVault:
                    platform: str, counterpart_id: str = "",
                    poster_name: str = "", media_kind: str = "",
                    source_id: str = "", ts: float = 0.0,
-                   text: str = "") -> dict[str, Any]:
+                   text: str = "",
+                   chat_key: str = "") -> dict[str, Any]:
         """Copy one media file into the owner's store + journal it.
 
         Raises FileNotFoundError when the source is gone — a save
@@ -296,6 +297,12 @@ class PersonalVault:
             "source_id": source_id, "path": str(dest),
             "bytes": dest.stat().st_size,
         }
+        if chat_key:
+            # The conversation the capture was taken in. Message
+            # ids repeat across chats and counterpart_id is the
+            # SENDER in a group, so reply resolution needs the
+            # chat itself on the row (wave 24).
+            entry["chat_key"] = chat_key
         if text:
             # A media post's caption is text the owner may later
             # pull (channel-texts build, G4): it rides the row
@@ -801,7 +808,7 @@ class PersonalSurfaces:
         #: View-once arrival traces already written this process
         #: (one row per arrival; a bridge redelivery of the same
         #: message does not write a second one).
-        self._view_once_traced: set[tuple[str, str]] = set()
+        self._view_once_traced: set[tuple[str, str, str]] = set()
         #: Mass-tag DM flags: (account, chat_key) → last delivered
         #: flag ts, and the count suppressed since (carried into
         #: the next delivered flag so he sees the volume, once).
@@ -938,7 +945,14 @@ class PersonalSurfaces:
                 "incoming": bool(incoming), "ts": ts})
         ephemeral = bool(view_once) or int(ttl_seconds or 0) > 0
         if ephemeral:
-            vo_tkey = (rec.id, str(message_id or ""))
+            # Message ids repeat across chats (Telegram numbers
+            # every chat from 1; WhatsApp ids collide across
+            # conversations too), so the redelivery dedupe key
+            # must carry the chat: (account, message_id) alone
+            # ate the second chat's same-id capture whole —
+            # no save, no trace (wave 24, Finding E sibling).
+            vo_tkey = (rec.id, str(chat_key or ""),
+                       str(message_id or ""))
             if message_id and vo_tkey in self._view_once_traced:
                 # Redelivery of an arrival already traced: the
                 # adapter's groupdup dedupe normally eats these,
@@ -993,7 +1007,8 @@ class PersonalSurfaces:
                             or sender_id,
                             poster_name=sender_name,
                             media_kind=str(m.get("kind") or ""),
-                            source_id=message_id, ts=ts))
+                            source_id=message_id, ts=ts,
+                            chat_key=chat_key))
                         saved_any = True
                     except FileNotFoundError:
                         missed_any = True
@@ -1068,6 +1083,7 @@ class PersonalSurfaces:
                 _append_jsonl(self.vault.journal_path, {
                     "ts": ts, "kind": "view_once_trace",
                     "account": rec.id, "platform": platform,
+                    "chat_key": chat_key,
                     "counterpart_id": counterpart_id or sender_id,
                     "poster_name": sender_name,
                     "media_kind": (str(media[0].get("kind") or "")

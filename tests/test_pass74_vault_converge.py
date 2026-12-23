@@ -150,9 +150,10 @@ class ConvergedSitesTests(_EnvGuard):
                 captured["vault"] = vault
 
         class _FakeDesk:
-            def __init__(self, connector, mode="paper"):
+            def __init__(self, connector, mode="paper", settings=None):
                 captured["connector"] = connector
                 captured["mode"] = mode
+                captured["settings"] = settings
 
         with mock.patch("nomorals.connectors.exness.ExnessConnector",
                         _FakeExness), \
@@ -160,6 +161,9 @@ class ConvergedSitesTests(_EnvGuard):
                            _FakeDesk):
             desk = fin_cmds._trade_desk(_ctx(db, power_key=POWER_KEY))
         self.assertIsNotNone(desk)
+        # The desk is built with the context's settings threaded
+        # through (never silently dropped).
+        self.assertIn("settings", captured)
         self.assertEqual(
             captured["vault"].get("svc", "user").password, SECRET_VALUE)
 
@@ -225,16 +229,26 @@ class NoCredentialHonestyTests(_EnvGuard):
         registry = ToolRegistry()
         services.register(registry)
         action = _discover_actions("github")[0]["action"]
+        from nomorals.core.policy import CapabilitySet
         ctx = SimpleNamespace(vault=None, capabilities=None)
+        # service_call declares the network capability; without the
+        # grant the call is denied before the vault is ever reached.
+        denied = registry.call("service_call", context=ctx,
+                               connector="github", action=action,
+                               params={})
+        self.assertFalse(denied.ok)
+        self.assertIn("network", str(denied.error))
         out = registry.call("service_call", context=ctx,
+                            capabilities=CapabilitySet.of("network"),
                             connector="github", action=action, params={})
-        self.assertTrue(out.ok, out)
-        self.assertFalse(out.value["ok"])
-        self.assertIn("connector init failed", out.value["error"])
+        # CR-10: an {"ok": False} tool dict is a typed Err at the
+        # registry seam, never a wrapped success.
+        self.assertFalse(out.ok, out)
+        self.assertIn("connector init failed", str(out.error))
         self.assertIn("no owner credential could open it",
-                      out.value["error"])
+                      str(out.error))
         self.assertNotIn("missing 2 required positional",
-                         out.value["error"])
+                         str(out.error))
 
     def test_trading_vault_error_names_the_rule(self):
         import nomorals.integrations.sentinel_bridge as bridge
@@ -251,14 +265,19 @@ class NoCredentialHonestyTests(_EnvGuard):
         from nomorals.finance import tools as fin_tools
         from nomorals.tools.registry import ToolRegistry
 
+        from nomorals.core.policy import CapabilitySet
         registry = ToolRegistry()
         fin_tools.register(registry)
+        denied = registry.call("finance_balances",
+                               context=_ctx(_seeded_db()))
+        self.assertFalse(denied.ok)
+        self.assertIn("finance", str(denied.error))
         out = registry.call("finance_balances",
+                            capabilities=CapabilitySet.of("finance"),
                             context=_ctx(_seeded_db()))
-        self.assertTrue(out.ok, out)
-        self.assertFalse(out.value["ok"])
+        self.assertFalse(out.ok, out)
         self.assertIn("no owner credential could open it",
-                      out.value["error"])
+                      str(out.error))
 
 
 # ── (c) passphrase-env contexts still open (headless compat) ────────

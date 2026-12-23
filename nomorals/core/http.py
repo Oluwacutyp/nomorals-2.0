@@ -53,6 +53,7 @@ def _observe_bytes(total_bytes: int) -> None:
         _observe_progress("bytes", int(total_bytes))
 
 __all__ = ["HttpClient", "HttpResponse", "RequestError", "download",
+           "is_loopback_url", "proxy_for_url", "stream_post_lines",
            "tls_cafile", "unwrap_redirect_url", "url_filename"]
 
 _log = get_logger(__name__)
@@ -387,6 +388,61 @@ def _build_tls_context(cafile: str | None) -> "ssl.SSLContext":
             ctx = ssl.create_default_context(cafile=cafile)
             _TLS_CONTEXT_CACHE[cafile] = ctx
         return ctx
+
+
+def is_loopback_url(url: str) -> bool:
+    """True for ``localhost``, ``127.0.0.0/8`` and ``::1`` hosts.
+    Nothing else, and no name resolution — only an address proven
+    to be this machine is exempt from the environment's proxy."""
+    host = (urllib.parse.urlsplit(str(url)).hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def proxy_for_url(url: str) -> str:
+    """The proxy setting for one target URL, decided from the
+    address: loopback takes NO proxy whatever the environment says
+    (local model traffic must never leave the computer); hosted
+    targets keep the process-wide default, else the
+    ``HTTPS_PROXY``/``HTTP_PROXY`` variables, else direct."""
+    if is_loopback_url(url):
+        return ""
+    return (get_default_proxy()
+            or os.environ.get("HTTPS_PROXY")
+            or os.environ.get("HTTP_PROXY") or "")
+
+
+def stream_post_lines(url: str, payload: Mapping[str, Any], *,
+                      headers: Mapping[str, str] | None = None,
+                      timeout: float = 120.0):
+    """POST JSON and yield response lines as they arrive (SSE/NDJSON).
+
+    The one streaming transport: shared verifying TLS context plus
+    :func:`proxy_for_url` (loopback never proxied). Lives in core
+    so L3 providers and L4 craftlibs share it without an upward
+    import. Transport errors propagate as ``urllib.error``
+    exceptions for the caller to classify; nothing is swallowed
+    or retried here."""
+    body = json.dumps(dict(payload)).encode("utf-8")
+    request = urllib.request.Request(url, data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "text/event-stream, application/x-ndjson")
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    proxy = proxy_for_url(url)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler(
+            {"http": proxy, "https": proxy} if proxy else {}),
+        urllib.request.HTTPSHandler(
+            context=_build_tls_context(tls_cafile())),
+    )
+    with opener.open(request, timeout=timeout) as response:
+        for raw in response:
+            yield raw.decode("utf-8", "replace").rstrip("\r\n")
 
 
 class HttpClient:

@@ -299,7 +299,35 @@ class RealRepoTests(unittest.TestCase):
             if isinstance(step.get("run"), str):
                 new_runs.add(step["run"])
         missing = old_runs - new_runs
-        self.assertEqual(missing, set())
+        # Wave 24: exactly one old run string is not verbatim —
+        # the offline-suite step, which was STRENGTHENED after
+        # the split (H-36: executed-vs-collected mismatch beyond
+        # tolerance now fails the step instead of printing a
+        # NOTE). Nothing was lost: every executable line of the
+        # old step still runs verbatim except the heredoc opener
+        # (gained `|| MISMATCH=$?`) and the retired NOTE lines,
+        # and the new gate markers must be present.
+        self.assertEqual(len(missing), 1)
+        old_suite = next(iter(missing))
+        self.assertIn("EXECUTED_VS_COLLECTED", old_suite)
+        new_text = "\n".join(new_runs)
+        retired = []
+        for line in old_suite.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if line not in new_text:
+                retired.append(stripped)
+        self.assertLessEqual(len(retired), 3, retired)
+        for line in retired:
+            self.assertTrue(
+                "NOTE: executed" in line
+                or "executed - int(collected)" in line
+                or "inspect for deselection" in line
+                or line.endswith("<<'PYEOF'"),
+                f"old suite line lost in split: {line}")
+        self.assertIn("EXECUTED_VS_COLLECTED_MISMATCH", new_text)
+        self.assertIn('exit "$MISMATCH"', new_text)
 
     # 775 after this lane (B.19) added scene_spawn. 776 after this lane (B.20) added cloudcam. 777 after this lane (B.22) added show. 778 after this lane (B.26) added scene_project. 779 after this lane (B.23) added facemcap. 780 after this lane (B.25) added facemesh. 781 after this lane (B.27) added vtuber. 782 after this lane (C.2) registered tonal_g2p; 783 after this lane (C.1) added smarthome; 784 after this lane (C.4) added camwall; 785 after this lane (C.8) added robot; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class; 789 after D5 (walabel) added whatsapp_account_label; 794 after gapfix163 added 5 trendclip tools (trendclip_discover, trendclip_analyze, trendclip_render, trendclip_status, trendclip_queue). 800 after gapfix146 added 6 visiondoc tools (vision_document, document_word, document_html, document_text, document_pdf, document_sheet). 801 after gapfix124 added browser_watch. 802 after this lane (SongRecon surface) added songrecon. 803 after gapfix122 added file. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video. 910 at 95452d6 (2026-12-12 stale-numbers audit; the pin now imports tests.registry_census.TOOL_CENSUS).
     def test_tool_count_still_matches_census(self):

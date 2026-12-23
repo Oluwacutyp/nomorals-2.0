@@ -38,6 +38,25 @@ def _make_store():
     return CharacterStore(data_dir=Path(tempfile.mkdtemp()))
 
 
+def _corrupt_saved(store, char):
+    """Corrupt the file the store ACTUALLY wrote for *char*.
+
+    Wave 10 made filenames hash-suffixed (collision-proof), so
+    the legacy ``{id}.json`` name is no longer the saved file —
+    corrupting that name only created a stray legacy file while
+    the real character loaded fine. Find the saved file by the
+    id recorded inside it, corrupt it, and return its name."""
+    for path in sorted(store.dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("id") == char.id:
+            path.write_text("{not json", encoding="utf-8")
+            return path.name
+    raise AssertionError(f"no saved file for {char.id}")
+
+
 # ── store ─────────────────────────────────────────────────────────────────
 
 
@@ -45,9 +64,10 @@ def test_store_get_corrupt_file_records_and_returns_none():
     store = _make_store()
     c = Character(name="Zara", persona={"witty": 0.9})
     store.save(c)
-    (store.dir / f"{c.id}.json").write_text("{not json", encoding="utf-8")
+    name = _corrupt_saved(store, c)
     assert store.get(c.id) is None
-    assert "store.get:from_dict" in _sites()
+    assert "store.load_file" in _sites()
+    assert store.corrupt_files() == [name]
 
 
 def test_store_all_skips_corrupt_file_and_records():
@@ -56,10 +76,11 @@ def test_store_all_skips_corrupt_file_and_records():
     store.save(good)
     bad = Character(name="Bad", persona={"cold": 0.8})
     store.save(bad)
-    (store.dir / f"{bad.id}.json").write_text("{not json", encoding="utf-8")
+    name = _corrupt_saved(store, bad)
     names = [c.name for c in store.all()]
     assert names == ["Good"]
-    assert "store.all:append" in _sites()
+    assert "store.load_file" in _sites()
+    assert store.corrupt_files() == [name]
 
 
 def test_import_all_save_failure_records_and_continues():
@@ -78,7 +99,12 @@ def test_import_all_save_failure_records_and_continues():
         {"name": "Boom", "persona": {"bold": 0.5}},
         {"name": "Safe", "persona": {"calm": 0.5}},
     ])
-    assert stats["created"] == 2
+    # Honest counts (wave 10): a row counts only after its save
+    # lands. Boom's save raised, so created is 1 and failed is
+    # 1 — the old pin (created == 2) counted the failed row.
+    assert stats["created"] == 1
+    assert stats["failed"] == 1
+    assert store.get_by_name("Boom") is None
     assert store.get_by_name("Safe") is not None
     assert "store.import_all:save" in _sites()
 
@@ -156,6 +182,11 @@ def test_tool_failures_action_renders_ledger():
     captured = {}
 
     class FakeRegistry:
+        # The real ToolRegistry always carries .context (the
+        # register() convention across nomorals/tools); the fake
+        # must honour the same contract.
+        context = None
+
         def register(self, name, **kwargs):
             def deco(fn):
                 captured[name] = fn

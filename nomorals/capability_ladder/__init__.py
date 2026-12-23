@@ -1,6 +1,6 @@
 """Capability ladder: vertical mission proof, not score theatre.
 
-Fourteen unsupervised missions Devon must complete end-to-end --
+Fifteen unsupervised missions Devon must complete end-to-end --
 research-build-test, multi-group ops, self-improve own module,
 long-horizon recovery, wave-19's harder combinations (novel-fault
 anticipation/heal, multi-tenant stranger onboarding,
@@ -14,7 +14,12 @@ velocity, suite-failure causal heal that must generalise), and wave-23's
 (multi-surface command parity: same personal command end-to-end on
 Telegram/WhatsApp/CLI through the real parity dispatcher, long
 lossless-chunked reply, private-lane remedy, non-delivering
-gateway honesty + exactly-once recovery) -- each
+gateway honesty + exactly-once recovery), and wave-24's
+(adversarial group economy + moderation: canonical identity across
+spellings without LID false-merge, exactly-once ledger under
+duplicates/concurrency, sanitizer-collision tenant isolation,
+caps/mining decay, prize funding, tenant-scoped identity history
+through the real economy/registry departments) -- each
 with seeded held-out variants, an independent verifier, before/after
 scoring, a failure record that must cause a changed strategy before
 any learning delta is claimed, and time/cost/intervention accounting.
@@ -47,11 +52,12 @@ from .daily import (DAILY_JOB, TICK_TOOL, ensure_daily_ladder,
 from .schedule import (build_daily_job_spec, daily_run,
                        install_schedule, load_tech_radar_inputs)
 from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
-                       WAVE21_MISSIONS, WAVE23_MISSIONS)
+                       WAVE21_MISSIONS, WAVE23_MISSIONS,
+                       WAVE24_MISSIONS)
 
 __all__ = [
     "SCHEMA", "MISSIONS", "HARDER_MISSIONS", "WAVE20_MISSIONS",
-    "WAVE21_MISSIONS", "WAVE23_MISSIONS",
+    "WAVE21_MISSIONS", "WAVE23_MISSIONS", "WAVE24_MISSIONS",
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",

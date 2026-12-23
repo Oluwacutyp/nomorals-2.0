@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-23 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,781 (`tests/test_*.py`)
-- **Test functions:** 57,041 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-24 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,783 (`tests/test_*.py`)
+- **Test functions:** 57,070 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,580,562 non-blank, non-comment lines across 6,658 files (1,718,973 lines in `nomorals/` across 3,835 files)
+- **Python in repo:** 2,582,401 non-blank, non-comment lines across 6,660 files (1,719,991 lines in `nomorals/` across 3,835 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -619,6 +619,39 @@ web_security_headers 2, infra_vertical_slice 2, music_label 2,
 fetch_resilience 2, singles 8. Resume:
 `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w23/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 900 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-24 — 65-queue root-fix + campaign slice (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-23 queue (65)
+root-fixed 65/65: builder A 32 (llm embed/vision capability honesty,
+view-once cross-chat dedupe product bug, characters corrupt-file +
+E103, CI delegation contract, vv ActionableMessage) + builder B 31
+(capability per-action narrowing show/trendops + scheduler grant,
+finance context dispatch bug, doctor census regex dispatch, API
+security-header helper, download attempts, music-label hermetic
+double, config env-map repoint, singles) + integrator 2 (craftai
+scan: llm streaming direct urlopen rewired onto the one core
+transport `core.http.stream_post_lines` — shared TLS + loopback-
+never-proxied proxy rule, craftlibs delegates; layering clean).
+Details: `docs/WAVE24_SUITE_A.md`, `docs/WAVE24_SUITE_B.md`.
+Combined queue+wave24 verification: 491 passed, 2 skipped;
+stale-numbers 7 passed; layering upward-imports clean.
+
+Campaign: fresh snapshot of the wave-24 tree
+(`~/workspace/suite-runs-w24/`): 6/112 chunks, 142/2,783 files,
+executed 3,412, passed 2,777, failed 13, errors 15, skipped 607,
+wall 1,166 s, exit 2 INCOMPLETE (shard0-chunk001 timed out at
+900 s; `--resume` bisects it). New queue 28 by file: apkforge_a1
+15 errors (optional `cryptography` absent in venv — env honesty),
+play_download_fallthrough 3, partner_failures_144 2,
+ollama_loopback 2, singles 6 (api_validation_r7, wave14_reconciler
+CLI count 254≠253, audit_fix_docs layer map, codebeast_local,
+more_gaps710 mesh registry, label_slice5 DiffSinger bank absent).
+Resume: `scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w24/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 900 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

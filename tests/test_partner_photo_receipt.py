@@ -467,8 +467,13 @@ class RuntimeSeamTests(unittest.TestCase):
         time.sleep(1.5)
         self.assertEqual(adapter.sent, ["na the nfp print be that"])
         stats = self.runtime._stats_snapshot()
-        self.assertGreaterEqual(
-            stats.get("reply_claim_held", 0), 1)
+        # The redelivery is held by whichever exactly-once seam sees
+        # it first: the cross-surface conversation claim (dupfix3,
+        # earlier) or the per-runtime reply claim below it.
+        held = (stats.get("conversation_claim_held", 0)
+                + stats.get("reply_claim_held", 0)
+                + stats.get("group_deduped", 0))
+        self.assertGreaterEqual(held, 1, stats)
 
     def test_unseen_photo_on_personal_surface_is_silence(self) -> None:
         # Vision down, text model "healthy" and scripted to

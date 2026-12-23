@@ -1812,6 +1812,21 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
             origin = self.headers.get("Origin", "").strip()
             return origin if origin and origin in origins else None
 
+        def _send_security_headers(self, csp: str = CSP) -> None:
+            """The one security-header block every response carries.
+
+            Cache-Control + CSP + nosniff + Referrer-Policy +
+            X-Frame-Options, defined once: nine hand-copied blocks
+            are nine chances for a surface to drift or drop one.
+            The live-tick page passes its own CSP value; every
+            other surface takes the default.
+            """
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", csp)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+
         def _respond(self, status: int, payload: Any, *,
                      extra_headers: dict[str, str] | None = None,
                      problem: bool = False) -> None:
@@ -1823,11 +1838,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
             else:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", CSP)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Frame-Options", "DENY")
+            self._send_security_headers()
             request_id = getattr(self, "_request_id", "")
             if request_id:
                 self.send_header("X-Request-ID", request_id)
@@ -2008,11 +2019,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2054,11 +2061,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2110,12 +2113,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                     self.send_header(
                         "Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy",
-                                 LIVE_TICK_CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers(LIVE_TICK_CSP)
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2157,11 +2155,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                     str(payload.get("mime") or "application/octet-stream"))
                 self.send_header("Content-Disposition", disposition)
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2263,11 +2257,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2303,11 +2293,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2382,11 +2368,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
@@ -2424,11 +2406,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type",
                                  "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", CSP)
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
+                self._send_security_headers()
                 request_id = getattr(self, "_request_id", "")
                 if request_id:
                     self.send_header("X-Request-ID", request_id)
