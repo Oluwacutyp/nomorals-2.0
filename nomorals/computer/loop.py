@@ -14,8 +14,33 @@ her computer did.
 
 from __future__ import annotations
 
+__all__ = [
+    "SETTLE_SECONDS",
+    "Perception",
+    "Expectation",
+    "Action",
+    "StepRecord",
+    "RunReport",
+    "TitleIs",
+    "WindowPresent",
+    "WindowGone",
+    "PixelsChanged",
+    "PointerAt",
+    "pixel_diff_fraction",
+    "Decider",
+    "DeciderError",
+    "ScriptedDecider",
+    "ACTION_METHODS",
+    "LLMDecider",
+    "parse_action_reply",
+    "capture",
+    "action_to_call",
+    "run_task",
+]
+
 import base64
 import hashlib
+import math
 import json
 import time
 from collections.abc import Callable
@@ -368,29 +393,32 @@ def parse_action_reply(reply: str) -> Action | None:
 
 
 def _first_json_object(text: str) -> dict[str, Any] | None:
+    """First JSON object in ``text`` (braces inside strings are data,
+    not structure — a real decoder decides, not brace counting)."""
+    decoder = json.JSONDecoder()
     start = text.find("{")
     while start >= 0:
-        depth = 0
-        for end in range(start, len(text)):
-            ch = text[end]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        parsed = json.loads(text[start:end + 1])
-                    except ValueError:
-                        break
-                    return parsed if isinstance(parsed, dict) else None
-        start = text.find("{", start + 1)
+        try:
+            parsed, _end = decoder.raw_decode(text[start:])
+        except ValueError:
+            start = text.find("{", start + 1)
+            continue
+        return parsed if isinstance(parsed, dict) else None
     return None
 
 
 # ---------------------------------------------------------------- the loop
 
 def capture(manager: SessionManager, rec: SessionRecord) -> Perception:
-    """One perception: frame + windows + pointer (ungated — eyes)."""
+    """One perception: frame + windows + pointer (ungated — eyes).
+
+    Reads are deliberately ordered windows → screenshot → pointer:
+    a perception is one coherent look, the frame at least as new
+    as the window list it is verified against.  Parallel reads can
+    return a window list newer than the frame (verification then
+    compares two different moments).  Parallelism lives across
+    sessions on the department lanes, not inside one look."""
+    wins = manager.call(rec, "windows")
     shot = manager.call(rec, "screenshot")
     png = b""
     if shot.get("data"):
@@ -401,7 +429,6 @@ def capture(manager: SessionManager, rec: SessionRecord) -> Perception:
     frame_path = ""
     if png:
         frame_path = str(manager.save_frame(rec.id, png))
-    wins = manager.call(rec, "windows")
     pointer = manager.call(rec, "pointer")
     return Perception(
         session_id=rec.id, ts=time.time(),
@@ -427,7 +454,8 @@ def action_to_call(action: Action) -> tuple[str, dict[str, Any]]:
 def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
              decider: Decider, max_steps: int = 25,
              max_seconds: float = 300.0,
-             settle_seconds: float = SETTLE_SECONDS) -> RunReport:
+             settle_seconds: float = SETTLE_SECONDS,
+             verify_grace_seconds: float = 2.0) -> RunReport:
     """Drive the desktop toward ``goal`` under the control gate.
 
     Semantics: one action per step; each verified against the next
@@ -436,6 +464,7 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
     gate closing mid-run — ends the run with that reason. Nothing
     is retried silently, ever.
     """
+    max_steps = max(0, int(max_steps))
     report = RunReport(goal=goal, session_id=rec.id, status="failed",
                        started=time.time())
     manager.journal("run_started", rec.id, goal=goal, max_steps=max_steps)
@@ -477,7 +506,12 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
             report.steps.append(step)
             try:
                 if action.kind == "wait":
-                    seconds = float(action.args.get("seconds") or 1)
+                    try:
+                        seconds = float(action.args.get("seconds") or 1)
+                    except (TypeError, ValueError):
+                        seconds = 1.0
+                    if not math.isfinite(seconds):
+                        seconds = 1.0
                     time.sleep(min(max(seconds, 0.0), 30.0))
                 else:
                     method, params = action_to_call(action)
@@ -499,6 +533,18 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
             step.after_frame = after.frame_path
             if action.expect is not None:
                 ok, detail = action.expect.check(perception, after)
+                # Bounded verification grace: desktop apps take
+                # time to map windows/paint after launch or click.
+                # Poll fresh perceptions until the expectation
+                # holds or the grace expires — the action itself
+                # is never retried, only the look is repeated.
+                grace_deadline = time.monotonic() + max(
+                    0.0, float(verify_grace_seconds or 0.0))
+                while not ok and time.monotonic() < grace_deadline:
+                    time.sleep(0.1)
+                    after = capture(manager, current)
+                    step.after_frame = after.frame_path
+                    ok, detail = action.expect.check(perception, after)
                 step.verified = ok
                 step.detail = detail
                 if not ok:

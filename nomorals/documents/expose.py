@@ -100,6 +100,17 @@ _FORMAT_NOTES: dict[str, str] = {
 }
 
 
+def _record(action: str, success: bool, detail: str = "",
+            status: str | None = None) -> None:
+    """Department learning, true labels, fail-open."""
+    try:
+        from .department import record_documents_outcome
+        record_documents_outcome(action, success, detail=detail,
+                                 status=status)
+    except Exception:  # noqa: BLE001 - learning never breaks work
+        pass
+
+
 def supported_formats() -> list[str]:
     """Format keys the parser accepts (16, from ``parsers._EXTENSIONS``)."""
     return list(SUPPORTED_FORMATS)
@@ -160,32 +171,43 @@ def convert_document(doc: Document, target: str, **kw: Any) -> Any:
     ``xlsx`` / ``pptx`` (Wave 2 writers, stdlib zipfile — bytes out).
     """
     t = (target or "").strip().lower()
-    if t == "markdown":
-        return _to_markdown(doc, **kw)
-    if t == "text":
-        return _to_text(doc)
-    if t == "html":
-        return _to_html(doc, **kw)
-    if t == "pdf":
-        return _to_pdf(doc)
-    if t == "csv":
-        return _to_csv(doc, **kw)
-    if t == "csv_all":
-        return _to_csv_all(doc)
-    if t == "json":
-        return _to_json(doc, **kw)
-    if t == "epub":
-        return _to_epub(doc, **kw)
-    if t == "docx":
-        return _to_docx(doc, **kw)
-    if t == "xlsx":
-        return _to_xlsx(doc, **kw)
-    if t == "pptx":
-        return _to_pptx(doc, **kw)
-    raise ValueError(
-        f"unknown convert target {target!r}; expected one of "
-        f"{list(CONVERT_TARGETS)}")
-
+    try:
+        if t == "markdown":
+            result = _to_markdown(doc, **kw)
+        elif t == "text":
+            result = _to_text(doc)
+        elif t == "html":
+            result = _to_html(doc, **kw)
+        elif t == "pdf":
+            result = _to_pdf(doc)
+        elif t == "csv":
+            result = _to_csv(doc, **kw)
+        elif t == "csv_all":
+            result = _to_csv_all(doc)
+        elif t == "json":
+            result = _to_json(doc, **kw)
+        elif t == "epub":
+            result = _to_epub(doc, **kw)
+        elif t == "docx":
+            result = _to_docx(doc, **kw)
+        elif t == "xlsx":
+            result = _to_xlsx(doc, **kw)
+        elif t == "pptx":
+            result = _to_pptx(doc, **kw)
+        else:
+            raise ValueError(
+                f"unknown convert target {target!r}; expected one of "
+                f"{list(CONVERT_TARGETS)}")
+    except Exception as exc:
+        kind = str(getattr(exc, "kind", "") or "")
+        denied = kind in ("missing_dependency", "permission")
+        _record("convert", False,
+                detail=f"{'denied' if denied else 'errored'}: "
+                       f"target={t}: {exc}",
+                status="denied" if denied else "errored")
+        raise
+    _record("convert", True, detail=f"converted to {t}")
+    return result
 
 def convert_file(source: str | Path | bytes, target: str, *,
                  filename: str = "", **kw: Any) -> Any:
@@ -203,12 +225,27 @@ def convert_file(source: str | Path | bytes, target: str, *,
 def summarize_document(doc: Document, *, sentences: int = 5,
                        method: str = "tf", **kw: Any) -> Any:
     """Delegate to ``documents.summarize.summarize``."""
-    return _summarize(doc, sentences=sentences, method=method, **kw)
+    try:
+        result = _summarize(doc, sentences=sentences, method=method, **kw)
+    except Exception as exc:
+        _record("summarize", False, detail=f"errored: {exc}",
+                status="errored")
+        raise
+    _record("summarize", True, detail=f"method={method}")
+    return result
 
 
 def compare_document_pair(old: Document, new: Document) -> Any:
     """Delegate to ``documents.compare.compare_documents`` (diff + score)."""
-    return _compare_documents(old, new)
+    try:
+        result = _compare_documents(old, new)
+    except Exception as exc:
+        _record("compare", False, detail=f"errored: {exc}",
+                status="errored")
+        raise
+    _record("compare", True,
+            detail=f"similarity={result.similarity:.3f}")
+    return result
 
 
 def verify_document_citations(doc: Document | str | Path | bytes, *,
@@ -251,8 +288,15 @@ def snapshot_document(data: Document | bytes | str | Path, *,
                       filename: str = "") -> Any:
     """Snapshot a document as a new version; see
     :mod:`nomorals.documents.versions`."""
-    return _snapshot_document(data, home=home, source=source, label=label,
-                              filename=filename)
+    try:
+        result = _snapshot_document(data, home=home, source=source,
+                                    label=label, filename=filename)
+    except Exception as exc:
+        _record("snapshot", False, detail=f"errored: {exc}",
+                status="errored")
+        raise
+    _record("snapshot", True, detail=f"version {result.id}")
+    return result
 
 
 def list_document_versions(source: str, *,

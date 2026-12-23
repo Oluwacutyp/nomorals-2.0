@@ -7,6 +7,12 @@ A faithful port of ``src/idml/story_link.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "story_link_properties",
+    "linked_story_option",
+    "style_mappings",
+]
+
 from .idml_values import Node
 from .idml_xml import write_properties
 from .model import ImportOptionsKind

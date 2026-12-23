@@ -16,6 +16,34 @@ extra values are counted the other direction.
 
 from __future__ import annotations
 
+__all__ = [
+    "WRAPPERS",
+    "NOT_TEXT",
+    "NESTED",
+    "NESTED_OPTIONS",
+    "NO_ELEMENT",
+    "NO_TEXT",
+    "NOT_IN_REFERENCE",
+    "ELEMENT",
+    "EXCLUDED",
+    "RELINKED",
+    "FONT_SUFFIX",
+    "FidelityResult",
+    "text_ranges",
+    "nested_options",
+    "story_text",
+    "load",
+    "norm",
+    "canon",
+    "props",
+    "font_name",
+    "font_self",
+    "excluded",
+    "tree",
+    "values",
+    "measure_fidelity",
+]
+
 import fnmatch
 import functools
 import hashlib

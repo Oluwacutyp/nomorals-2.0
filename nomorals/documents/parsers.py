@@ -1769,9 +1769,13 @@ def parse_bytes(data: bytes, *, filename: str = "", mime: str = "") -> Document:
             # parse_bytes carries a taxonomy kind.
             exc.kind = "parse"
             exc.details["kind"] = "parse"
-        record_outcome("parse_bytes", False,
-                       detail=f"format={fmt} kind={exc.kind}: {exc}",
-                       latency_ms=(time.monotonic() - started) * 1000.0)
+        record_outcome(
+            "parse_bytes", False,
+            detail=f"{'denied' if exc.kind in ('missing_dependency', 'permission') else 'errored'}: "
+                   f"format={fmt} kind={exc.kind}: {exc}",
+            status=("denied" if exc.kind in
+                    ("missing_dependency", "permission") else "errored"),
+            latency_ms=(time.monotonic() - started) * 1000.0)
         raise
     except Exception as exc:  # noqa: BLE001 — learn, then propagate
         record_outcome("parse_bytes", False, status="errored",
@@ -1847,10 +1851,14 @@ def parse_path(path: str | Path) -> Document:
     """Parse the file at ``path``.  Raises DocumentError when missing or bad."""
     file_path = Path(path)
     if not file_path.is_file():
+        record_outcome("parse_path", False, status="denied",
+                       detail=f"denied: no such file: {file_path}")
         raise DocumentError(f"no such file: {file_path}", kind="io")
     try:
         data = file_path.read_bytes()
     except OSError as exc:
+        record_outcome("parse_path", False, status="errored",
+                       detail=f"errored: cannot read {file_path}: {exc}")
         raise DocumentError(f"cannot read {file_path}: {exc}", kind="io") from exc
     doc = parse_bytes(data, filename=file_path.name)
     doc.source = str(file_path)

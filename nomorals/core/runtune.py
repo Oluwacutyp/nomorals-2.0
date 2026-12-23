@@ -50,6 +50,9 @@ __all__ = [
     "RuntimeTune", "SizingEnvelope", "build_tune", "KNOWN_KINDS",
     "LiveSignals", "CAPABILITY_INVARIANTS", "PROFILE_MEANINGS",
     "profile_department_gap", "SIZING_KNOBS", "FAIRNESS_FLOORS",
+    "record_profile_outcome", "learning_stats",
+    "profile_department_status", "health", "qa_self_check",
+    "speed_proof", "main",
 ]
 
 KNOWN_KINDS = ("termux", "mobile", "embedded", "vps", "pc", "workstation")
@@ -142,6 +145,19 @@ SIZING_KNOBS: tuple[str, ...] = (
     "browser_session_lanes", "tool_batch_width", "provider_gate_width",
     "background_width",
 )
+
+#: Knobs whose RuntimeSettings 0/0.0 means "auto" (derive from
+#: profile/live, or hold the capability invariant) rather than a
+#: deliberate owner pin of zero.  ``use_processes`` /
+#: ``mission_autonomy`` are absent: their unset sentinel is None,
+#: so False/0.0 there are real pins.
+_ZERO_IS_AUTO = frozenset({
+    "threads", "context_budget_tokens", "max_parallel_chats",
+    "max_concurrent_downloads", "mission_max_concurrent",
+    "http_timeout", "max_download_mb", "max_upload_mb",
+    *SIZING_KNOBS, "download_width", "mission_width", "chat_width",
+    "aging_s",
+})
 
 #: Auto sizing never goes below these, whatever the profile/pressure.
 #: (An explicit owner override always wins, even below a floor — the
@@ -310,7 +326,8 @@ PROFILE_MEANINGS: tuple[dict[str, str], ...] = (
     {"id": "family_per_person",
      "meaning": "per-person family profile record",
      "handle": "nomorals/family/store.py:PerPersonStore",
-     "status": "partial at census (write-only read-side)"},
+     "status": "works — get_profile/list_items read side present "
+               "(census-era write-only gap closed)"},
     {"id": "people_spine",
      "meaning": "people-spine person record (owner's address book)",
      "handle": "nomorals/people/store.py:PersonStore",
@@ -364,24 +381,29 @@ def profile_department_gap() -> dict[str, Any]:
             "completeness are invariant across profiles "
             "(CAPABILITY_INVARIANTS); owner override always wins"),
         "gaps": [
-            "nm profile shows the per-person profile, not the "
-            "environment tune/live signals/provenance — cmdline should "
-            "surface profile_visible.profile_summary()/describe() "
-            "alongside it",
-            "context.extras['tune'] is read by partner runtime, "
-            "coremind, research swarm, download swarm, browser tools "
-            "and workspace, but nothing in production sets it — "
-            "consumers silently fall back to defaults until the "
-            "composition root publishes build_tune(settings)",
-            "hardcoded sizing remains in scheduler (cpu-scaled, "
-            "termux=2), group runtime (provider_limit=8, reserve=2), "
-            "browser concurrency (env/unlimited), tool call_many "
-            "(serial default) and command dispatch — adopt "
-            "RuntimeTune.sizing widths",
-            "RuntimeSettings has no fields for sizing knobs; "
-            "runtime.<sizing_knob> works via getattr/embedders and "
-            "NM_RUNTIME_<KNOB>/organ env aliases, config schema "
-            "should grow the fields",
+            "shard wire transport (mesh.shard_wire) is not yet "
+            "composed into production boot: peer hub URL discovery/"
+            "config and a cmdline surface are coordinator wiring; "
+            "the transport + hub endpoints themselves are built "
+            "and proven with a fake sender (wave 10)",
+        ],
+        "closed_since_census": [
+            "RuntimeSettings carries every sizing-envelope field "
+            "plus capability knobs (0/\"\"/None = auto/invariant, "
+            "any other value an owner pin) with load_settings "
+            "provenance per runtime.<knob> (wave 10)",
+            "hub HTTP transport serves deregister/cancel/stats "
+            "plus the /mesh/shard/* cross-machine shard wire "
+            "endpoints (wave 10)",
+            "nm profile runtime/env/tune surfaces the environment "
+            "tune + live signals + provenance beside the per-person "
+            "profile (cmdline/commands/profile.py); nm profile "
+            "meanings/gaps name all meanings truthfully",
+            "PartnerRuntime publishes context.extras['tune'] = "
+            "build_tune(settings) at composition, so sizing "
+            "consumers no longer silently fall back",
+            "switchable per-person ProfileService exists (above)",
+            "family PerPersonStore read side exists (get_profile)",
         ],
     }
 
@@ -666,9 +688,19 @@ def build_tune(settings: Any = None, *,
         if pinned:
             prof = resolve_profile(pinned)
             notes.append(f"profile = {prof.kind} (explicit runtime.profile)")
+            if prof.requested_kind:
+                notes.append(
+                    f"profile pin {prof.requested_kind!r} is not a "
+                    f"known kind; pc envelope fallback in effect")
         elif env_pin in KNOWN_KINDS:
             prof = resolve_profile(env_pin)
             notes.append(f"profile = {prof.kind} (env NM_PROFILE)")
+        elif env_pin:
+            prof = resolve_profile("")
+            notes.append(
+                f"profile = {prof.kind} (auto: detection; "
+                f"NM_PROFILE={env_pin!r} is not a known kind "
+                f"{KNOWN_KINDS} and was ignored)")
         else:
             prof = resolve_profile("")
             notes.append(f"profile = {prof.kind} (auto: detection)")
@@ -699,7 +731,17 @@ def build_tune(settings: Any = None, *,
                 sources[knob] = f"env {name}"
                 return value
         explicit = getattr(rt, knob, None) if rt is not None else None
-        if explicit not in (None, "", 0, 0.0):
+        # Unset is knob-specific: RuntimeSettings documents
+        # 0/0.0 as the "auto" sentinel for width/ceiling knobs
+        # (threads, sizing widths, capability ceilings), but
+        # False/0.0 elsewhere are deliberate owner pins
+        # (use_processes=False, mission_autonomy=0 — both None when
+        # unset) and must win — a blanket `not in (None, "", 0)`
+        # check silently discards them because False == 0.0.
+        unset = explicit is None or explicit == "" or (
+            knob in _ZERO_IS_AUTO and explicit in (0, 0.0)
+            and not isinstance(explicit, bool))
+        if not unset:
             notes.append(f"{knob} = {explicit} (explicit runtime.{knob})")
             sources[knob] = f"explicit runtime.{knob}"
             return explicit
@@ -760,8 +802,16 @@ def build_tune(settings: Any = None, *,
         return int(env_value)
 
     vcpu_min = _vcpu("vcpu_min", prof.min_vcpus)
-    vcpu_target = max(vcpu_min, _vcpu("vcpu_target", prof.target_vcpus))
-    vcpu_max = max(vcpu_target, _vcpu("vcpu_max", prof.max_vcpus))
+    _raw_target = _vcpu("vcpu_target", prof.target_vcpus)
+    vcpu_target = max(vcpu_min, _raw_target)
+    if vcpu_target != _raw_target:
+        notes.append(f"vcpu_target = {vcpu_target} (raised to "
+                     f"vcpu_min; envelope must be ordered)")
+    _raw_max = _vcpu("vcpu_max", prof.max_vcpus)
+    vcpu_max = max(vcpu_target, _raw_max)
+    if vcpu_max != _raw_max:
+        notes.append(f"vcpu_max = {vcpu_max} (raised to "
+                     f"vcpu_target; envelope must be ordered)")
 
     max_concurrent_downloads = int(resolve("max_concurrent_downloads"))
     max_download_mb = float(resolve("max_download_mb"))
@@ -788,6 +838,39 @@ def build_tune(settings: Any = None, *,
     mission_max_concurrent = int(resolve("mission_max_concurrent"))
     mission_autonomy = float(resolve("mission_autonomy"))
     model_pref = str(resolve("model_pref"))
+
+    # Envelope companion widths are aliases for the same scheduling
+    # widths under their envelope names: env NM_RUNTIME_<ALIAS> >
+    # runtime.<alias> > the resolved knob.  A pin here is an owner
+    # pin (never pressure-shed), with provenance in notes.
+    def _width_alias(alias: str, knob: str, current: int) -> int:
+        env_hit = _env_value(env, (f"NM_RUNTIME_{alias.upper()}",))
+        if env_hit:
+            try:
+                value = max(1, int(float(env_hit[1])))
+            except ValueError:
+                return current
+            notes.append(f"{knob} = {value} (env {env_hit[0]}; "
+                         f"envelope alias {alias})")
+            sources[knob] = f"env {env_hit[0]}"
+            return value
+        explicit = getattr(rt, alias, None) if rt is not None else None
+        if explicit not in (None, "", 0, 0.0):
+            value = max(1, int(explicit))
+            notes.append(f"{knob} = {value} (explicit "
+                         f"runtime.{alias}; envelope alias)")
+            sources[knob] = f"explicit runtime.{alias}"
+            return value
+        return current
+
+    max_concurrent_downloads = _width_alias(
+        "download_width", "max_concurrent_downloads",
+        max_concurrent_downloads)
+    mission_max_concurrent = _width_alias(
+        "mission_width", "mission_max_concurrent",
+        mission_max_concurrent)
+    max_parallel_chats = _width_alias(
+        "chat_width", "max_parallel_chats", max_parallel_chats)
 
     # Live pressure shrinks background scheduling widths only, and
     # only when they are auto — an owner pin is never shed.
@@ -817,6 +900,39 @@ def build_tune(settings: Any = None, *,
     max_parallel_chats = max(1, max_parallel_chats)
     mission_max_concurrent = max(1, mission_max_concurrent)
     mission_autonomy = float(_clamp(mission_autonomy, 0.0, 1.0))
+    # Negative/zero capability+timeout values are invalid input,
+    # not owner sovereignty (owner pins upward are unlimited):
+    # a -100 token context or -5s timeout would silently design
+    # capability down / break every call.  Floor + provenance.
+    for _knob, _floor in (("http_timeout", 0.1),
+                          ("max_download_mb", 0.0),
+                          ("max_upload_mb", 0.0),
+                          ("context_budget_tokens", 1)):
+        _value = locals()[_knob]
+        if _value <= 0:
+            notes.append(f"{_knob} = {_floor} (invalid non-positive "
+                         f"value {_value} floored; capability never "
+                         f"designs down by accident)")
+            if _knob == "http_timeout":
+                http_timeout = _floor
+            elif _knob == "max_download_mb":
+                max_download_mb = float(_floor) or CAPABILITY_INVARIANTS[
+                    "max_download_mb"]
+                notes[-1] = (f"max_download_mb = {max_download_mb} "
+                             f"(invalid non-positive value {_value} "
+                             f"replaced by capability invariant)")
+            elif _knob == "max_upload_mb":
+                max_upload_mb = CAPABILITY_INVARIANTS["max_upload_mb"]
+                notes[-1] = (f"max_upload_mb = {max_upload_mb} "
+                             f"(invalid non-positive value {_value} "
+                             f"replaced by capability invariant)")
+            else:
+                context_budget_tokens = CAPABILITY_INVARIANTS[
+                    "context_budget_tokens"]
+                notes[-1] = (f"context_budget_tokens = "
+                             f"{context_budget_tokens} (invalid "
+                             f"non-positive value {_value} replaced "
+                             f"by capability invariant)")
 
     sizing = _build_sizing(
         prof=prof, signals=signals, cpu=cpu, mem_mb=mem_mb, rt=rt,
@@ -883,9 +999,11 @@ def _build_sizing(*, prof: EnvironmentProfile, signals: LiveSignals,
                     f"{knob} = {widths[knob]} (env {env_hit[0]}; "
                     f"owner pin wins over profile+live)")
                 continue
-        # 2. explicit runtime.<knob>
+        # 2. explicit runtime.<knob> (0 = auto sentinel in
+        # RuntimeSettings; a deliberate reserve of 0 rides the env
+        # pin above, which is checked first)
         explicit = getattr(rt, knob, None) if rt is not None else None
-        if explicit not in (None, ""):
+        if explicit not in (None, "", 0, 0.0):
             widths[knob] = max(0 if knob == "lane_interactive_reserve"
                                else 1, int(explicit))
             sizing_notes.append(
@@ -914,12 +1032,45 @@ def _build_sizing(*, prof: EnvironmentProfile, signals: LiveSignals,
             f"scale {scale:.2f}"
             f"{' × gpu 1.25' if boosted else ''}{shed}; "
             f"floor {FAIRNESS_FLOORS[knob]})")
-    # Lane pool must always fit the reserve plus real background room.
+    # Lane pool must fit the reserve plus background room — but an
+    # owner-pinned lane width is never silently overridden (the
+    # lane executor itself clamps reserve to workers-1 for
+    # operability).  Only auto lane widths grow.
+    _lane_pinned = any(
+        n.startswith("lane_workers = ") and "owner pin" in n
+        for n in sizing_notes)
     if widths["lane_workers"] <= widths["lane_interactive_reserve"]:
-        widths["lane_workers"] = widths["lane_interactive_reserve"] + 2
+        if _lane_pinned:
+            sizing_notes.append(
+                f"lane_workers = {widths['lane_workers']} kept as "
+                f"owner-pinned although <= reserve "
+                f"{widths['lane_interactive_reserve']} (executor "
+                f"clamps reserve for operability)")
+        else:
+            widths["lane_workers"] = widths["lane_interactive_reserve"] + 2
+            sizing_notes.append(
+                f"lane_workers = {widths['lane_workers']} (auto: reserve "
+                f"+ background room)")
+    # Aging horizon: env NM_RUNTIME_AGING_S > runtime.aging_s >
+    # envelope default.  0 = auto; a pinned horizon is honoured
+    # (anti-starvation is scheduling, owner sovereignty applies).
+    aging_s = 5.0
+    aging_hit = _env_value(env, ("NM_RUNTIME_AGING_S",))
+    explicit_aging = getattr(rt, "aging_s", None) if rt is not None \
+        else None
+    if aging_hit:
+        try:
+            aging_s = max(0.0, float(aging_hit[1]))
+            sizing_notes.append(
+                f"aging_s = {aging_s} (env {aging_hit[0]}; "
+                f"owner pin wins over profile+live)")
+        except ValueError:
+            pass
+    elif explicit_aging not in (None, "", 0, 0.0):
+        aging_s = max(0.0, float(explicit_aging))
         sizing_notes.append(
-            f"lane_workers = {widths['lane_workers']} (auto: reserve "
-            f"+ background room)")
+            f"aging_s = {aging_s} (explicit runtime.aging_s; "
+            f"owner pin wins over profile+live)")
     notes.extend(sizing_notes)
     return SizingEnvelope(
         **widths,
@@ -927,6 +1078,7 @@ def _build_sizing(*, prof: EnvironmentProfile, signals: LiveSignals,
         mission_width=max(1, mission_width),
         chat_width=max(1, chat_width),
         context_budget_tokens=context_budget_tokens,
+        aging_s=aging_s,
         pressure=signals.pressure,
         scale_factor=scale,
         notes=tuple(sizing_notes),
@@ -979,5 +1131,210 @@ def _self_proof() -> int:
     return 0
 
 
+# ── department corporation: learning / health / QA / speed ──────────
+# Profile-runtime is a department, not two helper files: it records
+# outcomes under true labels, reports health, proves itself
+# standalone, and measures its own speed.  Capability invariants are
+# the quality bar; scheduling width is the only adaptation.
+
+def record_profile_outcome(action: str, success: bool, *,
+                           detail: str = "",
+                           latency_ms: float | None = None,
+                           status: str | None = None) -> dict[str, Any]:
+    """Record one profile-runtime outcome (true labels, fail-open).
+
+    ``denied`` = an access path was blocked (never incompetence,
+    never success); ``errored``/``stale`` = failure.  Learning must
+    never break tuning, so every failure here is swallowed.
+    """
+    try:
+        from .department_learning import record_outcome
+        return record_outcome("profile-runtime", action, success,
+                              detail=detail, latency_ms=latency_ms,
+                              status=status)
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        return {"recorded": False, "department": "profile-runtime",
+                "action": action}
+
+
+def learning_stats() -> dict[str, Any]:
+    """This department's learning ledger + evolution targets."""
+    try:
+        from .department_learning import (
+            department_learning_stats, evolution_targets)
+        return {"stats": department_learning_stats("profile-runtime"),
+                "evolution_targets": [
+                    t for t in evolution_targets()
+                    if t.get("department") == "profile-runtime"]}
+    except Exception as exc:  # noqa: BLE001
+        return {"stats": {}, "evolution_targets": [],
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _canonical_tunes() -> dict[str, RuntimeTune]:
+    canonical = {
+        "embedded": (1, 1024), "termux": (4, 4096), "mobile": (4, 4096),
+        "vps": (4, 8192), "pc": (8, 16384), "workstation": (16, 65536),
+    }
+    envelopes = {"embedded": (1, 1, 2), "termux": (1, 2, 3),
+                 "mobile": (1, 2, 3), "vps": (2, 4, 8), "pc": (2, 4, 8),
+                 "workstation": (4, 8, 16)}
+    tunes = {}
+    for kind, (cpu, mem) in canonical.items():
+        lo, mid, hi = envelopes[kind]
+        prof = EnvironmentProfile(
+            kind=kind, min_vcpus=lo, target_vcpus=mid, max_vcpus=hi,
+            cpu=cpu, memory_mb=mem, detail=f"canonical {kind}")
+        calm = detect_live_signals(
+            prof, cpu=cpu, load=0.1, ram_total_mb=mem,
+            ram_available_mb=mem // 2, battery_percent=None,
+            charging=None, thermal_c=None, gpu=False)
+        tunes[kind] = build_tune(None, profile=prof, live=calm,
+                                 environ={})
+    return tunes
+
+
+def qa_self_check() -> dict[str, Any]:
+    """Invariant/floor/owner-override QA across every profile kind."""
+    import time as _time
+    started = _time.perf_counter()
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    tunes = _canonical_tunes()
+    caps = {k: t.capability_dict() for k, t in tunes.items()}
+    check("capability invariant across profiles",
+          len({tuple(sorted(c.items())) for c in caps.values()}) == 1
+          and caps["embedded"] == CAPABILITY_INVARIANTS)
+    order = ["embedded", "termux", "vps", "pc", "workstation"]
+    for knob in SIZING_KNOBS:
+        seq = [tunes[k].sizing.width(knob) for k in order]
+        check(f"sizing monotonic {knob}", seq == sorted(seq), str(seq))
+        check(f"fairness floor {knob}",
+              all(v >= FAIRNESS_FLOORS[knob] for v in seq), str(seq))
+    # heavy pressure: background sheds, owner/command/capability not
+    prof = tunes["workstation"].profile
+    heavy = detect_live_signals(
+        prof, cpu=16, load=200.0, ram_total_mb=65536,
+        ram_available_mb=0, battery_percent=None, charging=None,
+        thermal_c=95.0, gpu=False)
+    shed = build_tune(None, profile=prof, live=heavy, environ={})
+    check("heavy pressure keeps owner reserve",
+          shed.sizing.owner_reserve
+          == tunes["workstation"].sizing.owner_reserve)
+    check("heavy pressure keeps command lane",
+          shed.sizing.command_fast_lane_width
+          == tunes["workstation"].sizing.command_fast_lane_width)
+    check("heavy pressure keeps capability",
+          shed.capability_dict() == CAPABILITY_INVARIANTS)
+    check("heavy pressure sheds background",
+          shed.sizing.background_width
+          < tunes["workstation"].sizing.background_width)
+    # owner override unlimited upward, False/0 pins honoured
+    from types import SimpleNamespace as _NS
+    owner = build_tune(
+        _NS(runtime=_NS(profile="embedded", use_processes=False,
+                        mission_autonomy=0.0, lane_workers=500)),
+        profile=tunes["embedded"].profile,
+        live=tunes["embedded"].live,
+        environ={"NM_RUNTIME_CONTEXT_BUDGET_TOKENS": "1000000"})
+    check("owner False pin honoured", owner.use_processes is False)
+    check("owner 0.0 pin honoured", owner.mission_autonomy == 0.0)
+    check("owner width unlimited", owner.sizing.lane_workers == 500)
+    check("owner capability raise honoured",
+          owner.context_budget_tokens == 1000000)
+    gap = profile_department_gap()
+    check("five meanings + switchable catalogued",
+          len(gap["meanings"]) == 6
+          and gap["switchable_per_person_profile"]["exists"] is True)
+    ok = all(c["ok"] for c in checks)
+    record_profile_outcome(
+        "qa_self_check", ok,
+        detail="" if ok else str([c for c in checks if not c["ok"]]),
+        latency_ms=(_time.perf_counter() - started) * 1000)
+    return {"ok": ok, "checks": checks,
+            "capability_invariants": dict(CAPABILITY_INVARIANTS),
+            "meanings": [m["id"] for m in gap["meanings"]]}
+
+
+def speed_proof(reps: int = 200) -> dict[str, Any]:
+    """build_tune is on boot paths: prove it is microseconds-cheap
+    and parallel-safe (independent tunes, no shared queue)."""
+    import statistics
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+    tunes = _canonical_tunes()
+    prof, live = tunes["pc"].profile, tunes["pc"].live
+    times = []
+    for _ in range(max(10, reps)):
+        t0 = _time.perf_counter()
+        build_tune(None, profile=prof, live=live, environ={})
+        times.append((_time.perf_counter() - t0) * 1000)
+    t0 = _time.perf_counter()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(
+            lambda _i: build_tune(None, profile=prof, live=live,
+                                  environ={}), range(64)))
+    parallel_ms = (_time.perf_counter() - t0) * 1000
+    out = {"build_tune_median_ms": round(statistics.median(times), 3),
+           "build_tune_p95_ms": round(
+               sorted(times)[int(len(times) * 0.95)], 3),
+           "parallel_64_ms": round(parallel_ms, 1),
+           "reps": len(times)}
+    record_profile_outcome("speed_proof", True,
+                           latency_ms=out["build_tune_median_ms"])
+    return out
+
+
+def profile_department_status(settings: Any = None) -> dict[str, Any]:
+    """One status surface: tune + meanings + gaps + learning."""
+    tune = build_tune(settings)
+    return {"department": "profile-runtime",
+            "tune": tune.to_dict(),
+            "summary": tune.summary(),
+            "gap": profile_department_gap(),
+            "learning": learning_stats()}
+
+
+def health(settings: Any = None) -> dict[str, Any]:
+    qa = qa_self_check()
+    tune = build_tune(settings)
+    return {"ok": qa["ok"], "department": "profile-runtime",
+            "profile_kind": tune.profile.kind,
+            "pressure": tune.live.pressure,
+            "capability": tune.capability_dict(),
+            "checks_failed": [c["name"] for c in qa["checks"]
+                              if not c["ok"]]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m nomorals.core.runtune [table|health|qa|speed|
+    meanings|gaps|learning]`` — standalone department proof."""
+    import json as _json
+    import sys as _sys
+    args = list(_sys.argv[1:] if argv is None else argv)
+    verb = args[0] if args else "table"
+    if verb == "table":
+        return _self_proof()
+    if verb in ("health", "qa", "speed", "meanings", "gaps",
+                "learning", "status"):
+        payload = {"health": health, "qa": qa_self_check,
+                   "speed": speed_proof, "learning": learning_stats,
+                   "status": profile_department_status}.get(verb)
+        if verb == "meanings":
+            data: Any = profile_department_gap()["meanings"]
+        elif verb == "gaps":
+            data = profile_department_gap()
+        else:
+            data = payload()  # type: ignore[misc]
+        print(_json.dumps(data, indent=2, default=str))
+        return 0 if data.get("ok", True) is not False else 1
+    print("usage: python -m nomorals.core.runtune "
+          "[table|health|qa|speed|meanings|gaps|learning|status]")
+    return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(_self_proof())
+    raise SystemExit(main())

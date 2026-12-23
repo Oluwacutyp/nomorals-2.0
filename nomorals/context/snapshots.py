@@ -14,12 +14,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
+import uuid
 from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any
 
 from .engine import BuiltContext
+from .scope import ContextScope
 from .sections import Section
 
 __all__ = [
@@ -111,7 +114,8 @@ def snapshot_from_dict(data: dict) -> BuiltContext:
         if key in data and not isinstance(data[key], str):
             raise _invalid(f"'{key}' must be a string")
     for key in ("total_tokens", "budget_total"):
-        if key in data and not isinstance(data[key], (int, float)):
+        if key in data and (isinstance(data[key], bool)
+                            or not isinstance(data[key], (int, float))):
             raise _invalid(f"'{key}' must be a number")
     for key in ("dropped", "truncated", "over_allocation"):
         if key in data and not (
@@ -133,9 +137,16 @@ def snapshot_from_dict(data: dict) -> BuiltContext:
             raise _invalid(f"sections[{idx}] is missing a string 'name'")
         if "content" in entry and not isinstance(entry["content"], str):
             raise _invalid(f"sections[{idx}].content must be a string")
-        if "priority" in entry and not isinstance(
-                entry["priority"], (int, float)):
+        if "priority" in entry and (
+                isinstance(entry["priority"], bool)
+                or not isinstance(entry["priority"], (int, float))):
             raise _invalid(f"sections[{idx}].priority must be a number")
+        if "missing_keep" in entry and not (
+                isinstance(entry["missing_keep"], list)
+                and all(isinstance(v, str)
+                        for v in entry["missing_keep"])):
+            raise _invalid(
+                f"sections[{idx}].missing_keep must be a list of strings")
         if "keep" in entry and not (
                 isinstance(entry["keep"], list)
                 and all(isinstance(v, str) for v in entry["keep"])):
@@ -181,8 +192,25 @@ def snapshot_diff(
     ``status`` in ``added``/``removed``/``changed``/``same`` and flags for
     sections that flipped ``truncated`` either way.
     """
-    old_map = {s.name: s for s in older.sections}
-    new_map = {s.name: s for s in newer.sections}
+    def _aggregate(sections: list[Section]) -> dict[str, Section]:
+        # Duplicate section names aggregate instead of silently
+        # overwriting: the diff must account for every token.
+        out: dict[str, Section] = {}
+        for sec in sections:
+            if sec.name in out:
+                prev = out[sec.name]
+                out[sec.name] = Section(
+                    name=sec.name,
+                    content=prev.content + "\n" + sec.content,
+                    priority=sec.priority,
+                    load_bearing=prev.load_bearing or sec.load_bearing,
+                    truncated=prev.truncated or sec.truncated)
+            else:
+                out[sec.name] = sec
+        return out
+
+    old_map = _aggregate(older.sections)
+    new_map = _aggregate(newer.sections)
     rows: list[dict[str, Any]] = []
     for name in dict.fromkeys(list(old_map) + list(new_map)):
         old_s = old_map.get(name)
@@ -254,6 +282,10 @@ class SnapshotStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
+        #: Serializes save/prune/delete within this store so
+        #: parallel snapshot building cannot interleave a prune
+        #: with a save or share one tmp file.
+        self._lock = threading.Lock()
 
     def _file(self, name: str) -> Path:
         """Filesystem path for ``name`` — collision-free and reversible.
@@ -298,21 +330,69 @@ class SnapshotStore:
                 f"({exc})") from exc
 
     def save(self, name: str, built: BuiltContext) -> Path:
-        """Persist a built context under ``name``.  Overwrites atomically."""
+        """Persist a built context under ``name``.  Overwrites atomically.
+
+        The tmp file is unique per save (pid + thread + uuid):
+        parallel saves of the same name used to share one
+        ``.tmp`` and could replace the target with a torn mix.
+        The built context's scope (``meta["scope"]``) rides in
+        the snapshot so :meth:`load` can refuse cross-room
+        restore.
+        """
         target = self._file(name)
-        tmp = target.with_suffix(".tmp")
-        tmp.write_text(json.dumps(snapshot_to_dict(built, name), indent=2),
-                       encoding="utf-8")
-        tmp.replace(target)
+        payload = json.dumps(snapshot_to_dict(built, name), indent=2)
+        with self._lock:
+            tmp = target.with_name(
+                f".{target.name}.{os.getpid()}"
+                f".{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp.write_text(payload, encoding="utf-8")
+                tmp.replace(target)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
         return target
 
-    def load(self, name: str) -> BuiltContext:
+    def load(self, name: str,
+             scope: ContextScope | dict | None = None) -> BuiltContext:
         """Restore a snapshot.
 
         Raises ``FileNotFoundError`` when unknown and ``ValueError``
         (with the specific schema problem) when the file is malformed.
+
+        With ``scope`` given, the restore is scope-gated: a
+        snapshot stamped with another room (or owner-private
+        scope) refuses to load into a restricted scope — a saved
+        prompt is context, and context does not cross rooms.
+        Snapshots with no scope stamp are unknown-room and also
+        refuse a restricted scope (fail closed); an owner-room /
+        owner-override scope, or no scope at all (local trusted
+        caller), loads anything.
         """
-        return snapshot_from_dict(self._read(name))
+        built = snapshot_from_dict(self._read(name))
+        if scope is not None:
+            sc = (scope if isinstance(scope, ContextScope)
+                  else ContextScope.from_dict(scope))
+            if not sc.allow_cross_chat:
+                stamp = (built.meta or {}).get("scope")
+                if not isinstance(stamp, dict):
+                    raise ValueError(
+                        f"context snapshot {name!r} has no scope stamp; "
+                        f"refusing restore into restricted scope "
+                        f"{sc.chat_key!r}")
+                snap_scope = ContextScope.from_dict(stamp)
+                if snap_scope.allow_owner_private and \
+                        not sc.allow_owner_private:
+                    raise ValueError(
+                        f"context snapshot {name!r} is owner-private; "
+                        f"refusing restore into restricted scope "
+                        f"{sc.chat_key!r}")
+                if snap_scope.chat_key != sc.chat_key:
+                    raise ValueError(
+                        f"context snapshot {name!r} belongs to room "
+                        f"{snap_scope.chat_key!r}, not {sc.chat_key!r}; "
+                        f"refusing cross-room restore")
+        return built
 
     def list(self) -> list[str]:
         names: list[str] = []
@@ -346,8 +426,11 @@ class SnapshotStore:
             "section_count": len(sections),
             "sections": [s.get("name") for s in sections
                          if isinstance(s, dict)],
-            "dropped": list(data.get("dropped", [])),
-            "truncated": list(data.get("truncated", [])),
+            "dropped": [str(v) for v in data.get("dropped", [])]
+            if isinstance(data.get("dropped"), list) else [],
+            "truncated": [str(v) for v in data.get("truncated", [])]
+            if isinstance(data.get("truncated"), list) else [],
+            "scope": meta.get("scope"),
             "meta": meta,
             "ordering": meta.get("ordering"),
         }
@@ -368,20 +451,34 @@ class SnapshotStore:
             raise ValueError("keep_n must be non-negative")
         if keep_n == 0:
             return []
-        files = sorted(
-            self.path.glob("*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        doomed = files[keep_n:]
-        deleted = [unquote(p.stem) for p in doomed]
-        for path in doomed:
-            path.unlink()
-        return deleted
+        with self._lock:
+            files = sorted(
+                self.path.glob("*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            doomed = files[keep_n:]
+            deleted: list[str] = []
+            for path in doomed:
+                # Report the true snapshot name (hash-suffixed
+                # long names recover it from inside the file,
+                # exactly as list() does).
+                name = unquote(path.stem)
+                if "~h~" in path.stem:
+                    try:
+                        data = json.loads(
+                            path.read_text(encoding="utf-8"))
+                        name = str(data.get("name") or name)
+                    except Exception:  # noqa: BLE001
+                        pass
+                deleted.append(name)
+                path.unlink()
+            return deleted
 
     def delete(self, name: str) -> bool:
-        target = self._resolve(name)
-        if target.exists():
-            target.unlink()
-            return True
-        return False
+        with self._lock:
+            target = self._resolve(name)
+            if target.exists():
+                target.unlink()
+                return True
+            return False

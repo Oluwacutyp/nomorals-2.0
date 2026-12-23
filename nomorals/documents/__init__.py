@@ -16,7 +16,10 @@ documents with :func:`compare_documents`, and summarize with
 the measured fidelity rows).  The PdfCraft port adds the PDF object
 model (:class:`PdfDocument`, :class:`PdfEditor` — incremental editing,
 machine-checked parity TOML, SHA-256 attribution DB; see
-``documents/pdfcraft/``).
+``documents/pdfcraft/``). department.py is the corporation around
+the specialists (registry, pipeline, parallel per-source batch
+lanes with owner reserve, metrics, learning, QA, standalone proof;
+``python -m nomorals.documents``).
 """
 
 from __future__ import annotations
@@ -125,6 +128,17 @@ from .sheets import (
 from .summarize import (bullet_digest, keyphrases, keywords, summarize,
                         summarize_abstractive, summarize_query,
                         summarize_sections, summarize_text, tldr)
+from .department import (
+    capability_matrix as documents_capability_matrix,
+)
+from .department import health as documents_department_health
+from .department import (
+    parse_batch,
+    qa_self_check as documents_qa_self_check,
+    run_documents_department,
+    self_proof as documents_self_proof,
+    specialist_registry as documents_specialist_registry,
+)
 from .versions import (DocumentVersion, VersionStore, diff_versions,
                        format_versions_reply, get_version, list_versions,
                        open_version_store, prune_versions, restore_version,
@@ -276,4 +290,11 @@ __all__ = [
     "restore_version",
     "review_document_contract",
     "snapshot_document",
+    "documents_capability_matrix",
+    "documents_department_health",
+    "documents_qa_self_check",
+    "documents_self_proof",
+    "documents_specialist_registry",
+    "parse_batch",
+    "run_documents_department",
 ]

@@ -11,9 +11,18 @@ hardcoded per deployment, and a 2-core Android phone never spins up
 the 16-core pool a bare-metal workstation gets.
 
 Every field can be overridden from config (``workspace.*``), and
-:meth:`~nomorals.workspace.profile.detect_profile` takes explicit
-``cpu``/``memory_mb``/``system`` arguments so tests and embedders can
-pin the environment.
+:func:`detect_profile` takes explicit ``cpu``/``mem_mb``/``system``
+arguments so tests and embedders can pin the environment.
+
+This is the *environment* profile (what machine this is) — one of the
+profile meanings catalogued in
+:data:`nomorals.core.runtune.PROFILE_MEANINGS`.  It is not the
+switchable per-person profile (``nomorals.profiles.service``) and it
+never designs capability down: kind + live pressure adapt scheduling
+widths only (see :mod:`nomorals.core.runtune`).
+
+Standalone: ``python -m nomorals.core.profile`` prints the detected
+profile + live signals and self-proves detection/pressure honesty.
 """
 from __future__ import annotations
 
@@ -29,7 +38,8 @@ from .gpu import GpuInfo, detect_gpu
 __all__ = ["EnvironmentProfile", "detect_profile", "detect_cloud",
            "memory_mb", "cpu_count", "is_termux", "KNOWN_CLOUDS",
            "ENVELOPES", "LiveSignals", "detect_live_signals",
-           "PRESSURE_LEVELS"]
+           "PRESSURE_LEVELS", "resolve_profile", "known_profiles",
+           "main"]
 
 #: profile name → (min, target, max) VCPU envelope
 ENVELOPES: dict[str, tuple[int, int, int]] = {
@@ -153,6 +163,26 @@ class EnvironmentProfile:
     #: which engines exist, in precedence order — detected, never
     #: pinned by the profile kind.
     antivirus: AntivirusInfo = field(default_factory=AntivirusInfo)
+    #: What the owner/config actually asked for when it was not a
+    #: known kind ("" = no unknown pin).  An unknown pin falls back
+    #: to the pc envelope for safety, but it is never silently
+    #: relabelled as a deliberate pc pin — provenance stays truthful.
+    requested_kind: str = ""
+
+    def __post_init__(self) -> None:
+        # Envelope sanity: widths are scheduling, never capability,
+        # but a negative or inverted envelope would size pools to
+        # nonsense.  Normalise ordering, floor at 1 — owner pins
+        # above any auto ceiling are untouched.
+        lo, mid, hi = sorted(
+            max(1, int(v)) for v in
+            (self.min_vcpus, self.target_vcpus, self.max_vcpus))
+        object.__setattr__(self, "min_vcpus", lo)
+        object.__setattr__(self, "target_vcpus", mid)
+        object.__setattr__(self, "max_vcpus", hi)
+        object.__setattr__(self, "cpu", max(0, int(self.cpu or 0)))
+        object.__setattr__(self, "memory_mb",
+                           max(0, int(self.memory_mb or 0)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -167,20 +197,37 @@ class EnvironmentProfile:
             "cloud": self.cloud,
             "gpu": self.gpu.to_dict(),
             "antivirus": self.antivirus.to_dict(),
+            "requested_kind": self.requested_kind,
         }
 
     @classmethod
-    def from_config(cls, kind: str) -> "EnvironmentProfile":
-        """A profile pinned by configuration, not by detection."""
-        kind = (kind or "").strip().lower()
-        if kind not in _KNOWN:
-            kind = "pc"
+    def from_config(cls, kind: str, *, cpu: int | None = None,
+                    mem_mb: int | None = None) -> "EnvironmentProfile":
+        """A profile pinned by configuration, not by detection.
+
+        An unknown kind falls back to the pc envelope (a typo must
+        not crash boot) but says so: ``requested_kind`` carries the
+        pin verbatim and ``detail`` names the fallback, so surfaces
+        never present a typo as a deliberate pc configuration.
+        Explicit ``cpu``/``mem_mb`` pins are carried, not dropped.
+        """
+        requested = (kind or "").strip().lower()
+        kind = requested if requested in _KNOWN else "pc"
         lo, mid, hi = ENVELOPES[kind]
+        if requested and requested not in _KNOWN:
+            detail = (f"unknown profile pin {requested!r}: fell back "
+                      f"to pc envelope (known: "
+                      f"{', '.join(sorted(_KNOWN))})")
+        else:
+            detail = f"configured as {kind}"
         return cls(kind=kind, min_vcpus=lo, target_vcpus=mid, max_vcpus=hi,
-                   cpu=cpu_count(), memory_mb=memory_mb(),
-                   detail=f"configured as {kind}", detected=False,
+                   cpu=cpu_count() if cpu is None else cpu,
+                   memory_mb=memory_mb() if mem_mb is None else mem_mb,
+                   detail=detail, detected=False,
                    cloud=detect_cloud(), gpu=detect_gpu(),
-                   antivirus=detect_antivirus())
+                   antivirus=detect_antivirus(),
+                   requested_kind=(requested
+                                   if requested not in _KNOWN else ""))
 
 
 def _looks_like_termux(system: str, machine: str,
@@ -258,7 +305,9 @@ def detect_profile(*, cpu: int | None = None, mem_mb: int | None = None,
             antivirus=antivirus,
         )
 
-    if mem >= 32 * 1024:
+    # A workstation is big RAM *and* real parallelism: 2 cores with
+    # 64 GB is a memory-heavy small box, not a 16-VCPU workstation.
+    if mem >= 32 * 1024 and ncpu >= 4:
         return EnvironmentProfile(
             kind="workstation",
             **dict(zip(("min_vcpus", "target_vcpus", "max_vcpus"),
@@ -269,13 +318,19 @@ def detect_profile(*, cpu: int | None = None, mem_mb: int | None = None,
             antivirus=antivirus,
         )
 
-    # small cloud boxes are usually 1-4 cores with ≤16 GB
-    if ncpu <= 4 and mem <= 16 * 1024:
+    # Small cloud boxes are usually 1-4 cores with ≤16 GB.  Unknown
+    # memory (mem == 0, probe failed) is not evidence of a small
+    # box: only a cloud tell earns vps then — otherwise a laptop
+    # whose memory probe failed would be mislabelled a VPS.
+    if ncpu <= 4 and ((0 < mem <= 16 * 1024)
+                      or (mem == 0 and cloud != "none")):
         return EnvironmentProfile(
             kind="vps", **dict(zip(("min_vcpus", "target_vcpus", "max_vcpus"),
                                    ENVELOPES["vps"])),
             cpu=ncpu, memory_mb=mem,
-            detail=f"{ncpu} cpu, {mem // 1024} GB RAM (small box)",
+            detail=(f"{ncpu} cpu, {mem // 1024} GB RAM (small box)"
+                    if mem else
+                    f"{ncpu} cpu, RAM unknown, cloud {cloud} (small box)"),
             cloud=cloud, gpu=gpu,
             antivirus=antivirus,
         )
@@ -308,7 +363,7 @@ def resolve_profile(kind: str = "", *, cpu: int | None = None,
                               system=system, machine=machine,
                               refresh_gpu=refresh_gpu,
                               refresh_antivirus=refresh_antivirus)
-    return EnvironmentProfile.from_config(kind)
+    return EnvironmentProfile.from_config(kind, cpu=cpu, mem_mb=mem_mb)
 
 
 def known_profiles() -> list[str]:
@@ -366,9 +421,12 @@ class LiveSignals:
 
     @property
     def ram_available_frac(self) -> float | None:
-        if not self.ram_total_mb or not self.ram_available_mb:
+        # 0 MB available is a real, heavy-pressure reading — not
+        # "unknown".  Only an unknown total makes the fraction None.
+        if not self.ram_total_mb:
             return None
-        return self.ram_available_mb / self.ram_total_mb
+        return max(0.0, min(1.0,
+                            self.ram_available_mb / self.ram_total_mb))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -594,10 +652,21 @@ def detect_live_signals(profile: EnvironmentProfile | None = None, *,
         pct = (None if battery_percent is None
                else float(battery_percent) if battery_percent is not _PROBE
                else probed_pct)
+        if pct is not None:
+            # Pinned readings get the same sanity clamp probed ones
+            # do: 250% battery / -50C are sensor lies, not signals.
+            pct = max(0.0, min(100.0, pct))
         chg = (charging if charging is not _PROBE else probed_charging)
         therm = (None if thermal_c is None
                  else float(thermal_c) if thermal_c is not _PROBE
                  else _thermal_c())
+        if therm is not None and not (0 < therm < 200):
+            therm = None
+        total = max(0, total)
+        # Available can never exceed total; a pinned avail above
+        # total would otherwise report >100% free and hide pressure.
+        avail = max(0, min(avail, total)) if total else max(0, avail)
+        ncpu = max(0, ncpu)
         if thermal_c is _PROBE and therm is not None:
             sources.append("thermal=sysfs thermal_zone")
         if gpu is _PROBE:
@@ -629,7 +698,8 @@ def detect_live_signals(profile: EnvironmentProfile | None = None, *,
             sources.append("gpu=pinned")
         load_per_cpu = (loads[0] / ncpu
                         if loads[0] is not None and ncpu else None)
-        ram_frac = (avail / total) if total and avail else None
+        # avail == 0 with a known total is 0% free (heavy), not unknown.
+        ram_frac = (avail / total) if total else None
         pressure, reasons = _derive_pressure(
             kind=kind, load_per_cpu=load_per_cpu, ram_frac=ram_frac,
             battery_percent=pct, charging=chg, thermal_c=therm)
@@ -643,3 +713,81 @@ def detect_live_signals(profile: EnvironmentProfile | None = None, *,
             sources=tuple(sources))
     except Exception:  # noqa: BLE001 - telemetry must never break boot
         return LiveSignals(sources=("live signals unavailable",))
+
+
+def _self_proof() -> int:
+    """Standalone proof: detection honesty + pressure truth.
+
+    No network, no credentials, pinned signals only (plus one real
+    detection print).  Exits non-zero on any failed check.
+    """
+    import json as _json
+
+    checks: list[tuple[str, bool]] = []
+    prof = detect_profile()
+    live = detect_live_signals(prof)
+    print(_json.dumps({"profile": prof.to_dict(),
+                       "live": live.to_dict()}, indent=2, default=str))
+    checks.append(("detected kind known", prof.kind in _KNOWN))
+    # unknown memory must not manufacture a VPS label on bare metal
+    checks.append(("unknown RAM is not vps evidence",
+                   detect_profile(cpu=4, mem_mb=0,
+                                  system="Linux").kind in ("pc", "vps")
+                   and (detect_profile(cpu=4, mem_mb=0,
+                                       system="Linux").cloud != "none"
+                        or detect_profile(cpu=4, mem_mb=0,
+                                          system="Linux").kind == "pc")))
+    # unknown pin: fallback named, never relabelled deliberate
+    typo = resolve_profile("workstatoin", cpu=64, mem_mb=999999)
+    checks.append(("unknown pin truthful",
+                   typo.kind == "pc"
+                   and typo.requested_kind == "workstatoin"
+                   and "unknown profile pin" in typo.detail
+                   and typo.cpu == 64 and typo.memory_mb == 999999))
+    # 0 MB available = heavy pressure, not unknown
+    pc = EnvironmentProfile(kind="pc", min_vcpus=2, target_vcpus=4,
+                            max_vcpus=8, cpu=8, memory_mb=16384)
+    dry = detect_live_signals(pc, cpu=8, load=0.1, ram_total_mb=16384,
+                              ram_available_mb=0, battery_percent=None,
+                              charging=None, thermal_c=None, gpu=False)
+    checks.append(("zero RAM available is heavy",
+                   dry.pressure == "heavy"
+                   and dry.ram_available_frac == 0.0))
+    # sensor lies clamped
+    lies = detect_live_signals(pc, cpu=8, load=0.1, ram_total_mb=16384,
+                               ram_available_mb=999999,
+                               battery_percent=250.0, charging=False,
+                               thermal_c=-50.0, gpu=False)
+    checks.append(("pinned signals clamped",
+                   lies.battery_percent == 100.0
+                   and lies.thermal_c is None
+                   and lies.ram_available_mb == 16384))
+    # envelope normalised, owner ceiling untouched
+    env = EnvironmentProfile(kind="pc", min_vcpus=8, target_vcpus=2,
+                            max_vcpus=64)
+    checks.append(("envelope ordered, ceiling kept",
+                   (env.min_vcpus, env.target_vcpus, env.max_vcpus)
+                   == (2, 8, 64)))
+    failed = [name for name, ok in checks if not ok]
+    for name, ok in checks:
+        print(f"{'ok  ' if ok else 'FAIL'} {name}")
+    if failed:
+        print(f"profile self-proof FAILED: {failed}")
+        return 1
+    print("profile self-proof OK: environment profile truthful, "
+          "live pressure honest, capability untouched by kind")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m nomorals.core.profile [self-test]``."""
+    args = list(argv or [])
+    if args and args[0] not in ("self-test", "detect", "live"):
+        print("usage: python -m nomorals.core.profile "
+              "[detect|live|self-test]")
+        return 2
+    return _self_proof()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,6 +7,15 @@ Evidence: each constant's section in ``docs/format/`` (mostly
 
 from __future__ import annotations
 
+__all__ = [
+    "Class",
+    "Chunk",
+    "Strand",
+    "WrapMode",
+    "RootKind",
+    "Numbering",
+]
+
 
 class Class:
     DOCUMENT = 0xE01

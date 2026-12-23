@@ -12,6 +12,38 @@ idml_animation, ``object_export_option`` in idml_export.
 
 from __future__ import annotations
 
+__all__ = [
+    "spread_origin",
+    "STYLE_COMPARED",
+    "OVERPRINT",
+    "POINTS",
+    "TRANSITION_TYPES",
+    "TRANSITION_DIRECTIONS",
+    "BASELINE_RELATIVE",
+    "JUSTIFY",
+    "FIRST_BASELINE",
+    "SIZING",
+    "text_path",
+    "label",
+    "path_geometry_element",
+    "geometry_paths",
+    "text_frame_preference",
+    "text_wrap_preference",
+    "item_settings",
+    "settings",
+    "object_style_ref",
+    "page_item",
+    "values_in_effect",
+    "overprint_in_effect",
+    "shared_values",
+    "frame_fitting",
+    "guide",
+    "page_settings",
+    "page_layout",
+    "grid_data",
+    "spread",
+]
+
 from .idml import number_style
 from .idml_applied import is_root_object_style, same_value, style_values
 from .idml_attrs import (

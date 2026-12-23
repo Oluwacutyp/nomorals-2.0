@@ -11,13 +11,22 @@ stdio:
 Methods: probe, ping, screenshot, windows, pointer, mouse_move,
 mouse_click, mouse_drag, mouse_scroll, key, type, focus, launch,
 kill, close_window, shutdown. This client is the only place the
-Python organ speaks that protocol: thread-safe request ids, a
-reader thread demultiplexing responses, honest death detection
+Python organ speaks that protocol: thread-safe request ids and
+serialised wire writes (parallel callers can never interleave a
+request line), a reader thread demultiplexing responses, honest death detection
 (a bridge that dies mid-call fails every pending call with
 DriverDied — never a hang, never a fake answer).
 """
 
 from __future__ import annotations
+
+__all__ = [
+    "PROTOCOL_VERSION",
+    "METHODS",
+    "DriverError",
+    "DriverDied",
+    "DriverClient",
+]
 
 import json
 import subprocess
@@ -61,12 +70,23 @@ class DriverClient:
         self._pending: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
         self._dead: BaseException | None = None
         self._reader: threading.Thread | None = None
+        self._write_lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._closed = False
+        self._stats = {"calls": 0, "completed": 0, "failed": 0,
+                       "timeouts": 0}
 
     # -- lifecycle ------------------------------------------------------
 
     def start(self) -> DriverClient:
-        if self._proc is not None:
-            return self
+        with self._start_lock:
+            if self._closed:
+                raise DriverDied(f"{self.name} is closed")
+            if self._proc is not None:
+                return self
+            return self._start_locked()
+
+    def _start_locked(self) -> DriverClient:
         try:
             self._proc = subprocess.Popen(
                 self.command,
@@ -80,6 +100,14 @@ class DriverClient:
         self._reader.start()
         return self
 
+    def stats(self) -> dict[str, Any]:
+        """Call metrics/status for observability surfaces."""
+        with self._lock:
+            return {**self._stats, "alive": self.alive,
+                    "closed": self._closed,
+                    "pending": len(self._pending),
+                    "dead": str(self._dead) if self._dead else ""}
+
     @property
     def alive(self) -> bool:
         return (self._proc is not None and self._dead is None
@@ -87,17 +115,21 @@ class DriverClient:
 
     def close(self) -> None:
         """Best-effort shutdown: polite request, then terminate."""
-        proc, self._proc = self._proc, None
+        with self._start_lock:
+            self._closed = True
+            proc, self._proc = self._proc, None
         if proc is None:
+            self._fail_pending(DriverDied(f"{self.name} closed"))
             return
         try:
             if proc.poll() is None:
                 try:
                     assert proc.stdin is not None
-                    proc.stdin.write(json.dumps(
-                        {"id": 0, "method": "shutdown",
-                         "params": {}}).encode() + b"\n")
-                    proc.stdin.flush()
+                    with self._write_lock:
+                        proc.stdin.write(json.dumps(
+                            {"id": 0, "method": "shutdown",
+                             "params": {}}).encode() + b"\n")
+                        proc.stdin.flush()
                 except (BrokenPipeError, OSError):
                     pass  # already gone; terminate path below agrees
                 try:
@@ -127,7 +159,7 @@ class DriverClient:
                 except ValueError:
                     continue  # a stray line is not a response; keep reading
                 rid = msg.get("id")
-                if not isinstance(rid, int):
+                if not isinstance(rid, int) or isinstance(rid, bool):
                     continue
                 with self._lock:
                     slot = self._pending.pop(rid, None)
@@ -154,6 +186,10 @@ class DriverClient:
         """One request → its result dict. Raises DriverError/DriverDied."""
         if method not in METHODS:
             raise DriverError(f"unknown driver method {method!r}")
+        if params is not None and not isinstance(params, dict):
+            raise DriverError("driver params must be a JSON object")
+        if self._closed:
+            raise DriverDied(f"{self.name} is closed")
         if self._proc is None:
             self.start()
         if self._dead is not None:
@@ -161,6 +197,7 @@ class DriverClient:
         proc = self._proc
         assert proc is not None and proc.stdin is not None
         with self._lock:
+            self._stats["calls"] += 1
             self._next_id += 1
             rid = self._next_id
             event = threading.Event()
@@ -169,23 +206,42 @@ class DriverClient:
         payload = json.dumps(
             {"id": rid, "method": method, "params": params or {}}).encode()
         try:
-            proc.stdin.write(payload + b"\n")
-            proc.stdin.flush()
+            # Serialise wire writes: parallel callers (perception +
+            # action lanes) must never interleave request lines.
+            with self._write_lock:
+                if self._closed:
+                    raise DriverDied(f"{self.name} is closed")
+                proc.stdin.write(payload + b"\n")
+                proc.stdin.flush()
+        except DriverDied:
+            with self._lock:
+                self._pending.pop(rid, None)
+                self._stats["failed"] += 1
+            raise
         except (BrokenPipeError, OSError) as exc:
             with self._lock:
                 self._pending.pop(rid, None)
+                self._stats["failed"] += 1
             raise DriverDied(f"{self.name} input broke: {exc}") from exc
         if not event.wait(timeout):
             with self._lock:
                 self._pending.pop(rid, None)
+                self._stats["timeouts"] += 1
+                self._stats["failed"] += 1
             raise DriverError(
                 f"{self.name} did not answer {method} within {timeout:.0f}s")
         if "error" in box:
+            with self._lock:
+                self._stats["failed"] += 1
             raise box["error"]
         msg = box.get("msg") or {}
         if not msg.get("ok"):
+            with self._lock:
+                self._stats["failed"] += 1
             raise DriverError(
                 f"{method}: {msg.get('error') or 'driver refused'}")
+        with self._lock:
+            self._stats["completed"] += 1
         result = msg.get("result")
         return result if isinstance(result, dict) else {}
 

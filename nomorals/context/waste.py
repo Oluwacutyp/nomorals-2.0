@@ -54,6 +54,11 @@ def simhash(text: str, *, gram_n: int = 3) -> int:
     words = _GRAM_RE.findall(text.lower())
     if not words:
         return 0
+    if len(words) < gram_n:
+        # Too short for n-grams: hash the words themselves so two
+        # different short texts do not both hash to 0 and read as
+        # near-duplicates of each other.
+        gram_n = 1
     vec = [0] * 64
     for i in range(len(words) - gram_n + 1):
         import hashlib

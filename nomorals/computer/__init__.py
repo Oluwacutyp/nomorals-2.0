@@ -12,7 +12,10 @@ provision.py self-provisions whatever the host is missing (the
 bridge binary, a virtual display). service.py is the facade the
 tool and chat surfaces call, with profile gating and the
 personal-surface control gate (sticky owner stop, owner takeover,
-degraded brain = observe-only).
+degraded brain = observe-only). department.py is the corporation
+around the specialists (registry, pipeline, parallel per-session
+lanes with owner reserve, metrics, learning, QA, standalone proof;
+``python -m nomorals.computer``).
 
 Layer 4: a service organ beside browser/. It depends downward on
 core/ (config, failure ledgers, profile) only; the brain is
@@ -23,4 +26,18 @@ runtime), never imported from agents/.
 from __future__ import annotations
 
 __all__ = ["service", "sessions", "loop", "protocol", "provision",
-           "screen_join", "watch"]
+           "screen_join", "watch", "failures", "department"]
+
+
+def __getattr__(name: str):
+    """Lazy submodule surface: ``nomorals.computer.department`` etc.
+    resolve without importing every specialist at package import."""
+    if name in __all__:
+        import importlib
+
+        return importlib.import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)

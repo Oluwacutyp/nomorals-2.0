@@ -8,6 +8,13 @@ A faithful port of ``src/idml/applied.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "StyleValues",
+    "same_value",
+    "is_root_object_style",
+    "style_values",
+]
+
 
 class StyleValues:
     """The effective values of an object style as the converter writes

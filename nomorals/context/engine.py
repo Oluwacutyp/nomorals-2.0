@@ -25,6 +25,10 @@ package never imports above its own layer; shapes are structural, not nominal.
 
 from __future__ import annotations
 
+import contextvars
+import copy as _copy
+import hashlib
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -38,6 +42,7 @@ from .compress import (
     compress_section,
     extractive_summary,
 )
+from .scope import ContextScope, filter_sections, record_visible
 from .sections import (
     Section,
     priority_for,
@@ -289,7 +294,12 @@ class ContextEngine:
         self._echo_max_tokens = echo_max_tokens
         #: (library, loaded_ids, mission_id) awaiting journaling — written
         #: only if the skills section actually survives the budget.
-        self._pending_skill_journal: tuple[Any, list[str], str] | None = None
+        #: A contextvar, not an instance attribute: parallel builds on
+        #: one engine (many rooms at once) must never journal each
+        #: other's skill loads or lose their own.
+        self._pending_skill_journal: contextvars.ContextVar = (
+            contextvars.ContextVar(
+                f"nm_context_skill_journal_{id(self)}", default=None))
         self._skillbook: Any = None
 
     # ── cap resolution (param > NM_CONTEXT_* env at call time > default) ──
@@ -345,6 +355,7 @@ class ContextEngine:
         include_skills: bool | None = None,
         goals_max: int | None = None,
         skills_route_limit: int | None = None,
+        scope: ContextScope | dict | None = None,
     ) -> BuiltContext:
         """Assemble, compress, budget, and render every requested section.
 
@@ -361,6 +372,16 @@ class ContextEngine:
         section survives the budget.  ``goals_max`` /
         ``skills_route_limit`` override the ``NM_CONTEXT_*`` caps for this
         call (``0`` = unlimited).
+
+        ``scope`` (a :class:`nomorals.context.scope.ContextScope` or
+        scope dict) is the isolation gate: sections tagged via
+        ``meta`` (``chat_key`` / ``owner_private``) and history
+        entries tagged the same way are dropped unless the scope
+        may see them — own-room only for group/gated/stranger,
+        owner-private only in an owner ungated DM.  Untagged
+        content is the caller's assertion it is in-scope.  The
+        scope is stamped into ``built.meta["scope"]`` so snapshots
+        carry their room and refuse cross-room restore.
         """
         budget = budget or self.budget
         ordering = ordering or self.ordering
@@ -371,7 +392,10 @@ class ContextEngine:
             include_skills = self.include_skills
 
         with scoped_token_counter(self._token_counter):
-            self._pending_skill_journal = None
+            self._pending_skill_journal.set(None)
+            scope_obj = (scope if isinstance(scope, ContextScope)
+                         else ContextScope.from_dict(scope)
+                         if scope is not None else None)
             sections = self._assemble_sections(
                 system=system,
                 user_profile=user_profile,
@@ -387,7 +411,12 @@ class ContextEngine:
                 include_skills=include_skills,
                 goals_max=goals_max,
                 skills_route_limit=skills_route_limit,
+                scope=scope_obj,
             )
+            scope_dropped: list[str] = []
+            if scope_obj is not None:
+                sections, scope_dropped = filter_sections(
+                    sections, scope_obj)
             ordered = self._apply_ordering(sections, ordering)
             echo = self._echo_footer(ordered) if ordering == "rot" else ""
 
@@ -416,8 +445,10 @@ class ContextEngine:
                 text += echo
             total = token_count(text)
             load_tokens = sum(s.tokens for s in survivors if s.load_bearing)
-            load_overrun = max(0, load_tokens - budget.total,
-                               budget.last_overrun)
+            # Computed locally, never read back from the (possibly
+            # shared) budget object: parallel builds sharing one
+            # budget must not report each other's overrun.
+            load_overrun = max(0, load_tokens - budget.total)
             built = BuiltContext(
                 text=text,
                 sections=survivors,
@@ -436,8 +467,8 @@ class ContextEngine:
             # Journal skill loads only for a skills section that survived:
             # a dropped (or never-requested) section must not record usage
             # the model never saw.
-            journal = self._pending_skill_journal
-            self._pending_skill_journal = None
+            journal = self._pending_skill_journal.get()
+            self._pending_skill_journal.set(None)
             if journal is not None and any(
                     s.name == "skills" for s in survivors):
                 library, loaded, mission_id = journal
@@ -447,6 +478,10 @@ class ContextEngine:
                     except Exception:  # noqa: BLE001 - journaling never gates
                         pass
                 built.meta["skills_loaded"] = list(loaded)
+            if scope_obj is not None:
+                built.meta["scope"] = scope_obj.to_dict()
+                if scope_dropped:
+                    built.meta["scope_dropped"] = scope_dropped
             built.meta["ordering"] = ordering
             built.meta["tagged"] = tagged
             built.meta["include_skills"] = include_skills
@@ -577,12 +612,12 @@ class ContextEngine:
         budget = budget or self.budget
         kwargs.setdefault("include_skills", self.include_skills)
         with scoped_token_counter(self._token_counter):
-            self._pending_skill_journal = None
+            self._pending_skill_journal.set(None)
             try:
                 sections = self._assemble_sections(**kwargs)
             finally:
                 # Preview is side-effect free: never journal skill loads.
-                self._pending_skill_journal = None
+                self._pending_skill_journal.set(None)
             ordered = self._apply_ordering(sections, self.ordering)
             parts = [budget.render_table(ordered, style="fancy"), "",
                      cache_plan(
@@ -688,7 +723,32 @@ class ContextEngine:
         summary_tokens: int | None,
     ) -> tuple[list[tuple[str, str]], dict[str, Any]]:
         entries = self._normalize_history(history)
-        start = int((boundary or {}).get("end_index", 0) or 0)
+
+        def _fingerprint(span: list[tuple[str, str]]) -> str:
+            digest = hashlib.sha256()
+            for role, text in span:
+                digest.update(role.encode("utf-8"))
+                digest.update(b"\x00")
+                digest.update(text.encode("utf-8"))
+                digest.update(b"\x01")
+            return digest.hexdigest()[:24]
+
+        # A boundary dict is trusted only when it provably belongs
+        # to THIS entry list: a marker at end_index-1, or a prefix
+        # fingerprint matching entries[:end_index].  A stale
+        # boundary from another conversation used to silently skip
+        # (never summarize, never drop) that many fresh entries.
+        start = 0
+        claimed = int((boundary or {}).get("end_index", 0) or 0)
+        if 0 < claimed <= len(entries):
+            marker_at_claim = (
+                entries[claimed - 1][0] == "system"
+                and "[compact boundary]" in entries[claimed - 1][1])
+            claimed_fp = str((boundary or {}).get("fingerprint", ""))
+            if marker_at_claim or (
+                    claimed_fp
+                    and claimed_fp == _fingerprint(entries[:claimed])):
+                start = claimed
         # An embedded boundary marker is authoritative: resume after it.
         for idx, (role, text) in enumerate(entries):
             if role == "system" and "[compact boundary]" in text:
@@ -699,6 +759,7 @@ class ContextEngine:
                 "end_index": len(entries),
                 "compacted": False,
                 "summary_tokens": 0,
+                "fingerprint": _fingerprint(entries),
                 "at": time.time(),
             }
             return entries, info
@@ -732,6 +793,8 @@ class ContextEngine:
         compacted = entries[: max(0, start)] + [marker] + recent
         info = {
             "end_index": len(compacted) - len(recent),
+            "fingerprint": _fingerprint(
+                compacted[:len(compacted) - len(recent)]),
             "compacted": True,
             "summary_tokens": token_count(summary),
             "summary_room": room,
@@ -783,6 +846,7 @@ class ContextEngine:
         include_skills: bool = False,
         goals_max: int | None = None,
         skills_route_limit: int | None = None,
+        scope: ContextScope | None = None,
     ) -> list[Section]:
         sections: list[Section] = [self._system_section(system)]
         if mission is not None:
@@ -806,9 +870,13 @@ class ContextEngine:
         if user_profile is not None:
             sections.append(self._user_section(user_profile))
         if history:
-            sections.append(self._history_section(history))
+            sections.append(self._history_section(history, scope=scope))
         if extra_sections:
-            sections.extend(extra_sections)
+            # Copy caller sections: compression/fit mutate in place,
+            # and a section reused across builds (or rooms) must
+            # never carry a previous build's truncation/drop state
+            # — or its content decisions — into the next prompt.
+            sections.extend(_copy.deepcopy(s) for s in extra_sections)
         return sections
 
     def _apply_ordering(
@@ -936,7 +1004,7 @@ class ContextEngine:
             if not loaded:
                 return None
             # Deferred: build() journals this only if the section survives.
-            self._pending_skill_journal = (library, loaded, mission_id)
+            self._pending_skill_journal.set((library, loaded, mission_id))
             return Section(
                 name="skills",
                 content="\n\n".join(parts),
@@ -1139,6 +1207,10 @@ class ContextEngine:
                 basis = str(_get(entry, "basis") or "self-reported")
                 source = str(_get(entry, "source") or "")
                 percent = _get(entry, "percent")
+                if isinstance(percent, bool) or (
+                        isinstance(percent, float)
+                        and not math.isfinite(percent)):
+                    percent = None  # nan/inf/bool is not a measurement
                 if basis == "measured":
                     if percent is None:
                         reading = f"not measured yet (provider: {source})"
@@ -1214,12 +1286,20 @@ class ContextEngine:
             priority=priority_for("user_profile"),
         )
 
-    def _history_section(self, history: Any) -> Section:
+    def _history_section(self, history: Any,
+                         scope: ContextScope | None = None) -> Section:
         lines = ["Recent history (oldest to newest):"]
         if isinstance(history, str):
             lines.append(history)
         else:
             for item in history:
+                if scope is not None and isinstance(item, dict) and (
+                        "chat_key" in item or "owner_private" in item):
+                    # Tagged history is gated by the scope rule:
+                    # another room's line cannot enter however it
+                    # was fetched.
+                    if not record_visible(item, scope):
+                        continue
                 if isinstance(item, (list, tuple)) and len(item) == 2:
                     role, text = item
                     lines.append(f"- [{role}] {text}")

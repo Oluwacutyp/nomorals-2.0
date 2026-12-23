@@ -27,15 +27,27 @@ law in code:
 
 from __future__ import annotations
 
+__all__ = [
+    "MAX_FRAMES_PER_SESSION",
+    "VIRTUAL_WIDTH",
+    "VIRTUAL_HEIGHT",
+    "SessionError",
+    "GateRefused",
+    "SessionRecord",
+    "ComputerSessionManager",
+    "SessionManager",
+]
+
 import json
 import os
+import shutil
 import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +113,16 @@ class ComputerSessionManager:
         default_factory=threading.RLock, repr=False, compare=False)
     _xvfb_procs: dict[str, Any] = field(
         default_factory=dict, repr=False, compare=False)
+    _journal_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False)
+    _act_locks: dict[str, threading.Lock] = field(
+        default_factory=dict, repr=False, compare=False)
+    _cache_sig: tuple[int, int] | None = field(
+        default=None, repr=False, compare=False)
+    _cache: dict[str, SessionRecord] | None = field(
+        default=None, repr=False, compare=False)
+    _quarantined_sig: tuple[int, int] | None = field(
+        default=None, repr=False, compare=False)
 
     # -- storage ---------------------------------------------------------
 
@@ -115,27 +137,87 @@ class ComputerSessionManager:
     def _store_path(self) -> Path:
         return self.root / "sessions.json"
 
+    def _store_sig(self) -> tuple[int, int] | None:
+        try:
+            stat = self._store_path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
     def _load(self) -> dict[str, SessionRecord]:
+        """Session records, cached against the store signature.
+
+        A corrupt store is quarantined to ``sessions.json.corrupt``
+        and reported in the failure ledger — never silently wiped
+        by the next save.  Callers get copies; mutating a returned
+        record cannot poison the cache or the store."""
+        sig = self._store_sig()
+        if self._cache is not None and sig == self._cache_sig:
+            return {sid: replace(rec)
+                    for sid, rec in self._cache.items()}
+        out: dict[str, SessionRecord] = {}
         try:
             doc = json.loads(self._store_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        out: dict[str, SessionRecord] = {}
+            if not isinstance(doc, dict) or not isinstance(
+                    doc.get("sessions"), dict):
+                raise ValueError("session store is malformed")
+        except FileNotFoundError:
+            doc = {"sessions": {}}
+        except (OSError, ValueError) as exc:
+            failures.record_failure("sessions load", exc)
+            if sig is not None and sig != self._quarantined_sig:
+                self._quarantined_sig = sig
+                with suppress(OSError):
+                    shutil.copyfile(
+                        self._store_path,
+                        str(self._store_path) + ".corrupt")
+            doc = {"sessions": {}}
         for sid, row in (doc.get("sessions") or {}).items():
             if isinstance(row, dict):
                 try:
-                    out[sid] = SessionRecord(**{
+                    rec = SessionRecord(**{
                         k: row[k] for k in SessionRecord.__dataclass_fields__
                         if k in row})
+                    rec.id = str(rec.id or sid)
+                    out[rec.id] = rec
                 except (TypeError, ValueError) as exc:
                     failures.record_failure("sessions load row", exc)
+        self._cache = {sid: replace(rec) for sid, rec in out.items()}
+        self._cache_sig = sig
         return out
 
     def _save(self, records: dict[str, SessionRecord]) -> None:
-        doc = {"sessions": {sid: asdict(rec) for sid, rec in records.items()}}
-        tmp = self._store_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
-        os.replace(tmp, self._store_path)
+        """Atomic durable save: unique tmp + fsync + os.replace, so
+        parallel managers/threads never collide on one tmp name."""
+        doc = {"schema": "nomorals.computer.sessions/v1",
+               "sessions": {sid: asdict(rec)
+                            for sid, rec in records.items()}}
+        tmp = self._store_path.with_name(
+            f".sessions.json.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(doc, indent=1))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self._store_path)
+        except BaseException:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
+        self._cache = {sid: replace(rec)
+                       for sid, rec in records.items()}
+        self._cache_sig = self._store_sig()
+
+    def stats(self) -> dict[str, Any]:
+        """Metrics/status: session counts by state, gate posture."""
+        records = self.sessions()
+        by_state: dict[str, int] = {}
+        for rec in records:
+            by_state[rec.state] = by_state.get(rec.state, 0) + 1
+        return {"sessions": len(records), "by_state": by_state,
+                "owner_stopped": sum(1 for r in records if r.owner_stop),
+                "takeovers": sum(1 for r in records if r.takeover),
+                "clients": len(self._clients)}
 
     def journal(self, event: str, session_id: str = "",
                 **detail: Any) -> None:
@@ -146,31 +228,54 @@ class ComputerSessionManager:
                 else str(value)
             row[key] = text[:300] if isinstance(text, str) else text
         try:
-            with open(self.root / "journal.jsonl", "a",
-                      encoding="utf-8") as fh:
+            with self._journal_lock, open(
+                    self.root / "journal.jsonl", "a",
+                    encoding="utf-8") as fh:
                 fh.write(json.dumps(row) + "\n")
         except OSError as exc:
             failures.record_failure("sessions journal", exc)
 
     def journal_tail(self, limit: int = 20,
                      session_id: str = "") -> list[dict[str, Any]]:
+        """Newest journal rows first, read from the file tail.
+
+        Only the last chunk(s) are read — a years-long journal
+        never makes a status read re-parse the whole file."""
+        if limit <= 0:
+            return []
+        path = self.root / "journal.jsonl"
         try:
-            lines = (self.root / "journal.jsonl").read_text(
-                encoding="utf-8").splitlines()
+            size = path.stat().st_size
         except OSError:
             return []
-        out: list[dict[str, Any]] = []
-        for line in reversed(lines):
+        chunk = 65536
+        while True:
+            start = max(0, size - chunk)
             try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if session_id and row.get("session") != session_id:
-                continue
-            out.append(row)
-            if len(out) >= limit:
-                break
-        return out
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    text = fh.read().decode("utf-8", "replace")
+            except OSError:
+                return []
+            lines = text.splitlines()
+            if start > 0 and lines:
+                lines = lines[1:]  # first line may be torn by seek
+            out: list[dict[str, Any]] = []
+            for line in reversed(lines):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if session_id and row.get("session") != session_id:
+                    continue
+                out.append(row)
+                if len(out) >= limit:
+                    return out
+            if start == 0:
+                return out
+            chunk *= 4
 
     # -- records ----------------------------------------------------------
 
@@ -190,7 +295,9 @@ class ComputerSessionManager:
             for rec in records:
                 if rec.id == session_id:
                     return rec
-            return None
+            matches = [r for r in records
+                       if r.id.startswith(session_id)]
+            return matches[0] if len(matches) == 1 else None
         open_recs = [r for r in records if r.state == "open"]
         if not open_recs:
             return records[-1] if records else None
@@ -373,10 +480,15 @@ class ComputerSessionManager:
         rec = self.get(session_id)
         if rec is None:
             raise SessionError(f"no session {session_id!r}")
+        if rec.state == "closed":
+            return rec
         self._drop_client(session_id)
         if rec.mode == "virtual" and rec.xvfb_pid:
             provision.stop_process(rec.xvfb_pid)
             self._xvfb_procs.pop(session_id, None)
+        if rec.auth_path:
+            with suppress(OSError):
+                Path(rec.auth_path).unlink(missing_ok=True)
         closed = self._mutate(session_id, state="closed",
                               note="closed by request")
         self.journal("session_closed", session_id)
@@ -439,9 +551,24 @@ class ComputerSessionManager:
 
     # -- driving ---------------------------------------------------------
 
+    def _act_lock(self, session_id: str) -> threading.Lock:
+        with self._lock:
+            return self._act_locks.setdefault(
+                session_id, threading.Lock())
+
     def act(self, rec: SessionRecord, method: str,
             params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One gated driver action, journaled with its outcome."""
+        """One gated driver action, journaled with its outcome.
+
+        Actions on one session serialise on its per-session lane
+        (a desktop never overlaps itself); different sessions act
+        in parallel and never wait on each other."""
+        with self._act_lock(rec.id):
+            return self._act_locked(rec, method, params)
+
+    def _act_locked(self, rec: SessionRecord, method: str,
+                    params: dict[str, Any] | None = None,
+                    ) -> dict[str, Any]:
         rec = self.reconcile(rec)
         reasons = self.gate_reasons(rec)
         if reasons:
@@ -484,7 +611,7 @@ class ComputerSessionManager:
     def save_frame(self, session_id: str, png: bytes) -> Path:
         folder = self.root / "frames" / session_id
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{time.time_ns()}.png"
+        path = folder / f"{time.time_ns()}-{uuid.uuid4().hex[:8]}.png"
         path.write_bytes(png)
         frames = sorted(folder.glob("*.png"))
         # frames[:-0] is [] by accident (keeps everything); say so.
@@ -514,9 +641,18 @@ def _display_number(display: str) -> int:
         return -1
 
 
+_SENSITIVE_PARAM_KEYS = frozenset({
+    "text", "keys", "key", "password", "token", "secret", "value"})
+
+
 def _params_summary(params: dict[str, Any]) -> str:
+    """Journal-safe params summary: typed text / keys / secrets are
+    redacted by length — the journal must never become a keylog."""
     parts = []
     for key, value in sorted(params.items()):
+        if key.lower() in _SENSITIVE_PARAM_KEYS:
+            parts.append(f"{key}=<redacted:{len(str(value))} chars>")
+            continue
         text = str(value)
         parts.append(f"{key}={text[:80]}")
     return " ".join(parts)[:280]

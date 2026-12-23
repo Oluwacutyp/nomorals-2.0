@@ -7,6 +7,10 @@ A faithful port of ``src/idml/media.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "media",
+]
+
 from .idml_spread import label, path_geometry_element, text_wrap_preference
 from .idml_transparency import write as transparency_write
 from .idml_xml import matrix, num, uref

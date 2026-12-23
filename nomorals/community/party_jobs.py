@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -225,19 +226,40 @@ def _save_state(store: Any, state: dict[str, Any]) -> None:
 
 
 def _group_ids(store: Any) -> list[str]:
-    """Every group key with a party file in the store dir."""
+    """Every TRUE group id with parties in the store dir.
+
+    The old version returned file stems: a party file for
+    ``telegram:-100123`` is ``telegram_-100123.json``, so the tick
+    derived platform ``telegram_-100123`` and sent recaps to a
+    chat that does not exist — and ``*_theme_votes.json`` files
+    were ticked as if they were groups.  Group ids now come from
+    the party records themselves (the only truth), theme-vote and
+    state files are skipped, and a file whose records carry no
+    group id contributes nothing."""
+    ids: set[str] = set()
     try:
-        names = [p.stem for p in Path(store.data_dir).glob("*.json")
-                 if p.stem != _STATE_FILE[:-5]
-                 and not p.stem.endswith(".dj_tokens")]
+        paths = sorted(Path(store.data_dir).glob("*.json"))
     except OSError:
         return []
-    return sorted(names)
+    for path in paths:
+        if path.name == _STATE_FILE \
+                or path.stem.endswith("_theme_votes") \
+                or path.stem.endswith(".dj_tokens"):
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for item in raw if isinstance(raw, list) else []:
+            if isinstance(item, dict) and item.get("group_id"):
+                ids.add(str(item["group_id"]))
+    return sorted(ids)
 
 
 def run_party_tick_once(*, context: Any = None, store: Any = None,
                         now: float | None = None,
-                        sender: Any = None) -> dict[str, Any]:
+                        sender: Any = None,
+                        pipeline: Any = None) -> dict[str, Any]:
     """One party tick: start every party whose ``starts_at`` is due
     (planned/invited) and post last-night recap cards for parties
     ended in the last 36h that have not had a recap posted yet.
@@ -246,9 +268,14 @@ def run_party_tick_once(*, context: Any = None, store: Any = None,
     the live gateway from ``context``.  A group with nothing due is
     skipped silently; one bad group never kills the pass.  Never
     raises.
-    """
+
+    Groups tick in PARALLEL on the department lanes (background,
+    per-group FIFO): one group's party start/recap no longer
+    serialises every other group.  The recap-posted set is
+    guarded; the summary merges in group order."""
     from .parties import PartyStore
 
+    started = time.perf_counter()
     tick_now = now if now is not None else time.time()
     summary: dict[str, Any] = {"ok": True, "groups": 0, "started": [],
                                "recaps": [], "skipped": 0, "failed": []}
@@ -260,10 +287,15 @@ def run_party_tick_once(*, context: Any = None, store: Any = None,
             store = PartyStore(root / "parties") if root else PartyStore()
         state = _load_state(store)
         posted: set[str] = set(state.get("recaps_posted") or [])
+        posted_lock = threading.Lock()
         if sender is None and context is not None:
             sender = _gateway_sender(context)
-        for group_id in _group_ids(store):
-            summary["groups"] += 1
+        group_ids = _group_ids(store)
+        summary["groups"] = len(group_ids)
+
+        def _tick_group(group_id: str) -> dict[str, Any]:
+            part: dict[str, Any] = {"started": [], "recaps": [],
+                                    "failed": []}
             try:
                 chat = _chat_ref(group_id)
                 manager = _manager_for(context, chat, store=store)
@@ -276,12 +308,14 @@ def run_party_tick_once(*, context: Any = None, store: Any = None,
                             _flush_outbox(manager, party, sender)
                             manager.next_track(party)
                             _flush_outbox(manager, party, sender)
-                            summary["started"].append(party.id)
+                            part["started"].append(party.id)
+                with posted_lock:
+                    posted_snapshot = set(posted)
                 ended = [p for p in parties
                          if p.state == "ended" and p.recap
                          and p.ended_at
                          and tick_now - p.ended_at <= RECAP_WINDOW_S
-                         and p.id not in posted]
+                         and p.id not in posted_snapshot]
                 if ended:
                     latest = max(ended, key=lambda p: p.ended_at or 0.0)
                     card = manager.last_night_card(group_id, now=tick_now)
@@ -294,17 +328,38 @@ def run_party_tick_once(*, context: Any = None, store: Any = None,
                         except Exception:  # noqa: BLE001
                             delivered = False
                     if delivered:
-                        posted.add(latest.id)
-                        summary["recaps"].append(latest.id)
+                        with posted_lock:
+                            posted.add(latest.id)
+                        part["recaps"].append(latest.id)
             except Exception as exc:  # noqa: BLE001 - one bad group
-                summary["failed"].append(f"{group_id}: {exc}")
+                part["failed"].append(f"{group_id}: {exc}")
+            return part
+
+        from .department import map_parallel, record_community_outcome
+
+        parts = map_parallel(
+            group_ids, _tick_group,
+            keys=[f"group:{g}" for g in group_ids],
+            background=True, pipeline=pipeline)
+        for part in parts:
+            summary["started"].extend(part["started"])
+            summary["recaps"].extend(part["recaps"])
+            summary["failed"].extend(part["failed"])
         if posted != set(state.get("recaps_posted") or []):
             state["recaps_posted"] = sorted(posted)
             _save_state(store, state)
+        if group_ids:
+            record_community_outcome(
+                "party_tick", not summary["failed"],
+                detail=f"groups={len(group_ids)} "
+                       f"started={len(summary['started'])} "
+                       f"recaps={len(summary['recaps'])} "
+                       f"failed={len(summary['failed'])}",
+                status=None if not summary["failed"] else "errored",
+                latency_ms=(time.perf_counter() - started) * 1000)
     except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
         return {"ok": False, "error": f"party tick failed: {exc}"}
     return summary
-
 
 def ensure_party_job(scheduler: Any, *,
                      spec: str = PARTY_SPEC) -> Any:

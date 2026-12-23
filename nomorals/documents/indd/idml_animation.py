@@ -10,6 +10,17 @@ value.
 
 from __future__ import annotations
 
+__all__ = [
+    "TRIGGERS",
+    "DESIGN_OPTIONS",
+    "EASE_TYPES",
+    "PROPERTY_ARRAYS",
+    "motion_preset",
+    "written_media",
+    "timing_setting",
+    "animation_setting",
+]
+
 from .idml_xml import num, uref
 
 #: ``TriggerEvent`` codes of timing lists.

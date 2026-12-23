@@ -354,20 +354,47 @@ class PartyStore:
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
 
     def _path(self, group_id: str) -> Path:
+        # Collision-proof stem (department.safe_group_stem); the
+        # lossy original merged distinct groups into one file.
+        from .department import safe_group_stem
+
+        return self.data_dir / f"{safe_group_stem(str(group_id))}.json"
+
+    def _legacy_path(self, group_id: str) -> Path:
         safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
                        for c in str(group_id)).strip("_") or "group"
         return self.data_dir / f"{safe}.json"
 
     def load(self, group_id: str) -> list[Party]:
+        path = self._path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id)
+            if legacy != path and legacy.exists():
+                path = legacy
         try:
-            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            # Corrupt is not empty: quarantine so the next save
+            # cannot overwrite the only copy (storeguard rule).
+            try:
+                from ..core.storeguard import quarantine_file
+                from .failures import record_failure
+
+                quarantine_file(path, site="community.parties.load",
+                                exc=exc, logger=_log,
+                                record=record_failure)
+            except Exception:  # noqa: BLE001 - never break load
+                pass
             return []
         out: list[Party] = []
         for item in raw if isinstance(raw, list) else []:
             try:
                 p = Party.from_dict(item)
-                if p.id:
+                # Group filter: legacy shared files never leak a
+                # colliding group's parties.
+                if p.id and p.group_id == group_id:
                     out.append(p)
             except (TypeError, ValueError, AttributeError):
                 continue
@@ -385,10 +412,9 @@ class PartyStore:
             _log.warning("party save failed for %s: %s", group_id, exc)
 
     def get(self, group_id: str, party_id: str) -> Party | None:
-        for p in self.load(group_id):
-            if p.id == party_id or p.id.startswith(party_id):
-                return p
-        return None
+        from .department import match_by_id
+
+        return match_by_id(self.load(group_id), party_id)
 
     # ── theme votes: the next party's theme, voted in advance ──
     # One file per group, next to the party file: theme → voters +
@@ -399,14 +425,19 @@ class PartyStore:
     # (Ported from feat/games-economy, 2026-12-11 — the theme
     # ballot, unchanged.)
     def _votes_path(self, group_id: str) -> Path:
-        safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
-                       for c in str(group_id)).strip("_") or "group"
-        return self.data_dir / f"{safe}_theme_votes.json"
+        from .department import safe_group_stem
+
+        return self.data_dir / f"{safe_group_stem(str(group_id))}_theme_votes.json"
 
     def load_theme_votes(self, group_id: str) -> dict[str, dict[str, Any]]:
+        path = self._votes_path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id).with_name(
+                self._legacy_path(group_id).stem + "_theme_votes.json")
+            if legacy != path and legacy.exists():
+                path = legacy
         try:
-            raw = json.loads(
-                self._votes_path(group_id).read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, dict):

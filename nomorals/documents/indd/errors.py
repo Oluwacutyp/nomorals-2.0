@@ -7,6 +7,10 @@ that name the offset or the count that failed.
 
 from __future__ import annotations
 
+__all__ = [
+    "InddError",
+]
+
 
 class InddError(Exception):
     """One of upstream's ``Error`` variants, as a Python exception.

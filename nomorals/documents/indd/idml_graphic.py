@@ -7,6 +7,14 @@ A faithful port of ``src/idml/graphic.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "ContourOption",
+    "clipping",
+    "link",
+    "graphic_contour",
+    "placed_graphic",
+]
+
 from dataclasses import dataclass
 
 from .idml_attrs import gradient_values, item_attr_values

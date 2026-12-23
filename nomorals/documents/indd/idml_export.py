@@ -6,6 +6,11 @@ A faithful port of ``src/idml/export.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "COMMON",
+    "object_export_option",
+]
+
 from .idml_values import Node
 
 #: The values every ``ObjectExportOption`` has, in IDML order, after

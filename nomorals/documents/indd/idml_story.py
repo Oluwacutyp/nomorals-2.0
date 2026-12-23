@@ -7,6 +7,35 @@ A faithful port of ``src/idml/story.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "TextState",
+    "insertion_at_source",
+    "holding_change",
+    "lifted_changes",
+    "story_start",
+    "xml_element_start",
+    "story",
+    "csr_start",
+    "text_ranges",
+    "story_ranges",
+    "ranges",
+    "xml_spans",
+    "run_content",
+    "deleted_text",
+    "change_attrs",
+    "note",
+    "document_user",
+    "source_start",
+    "alternative_destination",
+    "text_cell_values",
+    "table",
+    "backing_story",
+    "tags",
+    "para_of",
+    "split_runs_at",
+    "story_layout",
+]
+
 import bisect
 import struct
 from dataclasses import dataclass, field, replace

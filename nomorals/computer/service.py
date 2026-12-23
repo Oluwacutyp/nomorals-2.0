@@ -13,6 +13,11 @@ offline means observe-only, per the personal-surface law.
 
 from __future__ import annotations
 
+__all__ = [
+    "ComputerService",
+    "default_service",
+]
+
 import os
 import sys
 import time
@@ -21,7 +26,7 @@ from typing import Any
 
 from ..core import profile as _profile_mod
 from . import failures, loop, provision
-from .protocol import DriverClient
+from .protocol import DriverClient, DriverError
 from .sessions import GateRefused, SessionError, SessionManager, SessionRecord
 
 
@@ -89,6 +94,18 @@ class ComputerService:
             return str(text if text is not None else response)
 
         return _fn
+
+    @staticmethod
+    def _record(action: str, success: bool, detail: str = "",
+                status: str | None = None) -> None:
+        """Department learning, true labels, fail-open (lazy import
+        keeps the facade boot light; department is the corporation)."""
+        try:
+            from .department import record_computer_outcome
+            record_computer_outcome(action, success, detail=detail,
+                                    status=status)
+        except Exception:  # noqa: BLE001 - learning never breaks work
+            pass
 
     # -- availability / profile gating -------------------------------------
 
@@ -232,11 +249,17 @@ class ComputerService:
     def open(self, mission: str = "") -> dict[str, Any]:
         avail = self.availability()
         if not avail["available"]:
+            self._record("open", False,
+                         detail=f"denied: {avail['reason']}",
+                         status="denied")
             return {"ok": False, "error": avail["reason"]}
         try:
             rec = self.manager.open_session(mission=mission)
         except SessionError as exc:
+            self._record("open", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
+        self._record("open", True, detail=f"session {rec.id} opened")
         return {"ok": True, "session": rec.describe()}
 
     def close(self, session_id: str = "") -> dict[str, Any]:
@@ -244,7 +267,10 @@ class ComputerService:
             rec = self._resolve(session_id)
             closed = self.manager.close_session(rec.id)
         except SessionError as exc:
+            self._record("close", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
+        self._record("close", True, detail=f"session {closed.id} closed")
         return {"ok": True, "session": closed.describe()}
 
     def windows(self, session_id: str = "") -> dict[str, Any]:
@@ -257,7 +283,9 @@ class ComputerService:
         try:
             rec = self._resolve(session_id)
             listed = self.manager.call(rec, "windows")
-        except SessionError as exc:
+        except (SessionError, DriverError) as exc:
+            self._record("windows", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "session": rec.id,
                 "windows": listed.get("windows") or [],
@@ -280,8 +308,12 @@ class ComputerService:
         try:
             rec = self._resolve(session_id)
             seen = loop.capture(self.manager, rec)
-        except SessionError as exc:
+        except (SessionError, DriverError) as exc:
+            self._record("perceive", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
+        self._record("perceive", True,
+                     detail=f"perceived {seen.width}x{seen.height}")
         return {
             "ok": True,
             "session": rec.id,
@@ -302,15 +334,30 @@ class ComputerService:
             rec = self._resolve(session_id)
             action = loop.Action(kind=kind, args=args or {})
             if kind == "wait":
+                self._record("act", False,
+                             detail="errored: wait is a loop step",
+                             status="errored")
                 return {"ok": False,
                         "error": "wait is a loop step, not a single act"}
+            if kind not in loop.ACTION_METHODS:
+                self._record("act", False,
+                             detail=f"errored: unknown kind {kind!r}",
+                             status="errored")
+                return {"ok": False,
+                        "error": f"unknown action kind {kind!r}; use "
+                                 + "|".join(sorted(loop.ACTION_METHODS))}
             method, params = loop.action_to_call(action)
             result = self.manager.act(rec, method, params)
         except GateRefused as refused:
+            self._record("act", False,
+                         detail=f"denied: {refused}", status="denied")
             return {"ok": False, "gate": refused.reasons,
                     "error": str(refused)}
-        except (SessionError, KeyError) as exc:
+        except (SessionError, KeyError, DriverError) as exc:
+            self._record("act", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
+        self._record("act", True, detail=f"acted {kind}")
         return {"ok": True, "result": result}
 
     def run(self, goal: str, session_id: str = "",
@@ -321,6 +368,9 @@ class ComputerService:
         """A brain-directed run toward ``goal`` on a session."""
         fn = complete_fn or self._complete_fn()
         if fn is None:
+            self._record("run", False,
+                         detail="denied: no model wired in context",
+                         status="denied")
             return {"ok": False,
                     "error": "no model is wired in this context, so "
                              "there is no brain to direct the desktop "
@@ -333,8 +383,24 @@ class ComputerService:
                 self.manager, rec, goal,
                 loop.LLMDecider(fn, vision_fn=eyes),
                 max_steps=max_steps)
-        except SessionError as exc:
+        except (SessionError, DriverError) as exc:
+            self._record("run", False, detail=f"errored: {exc}",
+                         status="errored")
             return {"ok": False, "error": str(exc)}
+        if report.status == "completed":
+            self._record("run", True, detail="run completed")
+        elif report.status == "gate_refused":
+            self._record("run", False,
+                         detail=f"denied: {report.reason}",
+                         status="denied")
+        elif report.status == "budget_exhausted":
+            self._record("run", False,
+                         detail=f"stale: {report.reason}",
+                         status="stale")
+        else:
+            self._record("run", False,
+                         detail=f"errored: {report.reason}",
+                         status="errored")
         return {"ok": report.status == "completed",
                 "status": report.status, "reason": report.reason,
                 "report": report.describe()}

@@ -7,6 +7,32 @@ A faithful port of ``src/idml/styles.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "TABLE_STYLE_CAPTION_POSITION",
+    "style_shortcut",
+    "group_paths",
+    "root_lists",
+    "root_values",
+    "table_style_element",
+    "root_table_style",
+    "caption_position",
+    "table_style_ref",
+    "table_style_name",
+    "cell_style_ref",
+    "styles",
+    "carries_ink",
+    "reference_carries_ink",
+    "overprint_attrs",
+    "object_style_node",
+    "table_style_group_children",
+    "group_name",
+    "style_group_children",
+    "inherited_list",
+    "style_element",
+    "export_tag_maps",
+    "export_flags",
+]
+
 from .idml_attrs import (
     CELL_STYLE_PARAGRAPH_STYLE,
     CONTOUR_PARAMS,

@@ -73,8 +73,15 @@ class StabilityWarning:
 class CachePlan:
     """Where the cache breakpoints should go for one assembled prompt."""
 
-    #: Section names forming the byte-stable prefix, in order.
+    #: Section names forming the byte-stable prefix, in order:
+    #: the leading run of non-volatile sections.  A stable
+    #: section sitting *after* a volatile one is not prefix —
+    #: providers cache exact byte prefixes, and claiming it
+    #: would overstate cacheable tokens.
     stable_prefix: list[str] = field(default_factory=list)
+    #: Every non-volatile section, wherever it sits (reorder to
+    #: the front with ordering="cache" to make them prefix).
+    stable_sections: list[str] = field(default_factory=list)
     #: Section names forming the volatile tail, in order.
     volatile_tail: list[str] = field(default_factory=list)
     #: Section names after which a cache breakpoint belongs (max ~4).
@@ -95,6 +102,7 @@ class CachePlan:
     def to_dict(self) -> dict[str, Any]:
         return {
             "stable_prefix": self.stable_prefix,
+            "stable_sections": self.stable_sections,
             "volatile_tail": self.volatile_tail,
             "breakpoints": self.breakpoints,
             "cacheable_tokens": self.cacheable_tokens,
@@ -182,8 +190,16 @@ def cache_plan(
         except ValueError:
             max_breakpoints = 4
     survivors = [s for s in sections if not s.dropped]
-    stable = [s for s in survivors if not s.volatile]
-    volatile = [s for s in survivors if s.volatile]
+    stable_all = [s for s in survivors if not s.volatile]
+    # The byte-stable prefix is only the leading non-volatile run;
+    # everything from the first volatile section on is tail, even
+    # if later sections are individually stable.
+    stable: list[Section] = []
+    for sec in survivors:
+        if sec.volatile:
+            break
+        stable.append(sec)
+    volatile = survivors[len(stable):]
 
     cacheable = sum(s.tokens for s in stable)
     total = sum(s.tokens for s in survivors)
@@ -199,6 +215,7 @@ def cache_plan(
 
     return CachePlan(
         stable_prefix=[s.name for s in stable],
+        stable_sections=[s.name for s in stable_all],
         volatile_tail=[s.name for s in volatile],
         breakpoints=breakpoints,
         cacheable_tokens=cacheable,

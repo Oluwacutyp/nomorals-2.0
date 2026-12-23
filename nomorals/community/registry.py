@@ -65,11 +65,15 @@ def miniapp_show(app_id: str, group_key: str, data_dir: Any = None) -> str:
 def _act(app_id: str, group_key: str, user_id: str, user_name: str,
          action: str, args: list[str] | None, data_dir: Any = None) -> str:
     store = _store(data_dir)
-    app = store.get(group_key, app_id)
+    # Atomic under the per-group lock: concurrent votes/expenses
+    # in one group cannot lose each other's updates; other
+    # groups proceed in parallel.
+    app, reply = store.mutate(
+        group_key, app_id,
+        lambda a: miniapps.apply_action(
+            a, user_id, user_name, action, args or [])[1])
     if app is None:
         return f"No mini-app {app_id!r} here."
-    updated, reply = miniapps.apply_action(app, user_id, user_name, action, args or [])
-    store.put(updated)
     return reply
 
 
@@ -180,20 +184,28 @@ def _eval_term(term: str, rng: Any) -> tuple[list[int], list[int], int, str] | s
     kept = list(rolls)
     note = ""
     if kd:
-        op, k = kd[0], int(kd[1:])
+        # kd is k|kh|kl|d|dh|dl + count.  The old parse took
+        # kd[0] as the op and int(kd[1:]) as the count, so every
+        # two-letter form (kh1, kl1, dh1, dl1 — the documented
+        # grammar) crashed with ValueError, and kl kept highest.
+        m_kd = re.fullmatch(r"(kh|kl|dh|dl|k|d)(\d{1,3})", kd)
+        if not m_kd:
+            return f"can't parse keep/drop {kd!r}"
+        op, k = m_kd.group(1), int(m_kd.group(2))
         k = min(k, len(kept))
         order = sorted(range(len(kept)), key=lambda i: kept[i])
-        if op == "k":  # kh / k → keep highest k
+        if op in ("k", "kh"):  # keep highest k
             keep_idx = set(order[-k:]) if k else set()
             note = f"kh{k}"
-        elif op == "d":  # dl / dh → drop highest/lowest k
-            if kd.startswith("dh"):
-                drop_idx = set(order[-k:])
-                note = f"dh{k}"
-            else:
-                drop_idx = set(order[:k])
-                note = f"dl{k}"
-            keep_idx = set(range(len(kept))) - drop_idx
+        elif op == "kl":  # keep lowest k
+            keep_idx = set(order[:k]) if k else set()
+            note = f"kl{k}"
+        elif op == "dh":  # drop highest k
+            keep_idx = set(range(len(kept))) - set(order[-k:] if k else set())
+            note = f"dh{k}"
+        else:  # d / dl → drop lowest k
+            keep_idx = set(range(len(kept))) - set(order[:k])
+            note = f"dl{k}"
         kept = [kept[i] for i in sorted(keep_idx)]
         if not kept:
             kept = [0]

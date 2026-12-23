@@ -6,6 +6,13 @@ keeps the raw bytes (content-addressed by SHA-256) plus the parsed
 be diffed with :func:`nomorals.documents.compare.compare_documents`
 without re-parsing, and any version can be restored byte-for-byte.
 
+Concurrency: snapshots/prunes of one source serialise on a
+per-source lane lock (different sources proceed in parallel), tmp
+writes are unique per writer, version ids are monotonic and never
+reused after prune, and a corrupt manifest is quarantined to
+``manifest.json.corrupt`` with the error named — never a silent
+empty history.
+
 Layout (mirrors the requirements store's ``<home>/data`` habit)::
 
     <home>/data/document-versions/<key>/manifest.json
@@ -29,7 +36,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,6 +64,17 @@ __all__ = [
 
 STORE_DIRNAME = "document-versions"
 
+#: Per-source lane locks, shared across VersionStore instances in
+#: this process: same source serialises, different sources parallel.
+_SOURCE_LOCKS: dict[str, threading.Lock] = {}
+_SOURCE_LOCKS_GUARD = threading.Lock()
+
+
+def _source_lock(root: Path, source: str) -> threading.Lock:
+    key = f"{root}:{_source_key(source)}"
+    with _SOURCE_LOCKS_GUARD:
+        return _SOURCE_LOCKS.setdefault(key, threading.Lock())
+
 
 def _default_home(home: str | Path | None) -> Path:
     if home:
@@ -67,9 +88,13 @@ def _source_key(source: str) -> str:
 
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp = path.with_name(
+        f".{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     try:
-        tmp.write_bytes(data)
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -142,15 +167,26 @@ class VersionStore:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
+            self._quarantine_manifest(path)
             raise DocumentError(
                 f"version manifest for {source!r} is unreadable: {exc}",
                 kind="parse") from exc
         if not isinstance(data, dict) or not isinstance(
-                data.get("versions"), list):
+                data.get("versions"), list) or not all(
+                isinstance(v, dict) for v in data["versions"]):
+            self._quarantine_manifest(path)
             raise DocumentError(
                 f"version manifest for {source!r} is malformed",
                 kind="parse")
         return data
+
+    @staticmethod
+    def _quarantine_manifest(path: Path) -> None:
+        """Keep a corrupt manifest copy for audit/recovery."""
+        try:
+            shutil.copyfile(path, str(path) + ".corrupt")
+        except OSError:
+            pass
 
     def _save_manifest(self, source: str, data: dict[str, Any]) -> None:
         _atomic_write(self._manifest_path(source),
@@ -185,30 +221,65 @@ class VersionStore:
             blob = raw
             blob_is_doc_json = False
         sha = hashlib.sha256(blob).hexdigest()
-        directory = self._dir(src)
-        directory.mkdir(parents=True, exist_ok=True)
-        blob_file = f"{sha}.bin"
-        blob_path = directory / blob_file
-        if not blob_path.exists():
-            _atomic_write(blob_path, blob)
-        doc_file = f"{sha}.json"
-        doc_path = directory / doc_file
-        if not doc_path.exists():
-            _atomic_write(doc_path,
-                          json.dumps(doc.to_dict(), indent=2).encode("utf-8"))
-        manifest = self._load_manifest(src)
-        versions = manifest["versions"]
-        version_id = f"v{len(versions) + 1}-{sha[:8]}"
-        version = DocumentVersion(
-            id=version_id, source=src, label=label,
-            created_at=time.time(), sha256=sha,
-            size=len(blob), format=doc.format, title=doc.title,
-            blob_file=blob_file, doc_file=doc_file,
-            raw=None if blob_is_doc_json else raw, document=doc)
-        versions.append(version.to_dict())
-        manifest["source"] = src
-        self._save_manifest(src, manifest)
-        return version
+        # Per-source lane: parsing above ran in parallel; the
+        # manifest read-modify-write serialises per source so
+        # concurrent snapshots never lose each other's versions.
+        with _source_lock(self.root, src):
+            directory = self._dir(src)
+            directory.mkdir(parents=True, exist_ok=True)
+            blob_file = f"{sha}.bin"
+            blob_path = directory / blob_file
+            if not blob_path.exists():
+                _atomic_write(blob_path, blob)
+            doc_file = f"{sha}.json"
+            doc_path = directory / doc_file
+            if not doc_path.exists():
+                _atomic_write(
+                    doc_path,
+                    json.dumps(doc.to_dict(), indent=2).encode("utf-8"))
+            manifest = self._load_manifest(src)
+            versions = manifest["versions"]
+            # Monotonic sequence, never reused after prune (a
+            # reused id would silently alias a different version).
+            seq = int(manifest.get("seq") or 0)
+            for entry in versions:
+                head = str(entry.get("id") or "").split("-", 1)[0]
+                if head.startswith("v") and head[1:].isdigit():
+                    seq = max(seq, int(head[1:]))
+            seq += 1
+            manifest["seq"] = seq
+            version = DocumentVersion(
+                id=f"v{seq}-{sha[:8]}", source=src, label=label,
+                created_at=time.time(), sha256=sha,
+                size=len(blob), format=doc.format, title=doc.title,
+                blob_file=blob_file, doc_file=doc_file,
+                raw=None if blob_is_doc_json else raw, document=doc)
+            versions.append(version.to_dict())
+            manifest["source"] = src
+            self._save_manifest(src, manifest)
+            return version
+
+    def stats(self, source: str = "") -> dict[str, Any]:
+        """Metrics/status: version counts + stored bytes."""
+        if source:
+            versions = self.list(source)
+            return {"source": source, "versions": len(versions),
+                    "bytes": sum(v.size for v in versions)}
+        sources = 0
+        total = 0
+        if self.root.is_dir():
+            for child in self.root.iterdir():
+                if (child / "manifest.json").is_file():
+                    sources += 1
+                    try:
+                        data = json.loads(
+                            (child / "manifest.json").read_text(
+                                encoding="utf-8"))
+                        total += len(data.get("versions") or [])
+                    except (OSError, ValueError):
+                        continue
+        return {"sources": sources, "versions": total,
+                "root": str(self.root)}
 
     # ── read ─────────────────────────────────────────────────────────
     def list(self, source: str) -> list[DocumentVersion]:
@@ -218,31 +289,52 @@ class VersionStore:
                 for v in manifest["versions"]]
 
     def get(self, source: str, version_id: str) -> DocumentVersion:
-        """One version, with its raw bytes and parsed document loaded."""
-        for version in self.list(source):
-            if version.id == version_id or version.sha256.startswith(
-                    version_id):
-                directory = self._dir(source)
-                blob_path = directory / version.blob_file
-                try:
-                    version.raw = blob_path.read_bytes()
-                except OSError as exc:
-                    raise DocumentError(
-                        f"version {version_id} blob is missing: {exc}",
-                        kind="parse") from exc
-                doc_path = directory / version.doc_file
-                try:
-                    payload = json.loads(doc_path.read_text(
-                        encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    raise DocumentError(
-                        f"version {version_id} document is unreadable: "
-                        f"{exc}", kind="parse") from exc
-                version.document = Document.from_dict(payload)
-                return version
-        raise DocumentError(
-            f"no version {version_id!r} for {source!r}",
-            kind="invalid_argument")
+        """One version, with its raw bytes and parsed document loaded.
+
+        ``version_id`` is an exact id or an unambiguous sha prefix;
+        an empty or ambiguous prefix is an error, never a silent
+        first-match.  Blob/doc filenames from the manifest are
+        confined to the version directory."""
+        needle = str(version_id or "").strip()
+        if not needle:
+            raise DocumentError("version id must not be empty",
+                                kind="invalid_argument")
+        versions = self.list(source)
+        exact = [v for v in versions if v.id == needle]
+        matches = exact or [v for v in versions
+                            if v.sha256.startswith(needle)]
+        if not matches:
+            raise DocumentError(
+                f"no version {version_id!r} for {source!r}",
+                kind="invalid_argument")
+        if len(matches) > 1 and len({v.sha256 for v in matches}) > 1:
+            raise DocumentError(
+                f"version prefix {version_id!r} is ambiguous for "
+                f"{source!r} ({len(matches)} matches)",
+                kind="invalid_argument")
+        version = matches[-1] if not exact else matches[0]
+        directory = self._dir(source)
+        for name in (version.blob_file, version.doc_file):
+            if not name or Path(name).name != name:
+                raise DocumentError(
+                    f"version {version_id} has an unsafe stored "
+                    f"filename {name!r}", kind="parse")
+        try:
+            version.raw = (directory / version.blob_file).read_bytes()
+        except OSError as exc:
+            raise DocumentError(
+                f"version {version_id} blob is missing: {exc}",
+                kind="parse") from exc
+        try:
+            payload = json.loads(
+                (directory / version.doc_file).read_text(
+                    encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DocumentError(
+                f"version {version_id} document is unreadable: {exc}",
+                kind="parse") from exc
+        version.document = Document.from_dict(payload)
+        return version
 
     def diff(self, source: str, old_id: str,
              new_id: str) -> DocumentComparison:
@@ -273,6 +365,10 @@ class VersionStore:
         if keep < 0:
             raise DocumentError(f"keep must be >= 0, got {keep}",
                                 kind="invalid_argument")
+        with _source_lock(self.root, source):
+            return self._prune_locked(source, keep=keep)
+
+    def _prune_locked(self, source: str, *, keep: int) -> int:
         manifest = self._load_manifest(source)
         versions = manifest["versions"]
         if keep == 0 or len(versions) <= keep:
@@ -282,11 +378,15 @@ class VersionStore:
         kept_blobs = {v.get("blob_file") for v in kept}
         kept_docs = {v.get("doc_file") for v in kept}
         directory = self._dir(source)
+        # Manifest first: a crash then leaves orphan blobs
+        # (recoverable), never dangling manifest references.
+        manifest["versions"] = kept
+        self._save_manifest(source, manifest)
         removed = 0
         for entry in doomed:
             for key in ("blob_file", "doc_file"):
                 name = entry.get(key)
-                if not name:
+                if not name or Path(str(name)).name != name:
                     continue
                 if key == "blob_file" and name in kept_blobs:
                     continue
@@ -297,8 +397,6 @@ class VersionStore:
                 except OSError:
                     pass
             removed += 1
-        manifest["versions"] = kept
-        self._save_manifest(source, manifest)
         return removed
 
 

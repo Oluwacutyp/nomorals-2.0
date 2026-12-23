@@ -203,8 +203,14 @@ class PriorityLaneExecutor:
         self._max_pending = dict(max_pending or {BACKGROUND: 10000,
                                                   STANDARD: 10000})
         if aging_s is None:
-            sizing = _tune_sizing(tune, settings)
-            aging_s = float(getattr(sizing, "aging_s", 5.0) or 5.0)
+            if (explicit_workers and interactive_reserve is not None
+                    and tune is None and settings is None):
+                # Fully pinned pool: never probe the machine (GPU
+                # detection) just to pick the aging default.
+                aging_s = 5.0
+            else:
+                sizing = _tune_sizing(tune, settings)
+                aging_s = float(getattr(sizing, "aging_s", 5.0) or 5.0)
         self.aging_s = max(0.0, float(aging_s))
         self._cond = threading.Condition()
         self._pending: list[_Job] = []

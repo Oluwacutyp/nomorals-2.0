@@ -12,6 +12,26 @@ owner to install anything, ever.
 
 from __future__ import annotations
 
+__all__ = [
+    "ProvisionError",
+    "repo_root",
+    "bridge_source_dir",
+    "bridge_binary_path",
+    "find_go",
+    "build_bridge",
+    "BridgeProvision",
+    "ensure_bridge",
+    "XvfbProvision",
+    "find_xvfb",
+    "ensure_xvfb_binary",
+    "display_socket_path",
+    "find_free_display",
+    "write_xauthority",
+    "start_xvfb",
+    "stop_process",
+    "process_alive",
+]
+
 import os
 import secrets
 import shutil

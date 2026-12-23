@@ -4,6 +4,16 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "SIGNATURE",
+    "HEADER_LEN",
+    "LEGACY_KIND_OFFSET",
+    "PROBE_LEN",
+    "ByteOrder",
+    "Version",
+    "Header",
+]
+
 from dataclasses import dataclass
 from enum import Enum
 

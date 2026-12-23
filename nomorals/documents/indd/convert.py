@@ -7,6 +7,17 @@ A faithful port of ``src/lib.rs`` (``convert``, ``convert_file``,
 
 from __future__ import annotations
 
+__all__ = [
+    "Preview",
+    "Conversion",
+    "read_header",
+    "read_document",
+    "convert",
+    "convert_file",
+    "convert_into",
+    "read_previews",
+]
+
 import os
 from dataclasses import dataclass, field
 

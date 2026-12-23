@@ -1548,6 +1548,26 @@ class ProxySettings:
 
 @dataclass
 class RuntimeSettings:
+    """Profile sizing envelope + capability knobs (core.runtune).
+
+    Every field here is an owner override slot for
+    ``nomorals.core.runtune.build_tune`` — the one sizing answer
+    every organ consumes.  Sentinels mean *auto*: ``0`` / ``0.0`` /
+    ``""`` / ``None`` = derive from the environment profile + live
+    signals (scheduling widths) or hold the capability invariant
+    (context/model/autonomy/download ceilings).  Any other value is
+    a deliberate owner pin and wins over auto-tuning, profile and
+    live pressure alike — so defaults must stay at the sentinel, or
+    auto-tuning silently dies for every deployment that never sets
+    the knob.  Provenance: ``load_settings`` records each layer
+    (``NM_RUNTIME_<KNOB>`` env, TOML ``[runtime]``, overrides) in
+    ``Settings.provenance["runtime.<knob>"]``, and ``build_tune``
+    notes state the winning source per knob.
+
+    Capability invariants (fast never means design down): the
+    capability fields are identical on every profile unless the
+    owner pins them here; sizing fields adapt scheduling only.
+    """
     enabled: bool = True
     profile: str = ""
     # 0 = auto: build_tune() derives threads from CPU/RAM. Any nonzero value
@@ -1555,6 +1575,42 @@ class RuntimeSettings:
     # default must stay 0 — a nonzero default would silently disable
     # auto-tuning for every deployment that never sets this knob.
     threads: int = 0
+    # ── sizing envelope widths (0 = auto; runtune.SIZING_KNOBS) ──
+    lane_workers: int = 0
+    lane_interactive_reserve: int = 0
+    group_actor_parallelism: int = 0
+    command_fast_lane_width: int = 0
+    scheduler_concurrency: int = 0
+    browser_session_lanes: int = 0
+    tool_batch_width: int = 0
+    provider_gate_width: int = 0
+    background_width: int = 0
+    # envelope companion widths (0 = auto)
+    download_width: int = 0
+    mission_width: int = 0
+    chat_width: int = 0
+    aging_s: float = 0.0
+    # command-lane department widths (agents.partner.command_lanes
+    # already reads these; 0 = auto)
+    command_fast_workers: int = 0
+    command_brain_workers: int = 0
+    command_owner_reserve: int = 0
+    # ── runtime knobs build_tune resolves (0/""/None = auto) ──
+    use_processes: bool | None = None
+    vcpu_min: int = 0
+    vcpu_target: int = 0
+    vcpu_max: int = 0
+    max_parallel_chats: int = 0
+    max_concurrent_downloads: int = 0
+    mission_max_concurrent: int = 0
+    http_timeout: float = 0.0
+    memory_pressure: str = ""
+    # ── capability invariants (owner pin only; never profile-shed) ──
+    context_budget_tokens: int = 0
+    model_pref: str = ""
+    mission_autonomy: float | None = None
+    max_download_mb: float = 0.0
+    max_upload_mb: float = 0.0
 
 @dataclass
 class DelegationSettings:
@@ -3811,7 +3867,19 @@ def _coerce(value: str, target: type) -> Any:
     returns the _EMPTY sentinel so callers can fall back to defaults
     instead of crashing on template placeholders like ``NM_FLOAT=``.
     String fields keep empty strings as-is (valid value, no crash).
+    ``Optional[T]`` (``T | None``) coerces as ``T`` — without the
+    unwrap an env ``NM_RUNTIME_USE_PROCESSES=false`` would land as
+    the truthy string ``"false"``.
     """
+    import types
+    import typing
+
+    if isinstance(target, types.UnionType) or (
+            typing.get_origin(target) is typing.Union):
+        non_none = [a for a in typing.get_args(target)
+                    if a is not type(None)]
+        if len(non_none) == 1:
+            target = non_none[0]
     if target is not str and not value.strip():
         return _EMPTY
     if target is bool:
@@ -3944,7 +4012,8 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str = "") -> T:
         if isinstance(value, Mapping) and isinstance(declared, type) and is_dataclass(declared):
             kwargs[key] = _build(declared, value, path=f"{path}{key}.")
         elif isinstance(value, str) and origin not in (dict, list):
-            target = declared if isinstance(declared, type) else str
+            # Optional[T] fields coerce as T (see _coerce unwrap).
+            target = declared  # type: ignore[assignment]
             try:
                 coerced = _coerce(value, target)
             except (ValueError, TypeError) as exc:

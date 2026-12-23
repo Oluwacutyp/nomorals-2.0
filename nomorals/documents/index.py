@@ -200,6 +200,30 @@ class DocumentIndex:
         self._fts.put(rowid, [doc.title, text])
         _emit("document.indexed", {"doc_id": doc.id, "title": doc.title})
 
+    def add_many(self, docs) -> dict[str, Any]:
+        """Index a batch; one bad document is isolated and reported,
+        never wedging the batch.  Returns counts + per-doc errors."""
+        added = 0
+        errors: list[dict[str, str]] = []
+        for doc in docs:
+            try:
+                self.add(doc)
+                added += 1
+            except Exception as exc:  # noqa: BLE001 - isolation
+                errors.append({"doc_id": str(getattr(doc, "id", "")),
+                               "error": f"{type(exc).__name__}: {exc}"})
+        return {"added": added, "failed": len(errors),
+                "errors": errors, "documents": len(self)}
+
+    def health(self) -> dict[str, Any]:
+        """Index health/status (never raises)."""
+        try:
+            return {"status": "ok", "documents": len(self),
+                    **self.stats()}
+        except Exception as exc:  # noqa: BLE001 - health never raises
+            return {"status": "degraded",
+                    "error": f"{type(exc).__name__}: {exc}"}
+
     def remove(self, doc_id: str) -> bool:
         """Drop ``doc_id`` from the index.  Returns True when it was present."""
         row = self._db.query_one(

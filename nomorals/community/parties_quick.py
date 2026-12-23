@@ -287,18 +287,30 @@ class QuickPartyStore:
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
 
     def _path(self, group_id: str) -> Path:
+        from .department import safe_group_stem
+
+        return self.data_dir / f"{safe_group_stem(str(group_id))}.json"
+
+    def _legacy_path(self, group_id: str) -> Path:
         safe = "".join(c for c in str(group_id) if c.isalnum() or c in "-_")
         return self.data_dir / f"{safe or 'group'}.json"
 
     def load(self, group_id: str) -> list[QuickParty]:
+        path = self._path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id)
+            if legacy != path and legacy.exists():
+                path = legacy
         try:
-            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
         out: list[QuickParty] = []
         for item in raw if isinstance(raw, list) else []:
             try:
-                out.append(QuickParty.from_dict(item))
+                party = QuickParty.from_dict(item)
+                if party.group_id == group_id:
+                    out.append(party)
             except (TypeError, ValueError) as exc:
                 _log.debug("quick party row skipped: %s", exc)
         return out
@@ -306,9 +318,12 @@ class QuickPartyStore:
     def save(self, group_id: str, parties: list[QuickParty]) -> None:
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
-            self._path(group_id).write_text(
+            path = self._path(group_id)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(
                 json.dumps([p.to_dict() for p in parties], indent=1),
                 encoding="utf-8")
+            tmp.replace(path)
         except OSError as exc:
             _log.warning("quick party save failed: %s", exc)
 

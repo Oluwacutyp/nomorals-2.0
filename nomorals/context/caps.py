@@ -88,6 +88,20 @@ CONTEXT_CAPS: tuple[tuple[str, int, str, bool], ...] = (
         False,
     ),
     ("NM_CONTEXT_SNAPSHOT_KEEP", 10, "most context snapshots kept on prune (0 = keep all)", False),
+    (
+        "NM_CONTEXT_BUDGET_TOKENS",
+        12000,
+        "capability-invariant context budget tokens, same on every "
+        "profile (0 = the 12000 invariant; owner may raise without limit)",
+        False,
+    ),
+    (
+        "NM_CONTEXT_WORKERS",
+        0,
+        "parallel context-build lane width (0 = runtime tune sizing; "
+        "scheduling only, never capability)",
+        False,
+    ),
 )
 
 for _env, _default, _what, _protective in CONTEXT_CAPS:

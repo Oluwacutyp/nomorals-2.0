@@ -12,6 +12,7 @@ the same context mix.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
@@ -78,14 +79,19 @@ class ContextBudget:
     """Total budget plus per-section allocations, in tokens."""
 
     def __init__(self, total: int = 8000, **allocations: float) -> None:
-        if total <= 0:
-            raise ValueError("budget total must be positive")
+        if isinstance(total, bool) or not isinstance(total, (int, float)) \
+                or not math.isfinite(float(total)) or total <= 0:
+            raise ValueError("budget total must be a positive number")
         self.total = int(total)
         self.allocations: dict[str, float] = dict(DEFAULT_ALLOCATIONS)
         for name, share in allocations.items():
+            if isinstance(share, bool):
+                raise ValueError(f"allocation for {name!r} must be a number")
             share = float(share)
-            if share < 0:
-                raise ValueError(f"allocation for {name!r} must be non-negative")
+            if not math.isfinite(share) or share < 0:
+                raise ValueError(
+                    f"allocation for {name!r} must be finite and "
+                    f"non-negative")
             self.allocations[name] = share
         #: tokens of load-bearing content that did not fit, from the last
         #: :meth:`fit` call.  Nonzero means the budget was exceeded by

@@ -7,6 +7,18 @@ A faithful port of ``src/idml/resources.rs`` from storytold/indd-utils
 
 from __future__ import annotations
 
+__all__ = [
+    "PREFERENCE_TAGS",
+    "PREFERENCE_DEFAULTS",
+    "group_swatches",
+    "graphic",
+    "fonts",
+    "footnote_option",
+    "index_options",
+    "index_title",
+    "preferences",
+]
+
 import struct
 
 from .idml_attrs import (
