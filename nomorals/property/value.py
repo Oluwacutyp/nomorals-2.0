@@ -35,11 +35,29 @@ import math
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from typing import Any
 
 _log = logging.getLogger("nomorals.property.value")
+
+
+def _store_locked(fn):
+    """Serialise store access across pipeline lanes (recovery-safe).
+
+    The department pipeline touches stores from parallel lanes;
+    one RLock per store keeps multi-statement writes atomic while
+    different stores/departments never wait on each other.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 from .limits import cap as _env_cap, clip as _clip, take as _take  # noqa: E402
 from .scam import AREA_NORMS  # noqa: E402  (same #93 area-norm data)
@@ -320,6 +338,8 @@ class ValueStore:
 
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
         self._db: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+        self.db_path = db_path or _default_db()
         self._port: Any = None
         try:
             path = db_path or _default_db()
@@ -340,7 +360,11 @@ class ValueStore:
                     {"value_estimates": write_estimates})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            self._lock = threading.RLock()
+            self.db_path = path
+            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA busy_timeout=5000")
             self._db.row_factory = sqlite3.Row
             self._db.execute(_DDL)
             self._db.commit()
@@ -364,6 +388,7 @@ class ValueStore:
             thin_market=bool(row["thin_market"]),
             created_at=row["created_at"])
 
+    @_store_locked
     def save(self, est: ValueEstimate) -> bool:
         try:
             if self._port is not None:
@@ -394,6 +419,7 @@ class ValueStore:
         except Exception:  # noqa: BLE001
             return False
 
+    @_store_locked
     def get(self, estimate_id: str) -> ValueEstimate | None:
         try:
             if (self._db is None and self._port is None) \
@@ -413,6 +439,7 @@ class ValueStore:
             return None
 
 
+    @_store_locked
     def history(self, area: str = "", bedrooms: str = "",
                 limit: int | None = None) -> list[ValueEstimate]:
         """Past estimates for an area/bedroom class, newest first.
@@ -454,6 +481,7 @@ class ValueStore:
         except Exception:  # noqa: BLE001
             return []
 
+    @_store_locked
     def trend(self, area: str = "", bedrooms: str = "") -> dict:
         """Direction of value over time (Zillow: watch the direction of
         your equity). Needs ≥2 stored estimates. Never raises."""

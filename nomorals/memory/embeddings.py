@@ -4,6 +4,14 @@ Provider embeddings when online; deterministic feature-hashing embeddings when
 not. Same interface, same store, so a phone with no network still has working
 retrieval — just less semantic.
 
+Same store does NOT mean same vector space: a hashing vector and a provider
+vector fitted to the same pinned dimension are still incomparable, and
+cosine-comparing them silently pollutes recall. Every batch therefore carries
+a space tag (:attr:`Embedder.last_space` — which embedder actually produced
+it), the cache never serves a vector from another space, and the vector
+backends store/filter by that tag so cross-space comparison cannot happen
+by accident.
+
 The hashing embedder is not a toy: it is a real random-projection embedding. It
 captures lexical overlap (shared tokens land in the same dimensions), which is
 enough for "recall what we discussed about X" and degrades only on paraphrase.
@@ -221,7 +229,15 @@ class Embedder:
         self.dimensions = dimensions
         self.router = router
         self.ngram = max(1, ngram)
-        self._cache: dict[str, list[float]] = {}
+        #: Cache values are (space, vector): a cached vector is only
+        #: valid inside the embedder space that produced it.
+        self._cache: dict[str, tuple[str, list[float]]] = {}
+        #: Space tag of the most recently returned batch ("" before the
+        #: first embed). Callers storing vectors must tag them with this.
+        self._last_space: str = ""
+        #: Vectors produced per space by this instance — the record that
+        #: makes a mixed-space store visible instead of silent.
+        self._space_counts: dict[str, int] = {}
         self._cache_size = cache_size
         self.stats = {"calls": 0, "texts": 0, "cache_hits": 0, "fallbacks": 0}
         self.fallback_mode = fallback_mode
@@ -237,6 +253,10 @@ class Embedder:
             "provider_dimensions": None,
             "consecutive_fallbacks": 0,
             "dimension_changes": 0,
+            "last_space": "",
+            "spaces_seen": [],
+            "mixed_spaces": False,
+            "space_counts": {},
         }
         # Auto-mode probe state: None = not probed yet, True/False = result.
         self._auto_probed: bool | None = None
@@ -365,6 +385,75 @@ class Embedder:
             _log.info("embedding provider recovered; semantic recall restored")
             self._emit("embedding.recovered")
 
+    # ── embedder-space identity ─────────────────────────────────────
+    def _hashing_space(self) -> str:
+        return f"hashing:ngram{self.ngram}:{self.dimensions}"
+
+    def _router_space(self, native_dim: int) -> str:
+        return (f"router:{self.provider}:{self.model or 'default'}:"
+                f"{native_dim}->{self.dimensions}")
+
+    @property
+    def last_space(self) -> str:
+        """Space tag of the most recently returned batch.
+
+        This is the identity of the embedder that actually produced
+        those vectors — ``hashing:...`` during a provider outage,
+        ``router:...`` / ``qwen3:...`` when semantic. Vectors from
+        different spaces must never be cosine-compared; callers that
+        store vectors tag them with this value (the vector backends
+        filter on it). Empty before the first embed call.
+        """
+        return self._last_space
+
+    def _note_space(self, space: str, produced: int) -> None:
+        """Record a returned batch's space; surface transitions loudly.
+
+        A space change means newly stored vectors are incomparable
+        with vectors stored under the old space. That is sometimes
+        unavoidable (provider outage), but it must never be silent:
+        warning log + ``embedding.space_changed`` bus event + health
+        flags. Cached vectors from other spaces are evicted so the
+        cache can never serve a cross-space vector afterwards.
+        """
+        if produced:
+            self._space_counts[space] = self._space_counts.get(space, 0) + produced
+        if space != self._last_space:
+            if self._last_space:
+                _log.warning(
+                    "embedding space changed: %s -> %s — vectors from "
+                    "the two spaces are not comparable; stored vectors "
+                    "keep their space tag and search filters on it",
+                    self._last_space, space)
+                self._emit("embedding.space_changed",
+                           from_space=self._last_space, to_space=space)
+            self._last_space = space
+            stale = [k for k, (sp, _v) in self._cache.items() if sp != space]
+            for key in stale:
+                del self._cache[key]
+        self.health_flags["last_space"] = self._last_space
+        self.health_flags["spaces_seen"] = sorted(self._space_counts)
+        self.health_flags["mixed_spaces"] = len(self._space_counts) > 1
+        self.health_flags["space_counts"] = dict(self._space_counts)
+
+    def _recovery_probe_due(self) -> bool:
+        """True while degraded and a provider re-probe is due.
+
+        In that state the cache must not serve hashing vectors: doing
+        so would postpone discovering the provider recovered (the old
+        cache key ignored which lane produced the vector, so a text
+        embedded during an outage kept its hashing vector forever).
+        """
+        if not self.degraded:
+            return False
+        if self.provider in ("native", "qwen3"):
+            return self._probe_due(self._qwen3_probed_at,
+                                   self._qwen3_fallbacks_since_probe)
+        if self.provider == "hashing":
+            return False
+        return self._probe_due(self._auto_probed_at,
+                               self._auto_fallbacks_since_probe)
+
     @property
     def degraded(self) -> bool:
         """True while hashing fallback is in effect."""
@@ -477,26 +566,53 @@ class Embedder:
             return []
 
         vectors: list[list[float] | None] = [None] * len(texts)
+        hit_spaces: dict[int, str] = {}
         missing: list[int] = []
+        bypass_cache = self._recovery_probe_due()
         for index, text in enumerate(texts):
-            key = self._key(text)
-            cached = self._cache.get(key)
+            cached = None if bypass_cache else self._cache.get(self._key(text))
             if cached is not None:
-                vectors[index] = cached
+                hit_spaces[index] = cached[0]
+                vectors[index] = cached[1]
                 self.stats["cache_hits"] += 1
             else:
                 missing.append(index)
 
         if missing:
-            produced = self._produce([texts[i] for i in missing])
+            space, produced = self._produce_tagged(
+                [texts[i] for i in missing])
             for position, index in enumerate(missing):
-                vector = produced[position]
-                vectors[index] = vector
-                self._remember(self._key(texts[index]), vector)
+                vectors[index] = produced[position]
+            # A batch must live in ONE space. Cached hits from another
+            # space (the provider just failed, or just recovered) are
+            # re-produced, never mixed into the batch as if comparable.
+            stale = [i for i, sp in hit_spaces.items() if sp != space]
+            if stale:
+                # Re-produce the whole batch in one call so it is
+                # guaranteed single-space even if the provider is
+                # flapping between calls.
+                space, produced = self._produce_tagged(list(texts))
+                vectors = list(produced)
+                missing = list(range(len(texts)))
+            self._note_space(space, len(produced))
+            for index in missing:
+                vector = vectors[index]
+                if vector is not None:
+                    self._remember(self._key(texts[index]), space, vector)
+        elif hit_spaces:
+            # All-cache-hit batch: internally one space by construction
+            # (transitions evict other spaces). Record it so last_space
+            # always describes the batch actually returned.
+            self._note_space(next(iter(hit_spaces.values())), 0)
         return [v if v is not None else [0.0] * self.dimensions for v in vectors]
 
     # ── backends ─────────────────────────────────────────────────────────────
     def _produce(self, texts: Sequence[str]) -> list[list[float]]:
+        return self._produce_tagged(texts)[1]
+
+    def _produce_tagged(
+            self, texts: Sequence[str]) -> tuple[str, list[list[float]]]:
+        """Produce vectors plus the space tag of the lane that made them."""
         # native mode: local Qwen3 server only, never the router/API —
         # the offline-first default the Devon Studio program demands.
         # qwen3 mode: same mechanism (historical behaviour preserved:
@@ -512,7 +628,8 @@ class Embedder:
                 if vectors and all(len(v) == len(vectors[0]) for v in vectors):
                     self._note_provider_dims(len(vectors[0]))
                     self._note_recovery()
-                    return [self._fit(v) for v in vectors]
+                    return (self._router_space(len(vectors[0])),
+                            [self._fit(v) for v in vectors])
                 if error:
                     _log.debug("embedding backend failed (%s); using hashing", error)
                 err = self._note_fallback(error or "ragged vectors",
@@ -523,13 +640,15 @@ class Embedder:
                 # Raise mode: the provider is down and the last probe
                 # failed — keep raising until a re-probe succeeds.
                 raise self._probe_error
-            return [self._hash(text) for text in texts]
+            return (self._hashing_space(),
+                    [self._hash(text) for text in texts])
         if self.is_semantic:
             vectors, error = self._brain_for_embed().embed(list(texts))
             if vectors and all(len(v) == len(vectors[0]) for v in vectors):
                 self._note_provider_dims(len(vectors[0]))
                 self._note_recovery()
-                return [self._fit(v) for v in vectors]
+                return (self._router_space(len(vectors[0])),
+                        [self._fit(v) for v in vectors])
             if error:
                 _log.debug("embedding provider failed (%s); using hashing", error)
             else:
@@ -537,9 +656,11 @@ class Embedder:
             err = self._note_fallback(error or "ragged vectors", lane="router")
             if err is not None:
                 raise err
-        return [self._hash(text) for text in texts]
+        return (self._hashing_space(),
+                [self._hash(text) for text in texts])
 
-    def _produce_qwen3(self, texts: Sequence[str]) -> list[list[float]]:
+    def _produce_qwen3(
+            self, texts: Sequence[str]) -> tuple[str, list[list[float]]]:
         """Local Qwen3 embedding server with hashing fallback. Never raises
         (unless ``fallback_mode="raise"``).
 
@@ -561,7 +682,8 @@ class Embedder:
                     self._qwen3_fallbacks_since_probe = 0
                     self._note_provider_dims(len(vectors[0]))
                     self._note_recovery()
-                    return [self._fit(v) for v in vectors]
+                    return (f"qwen3:{self._qwen3.model}:{self.dimensions}",
+                            [self._fit(v) for v in vectors])
                 _log.warning("qwen3 embedding server returned ragged vectors; using hashing")
             except Exception as exc:  # noqa: BLE001 - never fail recall over embeddings
                 _log.debug("qwen3 embedding server failed (%s); using hashing", exc)
@@ -570,7 +692,8 @@ class Embedder:
             err = self._note_fallback("qwen3 server unavailable", lane="qwen3")
             if err is not None:
                 raise err
-        return [self._hash(text) for text in texts]
+        return (self._hashing_space(),
+                [self._hash(text) for text in texts])
 
     def _hash(self, text: str) -> list[float]:
         """Feature-hashing embedding with unigram and n-gram features."""
@@ -602,12 +725,13 @@ class Embedder:
             f"{self.provider}:{self.model}:{self.dimensions}:{text}".encode(), digest_size=16
         ).hexdigest()
 
-    def _remember(self, key: str, vector: list[float]) -> None:
+    def _remember(self, key: str, space: str,
+                  vector: list[float]) -> None:
         if len(self._cache) >= self._cache_size:
             # Drop an arbitrary tenth rather than paying for an LRU on every write.
             for stale in list(self._cache)[: self._cache_size // 10]:
                 del self._cache[stale]
-        self._cache[key] = vector
+        self._cache[key] = (space, vector)
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -621,6 +745,10 @@ class Embedder:
             "cached": len(self._cache),
             "fallback_mode": self.fallback_mode,
             "degraded": self.degraded,
+            "last_space": self._last_space,
+            "spaces_seen": sorted(self._space_counts),
+            "mixed_spaces": len(self._space_counts) > 1,
+            "space_counts": dict(self._space_counts),
             "health": self.health(),
         }
 

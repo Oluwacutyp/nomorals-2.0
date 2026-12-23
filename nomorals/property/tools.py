@@ -66,17 +66,51 @@ def run_property(action: str, args: str = "",
     themselves never raise."""
     act = (action or "").strip().lower()
     if act not in ACTIONS:
+        # Failure teaches under its true label, then raises as before.
+        try:
+            from .department import record_property_outcome
+
+            record_property_outcome(
+                act or "unknown", False,
+                detail="unknown property action", status="errored")
+        except Exception:  # noqa: BLE001 - learning is fail-open
+            pass
         raise ValueError(
             f"unknown property action {action!r} — " + " | ".join(ACTIONS))
     tail = (args or "").strip()
-    if act == "help":
-        return {"ok": True, "action": act, "reply": _HELP}
-    if act == "status":
-        report = status()
-        return {"ok": True, "action": act, "status": report,
-                "reply": render_status(report)}
-    reply = _CONTROLS[act](tail, context=context)
-    return {"ok": True, "action": act, "reply": reply}
+    import time as _time
+
+    started = _time.perf_counter()
+    try:
+        if act == "help":
+            result = {"ok": True, "action": act, "reply": _HELP}
+        elif act == "status":
+            report = status()
+            result = {"ok": True, "action": act, "status": report,
+                      "reply": render_status(report)}
+        else:
+            reply = _CONTROLS[act](tail, context=context)
+            result = {"ok": True, "action": act, "reply": reply}
+    except Exception as exc:  # noqa: BLE001 - record, then re-raise
+        try:
+            from .department import record_property_outcome
+
+            record_property_outcome(
+                act, False, detail=f"{type(exc).__name__}: {exc}",
+                status="errored",
+                latency_ms=(_time.perf_counter() - started) * 1000)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    try:
+        from .department import record_property_outcome
+
+        record_property_outcome(
+            act, True,
+            latency_ms=(_time.perf_counter() - started) * 1000)
+    except Exception:  # noqa: BLE001 - learning never breaks a flow
+        pass
+    return result
 
 
 def register(registry: Any) -> None:

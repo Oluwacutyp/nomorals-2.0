@@ -157,9 +157,71 @@ def _borda_scores(rankings: dict[str, list[str]]) -> dict[str, dict[str, float]]
     return out
 
 
+# Reply prefixes that mean the verb did NOT succeed — the true label
+# for department learning (usage/invalid = denied access-path slice,
+# empty/failed/blocking = failure slice, never dressed as success).
+_DENIED_PREFIXES = ("usage:", "give the candidate", "importance must",
+                    "capacity must", "le/ge need", "between needs",
+                    "no endowments parsed")
+_FAILURE_PREFIXES = ("couldn't", "no candidate", "unknown question",
+                     "need rankings", "need proposer rankings",
+                     "matching hiccup", "📭")
+
+
+def _reply_verdict(verb: str, reply: str) -> tuple[bool, str, str | None]:
+    """(success, detail, status) for one /match reply, true-labelled."""
+    text = reply or ""
+    if text.startswith(_DENIED_PREFIXES):
+        return False, f"{verb}: invalid request", "denied"
+    if text.startswith(_FAILURE_PREFIXES):
+        return False, f"{verb}: not completed", None
+    if "blocking pair" in text:
+        return False, f"{verb}: blocking pairs in result", None
+    if text.startswith("🙅"):
+        # Honest mathematics: no stable pairing exists. The mechanism
+        # succeeded; the pool is the lesson.
+        return True, f"{verb}: no stable pairing exists (honest)", None
+    return True, f"{verb}: completed", None
+
+
 def control_match(tail: str, context=None, chat=None,
                   sender_id: str = "", sender: str = "") -> str:
-    """/match — daily batches + stable matching. Never raises."""
+    """/match — daily batches + stable matching. Never raises.
+
+    Every verb outcome (success AND failure, true-labelled) records
+    into the shared department-learning contract via
+    ``department.record_outcome`` — the chat control and the
+    ``matching`` tool (which delegates here) teach the department.
+    Help/empty tails are reads of the usage text, not outcomes.
+    """
+    import time as _time
+
+    started = _time.perf_counter()
+    reply = _control_match(tail, context=context, chat=chat,
+                           sender_id=sender_id, sender=sender)
+    rest = (tail or "").strip()
+    verb = rest.split()[0].lower() if rest else ""
+    if verb and verb not in ("help", "?"):
+        try:
+            from .department import record_outcome
+
+            success, detail, status = _reply_verdict(verb, reply)
+            if verb not in _VERBS:
+                success, detail, status = (
+                    False, "unknown verb", "denied")
+            record_outcome(
+                f"chat_{verb}" if verb in _VERBS else "chat_unknown",
+                success, detail=detail, status=status,
+                latency_ms=(_time.perf_counter() - started) * 1000)
+        except Exception:  # noqa: BLE001 — learning never breaks chat
+            _log.debug("matching.chat: learning record failed",
+                       exc_info=True)
+    return reply
+
+
+def _control_match(tail: str, context=None, chat=None,
+                   sender_id: str = "", sender: str = "") -> str:
+    """The /match verb dispatch itself. Never raises."""
     try:
         rest = (tail or "").strip()
         batch_store, q, owner = _store(context)

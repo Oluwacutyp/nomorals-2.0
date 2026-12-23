@@ -19,6 +19,7 @@ deterministic.
 from __future__ import annotations
 
 import random
+import threading
 from typing import Any, Protocol
 
 __all__ = ["BackoffPolicy", "STRATEGIES"]
@@ -50,7 +51,10 @@ class BackoffPolicy:
         self.rng: _Rng = rng if rng is not None else random
         # Decorrelated jitter is stateful; track the last delay per key so
         # interleaved tasks don't corrupt each other's random walk.
+        # Thread-safe (parallel poll lanes defer concurrently) and
+        # bounded: finished tasks' keys must not leak forever.
         self._prev: dict[Any, float] = {}
+        self._lock = threading.Lock()
 
     def _expo(self, attempt: int) -> float:
         return min(self.cap, self.base * (2.0 ** max(0, int(attempt))))
@@ -62,9 +66,14 @@ class BackoffPolicy:
         if self.strategy == "none":
             return self._expo(attempt)
         if self.strategy == "decorrelated":
-            prev = self._prev.get(key, self.base)
-            delay = min(self.cap, self.rng.uniform(self.base, prev * 3.0))
-            self._prev[key] = delay
+            with self._lock:
+                prev = self._prev.get(key, self.base)
+                delay = min(self.cap,
+                            self.rng.uniform(self.base, prev * 3.0))
+                self._prev[key] = delay
+                if len(self._prev) > 4096:  # evict oldest walk state
+                    for stale in list(self._prev)[:1024]:
+                        self._prev.pop(stale, None)
             return max(0.0, delay)
         cap_delay = self._expo(attempt)
         if self.strategy == "equal":
@@ -74,10 +83,11 @@ class BackoffPolicy:
 
     def reset(self, key: Any = None) -> None:
         """Forget decorrelated state (all keys when ``key`` is None)."""
-        if key is None:
-            self._prev.clear()
-        else:
-            self._prev.pop(key, None)
+        with self._lock:
+            if key is None:
+                self._prev.clear()
+            else:
+                self._prev.pop(key, None)
 
     def to_dict(self) -> dict[str, Any]:
         return {"base": self.base, "cap": self.cap,

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -38,6 +39,18 @@ from ..core.logging_setup import get_logger
 from .limits import clip as _clip
 
 _log = get_logger(__name__)
+
+
+def _store_locked(fn):
+    """Serialise store access across pipeline lanes."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 __all__ = [
     "Listing",
@@ -314,12 +327,25 @@ class PropertyPassport:
 
 
 class PropertyPassportStore:
-    """JSON-persisted, versioned property passports. Never raises."""
+    """JSON-persisted, versioned property passports. Never raises.
+
+    Department-grade state: thread-safe for the parallel pipeline
+    lanes (one RLock per store), atomic save (tmp + replace, so a
+    crash mid-write never truncates the only copy), and corrupt-
+    file recovery — a file that will not parse is preserved as a
+    ``.corrupt-<ts>`` backup and flagged via
+    ``recovered_from_corruption`` instead of silently blanking
+    every property passport.
+    """
 
     def __init__(self, path: str = "") -> None:
+        self._lock = threading.RLock()
         self._path = path or os.path.join(
             os.path.expanduser("~"), ".nomorals", "property",
             "cross_listing_passports.json")
+        self.path = self._path
+        self.recovered_from_corruption = False
+        self.corrupt_backup: str | None = None
         self._passports: dict[str, PropertyPassport] = {}
         self._load()
 
@@ -336,24 +362,49 @@ class PropertyPassportStore:
                     if isinstance(raw, dict):
                         self._passports[str(pid)] = \
                             PropertyPassport.from_dict(raw)
+            else:
+                raise ValueError("passport store is not a JSON object")
         except (OSError, ValueError):
-            _log.debug("cross_listing passport load failed", exc_info=True)
+            _log.warning("cross_listing passport store corrupt; "
+                         "backing up and recovering empty",
+                         exc_info=True)
+            self.recovered_from_corruption = True
+            try:
+                backup = f"{self._path}.corrupt-{int(time.time())}"
+                os.replace(self._path, backup)
+                self.corrupt_backup = backup
+            except OSError:
+                self.corrupt_backup = None
 
     def _save(self) -> bool:
-        try:
-            parent = os.path.dirname(os.path.abspath(self._path))
-            os.makedirs(parent, exist_ok=True)
-            with open(self._path, "w", encoding="utf-8") as fh:
-                json.dump({pid: p.to_dict()
-                           for pid, p in self._passports.items()},
-                          fh, sort_keys=True)
-            return True
-        except OSError:
-            _log.debug("cross_listing passport save failed", exc_info=True)
-            return False
+        with self._lock:
+            try:
+                parent = os.path.dirname(os.path.abspath(self._path))
+                os.makedirs(parent, exist_ok=True)
+                tmp = f"{self._path}.tmp-{threading.get_ident()}"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({pid: p.to_dict()
+                               for pid, p in self._passports.items()},
+                              fh, sort_keys=True)
+                os.replace(tmp, self._path)
+                return True
+            except OSError:
+                _log.debug("cross_listing passport save failed",
+                           exc_info=True)
+                return False
+
+    def status(self) -> dict[str, Any]:
+        """Store status for the department doctor/metrics surface."""
+        with self._lock:
+            return {"path": self._path,
+                    "passports": len(self._passports),
+                    "recovered_from_corruption":
+                        self.recovered_from_corruption,
+                    "corrupt_backup": self.corrupt_backup}
 
     # ── API ──
 
+    @_store_locked
     def create(self, address: str) -> PropertyPassport | None:
         """Create a passport for an address (dedupes on normalized
         address — the same property gets ONE passport)."""
@@ -375,9 +426,11 @@ class PropertyPassportStore:
         except Exception:  # noqa: BLE001
             return None
 
+    @_store_locked
     def get(self, passport_id: str) -> PropertyPassport | None:
         return self._passports.get(str(passport_id or ""))
 
+    @_store_locked
     def by_address(self, address: str) -> PropertyPassport | None:
         """Find by normalized address — one property, one passport."""
         key = normalize_address(address)
@@ -388,6 +441,7 @@ class PropertyPassportStore:
                 return passport
         return None
 
+    @_store_locked
     def list(self) -> list[PropertyPassport]:
         return sorted(self._passports.values(),
                       key=lambda p: p.updated_at, reverse=True)
@@ -397,6 +451,7 @@ class PropertyPassportStore:
         passport.updated_at = time.time()
         self._save()
 
+    @_store_locked
     def add_event(self, passport_id: str, kind: str, detail: str = "",
                   *, source: str = "") -> bool:
         """Append a history event; bumps the version. Never raises."""
@@ -412,6 +467,7 @@ class PropertyPassportStore:
         except Exception:  # noqa: BLE001
             return False
 
+    @_store_locked
     def add_document(self, passport_id: str, ref_id: str,
                      label: str = "") -> bool:
         """Add a document *reference*; bumps the version."""
@@ -426,6 +482,7 @@ class PropertyPassportStore:
         except Exception:  # noqa: BLE001
             return False
 
+    @_store_locked
     def add_viewing(self, passport_id: str, when: float,
                     outcome: str = "scheduled", note: str = "") -> bool:
         """Add a viewing; bumps the version."""

@@ -244,6 +244,13 @@ class GuardrailStore:
                 return
             self._db = sqlite3.connect(path, check_same_thread=False)
             self._db.row_factory = sqlite3.Row
+            for _pragma in ("PRAGMA journal_mode=WAL",
+                            "PRAGMA synchronous=NORMAL",
+                            "PRAGMA busy_timeout=30000"):
+                try:
+                    self._db.execute(_pragma)
+                except Exception:
+                    pass
             self._init()
         except Exception as e:
             record_failure("guardrails.GuardrailStore.__init__", e)
@@ -992,16 +999,65 @@ def _mandate_check(amount_kobo: int) -> tuple[bool, str]:
 
 
 def evaluate(store: GuardrailStore, metrics_fn: MetricsFn | None = None,
-             executor_fn: ExecutorFn | None = None) -> list[FiredAction]:
+             executor_fn: ExecutorFn | None = None,
+             workers: int | None = None) -> list[FiredAction]:
     """Run one evaluation pass over all active rules. Never raises.
 
     Returns the fired (or blocked) actions, audit-logged.
+
+    Wave 7: metric fetching is the I/O bottleneck (one ad-platform
+    call per adset), so metrics for every distinct adset are
+    prefetched in parallel (``workers`` /
+    ``NM_MARKETING_GUARDRAIL_WORKERS``, owner override unlimited,
+    1 = serial); rule evaluation itself stays in rule order so
+    streaks, cooldowns, executor side effects and the audit log
+    keep exactly their serial semantics.
     """
     fired: list[FiredAction] = []
     try:
         if store is None:
             return fired
-        for rule in store.list_rules(active_only=True):
+        rules = store.list_rules(active_only=True)
+        if metrics_fn is not None and len(rules) > 1:
+            adsets = list(dict.fromkeys(r.adset_id for r in rules))
+            width = workers
+            if width is None:
+                import os as _os
+
+                raw = (_os.environ.get("NM_MARKETING_GUARDRAIL_WORKERS")
+                       or "").strip()
+                try:
+                    width = int(raw) if raw else 8
+                except ValueError:
+                    width = 8
+            width = max(1, min(int(width), len(adsets)))
+            if width > 1 and len(adsets) > 1:
+                cache: dict[str, Any] = {}
+                errors: dict[str, BaseException] = {}
+
+                def _fetch(adset_id: str) -> None:
+                    try:
+                        cache[adset_id] = metrics_fn(adset_id)
+                    except BaseException as exc:  # noqa: BLE001
+                        errors[adset_id] = exc
+
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="nm-guardrails") as pool:
+                    list(pool.map(_fetch, adsets))
+                live_fn = metrics_fn
+
+                def metrics_fn(adset_id: str, _cache=cache,
+                               _errors=errors, _live=live_fn):  # noqa: F811
+                    if adset_id in _errors:
+                        raise _errors[adset_id]
+                    if adset_id in _cache:
+                        return _cache[adset_id]
+                    return _live(adset_id)
+
+        for rule in rules:
             try:
                 fa = _evaluate_rule(store, rule, metrics_fn, executor_fn)
                 if fa is not None:

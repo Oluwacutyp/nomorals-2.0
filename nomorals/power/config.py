@@ -83,6 +83,12 @@ def power_config() -> dict[str, Any]:
         if raw is None or not str(raw).strip():
             continue
         cfg[key] = _coerce(key, str(raw))
+    # Clamp nonsense that would break the ladder (a 999% low-battery
+    # threshold throttles forever); owner values in range pass
+    # through untouched, unlimited semantics preserved.
+    cfg["low_battery_pct"] = max(0.0, min(100.0,
+                                          float(cfg["low_battery_pct"])))
+    cfg["max_deferrals"] = max(0, int(cfg["max_deferrals"]))
     # A 0 cap means "no cap" downstream; keep the 0 visible.
     return cfg
 

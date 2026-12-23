@@ -466,6 +466,13 @@ class MemoryManager:
             if persisted:
                 self.weights = self._sanitize_weights(persisted)
 
+    def _embed_space(self) -> str:
+        """Space tag of the embedder's most recent batch ("" if the
+        embedder does not track spaces). Stored vectors carry this tag
+        and semantic search filters on it, so hashing-fallback vectors
+        are never cosine-compared against provider vectors."""
+        return getattr(self.embedder, "last_space", "") or ""
+
     def _note_health_event(self, lane: str, reason: str) -> None:
         """Record a degraded-path event for health(). Never raises."""
         try:
@@ -658,6 +665,7 @@ class MemoryManager:
             # first; if it raises, nothing is stored — the same outcome as
             # the rollback the old code got.
             vector = self.embedder.embed(embed_text or content)
+        space = self._embed_space()
         with self.db.transaction():
             # Must go through the Repository: it owns the JSON encoding for the
             # metadata column. A raw db.insert() hands sqlite a dict and blows up.
@@ -666,7 +674,8 @@ class MemoryManager:
                 # Contextual chunking: the vector lane may see a richer
                 # text (e.g. document header + chunk) than the stored
                 # content. Lexical FTS always indexes the raw content.
-                embedding_id = self.semantic.put(vector, record_id)
+                embedding_id = self.semantic.put(
+                    vector, record_id, space=space)
                 self.db.execute(
                     "UPDATE memories SET embedding_id = ? WHERE id = ?", (embedding_id, record_id)
                 )
@@ -718,7 +727,8 @@ class MemoryManager:
         with self.db.transaction():
             self.repo.create_many(rows)
             self.semantic.put_many(
-                [(vectors[i], ids[i]) for i in range(len(ids))]
+                [(vectors[i], ids[i]) for i in range(len(ids))],
+                space=self._embed_space(),
             )
             # NB: embedding_id is intentionally not written back here. The
             # VectorBackend.put_many contract returns one id per input but
@@ -867,7 +877,8 @@ class MemoryManager:
         vector = self.embedder.embed(query)
         try:
             for rank, hit in enumerate(self.semantic.search(
-                    vector, limit=limit * max(1, int(self._setting('semantic_overfetch', 6) or 6)))):
+                    vector, limit=limit * max(1, int(self._setting('semantic_overfetch', 6) or 6)),
+                    space=self._embed_space())):
                 semantic_scores[hit.owner_id] = hit.score
                 semantic_ranks.setdefault(hit.owner_id, rank)
                 candidates[hit.owner_id] = hit.owner_id  # placeholder, resolved below
@@ -1136,7 +1147,8 @@ class MemoryManager:
         count = self.repo.update(record_id, payload)
         if "content" in payload:
             self.semantic.delete_owner(record_id)
-            self.semantic.put(self.embedder.embed(payload["content"]), record_id)
+            vector = self.embedder.embed(payload["content"])
+            self.semantic.put(vector, record_id, space=self._embed_space())
             self._index_text(record_id, payload["content"])
         return count
 
@@ -1356,8 +1368,9 @@ class MemoryManager:
                         "created_at": float(row.get("created_at") or now),
                         "updated_at": now, "metadata": md,
                     }, commit=False)
+                    vector = self.embedder.embed(row["content"])
                     embedding_id = self.semantic.put(
-                        self.embedder.embed(row["content"]), record_id)
+                        vector, record_id, space=self._embed_space())
                     self.db.execute(
                         "UPDATE memories SET embedding_id = ? WHERE id = ?",
                         (embedding_id, record_id))
@@ -1948,7 +1961,8 @@ class MemoryManager:
                 try:
                     vector = self.embedder.embed(content)
                     self.semantic.delete_owner(record_id)
-                    embedding_id = self.semantic.put(vector, record_id)
+                    embedding_id = self.semantic.put(
+                        vector, record_id, space=self._embed_space())
                     self.db.execute(
                         "UPDATE memories SET embedding_id = ? WHERE id = ?",
                         (embedding_id, record_id),

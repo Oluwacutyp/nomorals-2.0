@@ -29,6 +29,7 @@ flips, so one noisy sample can't flap the deferral plan.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ __all__ = [
     "ResourceSampler",
     "local_sampler",
     "SYSFS_POWER_SUPPLY",
+    "SYSFS_THERMAL",
     "THERMAL_BANDS",
     "DEGRADATION_TIERS",
 ]
@@ -58,6 +60,7 @@ class ResourceSampler(Protocol):
 
 
 SYSFS_POWER_SUPPLY = "/sys/class/power_supply"
+SYSFS_THERMAL = "/sys/class/thermal"
 
 # (name, enter_c, exit_c): hysteresis bands for the max core/package temp.
 THERMAL_BANDS = (
@@ -87,7 +90,10 @@ def low_battery_pct() -> float:
     if raw is None or not str(raw).strip():
         return 30.0
     try:
-        return float(str(raw).strip())
+        # Clamp to a real percentage: 999 would throttle forever,
+        # a negative would never throttle — both are config typos,
+        # not owner intent to break the ladder.
+        return max(0.0, min(100.0, float(str(raw).strip())))
     except ValueError:
         return 30.0
 
@@ -233,9 +239,13 @@ def _read_sysfs_battery(root: str) -> dict[str, Any]:
     return {"batteries": batteries, "mains_online": mains_online}
 
 
-def _read_sysfs_thermal() -> float | None:
-    """Max thermal-zone temperature in °C (millidegree sysfs values)."""
-    root = "/sys/class/thermal"
+def _read_sysfs_thermal(root: str = SYSFS_THERMAL) -> float | None:
+    """Max thermal-zone temperature in °C (millidegree sysfs values).
+
+    ``root`` is injectable like the power-supply root — the thermal
+    leg used to hardcode the live box, so a sampler pointed at a
+    fixture tree still read the host's real temperatures.
+    """
     best: float | None = None
     try:
         names = os.listdir(root)
@@ -272,13 +282,29 @@ class _LocalSampler:
     """Real on-machine sampler. Never raises; degrades to unknown."""
 
     def __init__(self, psutil_mod: Any = None,
-                 sysfs_root: str = SYSFS_POWER_SUPPLY) -> None:
+                 sysfs_root: str = SYSFS_POWER_SUPPLY,
+                 thermal_root: str | None = None) -> None:
         self._psutil = psutil_mod
         self._sysfs_root = sysfs_root
+        # Default thermal root follows the power-supply root: the
+        # live sibling for the live tree, the fixture sibling for a
+        # fixture tree (never silently the live box).
+        if thermal_root is not None:
+            self._thermal_root = thermal_root
+        elif sysfs_root == SYSFS_POWER_SUPPLY:
+            self._thermal_root = SYSFS_THERMAL
+        else:
+            self._thermal_root = os.path.join(
+                os.path.dirname(os.path.abspath(sysfs_root)), "thermal")
         self._last: _LocalSample = _LocalSample()
+        self._lock = threading.Lock()
 
     # -- collection ------------------------------------------------------
     def sample(self) -> _LocalSample:
+        with self._lock:
+            return self._sample_locked()
+
+    def _sample_locked(self) -> _LocalSample:
         s = _LocalSample()
         try:
             self._collect_battery(s)
@@ -348,12 +374,16 @@ class _LocalSampler:
                 except (TypeError, ValueError, AttributeError):
                     pass
         if best is None:
-            best = _read_sysfs_thermal()
+            best = _read_sysfs_thermal(self._thermal_root)
         s.thermal_max_c = best
         s.thermal_state = _classify_thermal(best, hi, crit)
 
     # -- advisory ---------------------------------------------------------
     def consult(self, mission: Any = None) -> dict[str, Any]:
+        with self._lock:
+            return self._consult_locked(mission)
+
+    def _consult_locked(self, mission: Any = None) -> dict[str, Any]:
         s = self._last
         pct = s.battery_percent
         charging = (s.power_plugged or s.battery_status == "Charging"
@@ -403,7 +433,8 @@ class _LocalSampler:
 
 
 def local_sampler(psutil_mod: Any = None,
-                  sysfs_root: str = SYSFS_POWER_SUPPLY
+                  sysfs_root: str = SYSFS_POWER_SUPPLY,
+                  thermal_root: str | None = None
                   ) -> Callable[[], _LocalSampler]:
     """Build a real on-machine sampler factory (dependency-optional).
 
@@ -418,7 +449,8 @@ def local_sampler(psutil_mod: Any = None,
                 mod = _ps
             except ImportError:
                 mod = None
-        return _LocalSampler(psutil_mod=mod, sysfs_root=sysfs_root)
+        return _LocalSampler(psutil_mod=mod, sysfs_root=sysfs_root,
+                             thermal_root=thermal_root)
     return _factory
 
 
@@ -456,6 +488,9 @@ class PowerMonitor:
         self._pending_ok = 0
         self._last_level: int | None = None
         self._last_charging: bool | None = None
+        # Guards hysteresis/history/transition state when parallel
+        # lanes share one monitor; sampling itself stays outside.
+        self._lock = threading.Lock()
 
     def status(self) -> PowerStatus:
         if self._sampler is None:
@@ -476,9 +511,10 @@ class PowerMonitor:
                 reasons=["sampling failed; assuming ok"],
             )
         st = self._from_advisory(sample, advisory)
-        st = self._apply_hysteresis(st)
-        self._record_sample(st)
-        self._maybe_emit_transitions(st)
+        with self._lock:
+            st = self._apply_hysteresis(st)
+            self._record_sample(st)
+            self._maybe_emit_transitions(st)
         return st
 
     @staticmethod

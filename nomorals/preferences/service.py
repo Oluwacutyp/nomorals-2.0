@@ -94,7 +94,9 @@ class PreferencesService:
                          + ", ".join(sorted(DOMAIN_DESCRIPTORS)),
                 "domains": sorted(DOMAIN_DESCRIPTORS)}
 
-    def _domain_summary(self, domain: str) -> dict[str, Any]:
+    def _domain_summary(self, domain: str,
+                        signal_count: int | None = None
+                        ) -> dict[str, Any]:
         weights = self.store.get_weights(domain, self.person_id)
         learned = {axis: {v: w for v, w in bucket.items() if w != 0.0}
                    for axis, bucket in weights.items()}
@@ -104,14 +106,19 @@ class PreferencesService:
             "axes": list(DOMAIN_DESCRIPTORS[domain]["axes"]),
             "description": DOMAIN_DESCRIPTORS[domain].get("description", ""),
             "learned_weights": sum(len(b) for b in learned.values()),
-            "signals": len(self.store.signals(domain,
-                                           person_id=self.person_id)),
+            # One grouped count for the whole status frame, not a
+            # full signal-log load per domain.
+            "signals": (signal_count if signal_count is not None
+                        else self.store.signal_counts(
+                            self.person_id).get(domain, 0)),
             "weights": learned,
         }
 
     # ── verbs ────────────────────────────────────────────────────
     def status(self) -> dict[str, Any]:
-        domains = [self._domain_summary(d) for d in sorted(DOMAIN_DESCRIPTORS)]
+        counts = self.store.signal_counts(self.person_id)
+        domains = [self._domain_summary(d, counts.get(d, 0))
+                   for d in sorted(DOMAIN_DESCRIPTORS)]
         total_weights = sum(d["learned_weights"] for d in domains)
         total_signals = sum(d["signals"] for d in domains)
         lines = [
@@ -148,7 +155,9 @@ class PreferencesService:
         }
 
     def list_domains(self) -> dict[str, Any]:
-        domains = [self._domain_summary(d) for d in sorted(DOMAIN_DESCRIPTORS)]
+        counts = self.store.signal_counts(self.person_id)
+        domains = [self._domain_summary(d, counts.get(d, 0))
+                   for d in sorted(DOMAIN_DESCRIPTORS)]
         lines = []
         for entry in domains:
             lines.append(

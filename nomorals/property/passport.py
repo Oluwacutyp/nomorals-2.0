@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -35,6 +36,23 @@ from .limits import clip as _clip, take as _take
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
+
+
+def _store_locked(fn):
+    """Serialise store access across pipeline lanes (recovery-safe).
+
+    The department pipeline touches stores from parallel lanes;
+    one RLock per store keeps multi-statement writes atomic while
+    different stores/departments never wait on each other.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 __all__ = [
     "INCOME_BANDS",
@@ -271,6 +289,8 @@ class PassportStore:
 
     def __init__(self, db_path: str = "", *, store=None) -> None:
         self._db: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+        self.db_path = db_path or _default_db()
         self._port = None
         try:
             path = db_path or _default_db()
@@ -310,7 +330,11 @@ class PassportStore:
                         "id", "passport_id", "vault_id", "label"))})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            self._lock = threading.RLock()
+            self.db_path = path
+            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA busy_timeout=5000")
             self._db.row_factory = sqlite3.Row
             self._db.execute(_PASSPORTS_DDL)
             # Migration for pre-existing DBs: attested_at (Zillow pattern).
@@ -332,6 +356,7 @@ class PassportStore:
 
     # ── assembly ──
 
+    @_store_locked
     def generate(self, owner_name: str = "", *,
                  memory: dict | None = None,
                  income_band: str = "",
@@ -397,6 +422,7 @@ class PassportStore:
             _log.warning("passport generate failed", exc_info=True)
             return None
 
+    @_store_locked
     def get(self, passport_id: str) -> RentalPassport | None:
         try:
             if self._port is not None:
@@ -466,6 +492,7 @@ class PassportStore:
             record_failure("passport.get", exc)
             return None
 
+    @_store_locked
     def list(self) -> list[RentalPassport]:
         try:
             if self._port is not None:
@@ -488,6 +515,7 @@ class PassportStore:
             record_failure("passport.list", exc)
             return []
 
+    @_store_locked
     def default(self) -> RentalPassport | None:
         items = self.list()
         return items[0] if items else None
@@ -504,6 +532,7 @@ class PassportStore:
                              (time.time(), passport_id))
             self._db.commit()
 
+    @_store_locked
     def set_income_band(self, passport_id: str, band: str) -> bool:
         try:
             band = (band or "").strip().lower()
@@ -524,6 +553,7 @@ class PassportStore:
             record_failure("passport.set_income_band", exc)
             return False
 
+    @_store_locked
     def set_kyc(self, passport_id: str, summary: str) -> bool:
         try:
             if self._port is not None:
@@ -543,6 +573,7 @@ class PassportStore:
             record_failure("passport.set_kyc", exc)
             return False
 
+    @_store_locked
     def add_history(self, passport_id: str, address: str, landlord: str = "",
                     years: str = "", note: str = "") -> bool:
         try:
@@ -571,6 +602,7 @@ class PassportStore:
             record_failure("passport.add_history", exc)
             return False
 
+    @_store_locked
     def add_reference(self, passport_id: str, name: str, relationship: str = "",
                       contact_ref: str = "") -> bool:
         """contact_ref is a vault/contact reference ID — never a raw number."""
@@ -600,6 +632,7 @@ class PassportStore:
             record_failure("passport.add_reference", exc)
             return False
 
+    @_store_locked
     def add_doc_ref(self, passport_id: str, vault_id: str,
                     label: str = "") -> bool:
         """Store a vault *reference* only. The vault is never opened here."""
@@ -629,6 +662,7 @@ class PassportStore:
 
     # ── export ──
 
+    @_store_locked
     def reattest(self, passport_id: str) -> bool:
         """Renew the 30-day attestation (Zillow pattern: reports pulled
         fresh at the start of the reuse period)."""
@@ -649,6 +683,7 @@ class PassportStore:
             record_failure("passport.reattest", exc)
             return False
 
+    @_store_locked
     def export_text(self, passport_id: str) -> str:
         """Shareable tenant summary. Contains bands and reference IDs —
         no exact income, no secrets, no raw contacts."""

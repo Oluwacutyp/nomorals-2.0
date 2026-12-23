@@ -2865,7 +2865,12 @@ class MissionRunner:
         ``(mission, status, error)``: DONE when verification passes, FAILED
         with a concrete reason when it does not — a failed verification is
         never a silent success. Missions without criteria keep the
-        historical direct path (no VERIFYING detour).
+        historical direct path (no VERIFYING detour, nothing blocks
+        completion), but the completion is honestly recorded as
+        ``not_verified`` in ``state["verification"]`` — a DONE earned on
+        step completion alone must never be indistinguishable from a
+        DONE that passed acceptance verification (or from a mission
+        that never reached the gate at all).
 
         The os import is lazy and dynamic (``importlib``): missions (L5)
         must not import os (L6) statically — see
@@ -2873,6 +2878,17 @@ class MissionRunner:
         """
         acceptance = mission.acceptance
         if not acceptance:
+            mission.state["verification"] = {
+                "passed": None,
+                "status": "not_verified",
+                "reason": ("no acceptance criteria supplied — completion "
+                           "rests on step completion alone"),
+                "criteria": [],
+                "required_criteria_failed": [],
+                "artifact_types": {"required": [], "present": [],
+                                   "missing": []},
+            }
+            self.store.save(mission)
             return mission, MissionStatus.DONE, error
         updated = self._os_transition(mission.id, "VERIFYING",
                                       "acceptance verification")

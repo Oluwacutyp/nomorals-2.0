@@ -16,6 +16,7 @@ Only the standard library is imported.
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Protocol, runtime_checkable
 
 from .store import DOMAIN_DESCRIPTORS, extract_axis_values
@@ -69,6 +70,7 @@ class DescriptorAdapter:
 PassthroughAdapter = DescriptorAdapter
 
 _REGISTRY: dict[str, Any] = {}
+_REGISTRY_LOCK = threading.RLock()
 
 
 def _register_builtins() -> None:
@@ -88,26 +90,30 @@ def register_adapter(domain: str, adapter: Any) -> None:
     """
     if not hasattr(adapter, "describe") or not hasattr(adapter, "extract"):
         raise TypeError("adapter must provide describe() and extract(item)")
-    _REGISTRY[domain] = adapter
+    with _REGISTRY_LOCK:
+        _REGISTRY[domain] = adapter
 
 
 def get_adapter(domain: str) -> Any | None:
     """The adapter for ``domain``, or ``None`` when unknown."""
-    if domain in _REGISTRY:
-        return _REGISTRY[domain]
-    if domain in DOMAIN_DESCRIPTORS:
-        adapter = DescriptorAdapter(domain)
-        _REGISTRY[domain] = adapter
-        return adapter
+    with _REGISTRY_LOCK:
+        if domain in _REGISTRY:
+            return _REGISTRY[domain]
+        if domain in DOMAIN_DESCRIPTORS:
+            adapter = DescriptorAdapter(domain)
+            _REGISTRY[domain] = adapter
+            return adapter
     return None
 
 
 def list_adapters() -> list[str]:
     """Domains with a registered adapter."""
-    return sorted(_REGISTRY)
+    with _REGISTRY_LOCK:
+        return sorted(_REGISTRY)
 
 
 def reset_adapters() -> None:
     """Restore the built-in passthrough registry (tests / fresh state)."""
-    _REGISTRY.clear()
-    _register_builtins()
+    with _REGISTRY_LOCK:
+        _REGISTRY.clear()
+        _register_builtins()

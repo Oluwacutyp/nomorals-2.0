@@ -332,7 +332,15 @@ class DailyBatchStore:
                                  "feedback")})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            # Lane-ready store: many groups/surfaces share one
+            # file without lock starvation — WAL readers never
+            # wait behind a writer, busy_timeout absorbs writer
+            # contention, connections may cross lane threads.
+            self._db = sqlite3.connect(
+                path, timeout=30.0, check_same_thread=False)
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA busy_timeout=30000")
+            self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.row_factory = sqlite3.Row
             self._db.execute(_CANDIDATES_DDL)
             self._db.execute(_BATCHES_DDL)

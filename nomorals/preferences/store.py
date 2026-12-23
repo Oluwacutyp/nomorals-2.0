@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any
@@ -213,6 +214,14 @@ class PreferenceStore:
     def __init__(self, path: str | None = None, *, port: Any = None) -> None:
         self.path = path
         self._lock = threading.RLock()
+        self.recovered_from_corruption = False
+        self.corrupt_backup = ""
+        # Weights cache: ranking scores many candidates against the
+        # same weights; without this every candidate was a DB read.
+        # Invalidated on every weight mutation through this store;
+        # the reader's mtime reload covers other processes.
+        self._weights_cache: dict[tuple[str, str],
+                                  dict[str, dict[str, float]]] = {}
         self._port: Any = None
         self._is_json = bool(path and str(path).lower().endswith(".json"))
         if self._is_json:
@@ -266,9 +275,21 @@ class PreferenceStore:
             self._open_sqlite(":memory:")
 
     def _open_sqlite(self, db_path: str) -> None:
+        if db_path != ":memory:":
+            parent = os.path.dirname(os.path.abspath(db_path))
+            os.makedirs(parent, exist_ok=True)
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
+            # WAL + busy-timeout: lane-parallel readers/writers and a
+            # second process (chat + CLI) must not serialise into
+            # "database is locked" failures.
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA busy_timeout=5000")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.Error:
+                pass
             self._conn.executescript(_PREFS_DDL)
             self._conn.commit()
             self._migrate_person_dimension(self._conn)
@@ -328,7 +349,18 @@ class PreferenceStore:
         try:
             with open(self.path, encoding="utf-8") as fh:
                 raw = json.load(fh)
+        except FileNotFoundError:
+            return
         except (OSError, ValueError):
+            # Corrupt store: preserve the evidence instead of silently
+            # starting empty and overwriting it on the next save.
+            self.recovered_from_corruption = True
+            try:
+                backup = f"{self.path}.corrupt-{int(time.time())}"
+                os.replace(str(self.path), backup)
+                self.corrupt_backup = backup
+            except OSError:
+                self.corrupt_backup = ""
             return
         if not isinstance(raw, dict):
             return
@@ -350,7 +382,8 @@ class PreferenceStore:
                         if not isinstance(values, dict):
                             continue
                         for value, weight in values.items():
-                            if isinstance(weight, (int, float)):
+                            if isinstance(weight, (int, float)) \
+                                    and not isinstance(weight, bool):
                                 self._weights.setdefault(
                                     str(person), {}).setdefault(
                                     str(domain), {}).setdefault(
@@ -366,12 +399,23 @@ class PreferenceStore:
             parent = os.path.dirname(str(self.path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            tmp = str(self.path) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"weights": self._weights,
-                           "signals": self._signals}, fh,
-                          ensure_ascii=False)
-            os.replace(tmp, str(self.path))
+            # Unique temp name: a fixed ".tmp" collides when two
+            # processes/threads save at once and one replaces a
+            # half-written file.
+            fd, tmp = tempfile.mkstemp(
+                dir=parent or ".", prefix=".prefs-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump({"weights": self._weights,
+                               "signals": self._signals}, fh,
+                              ensure_ascii=False)
+                os.replace(tmp, str(self.path))
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         except OSError as exc:
             _log.debug("store._save_json failed", exc_info=True)
 
@@ -397,11 +441,19 @@ class PreferenceStore:
         if domain not in DOMAIN_DESCRIPTORS:
             return {}
         person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        with self._lock:
+            cached = self._weights_cache.get((domain, person))
+            if cached is not None:
+                return {axis: dict(values)
+                        for axis, values in cached.items()}
         if self._is_json:
             with self._lock:
-                return {axis: dict(values)
-                        for axis, values in
-                        self._weights.get(person, {}).get(domain, {}).items()}
+                out = {axis: dict(values)
+                       for axis, values in
+                       self._weights.get(person, {}).get(domain, {}).items()}
+                self._weights_cache[(domain, person)] = {
+                    axis: dict(values) for axis, values in out.items()}
+                return out
         if self._port is not None:
             # The seam shape is carry-v1: the composite key
             # (person, domain, axis, value) lives in the document _id,
@@ -413,16 +465,26 @@ class PreferenceStore:
                 if row["domain"] == domain and \
                         str(row.get("person_id") or DEFAULT_PERSON_ID) == person:
                     out.setdefault(row["axis"], {})[row["value"]] = float(row["weight"])
+            with self._lock:
+                self._weights_cache[(domain, person)] = {
+                    axis: dict(values) for axis, values in out.items()}
             return out
         with self._lock:
             rows = self._conn.execute(
                 "SELECT axis, value, weight FROM preferences "
                 "WHERE domain = ? AND person_id = ?",
                 (domain, person)).fetchall()
-        out: dict[str, dict[str, float]] = {}
+        out = {}
         for row in rows:
             out.setdefault(row["axis"], {})[row["value"]] = float(row["weight"])
+        with self._lock:
+            self._weights_cache[(domain, person)] = {
+                axis: dict(values) for axis, values in out.items()}
         return out
+
+    def _invalidate_weights(self, domain: str, person: str) -> None:
+        with self._lock:
+            self._weights_cache.pop((domain, person), None)
 
     def weights(self, domain: str,
                 person_id: str = DEFAULT_PERSON_ID) -> dict[str, dict[str, float]]:
@@ -471,22 +533,159 @@ class PreferenceStore:
                     domain, {}).setdefault(axis, {})
                 bucket[norm] = float(bucket.get(norm, 0.0)) + float(delta)
                 self._save_json()
+                self._invalidate_weights(domain, person)
                 return bucket[norm]
             if self._port is not None:
                 new = self.get_weight(domain, axis, norm, person) + float(delta)
                 self._port.tables["preferences"].put(
                     {"domain": domain, "axis": axis, "value": norm,
                      "weight": new, "person_id": person})
+                self._invalidate_weights(domain, person)
                 return new
-            current = self.get_weight(domain, axis, norm, person)
-            new = current + float(delta)
-            self._conn.execute(
+            # Atomic increment in SQL: a read-then-write loses updates
+            # when another process teaches taste concurrently.
+            row = self._conn.execute(
                 "INSERT INTO preferences (domain, axis, value, weight, person_id)"
                 " VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, axis, value, person_id)"
-                " DO UPDATE SET weight = excluded.weight",
-                (domain, axis, norm, new, person))
+                " DO UPDATE SET weight = preferences.weight + excluded.weight"
+                " RETURNING weight",
+                (domain, axis, norm, float(delta), person)).fetchone()
             self._conn.commit()
-            return new
+            self._invalidate_weights(domain, person)
+            return float(row["weight"]) if row else float(delta)
+
+    def apply_signal(self, domain: str, values: dict[str, list[str]],
+                     delta: float, item: Any, approve: bool,
+                     source: str = "",
+                     person_id: str = DEFAULT_PERSON_ID
+                     ) -> dict[str, dict[str, float]]:
+        """Apply one signal's weight updates + log row as one unit.
+
+        The old path committed once per (axis, value) plus once for
+        the log — a 6-axis signal was 7 serial commits, and a crash
+        mid-way left weights updated with no signal row (or the
+        reverse). SQLite now does it in a single transaction; JSON
+        in a single atomic save. Returns ``{axis: {value: new}}``.
+        """
+        descriptor = DOMAIN_DESCRIPTORS.get(domain)
+        if descriptor is None:
+            return {}
+        person = (person_id or DEFAULT_PERSON_ID).strip() \
+            or DEFAULT_PERSON_ID
+        clean: list[tuple[str, str]] = []
+        for axis, axis_values in values.items():
+            if axis not in descriptor["axes"]:
+                continue
+            for value in axis_values:
+                norm = _normalise_value(value)
+                if norm:
+                    clean.append((axis, norm))
+        try:
+            item_json = json.dumps(item, default=str,
+                                   ensure_ascii=False)[:2000]
+        except (TypeError, ValueError):
+            item_json = "{}"
+        updates: dict[str, dict[str, float]] = {}
+        with self._lock:
+            if self._is_json:
+                for axis, norm in clean:
+                    bucket = self._weights.setdefault(
+                        person, {}).setdefault(domain, {}).setdefault(
+                        axis, {})
+                    bucket[norm] = float(bucket.get(norm, 0.0)) \
+                        + float(delta)
+                    updates.setdefault(axis, {})[norm] = bucket[norm]
+                self._signals.append({
+                    "domain": domain, "item": item,
+                    "approve": bool(approve), "delta": float(delta),
+                    "source": source, "person_id": person,
+                    "created_at": time.time()})
+                self._save_json()
+                self._invalidate_weights(domain, person)
+                return updates
+            if self._port is not None:
+                for axis, norm in clean:
+                    new = self.get_weight(domain, axis, norm, person) \
+                        + float(delta)
+                    self._port.tables["preferences"].put(
+                        {"domain": domain, "axis": axis, "value": norm,
+                         "weight": new, "person_id": person})
+                    updates.setdefault(axis, {})[norm] = new
+                self._port.tables["preference_signals"].put({
+                    "id": self._port.next_id("preference_signals"),
+                    "domain": domain, "item_json": item_json,
+                    "approve": 1 if approve else 0,
+                    "delta": float(delta), "source": source,
+                    "person_id": person, "created_at": time.time()})
+                self._invalidate_weights(domain, person)
+                return updates
+            try:
+                for axis, norm in clean:
+                    row = self._conn.execute(
+                        "INSERT INTO preferences (domain, axis, value,"
+                        " weight, person_id) VALUES (?, ?, ?, ?, ?)"
+                        " ON CONFLICT(domain, axis, value, person_id)"
+                        " DO UPDATE SET weight = preferences.weight"
+                        " + excluded.weight RETURNING weight",
+                        (domain, axis, norm, float(delta),
+                         person)).fetchone()
+                    updates.setdefault(axis, {})[norm] = float(
+                        row["weight"]) if row else float(delta)
+                self._conn.execute(
+                    "INSERT INTO preference_signals (domain, item_json,"
+                    " approve, delta, source, person_id, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (domain, item_json, 1 if approve else 0,
+                     float(delta), source, person, time.time()))
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            self._invalidate_weights(domain, person)
+            return updates
+
+    def signal_counts(self, person_id: str | None = DEFAULT_PERSON_ID
+                      ) -> dict[str, int]:
+        """Signal count per domain in one pass (status surface).
+
+        ``_domain_summary`` used to load every signal row once per
+        domain — 8 full scans to render one status frame.
+        """
+        counts = {domain: 0 for domain in DOMAIN_DESCRIPTORS}
+        if self._is_json:
+            with self._lock:
+                rows = list(self._signals)
+            for row in rows:
+                if person_id is not None and str(
+                        row.get("person_id") or DEFAULT_PERSON_ID) \
+                        != person_id:
+                    continue
+                if row.get("domain") in counts:
+                    counts[row["domain"]] += 1
+            return counts
+        if self._port is not None:
+            for row in self._port.tables["preference_signals"].find(None):
+                if person_id is not None and str(
+                        row.get("person_id") or DEFAULT_PERSON_ID) \
+                        != person_id:
+                    continue
+                if row.get("domain") in counts:
+                    counts[row["domain"]] += 1
+            return counts
+        with self._lock:
+            if person_id is None:
+                rows = self._conn.execute(
+                    "SELECT domain, COUNT(*) AS n FROM"
+                    " preference_signals GROUP BY domain").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT domain, COUNT(*) AS n FROM"
+                    " preference_signals WHERE person_id = ?"
+                    " GROUP BY domain", (person_id,)).fetchall()
+        for row in rows:
+            if row["domain"] in counts:
+                counts[row["domain"]] = int(row["n"])
+        return counts
 
     # ── signals log ──────────────────────────────────────────────
     def log_signal(self, domain: str, item: Any, approve: bool,
@@ -667,6 +866,7 @@ class PreferenceStore:
                                          and str(s.get("person_id")
                                                  or DEFAULT_PERSON_ID) == person)]
                 self._save_json()
+                self._invalidate_weights(domain, person)
                 return {"weights": weights,
                         "signals": before - len(self._signals)}
             if self._port is not None:
@@ -686,6 +886,7 @@ class PreferenceStore:
                         continue
                     self._port.tables["preference_signals"].delete(row["id"])
                     signals += 1
+                self._invalidate_weights(domain, person)
                 return {"weights": weights, "signals": signals}
             cur = self._conn.execute(
                 "DELETE FROM preferences WHERE domain = ? AND person_id = ?",
@@ -696,6 +897,7 @@ class PreferenceStore:
                 (domain, person))
             signals = cur.rowcount
             self._conn.commit()
+            self._invalidate_weights(domain, person)
             return {"weights": weights, "signals": signals}
 
     def close(self) -> None:

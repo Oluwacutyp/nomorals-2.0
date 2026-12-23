@@ -14,6 +14,7 @@ billing.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -35,7 +36,10 @@ class EnergyLedger:
 
     def __init__(self) -> None:
         # task_type -> {"count": int, "total_s": float, "total_mem_mb": float}
+        # Lock-guarded: parallel poll/complete lanes record and read
+        # concurrently; a torn count is a wrong energy estimate.
         self._stats: dict[str, dict[str, float]] = {}
+        self._lock = threading.Lock()
 
     def record(self, task_type: str, duration_s: float,
                mem_mb: float = 0.0) -> None:
@@ -45,17 +49,19 @@ class EnergyLedger:
                 return
             d = max(0.0, float(duration_s))
             m = max(0.0, float(mem_mb))
-            st = self._stats.setdefault(
-                str(task_type), {"count": 0.0, "total_s": 0.0,
-                                 "total_mem_mb": 0.0})
-            st["count"] += 1.0
-            st["total_s"] += d
-            st["total_mem_mb"] += m
+            with self._lock:
+                st = self._stats.setdefault(
+                    str(task_type), {"count": 0.0, "total_s": 0.0,
+                                     "total_mem_mb": 0.0})
+                st["count"] += 1.0
+                st["total_s"] += d
+                st["total_mem_mb"] += m
         except (TypeError, ValueError) as exc:
             _log.debug("energy.record failed", exc_info=True)
 
     def avg_duration_s(self, task_type: str) -> float | None:
-        st = self._stats.get(str(task_type))
+        with self._lock:
+            st = dict(self._stats.get(str(task_type)) or {}) or None
         if not st or st["count"] <= 0:
             return None
         return st["total_s"] / st["count"]
@@ -84,6 +90,8 @@ class EnergyLedger:
         return total
 
     def summary(self) -> dict[str, Any]:
+        with self._lock:
+            snapshot = {t: dict(st) for t, st in self._stats.items()}
         return {
             t: {
                 "runs": int(st["count"]),
@@ -93,9 +101,10 @@ class EnergyLedger:
                     self.estimated_wh(t, st["total_mem_mb"] / st["count"])
                     or 0.0, 4),
             }
-            for t, st in sorted(self._stats.items())
+            for t, st in sorted(snapshot.items())
             if st["count"] > 0
         }
 
     def clear(self) -> None:
-        self._stats.clear()
+        with self._lock:
+            self._stats.clear()

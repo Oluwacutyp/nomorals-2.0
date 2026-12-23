@@ -30,6 +30,16 @@ quality for a week.
 The keyword lane (SQLite FTS5, :class:`nomorals.storage.fts.FTSIndex`) is
 untouched: semantic recall complements it, it does not replace it. Vectors
 blur exact identifiers; FTS catches them.
+
+Embedder spaces: vectors from different embedders (hashing fallback vs a
+semantic provider, or two providers) fitted to the same dimension are NOT
+comparable. ``put``/``search`` therefore accept a ``space`` tag (see
+:meth:`nomorals.memory.embeddings.Embedder.last_space`); a search with a
+space only returns vectors stored under that space, plus legacy untagged
+rows (``""``/``"default"``, written before tagging existed — unknown
+provenance, kept recallable and re-tagged on rewrite/repair rather than
+orphaned). Omitting ``space`` preserves the historical unfiltered
+behaviour for callers that do not track embedder identity.
 """
 
 from __future__ import annotations
@@ -101,6 +111,15 @@ def _normalize(vector: Sequence[float]) -> list[float]:
     return [v / norm for v in values]
 
 
+#: Stored tags that mean "written before space tagging existed".
+_UNTAGGED = ("", "default")
+
+
+def _space_matches(stored: str, wanted: str) -> bool:
+    stored = stored or ""
+    return not wanted or stored == wanted or stored in _UNTAGGED
+
+
 def _pack_f32(values: Sequence[float]) -> bytes:
     """sqlite-vec wire format for float32 vectors: raw little-endian floats."""
     return struct.pack(f"<{len(values)}f", *values)
@@ -145,13 +164,20 @@ class VectorBackend(ABC):
 
     # ── writes ───────────────────────────────────────────────────────────
     @abstractmethod
-    def put(self, vector: Sequence[float], owner_id: str) -> str:
-        """Store one vector; returns the backend's record id."""
+    def put(self, vector: Sequence[float], owner_id: str, *,
+            space: str = "") -> str:
+        """Store one vector; returns the backend's record id.
+
+        ``space`` tags which embedder produced the vector; searches
+        carrying a space never compare against other spaces.
+        """
         ...  # pragma: no cover - contract only
 
-    def put_many(self, items: Sequence[tuple[Sequence[float], str]]) -> list[str]:
+    def put_many(self, items: Sequence[tuple[Sequence[float], str]], *,
+                 space: str = "") -> list[str]:
         """Store several ``(vector, owner_id)`` pairs. Defaults to one-by-one."""
-        return [self.put(vector, owner_id) for vector, owner_id in items]
+        return [self.put(vector, owner_id, space=space)
+                for vector, owner_id in items]
 
     @abstractmethod
     def delete(self, record_id: str) -> int:
@@ -166,9 +192,15 @@ class VectorBackend(ABC):
     # ── reads ────────────────────────────────────────────────────────────
     @abstractmethod
     def search(
-        self, vector: Sequence[float], *, limit: int = 10, min_score: float = -1.0
+        self, vector: Sequence[float], *, limit: int = 10,
+        min_score: float = -1.0, space: str = ""
     ) -> list[VectorHit]:
-        """Top-``limit`` neighbours by cosine similarity, best first."""
+        """Top-``limit`` neighbours by cosine similarity, best first.
+
+        With ``space`` set, only vectors stored under that embedder
+        space (plus legacy untagged rows) are compared — cross-space
+        cosine scores are meaningless and must not pollute ranking.
+        """
         ...  # pragma: no cover - contract only
 
     @abstractmethod
@@ -210,17 +242,20 @@ class LegacyStoreBackend(VectorBackend):
     def available(cls) -> tuple[bool, str]:
         return (True, "built in — no extra dependency")
 
-    def put(self, vector: Sequence[float], owner_id: str) -> str:
+    def put(self, vector: Sequence[float], owner_id: str, *,
+            space: str = "") -> str:
+        # The legacy store's model column IS the space tag.
         return self._store.put(
             self._truncate(vector), owner_type=self.owner_type,
-            owner_id=str(owner_id), model=self.model
+            owner_id=str(owner_id), model=space or self.model
         )
 
-    def put_many(self, items: Sequence[tuple[Sequence[float], str]]) -> list[str]:
+    def put_many(self, items: Sequence[tuple[Sequence[float], str]], *,
+                 space: str = "") -> list[str]:
         return self._store.put_many(
             [(self._truncate(vector), self.owner_type, str(owner_id))
              for vector, owner_id in items],
-            model=self.model,
+            model=space or self.model,
         )
 
     def delete(self, record_id: str) -> int:
@@ -230,10 +265,21 @@ class LegacyStoreBackend(VectorBackend):
         return self._store.delete_owner(self.owner_type, str(owner_id))
 
     def search(
-        self, vector: Sequence[float], *, limit: int = 10, min_score: float = -1.0
+        self, vector: Sequence[float], *, limit: int = 10,
+        min_score: float = -1.0, space: str = ""
     ) -> list[VectorHit]:
+        # Space filtering happens after scoring, so fetch every row
+        # that can pass the filter — filtering a top-`limit` slice
+        # would silently return fewer neighbours than exist.
+        fetch = limit
+        if space:
+            fetch = max(limit, int(self._db.scalar(
+                f'SELECT COUNT(*) FROM "{VectorStore.TABLE}" '
+                "WHERE owner_type = ? AND "
+                "(COALESCE(model, '') IN ('', 'default') OR model = ?)",
+                (self.owner_type, space), default=0)))
         hits = self._store.search(
-            self._truncate(vector), limit=limit, owner_type=self.owner_type,
+            self._truncate(vector), limit=fetch, owner_type=self.owner_type,
             min_score=min_score
         )
         return [
@@ -245,7 +291,8 @@ class LegacyStoreBackend(VectorBackend):
                 model=h.model,
             )
             for h in hits
-        ]
+            if _space_matches(h.model, space)
+        ][:limit]
 
     def count(self) -> int:
         rows = self._db.query(
@@ -255,7 +302,17 @@ class LegacyStoreBackend(VectorBackend):
         return int(rows[0]["n"]) if rows else 0
 
     def stats_snapshot(self) -> dict[str, Any]:
-        return {"backend": self.name, **self._store.stats_snapshot()}
+        spaces: dict[str, int] = {}
+        try:
+            for row in self._db.query(
+                    f'SELECT model, COUNT(*) AS n FROM "{VectorStore.TABLE}" '
+                    "WHERE owner_type = ? GROUP BY model",
+                    (self.owner_type,)):
+                spaces[str(row["model"])] = int(row["n"])
+        except Exception:  # noqa: BLE001 — stats never break recall
+            spaces = {}
+        return {"backend": self.name, "spaces": spaces,
+                **self._store.stats_snapshot()}
 
 
 # ── sqlite-vec: the primary backend ──────────────────────────────────────────
@@ -305,6 +362,11 @@ class SqliteVecBackend(VectorBackend):
 
     name = "sqlite-vec"
     _TABLE_PREFIX = "memory_vec_"
+    #: Side table mapping (dim, rowid) -> embedder space tag. vec0
+    #: tables have no room for per-row metadata beyond the partition
+    #: key, so the tag lives here; rows absent from it are legacy
+    #: untagged vectors.
+    _SPACES_TABLE = "memory_vec_spaces"
 
     def __init__(self, db: Database, *, owner_type: str = "memory", model: str = "default",
                  truncate_dims: int = 0) -> None:
@@ -364,21 +426,57 @@ class SqliteVecBackend(VectorBackend):
                 out.append((row["name"], int(suffix)))
         return out
 
+    def _ensure_spaces_table(self) -> None:
+        self._db.execute(
+            f'CREATE TABLE IF NOT EXISTS "{self._SPACES_TABLE}" ('
+            "dim INTEGER NOT NULL, rowid INTEGER NOT NULL, "
+            "space TEXT NOT NULL, PRIMARY KEY (dim, rowid))"
+        )
+
+    def _space_of(self, dim: int) -> dict[int, str]:
+        if not self._db.table_exists(self._SPACES_TABLE):
+            return {}
+        return {
+            int(row["rowid"]): str(row["space"])
+            for row in self._db.query(
+                f'SELECT rowid, space FROM "{self._SPACES_TABLE}" '
+                "WHERE dim = ?", (dim,))
+        }
+
     # ── writes ───────────────────────────────────────────────────────────
-    def put(self, vector: Sequence[float], owner_id: str) -> str:
+    def put(self, vector: Sequence[float], owner_id: str, *,
+            space: str = "") -> str:
         values = _normalize(self._truncate(vector))
         table = self._table(len(values))
         cursor = self._db.execute(
             f'INSERT INTO "{table}" (owner_id, embedding) VALUES (?, ?)',
             (str(owner_id), _pack_f32(values)),
         )
+        rowid = int(cursor.lastrowid or 0)
+        self._ensure_spaces_table()
+        if space:
+            self._db.execute(
+                f'INSERT OR REPLACE INTO "{self._SPACES_TABLE}" '
+                "(dim, rowid, space) VALUES (?, ?, ?)",
+                (len(values), rowid, space),
+            )
+        else:
+            # Rowids can be reused after deletes; an untagged write
+            # must not inherit a previous row's tag.
+            self._db.execute(
+                f'DELETE FROM "{self._SPACES_TABLE}" '
+                "WHERE dim = ? AND rowid = ?",
+                (len(values), rowid),
+            )
         self.stats["puts"] += 1
-        return str(cursor.lastrowid or 0)
+        return str(rowid)
 
-    def put_many(self, items: Sequence[tuple[Sequence[float], str]]) -> list[str]:
+    def put_many(self, items: Sequence[tuple[Sequence[float], str]], *,
+                 space: str = "") -> list[str]:
         # vec0 has no UPSERT and executemany() cannot report per-row rowids,
         # so batch by dimension and insert row-by-row: correct beats clever.
-        return [self.put(vector, owner_id) for vector, owner_id in items]
+        return [self.put(vector, owner_id, space=space)
+                for vector, owner_id in items]
 
     def delete(self, record_id: str) -> int:
         self._ensure_loaded()
@@ -390,12 +488,23 @@ class SqliteVecBackend(VectorBackend):
         for table, _ in self._tables():
             cursor = self._db.execute(f'DELETE FROM "{table}" WHERE rowid = ?', (rowid,))
             total += cursor.rowcount
+        if self._db.table_exists(self._SPACES_TABLE):
+            self._db.execute(
+                f'DELETE FROM "{self._SPACES_TABLE}" WHERE rowid = ?',
+                (rowid,))
         return total
 
     def delete_owner(self, owner_id: str) -> int:
         self._ensure_loaded()
         total = 0
-        for table, _ in self._tables():
+        for table, dim in self._tables():
+            if self._db.table_exists(self._SPACES_TABLE):
+                self._db.execute(
+                    f'DELETE FROM "{self._SPACES_TABLE}" WHERE dim = ? '
+                    f'AND rowid IN (SELECT rowid FROM "{table}" '
+                    "WHERE owner_id = ?)",
+                    (dim, str(owner_id)),
+                )
             cursor = self._db.execute(
                 f'DELETE FROM "{table}" WHERE owner_id = ?', (str(owner_id),)
             )
@@ -404,7 +513,8 @@ class SqliteVecBackend(VectorBackend):
 
     # ── reads ────────────────────────────────────────────────────────────
     def search(
-        self, vector: Sequence[float], *, limit: int = 10, min_score: float = -1.0
+        self, vector: Sequence[float], *, limit: int = 10,
+        min_score: float = -1.0, space: str = ""
     ) -> list[VectorHit]:
         if limit <= 0:
             return []
@@ -414,13 +524,32 @@ class SqliteVecBackend(VectorBackend):
         self._ensure_loaded()
         if not self._db.table_exists(table):
             return []
+        # Space filtering is post-scoring: fetch every row that can
+        # pass the filter (matching space + legacy untagged) so
+        # filtering cannot silently shrink the result set, without
+        # giving up KNN for the common single-space store.
+        fetch = limit
+        if space:
+            total = int(self._db.scalar(
+                f'SELECT COUNT(*) FROM "{table}"', default=0))
+            other = 0
+            if self._db.table_exists(self._SPACES_TABLE):
+                other = int(self._db.scalar(
+                    f'SELECT COUNT(*) FROM "{self._SPACES_TABLE}" '
+                    "WHERE dim = ? AND space != ?",
+                    (len(values), space), default=0))
+            fetch = max(limit, total - other)
         rows = self._db.query(
             f'SELECT rowid AS vid, owner_id, distance FROM "{table}" '
             "WHERE embedding MATCH ? AND k = ?",
-            (_pack_f32(values), limit),
+            (_pack_f32(values), fetch),
         )
+        spaces = self._space_of(len(values)) if space else {}
         hits: list[VectorHit] = []
         for row in rows:
+            stored_space = spaces.get(int(row["vid"]), "")
+            if not _space_matches(stored_space, space):
+                continue
             score = max(-1.0, min(1.0, 1.0 - float(row["distance"])))
             if score < min_score:
                 continue
@@ -430,9 +559,11 @@ class SqliteVecBackend(VectorBackend):
                     owner_type=self.owner_type,
                     owner_id=str(row["owner_id"]),
                     score=score,
-                    model=self.model,
+                    model=stored_space or self.model,
                 )
             )
+            if len(hits) >= limit:
+                break
         self.stats["searches"] += 1
         self.stats["search_seconds"] += time.perf_counter() - started
         return hits
@@ -445,11 +576,18 @@ class SqliteVecBackend(VectorBackend):
         return total
 
     def stats_snapshot(self) -> dict[str, Any]:
+        spaces: dict[str, int] = {}
+        if self._db.table_exists(self._SPACES_TABLE):
+            for row in self._db.query(
+                    f'SELECT space, COUNT(*) AS n FROM "{self._SPACES_TABLE}" '
+                    "GROUP BY space"):
+                spaces[str(row["space"])] = int(row["n"])
         return {
             **self.stats,
             "backend": self.name,
             "tables": [name for name, _ in self._tables()],
             "truncate_dims": self.truncate_dims,
+            "spaces": spaces,
         }
 
 
@@ -520,8 +658,17 @@ class USearchBackend(VectorBackend):
         self._db.execute(
             f'CREATE TABLE IF NOT EXISTS "{self._KEYS_TABLE}" ('
             "ukey INTEGER NOT NULL, dim INTEGER NOT NULL, "
-            "owner_id TEXT NOT NULL, PRIMARY KEY (ukey, dim))"
+            "owner_id TEXT NOT NULL, space TEXT NOT NULL DEFAULT '', "
+            "PRIMARY KEY (ukey, dim))"
         )
+        # Migrate pre-tagging databases: rows written before the space
+        # column existed are legacy untagged (''), kept recallable.
+        columns = {str(r["name"]) for r in self._db.query(
+            f'PRAGMA table_info("{self._KEYS_TABLE}")')}
+        if "space" not in columns:
+            self._db.execute(
+                f'ALTER TABLE "{self._KEYS_TABLE}" '
+                "ADD COLUMN space TEXT NOT NULL DEFAULT ''")
 
     def _index_file(self, dim: int) -> str | None:
         return f"{self._path}.{dim}" if self._path else None
@@ -556,10 +703,12 @@ class USearchBackend(VectorBackend):
         return list(range(start + 1, start + 1 + n))
 
     # ── writes ───────────────────────────────────────────────────────────
-    def put(self, vector: Sequence[float], owner_id: str) -> str:
-        return self.put_many([(vector, owner_id)])[0]
+    def put(self, vector: Sequence[float], owner_id: str, *,
+            space: str = "") -> str:
+        return self.put_many([(vector, owner_id)], space=space)[0]
 
-    def put_many(self, items: Sequence[tuple[Sequence[float], str]]) -> list[str]:
+    def put_many(self, items: Sequence[tuple[Sequence[float], str]], *,
+                 space: str = "") -> list[str]:
         materialized = [(v, oid) for v, oid in items]
         if not materialized:
             return []
@@ -574,8 +723,10 @@ class USearchBackend(VectorBackend):
             matrix = _np.asarray([r[0] for r in rows], dtype=_np.float32)
             index.add(_np.asarray(keys, dtype=_np.uint64), matrix)
             self._db.executemany(
-                f'INSERT INTO "{self._KEYS_TABLE}" (ukey, dim, owner_id) VALUES (?, ?, ?)',
-                [(key, dim, owner_id) for key, (_, owner_id) in zip(keys, rows, strict=True)],
+                f'INSERT INTO "{self._KEYS_TABLE}" '
+                "(ukey, dim, owner_id, space) VALUES (?, ?, ?, ?)",
+                [(key, dim, owner_id, space)
+                 for key, (_, owner_id) in zip(keys, rows, strict=True)],
             )
             self._save(dim)
             ids.extend(str(key) for key in keys)
@@ -623,7 +774,8 @@ class USearchBackend(VectorBackend):
 
     # ── reads ────────────────────────────────────────────────────────────
     def search(
-        self, vector: Sequence[float], *, limit: int = 10, min_score: float = -1.0
+        self, vector: Sequence[float], *, limit: int = 10,
+        min_score: float = -1.0, space: str = ""
     ) -> list[VectorHit]:
         if limit <= 0:
             return []
@@ -640,19 +792,31 @@ class USearchBackend(VectorBackend):
         if size == 0:
             return []
         query = _np.asarray([values], dtype=_np.float32)
-        matches = index.search(query, min(limit, size))
+        # Space filtering is post-scoring: fetch every key that can
+        # pass the filter so it cannot silently shrink the result set.
+        fetch = min(limit, size)
+        if space:
+            matching = int(self._db.scalar(
+                f'SELECT COUNT(*) FROM "{self._KEYS_TABLE}" '
+                "WHERE dim = ? AND (space = ? OR space = '')",
+                (dim, space), default=0))
+            fetch = min(size, max(limit, matching))
+        matches = index.search(query, fetch)
         # usearch squeezes the batch dimension for a single query vector
         keys = [int(k) for k in _np.atleast_2d(matches.keys)[0].tolist()]
         distances = [float(d) for d in _np.atleast_2d(matches.distances)[0].tolist()]
         placeholders = ", ".join("?" for _ in keys)
         rows = self._db.query(
-            f'SELECT ukey, owner_id FROM "{self._KEYS_TABLE}" '
+            f'SELECT ukey, owner_id, space FROM "{self._KEYS_TABLE}" '
             f"WHERE dim = ? AND ukey IN ({placeholders})",
             [dim, *keys],
         )
         owners = {int(r["ukey"]): str(r["owner_id"]) for r in rows}
+        spaces = {int(r["ukey"]): str(r["space"] or "") for r in rows}
         hits: list[VectorHit] = []
         for key, distance in zip(keys, distances, strict=True):
+            if not _space_matches(spaces.get(key, ""), space):
+                continue
             # inner-product distance on normalized vectors is 1 - cosine
             score = max(-1.0, min(1.0, 1.0 - distance))
             if score < min_score:
@@ -663,9 +827,11 @@ class USearchBackend(VectorBackend):
                     owner_type=self.owner_type,
                     owner_id=owners.get(key, ""),
                     score=score,
-                    model=self.model,
+                    model=spaces.get(key) or self.model,
                 )
             )
+            if len(hits) >= limit:
+                break
         self.stats["searches"] += 1
         self.stats["search_seconds"] += time.perf_counter() - started
         return hits
@@ -674,11 +840,17 @@ class USearchBackend(VectorBackend):
         return int(self._db.scalar(f'SELECT COUNT(*) FROM "{self._KEYS_TABLE}"', default=0))
 
     def stats_snapshot(self) -> dict[str, Any]:
+        spaces: dict[str, int] = {}
+        for row in self._db.query(
+                f'SELECT space, COUNT(*) AS n FROM "{self._KEYS_TABLE}" '
+                "GROUP BY space"):
+            spaces[str(row["space"] or "")] = int(row["n"])
         return {
             **self.stats,
             "backend": self.name,
             "dims": sorted(self._indexes),
             "path": self._path,
+            "spaces": spaces,
         }
 
 

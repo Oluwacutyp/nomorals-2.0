@@ -186,6 +186,10 @@ def rank_candidates(domain: str, candidates: list[Any], *,
         ensure_domain_adapters()
         if not resolved.get_weights(domain, person_id):
             return items  # nothing learned in this domain yet
+        # score_item per candidate is now a cache hit in the store
+        # (weights fetched from DB once, invalidated on mutation) —
+        # the old serial DB-read-per-candidate queue is gone while
+        # the scorer seam stays the failure-isolation boundary.
         scored: list[tuple[float, int, Any]] = []
         kept: list[tuple[float, int, Any]] = []
         for index, candidate in enumerate(items):
@@ -202,7 +206,23 @@ def rank_candidates(domain: str, candidates: list[Any], *,
         rows = kept if kept else scored
         # Stable: equal totals keep the consumer's original order.
         rows.sort(key=lambda row: (-row[0], row[1]))
+        try:
+            from .department import record_preferences_outcome
+
+            record_preferences_outcome(
+                "rank_candidates", True,
+                detail=f"{domain} ranked {len(rows)}/{len(items)}")
+        except Exception:  # noqa: BLE001 - learning fail-open
+            pass
         return [row[2] for row in rows]
-    except Exception:  # noqa: BLE001 - taste never breaks a consumer
+    except Exception as exc:  # noqa: BLE001 - taste never breaks a consumer
         _log.debug("preferences reader rank failed", exc_info=True)
+        try:
+            from .department import record_preferences_outcome
+
+            record_preferences_outcome(
+                "rank_candidates", False,
+                detail=f"{type(exc).__name__}: {exc}", status="errored")
+        except Exception:  # noqa: BLE001 - learning fail-open
+            pass
         return items

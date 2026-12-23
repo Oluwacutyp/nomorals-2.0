@@ -105,9 +105,20 @@ def status() -> dict[str, Any]:
             },
             "brain_tool": (
                 "property (nomorals.property.tools.register) — "
-                "action-dispatched over the same chat controls; "
-                "needs the tool-registry seam to go live"),
-            "cli": None,
+                "action-dispatched over the same chat controls, "
+                "plus department actions via "
+                "department.run_property_department (TOOL_SPEC)"),
+            "cli": (
+                "python -m nomorals.property doctor|capabilities|"
+                "assess|batch|stats|self-test|demo|speed-proof "
+                "(standalone department proof); nm property verbs "
+                "ride the cmdline surface"),
+            "department": (
+                "nomorals.property.department — specialist "
+                "registry, parallel priority lanes (per-key FIFO, "
+                "reserved owner lane, aging, backpressure), "
+                "learning/evolution with true labels, metrics/"
+                "health/doctor, QA self-test, speed proof"),
         },
         "data_sources": {
             "area_norms": {
@@ -150,9 +161,10 @@ def status() -> dict[str, Any]:
         "failures": {"total_recorded": failure_count},
         "knobs": knob_values(),
         "gaps": [
-            "no CLI verbs (chat + brain tool only)",
-            "brain tool needs the registry seam "
-            "(nomorals.property.tools.register, like matching)",
+            "department tool actions (health/metrics/learning/"
+            "batch_assess/qa/demo/speed_proof) are specified in "
+            "department.TOOL_SPEC for the coordinator to wire "
+            "into the property registry tool",
             "no live listing feed: area norms and valuation comps "
             "are seeded, honestly labeled, but can go stale",
             "listing URLs are not fetched in chat — URL-only "
@@ -186,7 +198,8 @@ def render_status(report: dict[str, Any] | None = None) -> str:
         "  chat: `/scamcheck` `/value` `/valuepick` (anyone) ·",
         "        `/passport` `/truecost` (owner-only)",
         "  brain tool: `property` — action + args, same controls",
-        "  CLI: none yet",
+        "  CLI: `python -m nomorals.property doctor|self-test|"
+        "speed-proof` (standalone department)",
         "",
         "Data honesty",
         f"  area norms: seeded table, "

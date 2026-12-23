@@ -76,6 +76,16 @@ _TEMPORAL_RE = re.compile(
 )
 
 
+def _space_of(embedder: Embedder) -> str:
+    """Embedder-space tag of the most recent batch ("" if untracked).
+
+    Stored tier vectors carry this tag and tier search filters on it,
+    so hashing-fallback vectors are never compared against provider
+    vectors fitted to the same dimension.
+    """
+    return getattr(embedder, "last_space", "") or ""
+
+
 def two_tier_db_path(settings: Any = None) -> Path:
     """Home-dir path for the two-tier store, honoring runtime settings."""
     if settings is not None:
@@ -215,7 +225,7 @@ class EventStore:
                 self.db.execute(
                     "INSERT INTO tier_events (id, chunk, ts, tags) VALUES (?,?,?,?)",
                     (cid, chunk, now, tags or ""))
-                self.vectors.put(vec, cid)
+                self.vectors.put(vec, cid, space=_space_of(self.embedder))
         return ids
 
     def search_events(self, query: str, *, since: float | None = None,
@@ -225,7 +235,8 @@ class EventStore:
         if not query:
             return []
         vector = self.embedder.embed(query)
-        hits = self.vectors.search(vector, limit=limit * 4)
+        hits = self.vectors.search(
+            vector, limit=limit * 4, space=_space_of(self.embedder))
         if not hits:
             return []
         ids = [h.owner_id for h in hits]
@@ -361,7 +372,8 @@ class FactStore:
                    VALUES (?,?,?,?,?,1,?,?,NULL)""",
                 (fact.id, fact.text, fact.confidence, fact.source_ts,
                  None, fact.created_at, now))
-            self.vectors.put(vector, fact.id)
+            self.vectors.put(vector, fact.id,
+                             space=_space_of(self.embedder))
         return fact
 
     def get_fact(self, fact_id: str) -> Fact | None:
@@ -466,7 +478,8 @@ class FactStore:
         if not query:
             return []
         vector = self.embedder.embed(query)
-        hits = self.vectors.search(vector, limit=limit * 4)
+        hits = self.vectors.search(
+            vector, limit=limit * 4, space=_space_of(self.embedder))
         if not hits:
             return []
         ids = [h.owner_id for h in hits]

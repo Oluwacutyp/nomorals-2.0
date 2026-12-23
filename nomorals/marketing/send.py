@@ -30,10 +30,12 @@ bounce *architecture* it demonstrates is re-implemented here.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -799,8 +801,16 @@ class SendEngine:
                  store: Any = None) -> None:
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
+        self._db_path = ""
+        # Shared across drain clones: rate reservations must be one
+        # ledger or parallel attempts each pass the rate check and
+        # collectively blow the provider limit.
+        self._rate_state: dict[str, Any] = {
+            "lock": threading.Lock(), "reserved": {},
+            "local": threading.local()}
         try:
             path = db_path or _default_db()
+            self._db_path = path
             from ..storage.sidecars import sidecar_port
 
             port = sidecar_port("marketing-send", _SEAM_DDL, _TABLES,
@@ -809,8 +819,14 @@ class SendEngine:
                 self._import_into(port)
                 self._port = port
             else:
-                self._db = sqlite3.connect(path)
+                self._db = sqlite3.connect(path, check_same_thread=False,
+                                           timeout=30.0)
                 self._db.row_factory = sqlite3.Row
+                for _pragma in ("PRAGMA journal_mode=WAL",
+                                "PRAGMA synchronous=NORMAL",
+                                "PRAGMA busy_timeout=30000"):
+                    with contextlib.suppress(Exception):
+                        self._db.execute(_pragma)
                 self._db.executescript(_CREATE_SQL)
                 self._db.commit()
                 # sweep migration: campaign tracking columns on older
@@ -1093,59 +1109,205 @@ class SendEngine:
     # ── rate limiting ──
 
     def _rate_ok(self, provider: str, limit: int) -> bool:
-        """Sliding-window: < limit sends in the last 60s for this provider.
-        limit <= 0 = unlimited."""
+        """Sliding-window check + reservation (wave 7).
+
+        < limit sends in the last 60s for this provider, counting
+        in-flight parallel attempts that already reserved a slot —
+        a pure check-then-send race let N parallel attempts all
+        pass and collectively exceed the limit. A successful check
+        reserves; the attempt wrapper releases after the outcome
+        (and its send_log row) lands. limit <= 0 = unlimited."""
         try:
             if int(limit or 0) <= 0:
                 return True
             if self._db is None and self._port is None:
                 return True
-            cutoff = time.time() - 60.0
-            if self._port is not None:
-                sent = sum(
-                    1 for r in self._qt("send_log").find(
-                        {"provider": provider, "event": "sent"})
-                    if float(r["at"]) >= cutoff)
-                return sent < limit
-            row = self._db.execute(
-                "SELECT COUNT(*) c FROM send_log"
-                " WHERE provider = ? AND event = 'sent' AND at >= ?",
-                (provider, cutoff)).fetchone()
-            return int(row["c"]) < limit
+            state = self._rate_state
+            with state["lock"]:
+                cutoff = time.time() - 60.0
+                if self._port is not None:
+                    sent = sum(
+                        1 for r in self._qt("send_log").find(
+                            {"provider": provider, "event": "sent"})
+                        if float(r["at"]) >= cutoff)
+                else:
+                    row = self._db.execute(
+                        "SELECT COUNT(*) c FROM send_log"
+                        " WHERE provider = ? AND event = 'sent'"
+                        " AND at >= ?",
+                        (provider, cutoff)).fetchone()
+                    sent = int(row["c"])
+                reserved = int(state["reserved"].get(provider, 0))
+                if sent + reserved >= limit:
+                    return False
+                state["reserved"][provider] = reserved + 1
+                state["local"].provider = provider
+                return True
         except Exception as e:  # noqa: BLE001
             record_failure("send.SendEngine._rate_ok", e)
             return True
 
+    def _rate_release(self) -> None:
+        """Release this thread's rate reservation, if it holds one."""
+        try:
+            state = self._rate_state
+            provider = getattr(state["local"], "provider", None)
+            if provider is None:
+                return
+            state["local"].provider = None
+            with state["lock"]:
+                left = int(state["reserved"].get(provider, 0)) - 1
+                if left > 0:
+                    state["reserved"][provider] = left
+                else:
+                    state["reserved"].pop(provider, None)
+        except Exception as e:  # noqa: BLE001
+            record_failure("send.SendEngine._rate_release", e)
+
     # ── processing ──
 
-    def process(self, limit: int = 0) -> dict:
+    def _drain_width(self, workers: int | None, rows: int) -> int:
+        """Parallel drain width: arg > NM_MARKETING_SEND_WORKERS > 8.
+
+        Owner override unlimited; 1 = serial. An in-memory queue
+        cannot clone per-worker connections, so it stays serial
+        (honest degradation, capability unchanged).
+        """
+        width = workers
+        if width is None:
+            width = env_int("NM_MARKETING_SEND_WORKERS", 8)
+        width = max(1, min(int(width), max(1, rows)))
+        if width > 1 and (not self._db_path
+                          or self._db_path == ":memory:"):
+            return 1
+        return width
+
+    def _clone_for_drain(self) -> "SendEngine":
+        """A sibling engine on the same queue (own connection/port).
+
+        Shares the injected senders and the rate-reservation ledger
+        with this engine; everything else is the same store truth.
+        """
+        clone = SendEngine(self._db_path, profile=self.profile)
+        clone._callables = dict(self._callables)
+        clone._rate_state = self._rate_state
+        clone.batch_size = self.batch_size
+        return clone
+
+    def process(self, limit: int = 0,
+                workers: int | None = None) -> dict:
         """Drain the queue: render → rate-limit → cost-check → send → retry.
 
         Returns ``{sent, failed, deferred, blocked}``. Never raises.
+
+        Wave 7: attempts run in parallel (``workers`` /
+        ``NM_MARKETING_SEND_WORKERS``, owner override unlimited,
+        1 = serial) instead of one slow provider call queueing
+        every send behind it. The native path now claims each row
+        atomically (``queued`` -> ``sending`` fenced on status,
+        claim expiry in ``next_attempt_at``) exactly like the seam
+        path's CAS claim — before, two concurrent ``process()``
+        calls selected the same rows and double-sent. Expired
+        claims (a crashed drain) sweep back to ``queued``.
         """
         if self._port is not None:
-            return self._process_seam(limit)
+            return self._process_seam(limit, workers=workers)
         stats = {"sent": 0, "failed": 0, "deferred": 0, "blocked": 0}
         try:
             if self._db is None:
                 return stats
             n = int(limit) if limit else int(self.batch_size)
             now = time.time()
+            # Recover crashed claims before selecting work.
+            self._db.execute(
+                "UPDATE send_queue SET status = 'queued'"
+                " WHERE status = 'sending' AND next_attempt_at <= ?",
+                (now,))
+            self._db.commit()
             q = ("SELECT * FROM send_queue WHERE status = 'queued'"
                  " AND next_attempt_at <= ? ORDER BY created_at")
             if n > 0:
                 rows = self._db.execute(q + " LIMIT ?", (now, n)).fetchall()
             else:  # unlimited batch
                 rows = self._db.execute(q, (now,)).fetchall()
-            for r in rows:
-                outcome = self._attempt(dict(r))
-                stats[outcome] = stats.get(outcome, 0) + 1
+            rows = [dict(r) for r in rows]
+            width = self._drain_width(workers, len(rows))
+            if width <= 1:
+                for r in rows:
+                    outcome = self._attempt_claimed(r)
+                    stats[outcome] = stats.get(outcome, 0) + 1
+                return stats
+            from concurrent.futures import ThreadPoolExecutor
+
+            local = threading.local()
+
+            def _work(row: dict) -> str:
+                engine = getattr(local, "engine", None)
+                if engine is None:
+                    engine = self._clone_for_drain()
+                    local.engine = engine
+                return engine._attempt_claimed(row)
+
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="nm-send") as pool:
+                for outcome in pool.map(_work, rows):
+                    stats[outcome] = stats.get(outcome, 0) + 1
             return stats
         except Exception:  # noqa: BLE001
             _log.debug("send process failed", exc_info=True)
             return stats
 
-    def _process_seam(self, limit: int = 0) -> dict:
+    def _attempt_claimed(self, row: dict) -> str:
+        """Claim one native row atomically, attempt it, settle it.
+
+        A lost claim means another drain owns the row — counted
+        deferred, never double-sent. Deferrals restore ``queued``
+        (with the retry backoff when one was written, else the
+        original due time, so the row is immediately
+        re-attemptable exactly as before claims existed).
+        """
+        send_id = row["send_id"]
+        original_due = float(row.get("next_attempt_at") or 0.0)
+        ttl = max(1.0, env_float("NM_MARKETING_SEND_CLAIM_TTL_S",
+                                 CLAIM_TTL))
+        claim_until = time.time() + ttl
+        try:
+            cur = self._db.execute(
+                "UPDATE send_queue SET status = 'sending',"
+                " next_attempt_at = ?"
+                " WHERE send_id = ? AND status = 'queued'",
+                (claim_until, send_id))
+            self._db.commit()
+            if cur.rowcount != 1:
+                return "deferred"  # another drain claimed it first
+        except Exception as e:  # noqa: BLE001
+            record_failure("send.SendEngine._attempt_claimed.claim", e)
+            return "deferred"
+        try:
+            outcome = self._attempt(row)
+        finally:
+            self._rate_release()
+        try:
+            current = self._db.execute(
+                "SELECT status, next_attempt_at FROM send_queue"
+                " WHERE send_id = ?", (send_id,)).fetchone()
+            if current is not None and current["status"] == "sending":
+                due = float(current["next_attempt_at"] or 0.0)
+                if due == claim_until:
+                    due = original_due  # plain deferral: due again now
+                self._db.execute(
+                    "UPDATE send_queue SET status = 'queued',"
+                    " next_attempt_at = ? WHERE send_id = ?"
+                    " AND status = 'sending'",
+                    (due, send_id))
+                self._db.commit()
+        except Exception as e:  # noqa: BLE001
+            record_failure("send.SendEngine._attempt_claimed.settle", e)
+        return outcome
+
+    def _process_seam(self, limit: int = 0,
+                      workers: int | None = None) -> dict:
         """The seam drain: claim, then attempt, per row.
 
         Selection mirrors the native query (queued + due, created_at
@@ -1154,7 +1316,12 @@ class SendEngine:
         unclaimed or its claim has expired. Each candidate is claimed
         with ONE cas_row fenced on {status, attempts,
         next_attempt_at, claim_token as-read}; a lost cas skips the
-        row — another engine owns it. Never raises."""
+        row — another engine owns it. Never raises.
+
+        Wave 7: claimed attempts run in parallel on sibling engines
+        (same width rules as the native drain); claims stay serial
+        and fenced, so parallelism can never double-send.
+        """
         stats = {"sent": 0, "failed": 0, "deferred": 0, "blocked": 0}
         try:
             n = int(limit) if limit else int(self.batch_size)
@@ -1165,8 +1332,9 @@ class SendEngine:
                     and (not (r.get("claim_token") or "")
                          or float(r.get("claim_until") or 0) <= now)]
             rows.sort(key=lambda r: (float(r["created_at"]), r["send_id"]))
+            claimed: list[tuple[dict, str]] = []
             for row in (rows[:n] if n > 0 else rows):
-                token = "clm_" + uuid.uuid4().hex[:16]
+                token = uuid.uuid4().hex
                 new_row = {**row, "claim_token": token,
                            "claim_until": time.time() + CLAIM_TTL}
                 expected = {"status": "queued",
@@ -1175,8 +1343,35 @@ class SendEngine:
                             "claim_token": row.get("claim_token") or ""}
                 if not queue.cas_row(row["send_id"], expected, new_row):
                     continue  # another engine claimed it first
-                outcome = self._attempt_seam(new_row, token)
-                stats[outcome] = stats.get(outcome, 0) + 1
+                claimed.append((new_row, token))
+            width = self._drain_width(workers, len(claimed))
+            if width <= 1:
+                for new_row, token in claimed:
+                    try:
+                        outcome = self._attempt_seam(new_row, token)
+                    finally:
+                        self._rate_release()
+                    stats[outcome] = stats.get(outcome, 0) + 1
+                return stats
+            from concurrent.futures import ThreadPoolExecutor
+
+            local = threading.local()
+
+            def _work(item: tuple[dict, str]) -> str:
+                engine = getattr(local, "engine", None)
+                if engine is None:
+                    engine = self._clone_for_drain()
+                    local.engine = engine
+                try:
+                    return engine._attempt_seam(item[0], item[1])
+                finally:
+                    engine._rate_release()
+
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="nm-send-seam") as pool:
+                for outcome in pool.map(_work, claimed):
+                    stats[outcome] = stats.get(outcome, 0) + 1
             return stats
         except Exception:  # noqa: BLE001
             _log.debug("send process failed", exc_info=True)
@@ -2091,7 +2286,9 @@ def get_engine(db_path: str = "") -> SendEngine:
     global _ENGINE
     try:
         if _ENGINE is None:
-            _ENGINE = SendEngine(db_path)
+            with _ENGINE_LOCK:
+                if _ENGINE is None:
+                    _ENGINE = SendEngine(db_path)
         return _ENGINE
     except Exception as e:  # noqa: BLE001
         record_failure("send.get_engine", e)
@@ -2099,6 +2296,7 @@ def get_engine(db_path: str = "") -> SendEngine:
 
 
 _ENGINE: SendEngine | None = None
+_ENGINE_LOCK = threading.Lock()
 
 
 # ── chat ──────────────────────────────────────────────────────────────────

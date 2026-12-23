@@ -84,6 +84,13 @@ KNOBS: tuple[tuple[str, str], ...] = (
     ("NM_MARKETING_AEO_SPEC", "cron 0 9 * * MON"),
     ("NM_MARKETING_GUARDRAILS_SPEC", "cron 0 6 * * *"),
     ("NM_MARKETING_SEND_DRAIN_SPEC", "every 15m"),
+    ("NM_MARKETING_WORKERS", "runtime tune lane width"),
+    ("NM_MARKETING_OWNER_RESERVE", "runtime tune owner reserve"),
+    ("NM_MARKETING_AEO_WORKERS", "8 (1 = serial)"),
+    ("NM_MARKETING_SEND_WORKERS", "8 (1 = serial)"),
+    ("NM_MARKETING_SEND_CLAIM_TTL_S", "300"),
+    ("NM_MARKETING_GUARDRAIL_WORKERS", "8 (1 = serial)"),
+    ("NM_MARKETING_LEARNING", "on"),
 )
 
 

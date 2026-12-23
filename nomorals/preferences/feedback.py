@@ -15,7 +15,10 @@ helps.
   ``owner_feedback``) and record them as signals.  Duck-typed: this
   module never imports the representation ledger.
 
-Only the standard library is imported.
+Standard library only at import time; department learning is a
+lazy, fail-open call into ``core.department_learning`` (L1) so every
+real signal/ranking outcome — success and failure, true label —
+teaches the one system without coupling this organ's import graph.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ __all__ = [
     "suggest_ranked",
     "learn_from_representation",
     "score_item",
+    "score_with_weights",
+    "extract_values",
 ]
 
 #: Approve moves a weight by +1; disapprove by -1.5 (harder).
@@ -43,12 +48,39 @@ DISAPPROVE_WEIGHT = 1.5
 
 
 def _feedback_to_bool(value: Any) -> bool | None:
-    """owner_feedback (+1 / -1 / 'up' / 'down' / True / False) → bool / None."""
-    if value in (1, "1", "+1", "up", "approve", "approved", True):
-        return True
-    if value in (-1, "-1", "down", "disapprove", "disapproved", False):
-        return False
+    """owner_feedback (+1 / -1 / 'up' / 'down' / True / False) → bool / None.
+
+    0 / 0.0 / "0" mean *no* feedback, never disapproval — the old
+    ``value in (..., False)`` test matched 0 == False and taught the
+    store a disapproval the owner never gave.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if value > 0:
+            return True
+        if value < 0:
+            return False
+        return None
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "+1", "up", "approve", "approved", "true"):
+            return True
+        if text in ("-1", "down", "disapprove", "disapproved", "false"):
+            return False
     return None
+
+
+def _record_learning(action: str, success: bool, detail: str = "",
+                     status: str | None = None) -> None:
+    """Fail-open department-learning record for a real operation."""
+    try:
+        from .department import record_preferences_outcome
+
+        record_preferences_outcome(action, success, detail=detail,
+                                   status=status)
+    except Exception:  # noqa: BLE001 - learning never breaks taste
+        pass
 
 
 def _item_of(entry: Any) -> Any:
@@ -115,6 +147,8 @@ def record_signal(store: PreferenceStore, domain: str, item: Any,
     Returns ``{"recorded", "domain", "approve", "delta", "updates"}``.
     """
     if domain not in DOMAIN_DESCRIPTORS:
+        _record_learning("record_signal", False,
+                         f"unknown domain {domain!r}", status="errored")
         return {"recorded": False, "domain": domain, "approve": bool(approve),
                 "delta": 0.0, "updates": {}, "reason": "unknown domain"}
     adapter = get_adapter(domain)
@@ -124,16 +158,47 @@ def record_signal(store: PreferenceStore, domain: str, item: Any,
     # NM_PREFS_DISAPPROVE_WEIGHT); constants above are the defaults.
     delta = (_config.approve_weight() if approve
              else -_config.disapprove_weight())
-    updates: dict[str, dict[str, float]] = {}
-    for axis, axis_values in values.items():
-        for value in axis_values:
-            new = store.update_weight(domain, axis, value, delta,
-                                    person_id)
-            updates.setdefault(axis, {})[value] = new
-    store.log_signal(domain, item, bool(approve), delta, source,
-                     person_id)
+    # One transaction / one atomic save for weights + log row, not a
+    # serial commit per axis value.
+    apply_signal = getattr(store, "apply_signal", None)
+    if callable(apply_signal):
+        updates = apply_signal(domain, values, delta, item,
+                               bool(approve), source, person_id)
+    else:  # duck-typed store without the batch seam
+        updates = {}
+        for axis, axis_values in values.items():
+            for value in axis_values:
+                new = store.update_weight(domain, axis, value, delta,
+                                          person_id)
+                updates.setdefault(axis, {})[value] = new
+        store.log_signal(domain, item, bool(approve), delta, source,
+                         person_id)
+    _record_learning(
+        "record_signal", bool(updates),
+        f"{domain} {'approve' if approve else 'disapprove'} "
+        f"axes={sorted(updates)}"
+        + ("" if updates else " (no descriptor axes — nothing learned)"),
+        status=None if updates else "errored")
     return {"recorded": True, "domain": domain, "approve": bool(approve),
             "delta": delta, "updates": updates}
+
+
+def score_with_weights(weights: dict[str, dict[str, float]],
+                       values: dict[str, list[str]]) -> float:
+    """Score extracted axis values against pre-fetched weights."""
+    total = 0.0
+    for axis, axis_values in values.items():
+        bucket = weights.get(axis, {})
+        for value in axis_values:
+            total += float(bucket.get(value, 0.0))
+    return total
+
+
+def extract_values(domain: str, item: Any) -> dict[str, list[str]]:
+    """Adapter-aware axis extraction (the one extraction path)."""
+    adapter = get_adapter(domain)
+    return (adapter.extract(item) if adapter is not None
+            else extract_axis_values(item, domain))
 
 
 def score_item(store: PreferenceStore, domain: str, item: Any,
@@ -145,16 +210,8 @@ def score_item(store: PreferenceStore, domain: str, item: Any,
     """
     if domain not in DOMAIN_DESCRIPTORS:
         return 0.0
-    adapter = get_adapter(domain)
-    values = (adapter.extract(item) if adapter is not None
-              else extract_axis_values(item, domain))
-    weights = store.get_weights(domain, person_id)
-    total = 0.0
-    for axis, axis_values in values.items():
-        bucket = weights.get(axis, {})
-        for value in axis_values:
-            total += float(bucket.get(value, 0.0))
-    return total
+    return score_with_weights(store.get_weights(domain, person_id),
+                              extract_values(domain, item))
 
 
 def suggest(store: PreferenceStore, domain: str,
@@ -169,12 +226,23 @@ def suggest(store: PreferenceStore, domain: str,
     domain or no candidates → ``[]``.
     """
     if not candidates or domain not in DOMAIN_DESCRIPTORS:
+        if candidates:
+            _record_learning("suggest", False,
+                             f"unknown domain {domain!r}",
+                             status="errored")
         return []
+    # Weights fetched ONCE for the named person. The old code called
+    # score_item per candidate (one DB read each) and dropped
+    # person_id, ranking a member by the owner's taste.
+    weights = store.get_weights(domain, person_id)
     scored = [
         {"item": candidate, "candidate": candidate,
-         "score": score_item(store, domain, candidate)}
+         "score": score_with_weights(
+             weights, extract_values(domain, candidate))}
         for candidate in candidates
     ]
+    _record_learning("suggest", True,
+                     f"{domain} ranked {len(scored)} candidates")
     # Stable sort: ties keep the caller's order.
     scored.sort(key=lambda row: row["score"], reverse=True)
     return scored

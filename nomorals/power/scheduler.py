@@ -53,6 +53,7 @@ wire in the real ``ResourceManager``.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -218,6 +219,7 @@ class PowerAwareScheduler:
         # construction stays side-effect-free.
         self._instance_id = uuid.uuid4().hex[:12]
         self._claims: dict[str, _Claim] = {}
+        self._claims_lock = threading.RLock()
         self._lease_store: LeaseStore | None = None
 
     # -- budget helpers --------------------------------------------------
@@ -359,6 +361,18 @@ class PowerAwareScheduler:
         if self._lease_store is None:
             self._lease_store = LeaseStore(self.db)
         return self._lease_store
+
+    def _get_claim(self, job_id: str) -> _Claim | None:
+        with self._claims_lock:
+            return self._claims.get(job_id)
+
+    def _set_claim(self, job_id: str, claim: _Claim) -> None:
+        with self._claims_lock:
+            self._claims[job_id] = claim
+
+    def _pop_claim(self, job_id: str) -> None:
+        with self._claims_lock:
+            self._claims.pop(job_id, None)
 
     @staticmethod
     def _claim_resource(job_id: str) -> str:
@@ -508,7 +522,7 @@ class PowerAwareScheduler:
         unfenced exactly as before.  A presented ``lease_token`` that
         is not the live claim's token belongs to a superseded claim
         of this very instance and fences the act on its own."""
-        claim = self._claims.get(job_id)
+        claim = self._get_claim(job_id)
         if claim is None:
             return False
         if lease_token is not None and lease_token != claim.queue_token:
@@ -529,7 +543,7 @@ class PowerAwareScheduler:
         NOT revived, the organ's semantics) or the job is not claimed
         by this instance.  A refused renewal means stop: later acts
         on the claim fence at the act seam."""
-        claim = self._claims.get(job_id)
+        claim = self._get_claim(job_id)
         if claim is None or claim.fenced:
             return False
         ttl = float(extra_seconds) if extra_seconds is not None \
@@ -597,33 +611,58 @@ class PowerAwareScheduler:
             _log.info("power constrained: deferring heavy tasks")
 
         tasks: list[PowerTask] = []
-        for topic in plan:
-            if len(tasks) >= batch:
-                break
-            jobs = self.queue.lease(
-                topic, worker=worker, lease_seconds=lease_seconds,
-                batch=batch - len(tasks),
-            )
-            for job in jobs:
-                task = self._to_task(job)
-                claim, refusal = self._acquire_claim(job, worker)
-                if claim is None:
-                    self._contend(job, refusal)
-                    continue
-                if self._admit(task, job, status):
-                    self._claims[task.job_id] = claim
-                    task.lease_id = claim.lease_id
-                    task.lease_generation = claim.generation
-                    task.lease_resource = claim.resource
-                    task.lease_token = claim.queue_token
-                    tasks.append(task)
-                else:
-                    # Deferred back to the pool: the claim ends with
-                    # the hand-out that didn't happen, so the next
-                    # claim of this job starts unfenced by this one.
-                    self._release_claim(claim)
+        # Fair claim across flowing classes: light used to lease
+        # the whole batch first, so a steady light backlog starved
+        # medium/heavy forever even when power allowed them. Each
+        # pass leases an even share per flowing topic, then fills
+        # any remainder — every flowing class gets slots, no class
+        # waits behind an unrelated backlog.
+        seen_ids: set[str] = set()
+        while len(tasks) < batch:
+            remaining = batch - len(tasks)
+            share = max(1, -(-remaining // len(plan)))
+            leased_any = False
+            for topic in plan:
                 if len(tasks) >= batch:
                     break
+                jobs = self.queue.lease(
+                    topic, worker=worker, lease_seconds=lease_seconds,
+                    batch=min(share, batch - len(tasks)),
+                )
+                for job in jobs:
+                    if job.id in seen_ids:
+                        # Already deferred once in THIS poll (zero
+                        # backoff makes it instantly re-leasable):
+                        # return it untouched — one deferral count
+                        # per poll, never a re-lease spin that
+                        # escalates it within a single call.
+                        self.queue.requeue(
+                            job.id, delay=0.0,
+                            lease_token=getattr(job, "lease_token", ""))
+                        continue
+                    seen_ids.add(job.id)
+                    leased_any = True
+                    task = self._to_task(job)
+                    claim, refusal = self._acquire_claim(job, worker)
+                    if claim is None:
+                        self._contend(job, refusal)
+                        continue
+                    if self._admit(task, job, status):
+                        self._set_claim(task.job_id, claim)
+                        task.lease_id = claim.lease_id
+                        task.lease_generation = claim.generation
+                        task.lease_resource = claim.resource
+                        task.lease_token = claim.queue_token
+                        tasks.append(task)
+                    else:
+                        # Deferred back to the pool: the claim ends
+                        # with the hand-out that didn't happen, so
+                        # the next claim starts unfenced by this one.
+                        self._release_claim(claim)
+                    if len(tasks) >= batch:
+                        break
+            if not leased_any:
+                break
         # Cheapest work first within a tier (energy-model ordering), then
         # tier rank, then priority — keeps the batch power-efficient.
         tasks.sort(key=lambda t: (
@@ -764,7 +803,7 @@ class PowerAwareScheduler:
         the administrative path, exactly as before."""
         if self._act_fenced(job_id, "complete", lease_token):
             return
-        claim = self._claims.get(job_id)
+        claim = self._get_claim(job_id)
         if claim is not None:
             landed = self.queue.complete(
                 job_id, result=result,
@@ -781,7 +820,7 @@ class PowerAwareScheduler:
                     return
             self._record_energy(job_id)
             self._release_for_job(job_id)
-            self._claims.pop(job_id, None)
+            self._pop_claim(job_id)
             self._release_claim(claim)
         else:
             self._record_energy(job_id)
@@ -798,7 +837,7 @@ class PowerAwareScheduler:
         holder is executing."""
         if self._act_fenced(job_id, "fail", lease_token):
             return
-        claim = self._claims.get(job_id)
+        claim = self._get_claim(job_id)
         if claim is not None:
             outcome = self.queue.fail(
                 job_id, error=error, retry=retry,
@@ -810,7 +849,7 @@ class PowerAwareScheduler:
                     self._fenced_act(job_id, claim, "fail")
                     return
             self._release_for_job(job_id)
-            self._claims.pop(job_id, None)
+            self._pop_claim(job_id)
             self._release_claim(claim)
         else:
             self._release_for_job(job_id)
@@ -827,7 +866,7 @@ class PowerAwareScheduler:
         work, so a fenced cancel is recorded and the row is left."""
         if self._act_fenced(job_id, "cancel", lease_token):
             return
-        claim = self._claims.get(job_id)
+        claim = self._get_claim(job_id)
         try:
             if claim is not None:
                 outcome = self.queue.fail(
@@ -840,7 +879,7 @@ class PowerAwareScheduler:
                         self._fenced_act(job_id, claim, "cancel")
                         return
                 self._release_for_job(job_id)
-                self._claims.pop(job_id, None)
+                self._pop_claim(job_id)
                 self._release_claim(claim)
             else:
                 self._release_for_job(job_id)
@@ -886,7 +925,8 @@ class PowerAwareScheduler:
         except Exception:  # noqa: BLE001 - never raises
             return 0
 
-    def deferred_tasks(self, power_class: str | None = None) -> list[dict[str, Any]]:
+    def deferred_tasks(self, power_class: str | None = None,
+                       *, limit: int = 0) -> list[dict[str, Any]]:
         """Inspect waiting work: what is deferred, why, and for how long."""
         topics = {
             "light": LIGHT_TOPIC, "medium": MEDIUM_TOPIC, "heavy": HEAVY_TOPIC,
@@ -902,11 +942,15 @@ class PowerAwareScheduler:
         out: list[dict[str, Any]] = []
         try:
             for topic in wanted:
-                rows = self.db.query(
-                    f"SELECT id, payload, priority, available_at "
-                    f"FROM {self.queue.TABLE} "
-                    f"WHERE topic=? AND status='ready'",
-                    (topic,))
+                sql = (f"SELECT id, payload, priority, available_at "
+                       f"FROM {self.queue.TABLE} "
+                       f"WHERE topic=? AND status='ready'"
+                       f" ORDER BY available_at ASC, priority DESC")
+                params: tuple[Any, ...] = (topic,)
+                if limit and int(limit) > 0:
+                    sql += " LIMIT ?"
+                    params = (topic, int(limit))
+                rows = self.db.query(sql, params)
                 for row in rows:
                     try:
                         p = json.loads(row["payload"]) if row["payload"] else {}
@@ -926,7 +970,8 @@ class PowerAwareScheduler:
                     })
         except Exception:  # noqa: BLE001 - never raises
             return []
-        return sorted(out, key=lambda d: (d["retry_in_s"], -d["priority"]))
+        out = sorted(out, key=lambda d: (d["retry_in_s"], -d["priority"]))
+        return out[:int(limit)] if limit and int(limit) > 0 else out
 
     def next_window_hint(self) -> str:
         """Human hint: when will deferred classes flow again?"""
@@ -986,7 +1031,7 @@ class PowerAwareScheduler:
         lines.append(
             f"   deferred medium: {st.get('deferred_medium', 0)} · "
             f"heavy: {st.get('deferred_heavy', 0)}")
-        waiting = self.deferred_tasks()
+        waiting = self.deferred_tasks(limit=9)
         if waiting:
             lines.append("   waiting:")
             for w in waiting[:8]:
@@ -996,7 +1041,11 @@ class PowerAwareScheduler:
                     f"{w['tier']}) — {why}, retry in {w['retry_in_s']:.0f}s "
                     f"[deferred ×{w['deferred']}]")
             if len(waiting) > 8:
-                lines.append(f"     … +{len(waiting) - 8} more")
+                # Exact remainder from the pending counts, not the
+                # capped sample above.
+                total_waiting = sum(pend.values())
+                lines.append(
+                    f"     … +{max(1, total_waiting - 8)} more")
         energy = st.get("energy") or {}
         if energy:
             top = sorted(energy.items(),

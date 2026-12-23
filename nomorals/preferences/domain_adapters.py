@@ -33,6 +33,7 @@ duck-typed (attributes or dict keys), never imported.
 from __future__ import annotations
 
 import datetime
+import threading
 from typing import Any
 
 from .adapters import DescriptorAdapter, get_adapter, register_adapter
@@ -251,6 +252,9 @@ DOMAIN_ADAPTERS: dict[str, type[_TranslatingAdapter]] = {
     "books": BooksAdapter,
 }
 
+_ENSURE_LOCK = threading.RLock()
+
+
 def ensure_domain_adapters(*, force: bool = False) -> list[str]:
     """Register the real adapters into the existing registry.
 
@@ -259,12 +263,17 @@ def ensure_domain_adapters(*, force: bool = False) -> list[str]:
     registered for a domain is respected unless ``force`` — only the
     built-in passthrough (or our own class) is replaced.
     """
-    for domain, cls in DOMAIN_ADAPTERS.items():
-        if domain not in DOMAIN_DESCRIPTORS:
-            continue
-        current = get_adapter(domain)
-        if isinstance(current, cls) and not force:
-            continue
-        if force or current is None or type(current) is DescriptorAdapter:
-            register_adapter(domain, cls())
+    # Locked: reader/service call this on hot paths from many lane
+    # threads; two racers must not double-register or clobber a
+    # custom adapter mid-check.
+    with _ENSURE_LOCK:
+        for domain, cls in DOMAIN_ADAPTERS.items():
+            if domain not in DOMAIN_DESCRIPTORS:
+                continue
+            current = get_adapter(domain)
+            if isinstance(current, cls) and not force:
+                continue
+            if force or current is None \
+                    or type(current) is DescriptorAdapter:
+                register_adapter(domain, cls())
     return sorted(DOMAIN_ADAPTERS)

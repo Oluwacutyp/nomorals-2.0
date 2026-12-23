@@ -1,0 +1,899 @@
+"""Persisted organ event bus — durable store + parallel dispatch.
+
+:mod:`nomorals.organs` is a SQLite event store (``organ_events``
+table, ``consumed`` flag).  This module is the durable file-backed
+complement for callers that need a bus without a database: events
+are appended to a JSONL log with ``fsync`` (a crash after
+``publish`` returns cannot lose the event), consumption is tracked
+in a sidecar state file, and poison messages go to a dead-letter
+log instead of being retried forever.  It is one specialist of the
+organs_bus department corporation (see
+:mod:`nomorals.organs_bus.department` for specialists, pipeline,
+metrics, learning, QA and the standalone proof).
+
+Delivery semantics (honest, per-instance):
+
+* :meth:`PersistedBus.drain` — exactly once *per bus state*: drained
+  events are marked consumed in the sidecar before they are
+  returned, so a second drain (even from a new instance on the same
+  files) never re-delivers them.  A crash between the durable mark
+  and the caller processing the event can still lose it — callers
+  that cannot afford that use :meth:`drain_and_handle` or
+  :meth:`dispatch`.
+* :meth:`PersistedBus.drain_and_handle` — at-least-once processing
+  with exactly-once *completion*, serially: an event is marked
+  consumed only after its handler succeeds; a handler that keeps
+  raising is retried across calls up to ``max_attempts``, then
+  dead-lettered with its reason.
+* :meth:`PersistedBus.dispatch` — the parallel pub/sub pipeline:
+  pending events run on per-topic FIFO lanes
+  (:mod:`nomorals.organs_bus.lanes`), topics concurrent, ordering
+  inside a topic strict, one slow/poison topic never head-of-line
+  blocks another, owner events use the reserved owner lane, retry
+  with backoff, then dead-letter.  Completion marking is batched
+  durably at the end, so a crash mid-dispatch redelivers
+  (at-least-once), never loses.
+* :meth:`dead_letter` / :meth:`dead_letter_review` /
+  :meth:`replay_dead_letters` — poison messages land in
+  ``<path>.dead.jsonl`` with their reason, can be reviewed, and can
+  be re-driven (replay) once the cause is fixed, instead of
+  wedging the bus.
+
+Speed / no starvation: publish is one fsync append (``publish_many``
+is one fsync for the whole batch); log/state reads are cached
+against file signatures so repeated drains do not re-parse the
+whole log, while external writes/corruption still invalidate the
+cache (recovery degrades toward redelivery, never loss).
+Backpressure is explicit: ``max_pending`` (env
+``NM_ORGANS_BUS_MAX_PENDING``) bounds pending events and overflow
+raises :class:`BusFull`; the default and the owner override are
+unlimited (``0``), and owner events always bypass the bound.
+Lane width is profile-aware via the department sizing hook;
+capability never shrinks with the profile, only width adapts.
+
+Learning: publish/dispatch/drain outcomes, success AND failure,
+record into the department ledger and the injected shared
+department-learning contract under true labels (see department.py);
+learning is fail-open and never breaks delivery.
+
+Concurrency: file operations hold one process-local lock and
+rewrite the state sidecar atomically (tmp + ``os.replace`` +
+fsync); dispatch handlers run outside the lock on lanes.
+Cross-process writers are not claimed — one bus instance owns its
+files, like one SQLite connection owns its database.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from ..tier0_rollback import record_promotion
+from .department import record_outcome, resolve_workers
+from .lanes import LaneFull, TopicLaneExecutor
+
+_log = logging.getLogger(__name__)
+
+__all__ = ["BusFull", "LaneFull", "PersistedBus", "register_promotion",
+           "promotion_active"]
+
+PROMOTION_NAME = "organs_bus"
+
+_promotion_active = False
+
+
+class BusFull(RuntimeError):
+    """Backpressure: pending events reached ``max_pending``.
+
+    Raised instead of silently dropping.  Owner override:
+    ``max_pending=0`` (unlimited, the default) or publish with
+    ``owner=True``.
+    """
+
+
+def promotion_active() -> bool:
+    """True while the persisted-bus promotion is active (not rolled back)."""
+    return _promotion_active
+
+
+def register_promotion() -> None:
+    """Record this wiring in the Tier 0 rollback registry."""
+    global _promotion_active
+    _promotion_active = True
+
+    def _rollback() -> None:
+        global _promotion_active
+        _promotion_active = False
+
+    record_promotion(
+        PROMOTION_NAME, _rollback,
+        description="persisted JSONL organ event bus (exactly-once drain, "
+                    "parallel per-topic dispatch lanes)",
+        metadata={"module": __name__},
+    )
+
+
+def _signature(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+class PersistedBus:
+    """Durable JSONL event bus: exactly-once drain, parallel
+    per-topic dispatch lanes, dead letters + replay, metrics."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        max_attempts: int = 3,
+        dead_letter_path: str | Path | None = None,
+        max_pending: int | None = None,
+        workers: int | None = None,
+        owner_reserve: int = 1,
+        retry_backoff_s: float = 0.05,
+    ) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.path.with_suffix(
+            self.path.suffix + ".state.json")
+        self.dead_path = (
+            Path(dead_letter_path) if dead_letter_path is not None
+            else self.path.with_suffix(self.path.suffix + ".dead.jsonl"))
+        self.max_attempts = max(1, int(max_attempts))
+        # Backpressure bound; 0 = unlimited (owner default/override).
+        self.max_pending = max(0, int(
+            max_pending if max_pending is not None
+            else _env_int("NM_ORGANS_BUS_MAX_PENDING", 0)))
+        self.workers = workers
+        self.owner_reserve = max(0, int(owner_reserve))
+        self.retry_backoff_s = max(0.0, float(retry_backoff_s))
+        self._lock = threading.RLock()
+        self._closed = False
+        self._subscribers: dict[str, list[Callable[[dict], Any]]] = {}
+        self._log_cache: list[dict[str, Any]] | None = None
+        self._log_sig: tuple[int, int] | None = None
+        self._state_cache: dict[str, Any] | None = None
+        self._state_sig: tuple[int, int] | None = None
+        self._quarantined_sig: tuple[int, int] | None = None
+        self._counters: dict[str, int] = {
+            "published": 0, "drained": 0, "delivered": 0,
+            "dead_lettered": 0, "retried": 0, "replayed": 0,
+            "rejected_backpressure": 0, "compactions": 0,
+            "state_recoveries": 0, "dispatches": 0,
+        }
+        self._last_lane_stats: dict[str, Any] = {}
+
+    # ── publish ──────────────────────────────────────────────────────────
+    def _prepare(self, event: dict[str, Any] | None,
+                 fields: dict[str, Any],
+                 state: dict[str, Any]) -> dict[str, Any]:
+        stored = dict(event or {})
+        stored.update(fields)
+        stored.setdefault("id", uuid.uuid4().hex)
+        stored.setdefault("ts", time.time())
+        stored.setdefault("kind", "event")
+        stored.setdefault("src", "unknown")
+        stored.setdefault("dst", "broadcast")
+        stored.setdefault("payload", {})
+        stored.setdefault("topic", stored["dst"])
+        stored.setdefault("priority", 0)
+        stored.setdefault("owner", stored["dst"] == "owner")
+        # Global + per-topic sequence: ordering evidence that
+        # survives reopen; derived from the log if state was reset
+        # (corrupt-state recovery must not reuse sequences).
+        if "_seq" not in stored:
+            seq = int(state.get("seq") or 0)
+            if seq == 0:
+                seq = max((int(e.get("_seq") or 0)
+                           for e in self._read_log()), default=0)
+            seq += 1
+            state["seq"] = seq
+            stored["_seq"] = seq
+            topic_seq = dict(state.get("topic_seq") or {})
+            key = f"{stored['dst']}:{stored['kind']}"
+            topic_seq[key] = int(topic_seq.get(key) or 0) + 1
+            state["topic_seq"] = topic_seq
+            stored["_topic_seq"] = topic_seq[key]
+        return stored
+
+    def _check_backpressure_locked(self, adding: int,
+                                   owner: bool) -> None:
+        if self.max_pending == 0 or owner:
+            return
+        pending = self._pending_count_locked()
+        if pending + adding > self.max_pending:
+            self._counters["rejected_backpressure"] += 1
+            record_outcome(
+                "organs_bus", "publish_backpressure", False,
+                detail=f"denied: pending {pending} + {adding} > "
+                       f"max_pending {self.max_pending}",
+                status="denied")
+            raise BusFull(
+                f"organs bus full: {pending} pending + {adding} new "
+                f"> max_pending={self.max_pending} (owner override: "
+                "max_pending=0 is unlimited, or owner=True)")
+
+    def publish(
+        self,
+        event: dict[str, Any] | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """Append one event durably (JSONL + fsync). Returns the event.
+
+        ``event`` may carry ``id`` / ``ts``; missing ones are
+        generated.  ``kind`` defaults to ``"event"``; ``src``/``dst``
+        default to ``"unknown"``/``"broadcast"``; ``topic`` defaults
+        to ``dst``; ``priority``/``owner`` drive lane scheduling.
+        Extra keyword fields merge in.
+        """
+        return self.publish_many([dict(event or {}, **fields)])[0]
+
+    def publish_many(
+            self, events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append a batch with ONE fsync (batch pipeline stage).
+
+        All-or-nothing against the backpressure bound; the batch
+        lands in submission order with consecutive sequences.
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        batch = [dict(e) for e in events]
+        if not batch:
+            return []
+        started = time.perf_counter()
+        with self._lock:
+            owner = all(e.get("owner") or e.get("dst") == "owner"
+                        for e in batch)
+            self._check_backpressure_locked(len(batch), owner)
+            state = self._load_state()
+            stored = [self._prepare(e, {}, state) for e in batch]
+            with open(self.path, "a", encoding="utf-8") as fh:
+                for event in stored:
+                    fh.write(json.dumps(event, default=str) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            if self._log_cache is not None:
+                self._log_cache.extend(dict(e) for e in stored)
+                self._log_sig = _signature(self.path)
+            self._save_state(state)
+            self._counters["published"] += len(stored)
+        record_outcome(
+            "organs_bus", "publish", True,
+            detail=f"published {len(stored)} event(s)",
+            latency_ms=(time.perf_counter() - started) * 1000)
+        return [dict(e) for e in stored]
+
+    # ── state sidecar (cached, signature-invalidated) ────────────────────
+    def _load_state(self) -> dict[str, Any]:
+        sig = _signature(self.state_path)
+        if self._state_cache is not None and sig == self._state_sig:
+            return self._copy_state(self._state_cache)
+        state: dict[str, Any] | None = None
+        try:
+            with open(self.state_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                loaded.setdefault("consumed", [])
+                loaded.setdefault("attempts", {})
+                state = loaded
+        except (OSError, ValueError) as exc:
+            _log.debug("organs_bus._load_state failed", exc_info=True)
+            if sig is not None:
+                # Corrupt sidecar: quarantine a copy for audit, then
+                # degrade toward redelivery (cursor reset), never
+                # toward loss — the log is untouched.
+                self._counters["state_recoveries"] += 1
+                if sig != self._quarantined_sig:
+                    self._quarantined_sig = sig
+                    try:
+                        shutil.copyfile(
+                            self.state_path,
+                            str(self.state_path) + ".corrupt")
+                    except OSError:
+                        pass
+                record_outcome(
+                    "organs_bus", "state_recovery", False,
+                    detail=f"errored: corrupt state sidecar "
+                           f"quarantined, cursor reset: {exc}",
+                    status="errored")
+        if state is None:
+            state = {"consumed": [], "attempts": {}}
+        self._state_cache = self._copy_state(state)
+        self._state_sig = sig
+        return self._copy_state(state)
+
+    @staticmethod
+    def _copy_state(state: dict[str, Any]) -> dict[str, Any]:
+        copied = dict(state)
+        copied["consumed"] = list(state.get("consumed") or [])
+        copied["attempts"] = dict(state.get("attempts") or {})
+        if isinstance(state.get("topic_seq"), dict):
+            copied["topic_seq"] = dict(state["topic_seq"])
+        return copied
+
+    def _save_state(self, state: dict[str, Any]) -> None:
+        tmp = self.state_path.with_suffix(
+            self.state_path.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.state_path)
+        self._state_cache = self._copy_state(state)
+        self._state_sig = _signature(self.state_path)
+
+    def _read_log(self) -> list[dict[str, Any]]:
+        sig = _signature(self.path)
+        if self._log_cache is not None and sig == self._log_sig:
+            return [dict(e) for e in self._log_cache]
+        events: list[dict[str, Any]] = []
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue  # a torn line is skipped, never fatal
+                    if isinstance(row, dict) and row.get("id") is not None:
+                        events.append(row)
+        except OSError as exc:
+            _log.debug("organs_bus._read_log failed", exc_info=True)
+        self._log_cache = [dict(e) for e in events]
+        self._log_sig = sig
+        return events
+
+    def _pending(
+        self, dst: str | None, state: dict[str, Any],
+        kinds: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        consumed = set(state.get("consumed") or [])
+        return [
+            e for e in self._read_log()
+            if e["id"] not in consumed
+            and (dst is None or e.get("dst") == dst)
+            and (not kinds or e.get("kind") in kinds)
+        ]
+
+    def _pending_count_locked(self, dst: str | None = None) -> int:
+        return len(self._pending(dst, self._load_state()))
+
+    # ── drain (exactly once per bus state) ───────────────────────────────
+    def drain(
+        self, dst: str | None = None, *, limit: int = 50,
+        kinds: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Take up to ``limit`` pending events for ``dst`` (or all).
+
+        Marks them consumed durably before returning — a second
+        drain never re-delivers them.  Prefer
+        :meth:`drain_and_handle` / :meth:`dispatch` when the caller
+        cannot afford to lose an event to a crash between drain and
+        processing.
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        if limit <= 0:
+            return []
+        started = time.perf_counter()
+        with self._lock:
+            state = self._load_state()
+            pending = self._pending(dst, state, kinds)[:limit]
+            if pending:
+                consumed = set(state.get("consumed") or [])
+                consumed.update(e["id"] for e in pending)
+                state["consumed"] = sorted(consumed, key=str)
+                self._save_state(state)
+                self._counters["drained"] += len(pending)
+        if pending:
+            record_outcome(
+                "organs_bus", "drain", True,
+                detail=f"drained {len(pending)} event(s) for {dst}",
+                latency_ms=(time.perf_counter() - started) * 1000)
+        return [dict(e) for e in pending]
+
+    def drain_and_handle(
+        self,
+        handler: Callable[[dict[str, Any]], Any],
+        dst: str | None = None,
+        *,
+        limit: int = 50,
+    ) -> dict[str, int]:
+        """Serial drain through ``handler``: success → consumed;
+        repeated failure → dead-lettered after ``max_attempts``
+        attempts across calls.  For parallel topics use
+        :meth:`dispatch`.
+
+        Returns ``{"delivered": n, "dead_lettered": n,
+        "retried": n}`` where ``retried`` counts events that failed
+        but still have attempts left (pending for the next call).
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        delivered = dead = retried = 0
+        last_error = ""
+        with self._lock:
+            state = self._load_state()
+            pending = self._pending(dst, state)[:max(0, limit)]
+            consumed = set(state.get("consumed") or [])
+            attempts = dict(state.get("attempts") or {})
+            for event in pending:
+                try:
+                    handler(dict(event))
+                except Exception as exc:  # noqa: BLE001 - poison path
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    n = int(attempts.get(event["id"], 0)) + 1
+                    attempts[event["id"]] = n
+                    if n >= self.max_attempts:
+                        self._dead_letter_locked(
+                            event,
+                            f"{last_error} (failed {n}/"
+                            f"{self.max_attempts} attempts)")
+                        consumed.add(event["id"])
+                        dead += 1
+                    else:
+                        retried += 1
+                else:
+                    consumed.add(event["id"])
+                    attempts.pop(event["id"], None)
+                    delivered += 1
+            state["consumed"] = sorted(consumed, key=str)
+            state["attempts"] = attempts
+            self._save_state(state)
+            self._counters["delivered"] += delivered
+            self._counters["dead_lettered"] += dead
+            self._counters["retried"] += retried
+        if delivered:
+            record_outcome("organs_bus", "drain_and_handle", True,
+                           detail=f"delivered {delivered} event(s)")
+        if dead or retried:
+            record_outcome(
+                "organs_bus", "drain_and_handle", False,
+                detail=f"errored: {dead} dead-lettered, {retried} "
+                       f"retried; last: {last_error}",
+                status="errored")
+        return {"delivered": delivered, "dead_lettered": dead,
+                "retried": retried}
+
+    # ── subscribe + parallel dispatch pipeline ───────────────────────────
+    def subscribe(self, dst: str,
+                  handler: Callable[[dict[str, Any]], Any], *,
+                  kind: str | None = None) -> Callable[[], None]:
+        """Register a subscriber handler for ``dst`` (or ``"*"``),
+        optionally only one ``kind``.  Returns an unsubscribe
+        callable.  Subscribers are the pub/sub surface
+        :meth:`dispatch` drives when no handler is passed."""
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        key = f"{dst}:{kind or '*'}"
+        with self._lock:
+            self._subscribers.setdefault(key, []).append(handler)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                handlers = self._subscribers.get(key) or []
+                if handler in handlers:
+                    handlers.remove(handler)
+
+        return unsubscribe
+
+    def _handlers_for(self, event: dict[str, Any],
+                      explicit: Callable | None) -> list[Callable]:
+        if explicit is not None:
+            return [explicit]
+        handlers: list[Callable] = []
+        for key in (f"{event.get('dst')}:{event.get('kind')}",
+                    f"{event.get('dst')}:*", "*:*",
+                    f"*:{event.get('kind')}"):
+            handlers.extend(self._subscribers.get(key) or [])
+        return handlers
+
+    def dispatch(
+        self,
+        handler: Callable[[dict[str, Any]], Any] | None = None,
+        dst: str | None = None,
+        *,
+        limit: int = 1000,
+        kinds: list[str] | None = None,
+        workers: int | None = None,
+        max_pending: int = 0,
+    ) -> dict[str, Any]:
+        """Parallel pub/sub dispatch on per-topic FIFO lanes.
+
+        Topics (``dst``) run concurrently; events inside a topic
+        run strictly in publish order; a slow or poison topic never
+        head-of-line blocks another; ``owner`` events use the
+        reserved owner lane; aging prevents starvation.  Each event
+        retries with backoff until ``max_attempts`` (counting
+        attempts persisted by earlier calls), then dead-letters.
+        Events with no subscriber/handler stay pending and are
+        reported ``unrouted`` — never silently dropped or counted
+        as delivered.  Completion marks are saved durably at the
+        end: a crash mid-dispatch redelivers, never loses.
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        if handler is not None and not callable(handler):
+            raise TypeError("handler must be callable")
+        started = time.perf_counter()
+        with self._lock:
+            state = self._load_state()
+            pending = self._pending(dst, state, kinds)[:max(0, limit)]
+            attempts_snapshot = dict(state.get("attempts") or {})
+            subscribers_snapshot = {
+                k: list(v) for k, v in self._subscribers.items()}
+        if not pending:
+            return {"delivered": 0, "dead_lettered": 0, "retried": 0,
+                    "unrouted": 0, "pending": 0, "topics": 0,
+                    "workers": 0, "elapsed_s": 0.0, "lanes": {}}
+        topics = {str(e.get("dst")) for e in pending}
+        width = resolve_workers(
+            workers if workers is not None else self.workers,
+            items=len(topics))
+        outcomes: dict[Any, dict[str, Any]] = {}
+        outcomes_lock = threading.Lock()
+
+        def run_event(event: dict[str, Any]) -> None:
+            handlers = self._handlers_for(event, handler) \
+                if handler is not None else [
+                    h for key in (f"{event.get('dst')}:{event.get('kind')}",
+                                  f"{event.get('dst')}:*", "*:*",
+                                  f"*:{event.get('kind')}")
+                    for h in subscribers_snapshot.get(key) or []]
+            if not handlers:
+                with outcomes_lock:
+                    outcomes[event["id"]] = {"status": "unrouted"}
+                return
+            attempts = int(attempts_snapshot.get(event["id"], 0))
+            last_error = ""
+            while attempts < self.max_attempts:
+                try:
+                    for fn in handlers:
+                        fn(dict(event))
+                except Exception as exc:  # noqa: BLE001 - poison path
+                    attempts += 1
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    if attempts < self.max_attempts \
+                            and self.retry_backoff_s:
+                        time.sleep(self.retry_backoff_s
+                                   * (2 ** (attempts - 1)))
+                    continue
+                with outcomes_lock:
+                    outcomes[event["id"]] = {
+                        "status": "delivered", "attempts": attempts}
+                return
+            with outcomes_lock:
+                outcomes[event["id"]] = {
+                    "status": "dead", "attempts": attempts,
+                    "error": last_error}
+
+        lanes = TopicLaneExecutor(
+            workers=width, owner_reserve=self.owner_reserve,
+            max_pending=max_pending, name="organs-bus-dispatch")
+        try:
+            futures = [
+                lanes.submit(
+                    str(event.get("dst")), run_event, event,
+                    priority=float(event.get("priority") or 0),
+                    owner=bool(event.get("owner")))
+                for event in pending
+            ]
+            for fut in futures:
+                fut.result()
+            lane_stats = lanes.stats()
+        finally:
+            lanes.shutdown(wait=True)
+        self._last_lane_stats = lane_stats
+
+        delivered = dead = retried = unrouted = 0
+        last_error = ""
+        with self._lock:
+            # Merge into CURRENT state: publishes during dispatch
+            # must not be clobbered by our snapshot.
+            state = self._load_state()
+            consumed = set(state.get("consumed") or [])
+            attempts = dict(state.get("attempts") or {})
+            by_id = {e["id"]: e for e in pending}
+            for event_id, outcome in outcomes.items():
+                if outcome["status"] == "delivered":
+                    consumed.add(event_id)
+                    attempts.pop(event_id, None)
+                    delivered += 1
+                    if outcome.get("attempts"):
+                        retried += 1
+                elif outcome["status"] == "dead":
+                    last_error = outcome.get("error", "")
+                    self._dead_letter_locked(
+                        by_id[event_id],
+                        f"{last_error} (failed "
+                        f"{outcome['attempts']}/{self.max_attempts} "
+                        "attempts)")
+                    consumed.add(event_id)
+                    attempts[event_id] = outcome["attempts"]
+                    dead += 1
+                else:
+                    unrouted += 1
+            state["consumed"] = sorted(consumed, key=str)
+            state["attempts"] = attempts
+            self._save_state(state)
+            self._counters["delivered"] += delivered
+            self._counters["dead_lettered"] += dead
+            self._counters["retried"] += retried
+            self._counters["dispatches"] += 1
+            remaining = self._pending_count_locked(dst)
+        elapsed = time.perf_counter() - started
+        if delivered:
+            record_outcome(
+                "organs_bus", "dispatch", True,
+                detail=f"delivered {delivered} event(s) across "
+                       f"{len(topics)} topic(s) on {width} lane(s)",
+                latency_ms=elapsed * 1000)
+        if dead:
+            record_outcome(
+                "organs_bus", "dispatch", False,
+                detail=f"errored: {dead} dead-lettered; last: "
+                       f"{last_error}",
+                status="errored", latency_ms=elapsed * 1000)
+        if unrouted:
+            record_outcome(
+                "organs_bus", "dispatch_unrouted", False,
+                detail=f"{unrouted} event(s) pending with no "
+                       "subscriber (stale pending until routed)",
+                status="stale")
+        return {"delivered": delivered, "dead_lettered": dead,
+                "retried": retried, "unrouted": unrouted,
+                "pending": remaining, "topics": len(topics),
+                "workers": width, "elapsed_s": round(elapsed, 4),
+                "lanes": lane_stats}
+
+    # ── dead letters: review + replay recovery ───────────────────────────
+    def dead_letter(self, event: dict[str, Any], reason: str) -> None:
+        """Move one event to the dead-letter log with a reason.
+
+        Also marks it consumed so plain :meth:`drain` never returns
+        it again.  Re-dead-lettering the same id is a no-op (the
+        first reason stands).
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        with self._lock:
+            if any(d.get("event", {}).get("id") == event.get("id")
+                   for d in self._read_dead()):
+                return
+            self._dead_letter_locked(event, reason)
+            state = self._load_state()
+            consumed = set(state.get("consumed") or [])
+            if event.get("id") is not None:
+                consumed.add(event["id"])
+            state["consumed"] = sorted(consumed, key=str)
+            self._save_state(state)
+            self._counters["dead_lettered"] += 1
+        record_outcome("organs_bus", "dead_letter", False,
+                       detail=f"errored: dead-lettered: {reason}",
+                       status="errored")
+
+    def _dead_letter_locked(
+        self, event: dict[str, Any], reason: str
+    ) -> None:
+        entry = {"event": dict(event), "reason": str(reason),
+                 "dead_at": time.time()}
+        with open(self.dead_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, default=str) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _read_dead(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        try:
+            with open(self.dead_path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        out.append(row)
+        except OSError as exc:
+            _log.debug("organs_bus._read_dead failed", exc_info=True)
+        return out
+
+    def dead_letter_review(self) -> list[dict[str, Any]]:
+        """Every dead-lettered event with its reason and ``dead_at``."""
+        with self._lock:
+            return [dict(d) for d in self._read_dead()]
+
+    def replay_dead_letters(self, event_id: Any = None, *,
+                            limit: int = 0) -> dict[str, Any]:
+        """Recovery: re-drive dead-lettered events back to pending.
+
+        The event keeps its id and payload (attempts reset), leaves
+        the dead-letter log, and becomes dispatchable again.  This
+        is the owner's recovery lever after fixing a poison cause —
+        nothing is silently dropped or double-replayed.
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        with self._lock:
+            dead = self._read_dead()
+            state = self._load_state()
+            consumed = set(state.get("consumed") or [])
+            attempts = dict(state.get("attempts") or {})
+            log_ids = {e["id"] for e in self._read_log()}
+            kept: list[dict[str, Any]] = []
+            replayed = 0
+            for entry in dead:
+                event = entry.get("event") or {}
+                eid = event.get("id")
+                wanted = event_id is None or eid == event_id
+                if (wanted and eid in log_ids
+                        and (limit <= 0 or replayed < limit)):
+                    consumed.discard(eid)
+                    attempts.pop(eid, None)
+                    replayed += 1
+                else:
+                    kept.append(entry)
+            if replayed:
+                tmp = self.dead_path.with_suffix(
+                    self.dead_path.suffix + ".tmp")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    for entry in kept:
+                        fh.write(json.dumps(entry, default=str) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, self.dead_path)
+                state["consumed"] = sorted(consumed, key=str)
+                state["attempts"] = attempts
+                self._save_state(state)
+                self._counters["replayed"] += replayed
+        if replayed:
+            record_outcome("organs_bus", "replay_dead_letters", True,
+                           detail=f"replayed {replayed} dead letter(s)")
+        return {"replayed": replayed,
+                "remaining_dead": len(kept) if replayed else len(dead)}
+
+    # ── compaction / inspection / lifecycle ──────────────────────────────
+    def compact(self) -> dict[str, Any]:
+        """Rewrite the log keeping only pending events (atomic).
+
+        Consumed ids stay in the state sidecar, so compaction can
+        never resurrect a delivered event; sequences keep counting
+        from state.  Returns removed/kept/byte counts.
+        """
+        if self._closed:
+            raise RuntimeError("PersistedBus is closed")
+        with self._lock:
+            state = self._load_state()
+            log = self._read_log()
+            pending = self._pending(None, state)
+            before = self.path.stat().st_size if self.path.exists() else 0
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                for event in pending:
+                    fh.write(json.dumps(event, default=str) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+            self._log_cache = [dict(e) for e in pending]
+            self._log_sig = _signature(self.path)
+            self._counters["compactions"] += 1
+            after = self.path.stat().st_size if self.path.exists() else 0
+            result = {"removed": len(log) - len(pending),
+                      "kept": len(pending),
+                      "bytes_before": before, "bytes_after": after}
+        record_outcome("organs_bus", "compact", True,
+                       detail=f"compacted log: {result}")
+        return result
+
+    def pending_count(self, dst: str | None = None,
+                      kinds: list[str] | None = None) -> int:
+        """Pending (unconsumed) events for ``dst`` (or all)."""
+        with self._lock:
+            return len(self._pending(dst, self._load_state(), kinds))
+
+    def pending_by_topic(self) -> dict[str, int]:
+        """Pending depth per topic (dst) — starvation observability."""
+        with self._lock:
+            depths: dict[str, int] = {}
+            for event in self._pending(None, self._load_state()):
+                key = str(event.get("dst"))
+                depths[key] = depths.get(key, 0) + 1
+            return depths
+
+    def stats(self) -> dict[str, Any]:
+        """Bus metrics/status: depths, counters, dead letters, lanes."""
+        with self._lock:
+            state = self._load_state()
+            log = self._read_log()
+            pending = self._pending(None, state)
+            dead = self._read_dead()
+            return {
+                "path": str(self.path),
+                "events_logged": len(log),
+                "pending": len(pending),
+                "pending_by_topic": self.pending_by_topic(),
+                "consumed": len(state.get("consumed") or []),
+                "dead_lettered": len(dead),
+                "max_attempts": self.max_attempts,
+                "max_pending": self.max_pending,
+                "unlimited": self.max_pending == 0,
+                "seq": int(state.get("seq") or 0),
+                "counters": dict(self._counters),
+                "subscribers": {k: len(v) for k, v in
+                                self._subscribers.items()},
+                "last_dispatch_lanes": self._last_lane_stats,
+                "closed": self._closed,
+            }
+
+    def health(self) -> dict[str, Any]:
+        """Health surface for this bus instance (never raises)."""
+        try:
+            stats = self.stats()
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "degraded",
+                    "error": f"{type(exc).__name__}: {exc}"}
+        return {"status": "degraded-dead-letters"
+                if stats["dead_lettered"] else "ok", **stats}
+
+    def release(self, event_id: Any) -> bool:
+        """Un-consume one event (handler failed; retry next drain).
+
+        Returns True when the event was consumed and is pending
+        again.  Attempts are tracked in the sidecar so a poison
+        event can be dead-lettered by the caller after bounded
+        retries.
+        """
+        with self._lock:
+            state = self._load_state()
+            consumed = set(state.get("consumed") or [])
+            if event_id not in consumed:
+                return False
+            consumed.discard(event_id)
+            attempts = dict(state.get("attempts") or {})
+            attempts[event_id] = int(attempts.get(event_id, 0)) + 1
+            state["consumed"] = sorted(consumed, key=str)
+            state["attempts"] = attempts
+            self._save_state(state)
+            return True
+
+    def attempts_for(self, event_id: Any) -> int:
+        with self._lock:
+            return int((self._load_state().get("attempts") or {})
+                       .get(event_id, 0))
+
+    def close(self) -> None:
+        """Mark closed. Files stay on disk — the bus reopens by path."""
+        self._closed = True
+
+    def __enter__(self) -> "PersistedBus":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+register_promotion()

@@ -112,7 +112,6 @@ class Failure:
 
 
 _ledger: deque[Failure] = deque()  # trimmed to ledger_cap() on record
-_ledger: deque[Failure] = deque()
 _lock = threading.Lock()
 _total = 0
 

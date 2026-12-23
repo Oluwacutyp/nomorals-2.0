@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -54,6 +55,23 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
+
+
+def _store_locked(fn):
+    """Serialise store access across pipeline lanes (recovery-safe).
+
+    The department pipeline touches stores from parallel lanes;
+    one RLock per store keeps multi-statement writes atomic while
+    different stores/departments never wait on each other.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 
 #: Price tolerance for the cross-listing seam (audit R3-68): listing
@@ -261,6 +279,8 @@ class ScamStore:
 
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
         self._db: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+        self.db_path = db_path or _default_db()
         self._port: Any = None
         try:
             path = db_path or _default_db()
@@ -280,7 +300,11 @@ class ScamStore:
                 port.ensure_imported({"seen_listings": write_seen})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            self._lock = threading.RLock()
+            self.db_path = path
+            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA busy_timeout=5000")
             self._db.row_factory = sqlite3.Row
             self._db.execute(_DDL)
             self._db.execute(
@@ -293,6 +317,7 @@ class ScamStore:
             self._db = None
             self._port = None
 
+    @_store_locked
     def remember(self, photo_hash: str, address_norm: str,
                  url: str, price_kobo: int) -> None:
         try:
@@ -316,6 +341,7 @@ class ScamStore:
         except Exception:  # noqa: BLE001
             _log.debug("scam remember failed", exc_info=True)
 
+    @_store_locked
     def find_duplicate(self, photo_hash: str,
                        address_norm: str) -> list[dict]:
         """Prior listings with the same photos or the same address.

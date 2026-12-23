@@ -29,7 +29,9 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["ensure_schema", "emit", "drain", "pending_count",
-           "configure_organ_bus", "organ_bus_mode", "release"]
+           "configure_organ_bus", "organ_bus_mode", "release",
+           "organ_bus_health", "organ_bus_stats", "dispatch",
+           "dead_letter_review", "replay_dead_letters"]
 
 
 def ensure_schema(db: Any) -> None:
@@ -162,9 +164,52 @@ def _persisted_bus(db: Any) -> Any | None:
     bus = _BUS_CACHE.get(str(path))
     if bus is None:
         from .organs_bus import PersistedBus
+        _wire_organs_bus_department()
         bus = PersistedBus(path)
         _BUS_CACHE[str(path)] = bus
     return bus
+
+
+def _wire_organs_bus_department() -> None:
+    """Composition root for the organs_bus corporation.
+
+    The bus department is a layer-0 leaf and cannot import core
+    upward; this module (layer 1) injects the shared
+    department-learning contract (success AND failure outcomes
+    into evolution) and profile-aware lane sizing (capability
+    invariant, width adapts).  Fail-open: wiring failure never
+    breaks emit/drain — the department ledger still counts and
+    reports ``forward_unwired`` honestly.
+    """
+    try:
+        from .core.department_learning import (
+            department_learning_stats,
+            evolution_targets,
+            record_outcome,
+        )
+        from .organs_bus import (
+            register_learning_hooks,
+            register_sizing_hook,
+        )
+
+        register_learning_hooks(
+            record=record_outcome,
+            stats=department_learning_stats,
+            targets=evolution_targets)
+        _cache: dict[str, int] = {}
+
+        def _sizing() -> int:
+            if "width" not in _cache:
+                from .core.runtune import build_tune
+
+                sizing = build_tune().sizing
+                _cache["width"] = max(int(sizing.background_width),
+                                      int(sizing.tool_batch_width))
+            return _cache["width"]
+
+        register_sizing_hook(_sizing)
+    except Exception:  # noqa: BLE001 - fail-open wiring
+        pass
 
 
 def emit(db: Any, src: str, dst: str, kind: str,
@@ -239,3 +284,54 @@ def release(db: Any, event: dict[str, Any]) -> bool:
         return bool(getattr(cur, "rowcount", 0))
     bus = _persisted_bus(db)
     return bool(bus is not None and bus.release(event_id))
+
+
+# ── department surface: health / dispatch / dead-letter recovery ────
+def organ_bus_health(db: Any = None) -> dict[str, Any]:
+    """Organs-bus department health (specialists, metrics, learning,
+    lanes, durable state) for the configured backend."""
+    from .organs_bus import health
+
+    bus = _persisted_bus(db) if db is not None else None
+    report = health(bus)
+    report["mode"] = organ_bus_mode()
+    return report
+
+
+def organ_bus_stats(db: Any) -> dict[str, Any]:
+    """Persisted-bus stats, or honest sqlite-mode pending depth."""
+    bus = _persisted_bus(db)
+    if bus is None:
+        return {"mode": organ_bus_mode(), "persisted": False}
+    return {"mode": organ_bus_mode(), "persisted": True, **bus.stats()}
+
+
+def dispatch(db: Any, handler: Any = None, dst: str | None = None,
+             **kwargs: Any) -> dict[str, Any]:
+    """Parallel per-topic dispatch on the persisted bus (topics
+    concurrent, per-topic FIFO, owner lane, dead-letter/recovery).
+    Sqlite-only mode has no persisted bus: reported honestly as
+    unrouted rather than silently serial-drained."""
+    bus = _persisted_bus(db)
+    if bus is None:
+        return {"delivered": 0, "dead_lettered": 0, "unrouted": 0,
+                "mode": organ_bus_mode(),
+                "error": "no persisted bus path for this db; "
+                         "dispatch needs persisted/both mode"}
+    return bus.dispatch(handler, dst, **kwargs)
+
+
+def dead_letter_review(db: Any) -> list[dict[str, Any]]:
+    """Dead-lettered persisted events with reasons (recovery)."""
+    bus = _persisted_bus(db)
+    return bus.dead_letter_review() if bus is not None else []
+
+
+def replay_dead_letters(db: Any, event_id: Any = None,
+                        **kwargs: Any) -> dict[str, Any]:
+    """Re-drive dead-lettered events back to pending (recovery)."""
+    bus = _persisted_bus(db)
+    if bus is None:
+        return {"replayed": 0, "remaining_dead": 0,
+                "mode": organ_bus_mode()}
+    return bus.replay_dead_letters(event_id, **kwargs)

@@ -32,6 +32,7 @@ from .errors import (
 from .monitor import (
     DEGRADATION_TIERS,
     SYSFS_POWER_SUPPLY,
+    SYSFS_THERMAL,
     THERMAL_BANDS,
     PowerMonitor,
     PowerStatus,
@@ -73,6 +74,7 @@ __all__ = [
     "PowerStatus",
     "local_sampler",
     "SYSFS_POWER_SUPPLY",
+    "SYSFS_THERMAL",
     "THERMAL_BANDS",
     "DEGRADATION_TIERS",
     "PowerAwareScheduler",
@@ -94,3 +96,26 @@ __all__ = [
     "run_power_tick_once",
     "shared_scheduler",
 ]
+
+
+# -- department corporation surface (lazy: importing the package
+# must stay cheap; lanes/learning organ loads on first use) --
+_DEPARTMENT_NAMES = (
+    "CAPABILITIES", "SPECIALISTS", "TOOL_SPEC", "PowerPipeline",
+    "capability_matrix", "department_status", "dispatch_many",
+    "doctor", "health", "learning_stats", "metrics", "power_sizing",
+    "qa_self_check", "record_power_outcome", "run_power_department",
+    "self_test", "specialist_registry", "speed_proof",
+    "synthetic_monitor", "synthetic_scheduler", "synthetic_status",
+)
+__all__ += list(_DEPARTMENT_NAMES)
+
+
+def __getattr__(name: str):
+    """Lazy department surface (PEP 562)."""
+    if name in _DEPARTMENT_NAMES:
+        from . import department as _department
+
+        return getattr(_department, name)
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

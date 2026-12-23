@@ -22,10 +22,43 @@ Three small modules, one honest rule set:
 
 Everything is pure algorithms + SQLite storage, never raises, and
 fully offline-testable.
+
+``department`` is the corporation around the specialists:
+specialists registry, parallel pipeline lanes (per-key ordering,
+owner lane), the durable candidate index + run-ledger stores,
+metrics/health, recovery, department learning/evolution, QA and
+the standalone proof (``python -m nomorals.matching``).
 """
 
 from __future__ import annotations
 
+from .department import (
+    MECHANISMS,
+    SPECIALISTS,
+    SURFACES,
+    TOOL_SPEC,
+    CandidateIndex,
+    MatchRunLedger,
+    add_candidates_many,
+    curate_many,
+    department_tool_spec,
+    explain_many,
+    feedback_many,
+    keyed_parallel_map,
+    learning_stats,
+    match_many,
+    matching_health,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    record_outcome,
+    resolve_workers,
+    run_department_action,
+    run_mechanism,
+    score_many,
+    self_proof,
+    verify_many,
+)
 from .batches import (
     Candidate,
     DailyBatchStore,
@@ -55,6 +88,31 @@ from .stable import (
 )
 
 __all__ = [
+    "MECHANISMS",
+    "SPECIALISTS",
+    "SURFACES",
+    "TOOL_SPEC",
+    "CandidateIndex",
+    "MatchRunLedger",
+    "add_candidates_many",
+    "curate_many",
+    "department_tool_spec",
+    "explain_many",
+    "feedback_many",
+    "keyed_parallel_map",
+    "learning_stats",
+    "match_many",
+    "matching_health",
+    "metrics",
+    "parallel_map",
+    "qa_self_check",
+    "record_outcome",
+    "resolve_workers",
+    "run_department_action",
+    "run_mechanism",
+    "score_many",
+    "self_proof",
+    "verify_many",
     "Candidate",
     "DailyBatchStore",
     "curate_daily",

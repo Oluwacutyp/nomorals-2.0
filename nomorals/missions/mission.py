@@ -601,7 +601,7 @@ class MissionEffectOutcome:
     contracts_waived: int = 0
     contracts_refused: int = 0
     contracts_open: int = 0
-    verification: str = ""  # "" | "passed" | "failed"
+    verification: str = ""  # "" | "passed" | "failed" | "not_verified"
     artifacts: int = 0
     evidence: list[dict[str, str]] = field(default_factory=list)
 
@@ -661,7 +661,9 @@ def mission_effect_outcome(mission: "Mission", *, db: Any = None
     * the mission's own acceptance record decides first — a failed
       verification is the mission's own statement that its intended
       outcome was not met (``failed``); a passed one is its statement
-      that it was (``succeeded``);
+      that it was (``succeeded``); a ``not_verified`` record (completed
+      with no acceptance criteria) decides nothing by itself and is
+      reported as-is in ``verification``, never as passed or failed;
     * every planned step evidenced complete (recorded completions,
       recorded outputs, or a completed step claim), no failed claim
       outstanding, and no delegation contract open or refused →
@@ -750,7 +752,14 @@ def mission_effect_outcome(mission: "Mission", *, db: Any = None
                 out.contracts_open += 1
 
     verification = state.get("verification")
-    if isinstance(verification, dict) and "passed" in verification:
+    if isinstance(verification, dict) \
+            and verification.get("status") == "not_verified":
+        # Completed with no acceptance criteria: honestly unverified.
+        # Neither passed nor failed — the effect verdict below falls
+        # through to the step/contract evidence as before.
+        out.verification = "not_verified"
+    elif isinstance(verification, dict) \
+            and verification.get("passed") is not None:
         out.verification = "passed" if verification.get("passed") \
             else "failed"
 
@@ -800,6 +809,9 @@ def mission_effect_outcome(mission: "Mission", *, db: Any = None
             if failed:
                 detail = ("; failed criteria: "
                           + ", ".join(str(n) for n in failed))
+            elif out.verification == "not_verified":
+                detail = ("; no acceptance criteria were supplied, so "
+                          "completion rests on step completion alone")
         out.evidence.append({
             "source": "missions.verification",
             "summary": (f"the mission's acceptance verification record "

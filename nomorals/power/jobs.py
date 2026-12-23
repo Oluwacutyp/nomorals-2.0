@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,35 @@ def _open_db(db: Any = None) -> Any:
     return Database(default_db_path())
 
 
+_DDL_DONE: set[str] = set()
+_DDL_LOCK = threading.Lock()
+
+
+def _ensure_work_queue(db: Any) -> None:
+    """Create work_queue once per database path per process.
+
+    ``shared_scheduler`` is built on every tool/CLI/tick call;
+    re-running the DDL script each time put a write transaction on
+    the hot path for no benefit after the first.
+    """
+    path = getattr(db, "path", None)
+    if not path:  # in-memory/duck DB: no stable identity to cache on
+        try:
+            db.executescript(_WORK_QUEUE_DDL)
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    key = str(path)
+    with _DDL_LOCK:
+        if key in _DDL_DONE:
+            return
+        try:
+            db.executescript(_WORK_QUEUE_DDL)
+        except Exception:  # noqa: BLE001 - a migrated DB already has it
+            pass
+        _DDL_DONE.add(key)
+
+
 def shared_scheduler(db: Any = None, *,
                      monitor: Any = None,
                      resources: Any = None) -> PowerAwareScheduler:
@@ -100,10 +130,7 @@ def shared_scheduler(db: Any = None, *,
     real_db = _open_db(db)
     # A fresh database has no work_queue table (migrations own it);
     # ensure it so dispatch/poll work on first boot, like MeshTasks.
-    try:
-        real_db.executescript(_WORK_QUEUE_DDL)
-    except Exception:  # noqa: BLE001 - a migrated DB already has it
-        pass
+    _ensure_work_queue(real_db)
     return PowerAwareScheduler(
         real_db, monitor=monitor, resources=resources, **kwargs)
 
