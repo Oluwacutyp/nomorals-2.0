@@ -78,7 +78,10 @@ def _store(context: Any) -> dict[str, Any]:
     """The durable owner-edit document (pulse_prefs.json)."""
     from ..pulses.slots import load_store
 
-    return load_store(_workspace_dir(context) or None)
+    return load_store(
+        _workspace_dir(context) or None,
+        on_error=lambda exc: record_failure(
+            "morning_pulse._store.sidecar", exc))
 
 
 def owner_timezone(context: Any) -> str:
@@ -247,12 +250,17 @@ def ensure_pulse_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     want = pulse_time(context)
     tz = pulse_timezone(context)
-    job = ensure_job(sched, PULSE_JOB_NAME, f"daily {want}", "tool",
-                    {"tool": "pulse", "args": {"action": "run"}},
-                    timezone=tz, **_slot_policies(context, "morning"))
+    job = ensure_job(
+        sched, PULSE_JOB_NAME, f"daily {want}", "tool",
+        {"tool": "pulse", "args": {"action": "run"}},
+        timezone=tz, **_slot_policies(context, "morning"),
+        on_error=lambda site, exc: record_failure(
+            f"morning_pulse.ensure_pulse_job.{site}", exc))
     _log.info("scheduled morning-pulse job: %s (daily %s %s)",
               PULSE_JOB_NAME, want, tz)
-    return {"name": PULSE_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+    # scheduled = this call (re)registered the job (created OR
+    # updated/replaced); already_scheduled = it existed before.
+    return {"name": PULSE_JOB_NAME, "scheduled": job.get("status") in ("created", "updated"), "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 
@@ -1025,8 +1033,10 @@ def register(registry: Any) -> None:
             return run_slot(context, slot)
         if act == "status":
             rows = slot_rows(context)
-            out = {r["id"]: {k: v for k, v in r.items() if k != "job"}
-                   for r in rows}
+            # job rides along (None when the scheduler list failed
+            # or no job is registered): status is the health view,
+            # and "job": None is the honest missing-job signal.
+            out = {r["id"]: dict(r) for r in rows}
             return {"health": out, "model": model_state(context),
                     "owner_timezone": owner_timezone(context),
                     "text": pulse_status_text(context, slot)} \
@@ -2391,13 +2401,15 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
     sched = Scheduler(context)
     want = slot_time(context, slot)
     tz = str(_slot_prefs(context, slot).get("timezone") or PULSE_TIMEZONE)
-    job = ensure_job(sched, spec["job_name"], f"daily {want}", "tool",
-                    {"tool": "pulse",
-                     "args": {"action": "run", "slot": slot}},
-                    timezone=tz, **_slot_policies(context, slot))
+    job = ensure_job(
+        sched, spec["job_name"], f"daily {want}", "tool",
+        {"tool": "pulse", "args": {"action": "run", "slot": slot}},
+        timezone=tz, **_slot_policies(context, slot),
+        on_error=lambda site, exc: record_failure(
+            f"morning_pulse.ensure_slot_job.{site}", exc))
     _log.info("scheduled %s job: %s (daily %s %s)",
               slot, spec["job_name"], want, tz)
-    return {"name": spec["job_name"], "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+    return {"name": spec["job_name"], "scheduled": job.get("status") in ("created", "updated"), "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

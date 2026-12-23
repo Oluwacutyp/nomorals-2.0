@@ -4,14 +4,16 @@ Covers what Section B added on top of the earlier upgrade suites:
 - recurrence engine (extended cron, tz-aware next_run, RRULE)
 - agents scheduler: real concurrent dispatch, rrule kind, blackout
   dates, start jitter, run-history retention
-- user-facing scheduler: snooze fix, failed-cron backoff + dead-letter,
-  missed-fire/staleness, tz, rrule, hook operators, overlap, timeout,
-  listeners, pause/resume/reschedule, catch-up, health, history.
+- canonical scheduler (wave 16: was the user-facing scheduler):
+  reschedule/snooze, failed-cron backoff, missed-fire/staleness, tz,
+  rrule, condition operators, overlap, timeout, bus events,
+  pause/resume/reschedule, catch-up, health, history.  Event hooks
+  end-to-end live in the triggers engine; legacy hooks are a named
+  migration-unmigrated class.
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
 import tempfile
 import threading
@@ -23,17 +25,14 @@ from zoneinfo import ZoneInfo
 
 from nomorals.agents.scheduler import Scheduler as AgentScheduler
 from nomorals.agents.scheduler import parse_schedule_spec
-from nomorals.scheduler import Scheduler as UserScheduler
 from nomorals.scheduler.recurrence import (
     CronSpec,
     RRule,
     cron_matches,
     next_cron,
 )
-from nomorals.scheduler.scheduler import (
-    CronParser,
-    evaluate_conditions,
-)
+from nomorals.scheduler.conditions import evaluate_conditions
+from nomorals.scheduler.recurrence import CronParser
 from nomorals.storage.db import Database
 
 
@@ -310,135 +309,150 @@ class AgentRetentionTests(unittest.TestCase):
         self.assertEqual(sched.prune_run_history(job["id"]), 0)
 
 
-# ── user-facing scheduler ────────────────────────────────────────────────
+# ── canonical scheduler (wave 16: was user-facing) ─────────────────────
 
-def _user_sched():
-    tmp = tempfile.mkdtemp()
-    return UserScheduler(Database(os.path.join(tmp, "u.db")))
+def _canon_sched(tool_fn=None):
+    db = _file_db()
+    calls = []
+
+    def call(tool, capabilities=None, **args):
+        calls.append((tool, args))
+        if tool_fn is not None:
+            return tool_fn(tool, args)
+        return SimpleNamespace(ok=True, value="ok", error=None)
+
+    ctx = SimpleNamespace(db=db, tools=SimpleNamespace(call=call),
+                          settings=SimpleNamespace(), extras={})
+    sched = AgentScheduler(ctx, retry_delay_floor_s=0)
+    sched.notifier.publish = lambda *a, **k: {"delivered": True}
+    return sched, db, calls
 
 
-class UserSnoozeTests(unittest.TestCase):
-    def test_snoozed_reminder_fires(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("send_reminder",
-                          lambda **kw: fired.append(kw.get("text")))
-        r = asyncio.run(s.create_reminder("take meds", time.time() - 5, "u1"))
-        asyncio.run(s.snooze_reminder(r.task_id, minutes=1))
-        s.db.execute("UPDATE reminders SET due_at = ? WHERE task_id = ?", (time.time() - 1, r.task_id))
-        s._tick()
-        self.assertIn("take meds", fired)
+def _due(db, job, when=None):
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (when if when is not None else time.time() - 1,
+                job["id"]))
 
 
-class UserFailureTests(unittest.TestCase):
-    def _boom_sched(self):
-        s = _user_sched()
-        async def boom(**kw):
+class SnoozeTests(unittest.TestCase):
+    def test_rescheduled_reminder_fires(self):
+        # Snooze = reschedule the one-shot (update_job spec); the
+        # named snooze verb was legacy-only.
+        sched, db, calls = _canon_sched()
+        when = time.strftime("%Y-%m-%d %H:%M:%S",
+                             time.localtime(time.time() + 3600))
+        job = sched.add("reminder: take meds", f"at {when}", "message",
+                        {"text": "take meds"})
+        later = time.strftime("%Y-%m-%d %H:%M:%S",
+                              time.localtime(time.time() + 7200))
+        sched.update_job(job["id"], spec=f"at {later}")
+        self.assertGreater(sched._find(job["id"])["next_run"],
+                           time.time() + 3600)
+        _due(db, job)
+        sched.tick()
+        self.assertEqual(
+            sched.recent_runs(job["id"])[0]["status"], "ran")
+
+
+class FailureTests(unittest.TestCase):
+    def test_failed_cron_backs_off_then_exhausts(self):
+        def boom(tool, args):
             raise RuntimeError("kaboom")
-        s.register_action("boom", boom)
-        return s
 
-    def test_failed_cron_backs_off_then_dead_letters(self):
-        s = self._boom_sched()
-        asyncio.run(s.schedule_cron("c1", "* * * * *", "boom", {},
-                                    max_attempts=2, retry_base_s=5))
-        s.db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = 'c1'",
-                     (time.time() - 5,))
-        s._tick()  # attempt 1: backoff, stays pending
-        row = s.db.query_one(
-            "SELECT next_run FROM cron_jobs WHERE task_id = 'c1'")
+        sched, db, _calls = _canon_sched(boom)
+        job = sched.add("c1", "cron * * * * *", "tool", {"tool": "boom"},
+                        max_retries=1, retry_delay=5, backoff_jitter=0)
+        _due(db, job, time.time() - 5)
+        sched.tick()  # attempt 1: retry scheduled, job stays enabled
+        row = sched._find(job["id"])
         self.assertGreater(row["next_run"], time.time())
-        self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 'c1'")["status"], "pending")
-        s.db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = 'c1'",
-                     (time.time() - 1,))
-        s._tick()  # attempt 2: dead-letter
-        self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 'c1'")["status"], "dead")
-        runs = s.recent_runs("c1")
+        self.assertTrue(row["enabled"])
+        _due(db, job)
+        sched.tick()  # attempt 2: retries exhausted, journaled failed
+        runs = sched.recent_runs(job["id"])
         self.assertEqual(len(runs), 2)
         self.assertFalse(any(r["ok"] for r in runs))
 
-    def test_stale_reminder_marked_missed(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("send_reminder",
-                          lambda **kw: fired.append(kw.get("text")))
-        r = asyncio.run(s.create_reminder("old", time.time() - 7200, "u1",
-                                          stale_after_s=60))
-        s._tick()
+    def test_stale_job_skip_policy_journaled_not_fired(self):
+        sched, db, calls = _canon_sched()
+        job = sched.add("old", "every 1h", "tool", {"tool": "t"},
+                        missed_fire_policy="skip")
+        _due(db, job, time.time() - 7200)
+        sched.tick()
+        self.assertEqual(calls, [])
         self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = ?", (r.task_id,))["status"],
-            "missed")
-        self.assertNotIn("old", fired)
+            sched.recent_runs(job["id"])[0]["status"], "skipped")
 
-    def test_missing_handler_parks_loudly(self):
-        s = _user_sched()  # no handler registered for "ghost"
-        asyncio.run(s.schedule_once("t9", time.time() - 1, "ghost", {},
-                                    max_attempts=1))
-        s._tick()
+    def test_missing_tool_fails_loudly_and_revives(self):
+        def missing(tool, args):
+            raise RuntimeError("unknown tool 'ghost'")
+
+        sched, db, _calls = _canon_sched(missing)
+        job = sched.add("ghost", "every 1h", "tool", {"tool": "ghost"},
+                        max_retries=0)
+        _due(db, job)
+        sched.tick()
         self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 't9'")["status"], "parked")
+            sched.recent_runs(job["id"])[0]["status"], "failed")
+        self.assertTrue(sched.revive(job["id"], when="now")["enabled"])
 
 
-class UserOverlapTests(unittest.TestCase):
+class OverlapTests(unittest.TestCase):
     def test_overlap_skip(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("ok", lambda **kw: fired.append(1))
-        asyncio.run(s.schedule_cron("c1", "* * * * *", "ok", {},
-                                    overlap_policy="skip"))
-        s.db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = 'c1'",
-                     (time.time() - 1,))
-        s._mark_flight("c1", True)  # simulate a run in flight
+        sched, db, calls = _canon_sched()
+        job = sched.add("c1", "cron * * * * *", "tool", {"tool": "t"},
+                        overlap_policy="skip")
+        _due(db, job)
+        sched._active_inc(job["id"])  # simulate a run in flight
         try:
-            s._tick()
+            sched.tick()
         finally:
-            s._mark_flight("c1", False)
-        self.assertEqual(fired, [])
-        runs = s.recent_runs("c1")
+            sched._active_dec(job["id"])
+        self.assertEqual(calls, [])
+        runs = sched.recent_runs(job["id"])
         self.assertTrue(any("overlap" in r["result"] for r in runs))
 
 
-class UserTimeoutTests(unittest.TestCase):
-    def test_slow_action_times_out(self):
-        s = _user_sched()
-        async def slow(**kw):
-            await asyncio.sleep(5)
-        s.register_action("slow", slow)
-        asyncio.run(s.schedule_once("t1", time.time() - 1, "slow", {},
-                                    timeout_s=0.1, max_attempts=1))
+class TimeoutTests(unittest.TestCase):
+    def test_slow_action_times_out_abandoned(self):
+        def slow(tool, args):
+            time.sleep(5)
+            return SimpleNamespace(ok=True, value="late", error=None)
+
+        sched, db, _calls = _canon_sched(slow)
+        job = sched.add("t1", "every 1h", "tool", {"tool": "slow"},
+                        run_timeout_s=0.1, max_retries=0)
+        _due(db, job)
         t0 = time.monotonic()
-        s._tick()
+        sched.tick()
         self.assertLess(time.monotonic() - t0, 4.0)
-        runs = s.recent_runs("t1")
-        # Doctrine: explicit-bound expiry is ABANDONED, never FAILED.
+        runs = sched.recent_runs(job["id"])
         self.assertTrue(any(r["status"] == "abandoned"
                             and "abandoned" in r["result"] for r in runs))
 
 
-class UserListenerTests(unittest.TestCase):
-    def test_events_emitted(self):
-        s = _user_sched()
+class BusEventTests(unittest.TestCase):
+    def test_job_finished_emitted_on_bus(self):
+        # Listener callbacks were legacy-only; canonical emits
+        # scheduler.job.finished on the event bus.
+        from nomorals.core.events import global_bus
+
         seen = []
-        for ev in ("fired", "failed", "missed", "dead"):
-            s.add_listener(ev, lambda p, ev=ev: seen.append(ev))
-        s.register_action("ok", lambda **kw: None)
-        asyncio.run(s.schedule_once("t1", time.time() - 1, "ok", {}))
-        s._tick()
-        self.assertIn("fired", seen)
-        r = asyncio.run(s.create_reminder("old", time.time() - 7200, "u1",
-                                          stale_after_s=60))
-        s._tick()
-        self.assertIn("missed", seen)
-        self.assertTrue(s.remove_listener("fired", s._listeners["fired"][0]))
+        token = global_bus.subscribe(
+            "scheduler.job.finished",
+            lambda event: seen.append(event.data))
+        try:
+            sched, db, _calls = _canon_sched()
+            job = sched.add("t1", "every 1h", "tool", {"tool": "t"})
+            _due(db, job)
+            sched.tick()
+        finally:
+            global_bus.unsubscribe(token)
+        self.assertTrue(any(d.get("job_id") == job["id"] and d.get("ok")
+                            for d in seen))
 
 
-class UserHookOperatorTests(unittest.TestCase):
+class HookOperatorTests(unittest.TestCase):
     def test_operators(self):
         self.assertTrue(evaluate_conditions(
             {"price": {"lt": 100}}, {"price": 50}))
@@ -454,105 +468,73 @@ class UserHookOperatorTests(unittest.TestCase):
             {"n": {"regex": "^a+$"}}, {"n": "aaa"}))
         self.assertFalse(evaluate_conditions(
             {"missing": {"gt": 1}}, {}))
-        # bare values still mean equality (backwards compatible)
         self.assertTrue(evaluate_conditions({"k": "v"}, {"k": "v"}))
-
-    def test_hook_end_to_end(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("ok", lambda **kw: fired.append(kw.get("text")))
-        h = asyncio.run(s.create_event_hook(
-            "price", {"price": {"lt": 100}, "sym": "BTC"}, "ok",
-            {"text": "dip"}))
-        out = asyncio.run(s.trigger_event("price", {"price": 50, "sym": "BTC"}))
-        self.assertEqual(out, [h.task_id])
-        self.assertIn("dip", fired)
-        out = asyncio.run(s.trigger_event("price", {"price": 150, "sym": "BTC"}))
-        self.assertEqual(out, [])
+        self.assertTrue(evaluate_conditions(
+            {"$or": [{"a": 1}, {"b": 2}]}, {"b": 2}))
+        self.assertFalse(evaluate_conditions(
+            {"$not": {"a": 1}}, {"a": 1}))
 
 
-class UserRruleTests(unittest.TestCase):
+class RruleTests2(unittest.TestCase):
     def test_schedule_rrule_and_fire(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("ok", lambda **kw: fired.append(kw.get("text")))
-        j = asyncio.run(s.schedule_rrule("r1", "FREQ=DAILY;COUNT=2", "ok",
-                                         {"text": "rrule-fire"}))
-        self.assertGreater(j.next_run, time.time())
-        s.db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = 'r1'",
-                     (time.time() - 1,))
-        s._tick()
-        self.assertIn("rrule-fire", fired)
+        sched, db, calls = _canon_sched()
+        job = sched.add("r1", "rrule FREQ=DAILY;COUNT=2", "tool",
+                        {"tool": "t", "args": {"text": "rrule-fire"}})
+        self.assertGreater(sched._find(job["id"])["next_run"],
+                           time.time())
+        _due(db, job)
+        sched.tick()
+        self.assertEqual(calls[0][1].get("text"), "rrule-fire")
         with self.assertRaises(ValueError):
-            asyncio.run(s.schedule_rrule("r2", "FREQ=NEVER", "ok", {}))
+            sched.add("r2", "rrule FREQ=NEVER", "tool", {"tool": "t"})
 
 
-class UserTzTests(unittest.TestCase):
+class TzTests(unittest.TestCase):
     def test_tz_cron_next_run_in_zone(self):
-        s = _user_sched()
-        s.register_action("ok", lambda **kw: None)
-        j = asyncio.run(s.schedule_cron("c9", "0 9 * * *", "ok", {},
-                                        tz="Africa/Lagos"))
-        Lagos = ZoneInfo("Africa/Lagos")
+        sched, db, _calls = _canon_sched()
+        job = sched.add("c9", "cron 0 9 * * *", "tool", {"tool": "t"},
+                        timezone="Africa/Lagos")
+        lagos = ZoneInfo("Africa/Lagos")
+        nxt = sched._find(job["id"])["next_run"]
         self.assertEqual(
-            datetime.fromtimestamp(j.next_run, Lagos).strftime("%H:%M"),
+            datetime.fromtimestamp(nxt, lagos).strftime("%H:%M"),
             "09:00")
         with self.assertRaises(ValueError):
-            asyncio.run(s.schedule_cron("cb", "0 9 * * *", "ok", {},
-                                        tz="Not/AZone"))
-
-    def test_naive_datetime_uses_tz(self):
-        s = _user_sched()
-        s.register_action("ok", lambda **kw: None)
-        r = asyncio.run(s.create_reminder("x", datetime(2026, 10, 10, 9, 0),
-                                          "u1", tz="Africa/Lagos"))
-        Lagos = ZoneInfo("Africa/Lagos")
-        self.assertEqual(
-            datetime.fromtimestamp(r.due_at, Lagos).strftime("%H:%M"), "09:00")
+            sched.add("cb", "cron 0 9 * * *", "tool", {"tool": "t"},
+                      timezone="Not/AZone")
 
 
-class UserLifecycleTests(unittest.TestCase):
+class LifecycleTests(unittest.TestCase):
     def test_pause_resume_reschedule(self):
-        s = _user_sched()
-        s.register_action("ok", lambda **kw: None)
-        asyncio.run(s.schedule_cron("c1", "0 9 * * *", "ok", {}))
-        self.assertTrue(asyncio.run(s.pause("c1")))
-        self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 'c1'")["status"], "paused")
-        self.assertTrue(asyncio.run(s.resume("c1")))
-        self.assertEqual(
-            s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 'c1'")["status"], "pending")
-        j = asyncio.run(s.reschedule_cron("c1", cron_expr="0 10 * * *"))
-        self.assertEqual(j.cron_expr, "0 10 * * *")
-        self.assertIsNone(asyncio.run(s.reschedule_cron("nope",
-                                                        cron_expr="0 1 * * *")))
+        sched, db, _calls = _canon_sched()
+        job = sched.add("c1", "cron 0 9 * * *", "tool", {"tool": "t"})
+        sched.pause(job["id"])
+        self.assertFalse(sched._find(job["id"])["enabled"])
+        sched.resume(job["id"])
+        self.assertTrue(sched._find(job["id"])["enabled"])
+        sched.update_job(job["id"], spec="cron 0 10 * * *")
+        self.assertIn("0 10 * * *", sched._find(job["id"])["spec"])
+        with self.assertRaises(LookupError):
+            sched.update_job("nope", spec="cron 0 1 * * *")
 
     def test_catch_up_fires_missed_one_time(self):
-        s = _user_sched()
-        fired = []
-        s.register_action("ok", lambda **kw: fired.append(kw.get("text")))
-        asyncio.run(s.schedule_once("t1", time.time() - 30, "ok",
-                                    {"text": "caught"}))
-        got = s.catch_up_on_startup()
-        self.assertEqual(got, ["t1"])
-        self.assertIn("caught", fired)
+        sched, db, calls = _canon_sched()
+        job = sched.add("t1", "every 1h", "tool",
+                        {"tool": "t", "args": {"text": "caught"}})
+        _due(db, job, time.time() - 30)
+        got = sched.catch_up_on_startup()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(calls[0][1].get("text"), "caught")
 
     def test_health(self):
-        s = _user_sched()
-        s.register_action("ok", lambda **kw: None)
-        asyncio.run(s.schedule_once("t1", time.time() - 1, "ok", {},
-                                    max_attempts=1))
-        # register nothing for ghost -> parked (no retry burn)
-        asyncio.run(s.schedule_once("t2", time.time() - 1, "ghost", {},
-                                    max_attempts=1))
-        s._tick()
-        h = s.health()
-        self.assertIn("tasks", h)
-        self.assertEqual(h["tasks"].get("parked"), 1)
-        self.assertTrue(h["recent_runs"])
+        sched, db, _calls = _canon_sched()
+        job = sched.add("t1", "every 1h", "tool", {"tool": "t"})
+        _due(db, job)
+        sched.tick()
+        h = sched.health()
         self.assertIn("ok", h)
+        self.assertIn("tick_job", h)
+        self.assertTrue(h["recent_runs"])
 
     def test_cron_parser_backwards_compat(self):
         parsed = CronParser.parse("0 9 * * MON-FRI")
@@ -562,7 +544,6 @@ class UserLifecycleTests(unittest.TestCase):
         self.assertEqual(CronParser.DAY_NAMES["MON"], 1)
         nxt = CronParser.next_run("0 9 * * *")
         self.assertGreater(nxt, time.time())
-        # extended fields validate too
         CronParser.parse("0 9 L * *")
         CronParser.parse("0 9 * * 5#3")
 

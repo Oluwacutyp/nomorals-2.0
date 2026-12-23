@@ -333,37 +333,46 @@ def test_price_watch_ensure_schedule_registers_job_and_tick_tool():
     assert PRICE_WATCH_TOOL in reg._tools
 
 
-def test_price_watch_ensure_schedule_db_shape_registers_handler(
+def test_price_watch_ensure_schedule_canonical_only(
         tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     from nomorals.travel.watchers import (
-        PRICE_WATCH_ACTION,
+        PRICE_WATCH_TICK_TOOL,
         ensure_schedule,
+        run_price_watch_tick_once,
     )
 
-    class FakeDBScheduler:
-        """The DB scheduler's shape: schedule_cron + register_action."""
-
+    class FakeCanonicalScheduler:
         def __init__(self):
-            self.handlers = {}
-            self.crons = []
+            self.jobs = []
 
-        def register_action(self, name, handler):
-            self.handlers[name] = handler
+        def list_jobs(self):
+            return list(self.jobs)
 
+        def add(self, name, spec, kind, payload, **kwargs):
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, job_id):
+            self.jobs = [j for j in self.jobs if j["id"] != job_id]
+            return True
+
+    sched = FakeCanonicalScheduler()
+    assert ensure_schedule(sched) is True
+    assert sched.jobs[0]["payload"]["tool"] == PRICE_WATCH_TICK_TOOL
+    # Legacy DB shape refused, nothing registered.
+    class FakeDBScheduler:
         def list_jobs(self):
             return []
 
-        async def schedule_cron(self, *, task_id, cron_expr, action,
-                                parameters):
-            self.crons.append((task_id, cron_expr, action))
+        async def schedule_cron(self, **kw):
+            raise AssertionError("must not register on retired store")
 
-    sched = FakeDBScheduler()
-    assert ensure_schedule(sched) is True
-    assert PRICE_WATCH_ACTION in sched.handlers
-    assert sched.crons and sched.crons[0][2] == PRICE_WATCH_ACTION
-    # The handler runs the tick (no watches, no provider: 0 alerts).
-    out = sched.handlers[PRICE_WATCH_ACTION]()
+    assert ensure_schedule(FakeDBScheduler()) is False
+    # The tick the tool fires (no watches, no provider: 0 alerts).
+    out = run_price_watch_tick_once()
     assert out["ok"] is True and out["alerts"] == 0
 
 

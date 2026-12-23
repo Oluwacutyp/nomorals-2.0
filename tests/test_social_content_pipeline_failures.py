@@ -36,7 +36,7 @@ Verdict notes (full grounds in the tail-50 SURVEY.md):
   re-schedule only when not already scheduled.
   RE-PINNED (slice 210): the durable-scheduler shim arms
   BEFORE the draft's state moves, so a scheduler offering
-  neither schedule_once nor add is refused before
+  neither add is refused before
   queue.schedule ever runs -- a schedule failure now leaves
   the queue schedule untouched (no queue schedule at all,
   drafts stay in review) instead of queueing first. The
@@ -225,7 +225,7 @@ def test_518_schedule_post_failure_keeps_queue_schedule(
     """RE-PINNED (slice 210): schedule_post now arms BEFORE the
     draft's state moves (the durable-scheduler shim,
     drafts.schedule_post): a scheduler that offers neither
-    schedule_once nor add is refused before queue.schedule ever
+    add is refused before queue.schedule ever
     runs, so a schedule failure leaves the queue schedule
     untouched -- no queue schedule at all, every draft still in
     review -- instead of the old shape where schedule_post queued
@@ -280,15 +280,24 @@ def test_518_schedule_post_failure_keeps_queue_schedule(
     monkeypatch.setattr(q2, "schedule", counting2)
 
     class GoodSched:
+        """Canonical scheduler shape."""
+
         def __init__(self):
             self.once = []
+            self.jobs = []
 
-        def register_action(self, task_id, fn):
-            pass
+        def list_jobs(self):
+            return list(self.jobs)
 
-        def schedule_once(self, task_id, when_ts, action, params):
-            self.once.append(task_id)
-            return None
+        def add(self, name, spec, kind, payload, **kw):
+            self.once.append(name)
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, job_id):
+            return True
 
     gs = GoodSched()
     res2 = CP.weekly_content("AI agents", findings=SAMPLE, queue=q2,

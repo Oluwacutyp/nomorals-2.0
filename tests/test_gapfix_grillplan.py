@@ -324,10 +324,10 @@ class GrillRegistrationTests(unittest.TestCase):
         self.assertIn("grill-me", COMMAND_DETAILS)
         self.assertIn("/grill-me",
                       COMMAND_DETAILS["grill-me"]["usage"])
-        # Owner-only: neither public catalog nor the pinned 48.
+        # Owner-only: neither public catalog nor the pinned 49.
         self.assertNotIn("grill-me", PUBLIC_COMMANDS)
         self.assertNotIn("grill-me", PERSONAL_OWNER_COMMANDS)
-        self.assertEqual(len(PERSONAL_OWNER_COMMANDS), 48)
+        self.assertEqual(len(PERSONAL_OWNER_COMMANDS), 49)
 
     def test_plan_usage_mentions_cancel(self):
         from nomorals.social.chat.control import COMMAND_DETAILS

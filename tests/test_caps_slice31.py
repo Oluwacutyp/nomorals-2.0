@@ -65,9 +65,9 @@ SLICE31_SPECS: tuple[tuple[str, str, str, int | float, bool, str], ...] = (
     ("nomorals.anime.service", "_LIST_CAP",
      "NM_ANIME_LIST_CAP", 10, False, "anime"),
     # archives (2)
-    ("nomorals.archives", "_MAX_LIST",
+    ("nomorals.archives.safety", "_MAX_LIST",
      "NM_ARCHIVE_MAX_LIST", 500, False, "archives"),
-    ("nomorals.archives", "_MAX_NEST_DEPTH",
+    ("nomorals.archives.safety", "_MAX_NEST_DEPTH",
      "NM_ARCHIVE_MAX_NEST_DEPTH", 3, True, "archives"),
     # hub (1)
     ("nomorals.hub.server", "DEFAULT_RATE_LIMIT",
@@ -107,11 +107,11 @@ SLICE31_SPECS: tuple[tuple[str, str, str, int | float, bool, str], ...] = (
     ("nomorals.missions.render_driver", "MAX_STAGE_FAILURES",
      "NM_MISSIONS_MAX_STAGE_FAILURES", 3, True, "missions"),
     # museum (3)
-    ("nomorals.museum", "_UNPACKED_CAP",
+    ("nomorals.museum.core", "_UNPACKED_CAP",
      "NM_MUSEUM_UNPACKED_CAP", 200, False, "museum"),
-    ("nomorals.museum", "_ZIP_MAX_FILES",
+    ("nomorals.museum.core", "_ZIP_MAX_FILES",
      "NM_MUSEUM_ZIP_MAX_FILES", 10_000, True, "museum"),
-    ("nomorals.museum", "_ZIP_MAX_BYTES",
+    ("nomorals.museum.core", "_ZIP_MAX_BYTES",
      "NM_MUSEUM_ZIP_MAX_BYTES", 2 * 1024 * 1024 * 1024, True, "museum"),
     # wiki (1)
     ("nomorals.wiki.store", "_MAX_REVISIONS",
@@ -145,33 +145,12 @@ SLICE31_SPECS: tuple[tuple[str, str, str, int | float, bool, str], ...] = (
      "NM_TUI_MAX_LINES", 2000, False, "tui"),
 )
 
-EXPECTED_AREAS = {
-    "media": 152, "core": 42, "books": 33, "craftlibs": 32,
-    "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
-    "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
-    "security": 16, "audio": 10, "visuals": 16, "archive": 2,
-    "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
-    "retrieval": 2, "arena": 7, "memory": 10, "property": 7,
-    "search": 7, "skill": 9, "social": 61, "tools": 44,
-    "storage": 11, "adaptive": 2, "llm": 4, "power": 1,
-    "train": 6, "research": 14, "scam": 3, "resource": 1,
-    "community": 7, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 3, "shows": 5, "prompt": 4, "specialist": 1,
-    "codews": 10, "api": 5, "immune": 5, "workspace": 8,
-    "anime": 2, "archives": 2, "partner": 3, "stream": 2,
-    "vision": 1, "missions": 3, "museum": 3, "wiki": 1,
-    "goals": 2, "cognition": 2, "computer": 1, "execbox": 1,
-    "tui": 2, "accounts": 3, "music_sources": 2, "native": 1,
-    "triage": 1, "training": 2, "wisdom": 1, "cmdline": 2,
-    "console": 1, "travel": 7, "relay": 4, "impossible": 2,
-    "learn": 2, "mesh": 1, "plugins": 2, "ta": 2,
-    "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
-    "decisions": 1, "focus": 1, "planning": 4, "people": 2,
-    "identity": 1, "life": 1, "family": 2, "household": 2,
-    "chat-jobs": 1,
-}
+from tests.caps_census import (  # noqa: E402
+    CAPS_PROTECTIVE,
+    CAPS_TOTAL,
+    CAPS_UNLIMITED,
+    EXPECTED_AREAS,
+)
 
 
 # ── registry completeness ────────────────────────────────────────────
@@ -198,9 +177,9 @@ def test_registry_totals_after_slice31():
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1015
-    assert data["unlimited_count"] == 265
-    assert data["protective_count"] == 284
+    assert data["count"] == CAPS_TOTAL
+    assert data["unlimited_count"] == CAPS_UNLIMITED
+    assert data["protective_count"] == CAPS_PROTECTIVE
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -322,7 +301,10 @@ def test_archive_list_cap_at_zero(monkeypatch, tmp_path):
     import zipfile
 
     from nomorals.archives import Archivist
-    from nomorals import archives as arch_mod
+    # Patch where Archivist reads the cap: archives.core imported
+    # the name from archives.safety, so patching the package
+    # attribute never reached the enforcement point.
+    from nomorals.archives import core as arch_mod
 
     zpath = tmp_path / "five.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
@@ -342,7 +324,7 @@ def test_archive_nest_depth_at_zero(monkeypatch, tmp_path):
     depth 1 the middle opens but the inner is left unopened, and
     at 0 both open (the old ``depth >= 0`` guard refused every
     nested archive at 0)."""
-    from nomorals import archives as arch_mod
+    from nomorals.archives import core as arch_mod
 
     inner = tmp_path / "inner.zip"
     with zipfile.ZipFile(inner, "w") as zf:
@@ -606,7 +588,9 @@ def test_missions_digest_step_caps_at_zero():
 def test_museum_unpacked_cap_at_zero(monkeypatch, tmp_path):
     """Museum census: 5 unpacked files exhibit 2 at cap 2 and all
     5 at 0 (the old ``files[:0]`` exhibited none)."""
-    from nomorals import museum as museum_mod
+    # _UNPACKED_CAP lives in museum.core since the department
+    # split; the package __init__ does not re-export it.
+    from nomorals.museum import core as museum_mod
 
     unpacked = tmp_path / "unpacked"
     unpacked.mkdir()

@@ -65,47 +65,13 @@ WEBGAMES_PAIRS = frozenset({
     ("nomorals.webgames.runner", "nomorals.tools.proxy_rotate"),
 })
 
-#: KNOWN_VIOLATIONS exactly as it stands at b9ca7ae4 (slice 144
-#: re-pin), re-derived live on the rebased tree: 23 pairs producing
-#: 36 violation lines — the slice's 21 plus 2 main-side pairs that
-#: exist only on main (one import site each): tools.power ->
-#: os.resources, tools.system_profile -> system_profile.  It was the 16
-#: pairs pinned by tests/test_update_health_layering.EXPECTED_BASELINE
-#: at 1686b544 (13 pairs at bf9afba plus the 3 music_sources.live
-#: pairs grandfathered since) — 14 of those stopped violating in
-#: slices 109–141 (layer/pin adjudication; the imports still exist
-#: but are no longer upward — see the EXPECTED_BASELINE comment
-#: for the per-pair layers), and 19 pairs joined the live set
-#: meanwhile; only group_gangs -> join_codes and os.update ->
-#: verify_install survive from the 1686b544 pin.  D2 guard — this
-#: lane adds and removes NOTHING here.  When the owner rules on D2
-#: and L16 removes entries, update this pin in the same change
-#: (and EXPECTED_BASELINE with it).
-KNOWN_AT_B9CA7AE4 = frozenset({
-    ("nomorals.agents.benchmark", "nomorals.cli"),
-    ("nomorals.community.group_exchange", "nomorals.games.economy"),
-    ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
-    ("nomorals.media.trendclip.exhibitor", "nomorals.museum"),
-    ("nomorals.memory.total_recall", "nomorals.partner.chat_profile"),
-    ("nomorals.music.download", "nomorals.connectors.spotify"),
-    ("nomorals.music.search", "nomorals.connectors.soundcloud"),
-    ("nomorals.music.search", "nomorals.connectors.spotify"),
-    ("nomorals.music.search", "nomorals.connectors.wiring"),
-    ("nomorals.os.update", "nomorals.os.verify_install"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"),
-    ("nomorals.storage.artifacts", "nomorals.archives"),
-    ("nomorals.storage.backup", "nomorals.archives"),
-    ("nomorals.tools.economy", "nomorals.games.achievements"),
-    ("nomorals.tools.economy", "nomorals.games.economy"),
-    ("nomorals.tools.economy", "nomorals.games.gear"),
-    ("nomorals.tools.economy", "nomorals.games.players"),
-    ("nomorals.tools.economy", "nomorals.tools.games"),
-    ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"),
-    ("nomorals.tools.power", "nomorals.os.resources"),
-    ("nomorals.tools.system_profile", "nomorals.system_profile"),
-})
+#: The pinned snapshot of KNOWN_VIOLATIONS lives in exactly one
+#: place (tests/layering_baseline.py, wave 16); this lane adds
+#: and removes NOTHING there — the webgames fix is the layer
+#: assignment, never grandfathering.
+from tests.layering_baseline import (  # noqa: E402
+    EXPECTED_KNOWN_VIOLATIONS as KNOWN_AT_B9CA7AE4,
+)
 
 
 def _health_layering():
@@ -161,9 +127,8 @@ class TestNoCarveOut(unittest.TestCase):
             f"in the grandfathered set: {WEBGAMES_PAIRS & test_layering.KNOWN_VIOLATIONS!r}")
 
     def test_known_violations_untouched_by_this_lane(self) -> None:
-        # D2: no entry added, none removed — the set is exactly the
-        # one the owner left standing at b9ca7ae4 (re-pinned slice 144
-        # from the 1686b544 set; see the KNOWN_AT_B9CA7AE4 comment).
+        # D2: no entry added, none removed by this lane — the set
+        # equals the one pinned snapshot (tests/layering_baseline.py).
         self.assertEqual(test_layering.KNOWN_VIOLATIONS, KNOWN_AT_B9CA7AE4)
 
     def test_webgames_pairs_no_longer_violate(self) -> None:

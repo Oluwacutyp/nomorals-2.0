@@ -1124,6 +1124,20 @@ class Translator:
                 original_title=title, original_summary=summary,
                 original_body=body, source_lang=src,
                 target_lang=dst, rung="same-language")
+        if src == "und":
+            # Undetermined is not foreign: short headlines with no
+            # stopwords ("Plain story") detect as und, and warning
+            # "untranslated (und->en)" on them is noise — there is
+            # no evidence the text needs translating, and guessing
+            # a source language to translate from is worse. Render
+            # the original plainly, exactly as the news-translation
+            # record path does for undetected rows. Detectable
+            # foreign text still translates / warns below.
+            return ItemTranslation(
+                title=title, summary=summary, body=body,
+                original_title=title, original_summary=summary,
+                original_body=body, source_lang=src,
+                target_lang=dst, rung="undetected")
         source = "" if src == "und" else src
         t_out = self.translate(title, target=dst, source=source,
                                requester="news")

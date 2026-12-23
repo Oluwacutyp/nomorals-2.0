@@ -279,3 +279,98 @@ mentions); **16** test files import it directly (3 import
       ownership; keep `migration.py` + journal/ledger tables until
       every store's legacy rows are proven gone (migration source
       must outlive the engine it drains).
+
+## Wave 16 B — legacy test retirement + seam removal (2026-12-23)
+
+Base `a8fe1d6d`. The legacy engine was **not deleted**: one gate
+remains (below). Everything else on the Wave 15 checklist cleared.
+
+### Relocated surfaces (canonical homes)
+
+* `CronParser` → `scheduler/recurrence.py` (delegates to `CronSpec` /
+  `next_cron`, as before).
+* `evaluate_conditions` / `CONDITION_OPS` → new
+  `scheduler/conditions.py` (triggers is L5, scheduler L4 — no upward
+  import; operators, dotted paths, `$or/$and/$not`, fail-closed).
+* Quiet-hours / presentation (`parse_quiet_hours`, `quiet_shift`,
+  `ts_date`, `fmt_next`) → new `scheduler/quiet.py`, preserving the
+  failure-ledger site names (`scheduler.quiet_shift_zone` etc.).
+  `migration.py` now uses the one implementation
+  (`bad_zone="none"`: a bad zone never shifts a real firing by
+  server-local math).
+* Lazy package exports of the legacy engine removed;
+  `nomorals.scheduler.Scheduler` raises `AttributeError`. Canonical
+  `CronParser` / `evaluate_conditions` / `quiet_shift` export instead.
+* The legacy module re-exports the relocated names and stays only as
+  migration source until live rows are proven gone everywhere.
+
+### 16 test files migrated
+
+All 16 legacy-importing test files now prove their semantics on the
+canonical engine / facade / recurrence / conditions / quiet, or —
+for retired-only semantics (nag, quiet-hours suppression, event
+hooks, pause-on-failure, snooze verb, listener callbacks) — at the
+migration boundary (`tests/test_wave16_legacy_retirement.py`:
+expanded / shifted / caveated / unmigrated-with-class, never silent).
+`test_scheduler_unification.py` seeds legacy rows raw (DDL + INSERT),
+modeled on the Wave 15 proof. AST census in the Wave 16 test pins
+**zero production imports and zero test imports** of
+`nomorals.scheduler.scheduler`.
+
+Canonical root-cause fixes the rewrites exposed:
+
+* Tick-stall watchdog ported to the canonical engine (detection
+  only, one report per episode, `scheduler.tick_stall`, health
+  `tick_job`/`tick_age_s`/`tick_stall_s`;
+  `NM_SCHEDULER_TICK_STALL_S`, legacy env honoured).
+* Abandoned ≠ failed completed: a timed-out run no longer burns the
+  retry streak, and an abandoned one-shot is owed a refire instead
+  of being consumed dead (ghost gate defers while the worker lives).
+* Claim-lease renewal cadence: watchdog slice is bounded by the
+  renewal interval (a 5s slice let sub-second stale horizons lapse).
+* `add()` first firing never lands on a blackout day (next_run no
+  longer lies; previously only the tick skipped it).
+* Canonical `add`/`ensure_job`/`update_job` raise the named
+  `CronTimezoneError` (a `ValueError`) for bad zones.
+* Saved-search registrar honours `NM_TRIGGER_WATCH_CHECK_CRON` on
+  the canonical path (previously only the legacy branch read it);
+  weekly-content installer preserves `niche`/`cron` in the job.
+* Marketing/travel registrars survive a `list_jobs` failure and
+  still register (recorded), as the legacy branches did.
+
+### Injected seams: canonical only
+
+Every dual-shape registrar/installer now delegates to the canonical
+path and refuses a non-canonical scheduler honestly (return
+`False`/empty/refused status, never a duplicate on the retired
+store): email triage, redteam, finance alerts, marketing jobs,
+legal jobs/portfolio/regulatory, community events, saved search
+(+ `register_saved_search` handler seam), travel price watch,
+presence heartbeat, shorts publisher, weekly content, evergreen,
+draft `schedule_post` (arm-before-state preserved), workspace inbox
+reminders (canonical built over the inbox DB), and the triggers
+engine (injected non-canonical scheduler replaced by the canonical
+engine over the same DB; legacy wiring/wake-up branches removed).
+Seam census pinned in the Wave 16 test over the 18 named files:
+no `register_action` / `schedule_cron` / `schedule_once` /
+`list_cron_jobs` / `create_reminder` / `create_event_hook`
+attribute references. Remaining production mentions are docstrings
+recording the retirement, the planner's own `register_action`, and
+CLI/partner `_schedule_cron` command handlers (canonical).
+
+### Deletion checklist — updated
+
+- [x] Live-row migration proof; boot + CLI migrate; rollback.
+- [x] Zero production construction/import of the legacy engine.
+- [x] 16 legacy test files retired/rewritten; `CronParser`,
+      conditions, quiet-hours relocated to canonical homes.
+- [x] Injected-legacy seams removed (above).
+- [x] Lazy exports removed; department census/verdict updated
+      (one blocker remains).
+- [ ] **Per owner machine: `legacy_store_status` live_rows == 0, or
+      every remaining row migrated / explicitly accepted as
+      unmigratable.** No evidence in this wave covers owner
+      machines; `deletion_readiness(None, production_imports=0,
+      test_imports=0)` stays fail-closed. This is the only gate.
+- [ ] Then delete `scheduler/scheduler.py`; keep `migration.py` +
+      journal/ledger until every store is proven drained.

@@ -435,67 +435,38 @@ def render_alerts(alerts: list[Alert],
 
 # ── scheduler hook (follows the digest.py pattern) ─────────────────────
 
+
 async def ensure_alerts_job(scheduler: Any, context: Any) -> bool:
     """Register the 15-minute alert evaluation job. Idempotent.
 
-    One live scheduling path at boot: given the canonical agent
-    scheduler this delegates to
+    Wave 16: canonical only.  Delegates to
     :func:`nomorals.finance.jobs.ensure_finance_jobs` (``ensure_job``
-    upsert), which already registers the ``"finance alerts"`` job
-    (every 15m, tool ``finance_alert`` action ``check`` with
-    delivery) — the same :func:`evaluate_alerts` this module's own
-    run would call — and reports whether that job is (now)
-    scheduled.  Given an async cron scheduler it registers the
-    async action below instead (same evaluation, same Notifier
-    delivery) as a compatibility twin.
-
-    Do NOT register the job on both schedulers in one process: the
-    two firings would each evaluate and each notify, double-delivering
-    every repeating alert.  In the partner runtime the canonical
-    path (``ensure_finance_jobs``, called at boot) is the one that
-    runs; this registrar is not boot-called.
+    upsert), which registers the ``"finance alerts"`` job (every
+    15m, tool ``finance_alert`` action ``check`` with delivery) —
+    the same :func:`evaluate_alerts` evaluation, delivered through
+    the Notifier.  A non-canonical scheduler is refused honestly
+    instead of registering a duplicate on a retired store (two
+    firings would each evaluate and each notify).  The async
+    signature is kept for existing callers; ``context`` is accepted
+    for compatibility.
     """
     from ..scheduler.ensure import is_canonical_scheduler
 
-    if is_canonical_scheduler(scheduler):
-        from .jobs import FINANCE_ALERTS_JOB, ensure_finance_jobs
-
-        try:
-            results = ensure_finance_jobs(scheduler)
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("alerts: delegation failed: %s", exc)
-            return False
-        for result in results:
-            if result.get("name") == FINANCE_ALERTS_JOB and (
-                    result.get("scheduled")
-                    or result.get("already_scheduled")):
-                return True
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "alerts: non-canonical scheduler refused — the job "
+            "lives on the canonical agent scheduler")
         return False
+    from .jobs import FINANCE_ALERTS_JOB, ensure_finance_jobs
+
     try:
-        existing = await scheduler.list_cron_jobs()
+        results = ensure_finance_jobs(scheduler)
     except Exception as exc:  # noqa: BLE001
-        _log.warning("alerts: could not list cron jobs: %s", exc)
+        _log.warning("alerts: delegation failed: %s", exc)
         return False
-    if any(getattr(j, "task_id", "") == ALERTS_TASK_ID for j in existing):
-        return True
-
-    async def _run(**params: Any) -> None:
-        try:
-            def _notify(title: str, body: str) -> None:
-                try:
-                    from ..agents.notifier import Notifier
-                    Notifier(context).publish("price_alert", title, body)
-                except Exception as exc:  # noqa: BLE001
-                    _log.debug("alert notify failed: %s", exc)
-
-            result = evaluate_alerts(notify=_notify)
-            if result["fired"]:
-                _log.info("alerts fired: %d", result["fired"])
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("alert evaluation failed: %s", exc)
-
-    scheduler.register_action(ALERTS_ACTION, _run)
-    await scheduler.schedule_cron(ALERTS_TASK_ID, ALERTS_CRON, ALERTS_ACTION,
-                                  parameters={})
-    _log.info("alert evaluation scheduled (%s)", ALERTS_CRON)
-    return True
+    for result in results:
+        if result.get("name") == FINANCE_ALERTS_JOB and (
+                result.get("scheduled")
+                or result.get("already_scheduled")):
+            return True
+    return False

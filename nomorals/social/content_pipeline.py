@@ -894,52 +894,31 @@ def install_weekly_content_job(
     present_fn: Callable[[str], Any] | None = None,
     pipeline_kwargs: dict[str, Any] | None = None,
 ) -> Any:
-    """Register the weekly pipeline run.
+    """Register the weekly pipeline run on the canonical scheduler.
 
     Each run presents the batch for review — it never auto-posts
-    (respects the #43 rule). ``present_fn(message)`` delivers the batch
-    (chat send, …); without it the result is logged.
-    Follows the ``install_evergreen_job`` pattern from voice.py.
+    (respects the #43 rule).  Wave 16: canonical only (the
+    register_action/schedule_cron seam is retired) — delegates to
+    ``social.jobs.ensure_weekly_content_jobs`` with ``niche`` and
+    ``cron`` preserved in the job.  ``present_fn`` /
+    ``pipeline_kwargs`` are in-process callables/objects that
+    cannot ride in a durable job payload; supplying them is logged
+    by name rather than silently dropped, and the canonical
+    ``weekly_content`` tool presents through the runtime instead.
+    A non-canonical scheduler is refused honestly (empty list).
     """
-    kwargs = dict(pipeline_kwargs or {})
     from ..scheduler.ensure import is_canonical_scheduler
 
-    if is_canonical_scheduler(scheduler):
-        # Canonical stack: delegate to the live boot registrar
-        # (weekly content tool job, review batch, never auto-posts).
-        from .jobs import ensure_weekly_content_jobs
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "weekly content: non-canonical scheduler refused — "
+            "the job lives on the canonical agent scheduler")
+        return []
+    if present_fn is not None or pipeline_kwargs:
+        _log.warning(
+            "weekly content: present_fn/pipeline_kwargs are "
+            "in-process only and do not ride in the canonical job "
+            "payload; the weekly_content tool presents instead")
+    from .jobs import ensure_weekly_content_jobs
 
-        return ensure_weekly_content_jobs(scheduler)
-
-    def _fire(**params: Any) -> Any:
-        result = weekly_content(niche, **kwargs)
-        _log.info("weekly content: %d drafts for %s (%.1fs)",
-                  len(result.drafts), niche, result.seconds)
-        if present_fn is not None:
-            try:
-                res = present_fn(result.message)
-                if hasattr(res, "__await__"):
-                    return res
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("weekly content present_fn failed: %s", exc)
-        return result
-
-    async def _fire_async(**params: Any) -> Any:
-        return _fire(**params)
-
-    if hasattr(scheduler, "register_action"):
-        try:
-            scheduler.register_action(task_id, _fire_async)
-        except Exception:  # noqa: BLE001
-            _log.debug("register_action failed", exc_info=True)
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None:
-        return loop.create_task(
-            scheduler.schedule_cron(task_id, cron, task_id))
-    _log.info("weekly content job registered (cron %s); schedule when a loop runs",
-              cron)
-    return None
+    return ensure_weekly_content_jobs(scheduler, niche=niche, cron=cron)

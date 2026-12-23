@@ -3235,10 +3235,18 @@ class ToolRegistry:
         # Brain seam: declared needs-brain flag (None = never declared;
         # derived at registration by derive_tool_needs_brain).
         needs_brain: bool | None = None,
+        # Convenience alias for annotations={"read_only": ...} —
+        # the empty-capability error has always told callers to
+        # pass read_only=True, so register() must accept it
+        # (wave 16: it raised TypeError instead).
+        read_only: bool | None = None,
     ) -> Callable[..., Any]:
         """Register a tool, usable directly or as a decorator."""
 
         def do_register(func: Callable[..., Any]) -> Callable[..., Any]:
+            _annotations = dict(annotations or {})
+            if read_only is not None:
+                _annotations["read_only"] = bool(read_only)
             doc = (inspect.getdoc(func) or "").strip()
             first_line = doc.splitlines()[0] if doc else ""
             # CR-7: reject empty / bogus capabilities at registration.
@@ -3258,7 +3266,7 @@ class ToolRegistry:
                         "capability, or capability='none' with "
                         "read_only=True for a genuinely public tool")
             elif _cap == "none":
-                _read_only = bool((annotations or {}).get("read_only"))
+                _read_only = bool(_annotations.get("read_only"))
                 if self.capability_mode == "strict" and not _read_only:
                     raise ValidationError(
                         f"tool {name!r}: capability='none' requires "
@@ -3322,7 +3330,7 @@ class ToolRegistry:
                 deprecated=deprecated,
                 replaced_by=replaced_by,
                 title=title,
-                annotations=annotations or {},
+                annotations=_annotations,
                 output_schema=output_schema or {},
                 examples=examples or [],
                 max_result_chars=(max_result_chars if max_result_chars is not None else _default_max_result_chars()),
@@ -4580,6 +4588,38 @@ class ToolRegistry:
         return bool(result), "" if result else "probe returned falsy"
 
     # ── routine / system-actor grants ────────────────────────────────────
+    def _resolve_grant(self, capabilities: CapabilitySet | None) -> CapabilitySet:
+        """The one grant resolution every dispatch path shares.
+
+        Explicit ``capabilities`` always win. Otherwise
+        ``default_grant_mode`` decides: "context" (default) uses the
+        registry context's own grant — the owner context Devon runs
+        under carries ``CapabilitySet.all()`` (AgentContext's default),
+        a narrowed child context exactly its narrowed grant, and a
+        bare registry / context with no capabilities stays
+        deny-closed at none(); "all" is the legacy opt-in; "explicit"
+        the constructor-configured default; "none" deny-closed always.
+        The actor *label* never mints a grant by itself — authority
+        lives in the context/capabilities, so a caller cannot widen
+        itself by passing actor="owner". ``_call_inner`` (after nested
+        inheritance) and ``explain_call`` both resolve here, so the
+        simulator can never report a denial the real call would not
+        make (wave 16: explain_call hardcoded none() and disagreed
+        with the owner-context call path).
+        """
+        if capabilities is not None:
+            return capabilities
+        if self.default_grant_mode == "all":
+            return CapabilitySet.all()
+        if self.default_grant_mode == "explicit":
+            return self._default_capabilities
+        if self.default_grant_mode == "context":
+            ctx_caps = (getattr(self.context, "capabilities", None)
+                        if self.context is not None else None)
+            return (ctx_caps if isinstance(ctx_caps, CapabilitySet)
+                    else CapabilitySet.none())
+        return CapabilitySet.none()
+
     def _policy_or_ephemeral(self) -> Any:
         policy = getattr(self.context, "policy", None) if self.context else None
         if policy is not None:
@@ -4710,33 +4750,12 @@ class ToolRegistry:
                 actor = str(_parent["actor"])
             if routine_grant is None:
                 routine_grant = _parent.get("routine_grant")
-        # CR-7: default grant is configurable. "context" (default):
-        # capabilities=None means "the context's own grant" — the
-        # owner context Devon runs under carries CapabilitySet.all(),
-        # a narrowed child context carries exactly its narrowed grant,
-        # and a bare registry (no context, or a context with no
-        # capabilities) stays deny-closed at none(). This is the fix
-        # for Devon denying HERSELF every capability-bearing tool:
-        # the owner brain passed capabilities=None and the old "none"
-        # default turned that into an empty grant. "none" restores
-        # deny-closed always; "all" is the legacy opt-in; "explicit"
-        # uses the constructor-configured default_capabilities. An
-        # explicit capabilities argument always wins (restricted
-        # actors are unchanged), and nested inheritance above runs
-        # first (unchanged).
-        if capabilities is not None:
-            grant = capabilities
-        elif self.default_grant_mode == "all":
-            grant = CapabilitySet.all()
-        elif self.default_grant_mode == "explicit":
-            grant = self._default_capabilities
-        elif self.default_grant_mode == "context":
-            _ctx_caps = (getattr(self.context, "capabilities", None)
-                         if self.context is not None else None)
-            grant = (_ctx_caps if isinstance(_ctx_caps, CapabilitySet)
-                     else CapabilitySet.none())
-        else:
-            grant = CapabilitySet.none()
+        # CR-7: grant resolution is _resolve_grant (shared with
+        # explain_call) — capabilities=None means the context's own
+        # grant, so Devon under the owner context is never denied
+        # herself, while a bare registry stays deny-closed. Nested
+        # inheritance above runs first (unchanged).
+        grant = self._resolve_grant(capabilities)
         policy = getattr(self.context, "policy", None) if self.context else None
         # M-14: health is enforced, not advisory (health_mode:
         # refuse/warn/off). A tool whose last health record is "down"
@@ -6044,7 +6063,7 @@ class ToolRegistry:
                     "error": _unknown_tool_message(name, self._tools),
                     "would_allow": False}
         kwargs = dict(args or {})
-        grant = capabilities if capabilities is not None else CapabilitySet.none()
+        grant = self._resolve_grant(capabilities)
         mode = str(routine_mode or self.routine_confirm_mode).lower()
         # The policy first: the dry-run grant must share the policy's
         # injected clock (slice 69 gave RoutineGrant a clock field and

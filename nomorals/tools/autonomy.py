@@ -292,10 +292,9 @@ def register(registry: Any) -> None:
     # Scheduler-internal heartbeat tool. The ``presence-heartbeat`` job is
     # stored with payload_kind="tool" and payload
     # {"tool": "__presence_heartbeat__"}, so the tool MUST exist in the
-    # tool registry — the scheduler's ``register_action`` path (see
-    # ``ensure_heartbeat_job``) targets a different scheduler class and
-    # never runs here, which is why the job failed with "unknown tool"
-    # every 30 min. Closure over ``registry.context``: ``registry.call``
+    # tool registry — without it the job failed with "unknown tool"
+    # every 30 min (the register_action seam that once masked this
+    # was retired wave 16). Closure over ``registry.context``: ``registry.call``
     # passes no ``context`` arg, so a ``context``-taking fn (the ``TOOLS``
     # dict pattern) would fail with TypeError. Same pattern as
     # ``pulse``/``briefing``. Uses the canonical ``workspace_db`` (not

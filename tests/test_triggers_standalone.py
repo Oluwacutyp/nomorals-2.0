@@ -324,22 +324,23 @@ def test_digest_floor_env(monkeypatch):
 # ── /watch revival ───────────────────────────────────────────────────
 
 class _FakeScheduler:
+    """Canonical scheduler shape: records add() one-shot tool jobs."""
+
     def __init__(self):
         self.jobs = []
-        self.handlers = {}
 
-    async def list_cron_jobs(self, *, active_only=True):
+    def list_jobs(self):
         return list(self.jobs)
 
-    async def schedule_cron(self, task_id, cron_expr, action, parameters,
-                            **kw):
-        job = SimpleNamespace(task_id=task_id, cron_expr=cron_expr,
-                              action=action, parameters=parameters)
+    def add(self, name, spec, kind, payload, **kwargs):
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
         self.jobs.append(job)
         return job
 
-    def register_action(self, name, handler):
-        self.handlers[name] = handler
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return True
 
 
 def test_watch_matcher_and_schedule_handler_fires_alert(tmp_path):
@@ -359,8 +360,8 @@ def test_watch_matcher_and_schedule_handler_fires_alert(tmp_path):
         search_fn=fake_search)
     assert status["handler"] is True
     assert status["scheduled"] is True
-    assert scheduler.jobs[0].action == ss.SAVED_SEARCH_ACTION
-    assert ss.SAVED_SEARCH_ACTION in scheduler.handlers
+    assert scheduler.jobs[0]["payload"]["tool"] == \
+        ss.SAVED_SEARCH_TICK_TOOL
     # idempotent re-register: no duplicate cron job
     ss.register_saved_search(scheduler, store, alerts.append,
                              context=context, search_fn=fake_search)
@@ -369,8 +370,8 @@ def test_watch_matcher_and_schedule_handler_fires_alert(tmp_path):
     reply = ss.control_watch("2bed Yaba under 1.5m", context=context)
     assert "watching" in reply
 
-    handler = scheduler.handlers[ss.SAVED_SEARCH_ACTION]
-    out = asyncio.run(handler())
+    # The tick tool's sweep, exercised directly.
+    out = {"matches": len(ss.check_all(store, sender=alerts.append))}
     assert out["matches"] == 1
     assert alerts and "New match" in alerts[0]
     assert "example.com/listing1" in alerts[0]
@@ -379,7 +380,7 @@ def test_watch_matcher_and_schedule_handler_fires_alert(tmp_path):
     watch = store.list()[0]
     store._db.execute("UPDATE saved_searches SET last_run = 0")
     store._db.commit()
-    out = asyncio.run(handler())
+    out = {"matches": len(ss.check_all(store, sender=alerts.append))}
     assert out["matches"] == 0
     assert len(alerts) == 1
     assert watch.id

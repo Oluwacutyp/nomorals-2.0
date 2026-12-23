@@ -119,15 +119,21 @@ class TransportCaps:
 def transport_caps(platform: object) -> TransportCaps:
     """The routing capabilities of ``platform`` from the shipped
     limits table.  Buttons follow the reading pager's own gate
-    (``_reading_pager_ok`` in the books wiring): real buttons AND
-    text edit, and never WhatsApp — there the owner's controls are
-    the plain-text commands, as on the /books surface.  Files are
+    (``_reading_pager_ok`` in the books wiring): text edit (page
+    turns edit in place), and never WhatsApp — there the owner's
+    controls are the plain-text commands, as on the /books
+    surface.  Native keyboards are NOT required: authored buttons
+    reach every adapter (buttons everywhere, 2026-12-12) and a
+    platform without native keyboards — the Telegram userbot —
+    renders them as tappable action lines in the text, so gating
+    on ``supports_buttons`` silently dropped the reader's working
+    verbs on exactly that surface.  Files are
     meaningless only where delivery is per-segment billed (SMS).
     Never raises (``for_platform`` never raises)."""
     limits = for_platform(platform)
     name = (limits.platform or "").strip().lower()
     buttons = bool(
-        limits.supports_buttons and limits.supports_text_edit
+        limits.supports_text_edit
         and name not in ("whatsapp", "wa"))
     files = limits.cost_model != "per_segment"
     reader = limits.max_text >= MIN_READER_MESSAGE_CHARS

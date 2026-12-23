@@ -217,6 +217,28 @@ class CLISmokeTests(unittest.TestCase):
         self.ctx = self._ctx_mgr.__enter__()
         self.addCleanup(self._ctx_mgr.__exit__, None, None, None)
         self.addCleanup(shutil.rmtree, self.home, True)
+        # The provision step serves via llama-server; this box may
+        # have no llama.cpp binary (wave 16). Fake the provisioner
+        # so the CLI promotion/boot-contract logic is what is under
+        # test — production still refuses promotion when the real
+        # binary cannot load the model.
+        from unittest import mock
+
+        class _FakeProvisioner:
+            def load(self, model):
+                return object()
+
+            def warm(self, model, handle):
+                return True
+
+            def unload(self, model, handle):
+                return None
+
+        patcher = mock.patch(
+            "nomorals.llm.lifecycle.LocalGGUFProvisioner",
+            _FakeProvisioner)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # A fake GGUF the lifecycle can walk offline.
         gguf = tempfile.NamedTemporaryFile(suffix=".gguf", delete=False)
         gguf.write(b"GGUF" + b"\x00" * 4096)

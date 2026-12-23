@@ -521,12 +521,21 @@ def chat_context(db: Any, chat_key: str, *, settings: Any = None) -> dict:
 
 def unified_recall(manager: Any, query: str, *, limit: int = 10,
                    current_chat: str = "", settings: Any = None,
-                   person: str = "", since: float = 0) -> dict[str, Any]:
+                   person: str = "", since: float = 0,
+                   scope: str = "") -> dict[str, Any]:
     """Memories + conversations merged — what Devon draws on anywhere.
 
     Natural by default: ``context_lines`` carry the remembered content
     without narrating provenance unless provenance_mode=always.
     Provenance is always present in the structured result.
+
+    Wave 16 convergence: this is the manager's ``total`` recall
+    *strategy*, a scope-checked query mode — not a parallel recall
+    truth. ``scope`` gates the memory lane through the manager's own
+    scope truth, and a ``chat:<key>`` scope also pins the
+    conversation lane to that chat, so a scoped caller can never
+    draw another space's memories or messages by default. Empty
+    scope preserves the historical unified behaviour exactly.
     """
     settings = settings if settings is not None else getattr(
         manager, "memory_settings", None)
@@ -534,9 +543,13 @@ def unified_recall(manager: Any, query: str, *, limit: int = 10,
                   CROSS_CHAT_MODES) == "unified"
     prov = _mode(settings, "total_recall_provenance_mode", "silent",
                  PROVENANCE_MODES)
+    scope = (scope or "").strip()
+    if scope.startswith("chat:") and not current_chat:
+        current_chat = scope[5:].strip()
+        cross = False  # a chat scope pins both lanes to that chat
     memories = []
     try:
-        result = manager.recall(query, limit=limit or 10,
+        result = manager.recall(query, limit=limit or 10, scope=scope,
                                 origin=f"chat:{current_chat}" if current_chat
                                 else "")
         memories = [{"id": r.id, "content": r.content, "kind": r.kind,
@@ -586,7 +599,8 @@ def unified_recall(manager: Any, query: str, *, limit: int = 10,
     cap = limit if limit else len(lines)
     return {"query": query, "memories": memories, "messages": messages,
             "context_lines": lines[:cap], "cross_chat": cross,
-            "provenance_mode": prov}
+            "provenance_mode": prov, "strategy": "total",
+            "scope": scope}
 
 
 def purge_expired(db: Any, *, settings: Any = None) -> dict[str, Any]:

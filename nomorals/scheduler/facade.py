@@ -18,9 +18,9 @@ Scheduling engines the facade still fronts for compatibility:
   jobs that actually fire. Standalone, it is only the timing-math
   library),
 * :mod:`nomorals.scheduler.scheduler` (user-facing ``Scheduler`` —
-  RETIRED: its own DB tables + tick loop, superseded by the canonical
-  engine; kept only for the context-less ``TriggerEngine`` fallback
-  and legacy tests — see :mod:`nomorals.scheduler.migration`),
+  RETIRED: wave 16 removed every production/test import and injected
+  seam; kept only as migration source until per-owner-machine live
+  rows are proven gone — see :mod:`nomorals.scheduler.migration`),
 * :mod:`nomorals.missions.runner` (``MissionRunner`` — mission
   execution with retries / heartbeats),
 * :mod:`nomorals.autonomy.idle` (``IdleMonitor`` — idle stages /

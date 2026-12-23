@@ -815,8 +815,7 @@ def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
 
     This is THE boot-wired path; idempotent by name via
     ``ensure_job`` upsert.  Workstation-only at registration and at
-    fire time.  The async registrar below is a compatibility twin
-    and is NOT called at boot — registering both would double-fire."""
+    fire time."""
     from ..core.profiles import get_profile_kind
 
     if get_profile_kind() != "workstation":
@@ -828,46 +827,35 @@ def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
 
 
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
-    """Register the weekly red-team run. Idempotent. Workstation only.
+    """Register the weekly red-team run on the canonical scheduler.
 
-    Compatibility twin for async-cron surfaces only.  The partner
-    runtime does NOT call this at boot: the one live registration is
-    :func:`ensure_redteam_agent_job` on the canonical agent
-    scheduler (boot also cancels any persisted async cron row left
-    by older builds so the run cannot double-fire).  The run itself
-    is :func:`run_weekly_redteam`, shared by both surfaces.
-
-    Returns True when the job is (now) scheduled.
+    Wave 16: the legacy async-cron twin is retired — this registrar
+    speaks canonical only (delegating to
+    :func:`ensure_redteam_agent_job`, the boot-wired path) and
+    refuses honestly on a non-canonical scheduler.  Workstation
+    only, at registration and at fire time.  The async signature
+    is kept for existing callers.  Returns True when the job is
+    (now) scheduled.
     """
     from ..core.profiles import get_profile_kind
+    from ..scheduler.ensure import is_canonical_scheduler
 
     if get_profile_kind() != "workstation":
         _log.info("redteam weekly job: workstation profile only (this is %s)",
                   get_profile_kind())
         return False
-    try:
-        existing = await scheduler.list_cron_jobs()
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("redteam could not list cron jobs: %s", exc)
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "redteam: non-canonical scheduler refused — the weekly "
+            "job lives on the canonical agent scheduler")
         return False
-    if any(getattr(j, "task_id", "") == REDTEAM_WEEKLY_TASK_ID
-           for j in existing):
-        return True
-
-    db = getattr(scheduler, "db", None)
-
-    async def _weekly_run(**params: Any) -> None:
-        run_weekly_redteam(db=db)
-
-    scheduler.register_action(REDTEAM_WEEKLY_ACTION, _weekly_run)
-    await scheduler.schedule_cron(
-        REDTEAM_WEEKLY_TASK_ID,
-        REDTEAM_WEEKLY_CRON,
-        REDTEAM_WEEKLY_ACTION,
-        parameters={},
-    )
-    _log.info("redteam weekly job scheduled (%s)", REDTEAM_WEEKLY_CRON)
-    return True
+    try:
+        result = ensure_redteam_agent_job(scheduler)
+    except Exception as exc:  # noqa: BLE001 - registrar never raises
+        _log.warning("redteam: registration failed: %s", exc)
+        return False
+    return bool(result.get("scheduled")
+                or result.get("already_scheduled"))
 
 
 # ── crescendo: multi-turn adaptive attack ──────────────────────────────────

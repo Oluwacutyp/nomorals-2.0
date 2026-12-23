@@ -643,7 +643,7 @@ def test_email_in_personal_bot_list():
     )
 
     assert "email" in PERSONAL_OWNER_COMMANDS
-    assert len(PERSONAL_OWNER_COMMANDS) == 48  # BotFather max still holds
+    assert len(PERSONAL_OWNER_COMMANDS) == 49  # BotFather max (100) still holds
     assert validate_botfather_commands() == []
     # searchleads left the *menu* only — the command still exists and runs.
     assert "searchleads" in CONTROL_COMMANDS

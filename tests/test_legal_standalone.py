@@ -55,7 +55,7 @@ class FakeDurableScheduler:
 
 
 class FakeUnifiedScheduler:
-    """The unified scheduler's async schedule_cron shape."""
+    """Legacy async schedule_cron shape: refused (wave 16)."""
 
     def __init__(self):
         self.scheduled = []
@@ -115,19 +115,15 @@ def test_job_off_removes_and_stays_off(monkeypatch):
     assert [j["name"] for j in sched.jobs] == [PORTFOLIO_JOB]
 
 
-def test_legacy_registrars_speak_both_shapes():
+def test_legacy_registrars_canonical_only():
     durable = FakeDurableScheduler()
     assert portfolio_ensure(durable) is True
     assert regulatory_ensure(durable) is True
     assert len(durable.jobs) == 2
     unified = FakeUnifiedScheduler()
-    assert portfolio_ensure(unified) is True
-    assert regulatory_ensure(unified) is True  # was False w/o a loop
-    assert {kw["action"] for kw in unified.scheduled} == {
-        "portfolio_check", "regulatory_check"}
-    # idempotent on the unified shape too
-    assert portfolio_ensure(unified) is True
-    assert len(unified.scheduled) == 2
+    assert portfolio_ensure(unified) is False
+    assert regulatory_ensure(unified) is False
+    assert unified.scheduled == []  # nothing on the retired store
     assert portfolio_ensure(None) is False
     assert regulatory_ensure(object()) is False
 

@@ -99,7 +99,8 @@ def test_220_close_failure_reraises_original_request_error():
             pool.request("POST", "http://hub.local:9999/mesh/poll",
                          b"{}", {}, 1.0)
     # the broken connection was dropped from the pool, not kept
-    assert pool._conns == {}
+    # Pool storage is _idle: key -> list of idle connections.
+    assert pool._idle == {}
     assert _snap() == before
 
 
@@ -109,11 +110,11 @@ def test_238_pool_close_closes_the_rest_despite_one_bad_conn():
     before = _snap()
     pool = H._KeepAlivePool()
     good = _GoodConn()
-    pool._conns[("http", "a.local", 80)] = _DeadConn()
-    pool._conns[("http", "b.local", 80)] = good
+    pool._idle[("http", "a.local", 80)] = [_DeadConn()]
+    pool._idle[("http", "b.local", 80)] = [good]
     pool.close()  # must not raise
     assert good.closed is True
-    assert pool._conns == {}
+    assert pool._idle == {}
     assert _snap() == before
 
 

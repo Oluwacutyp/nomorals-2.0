@@ -3,7 +3,7 @@
 Probes:
 * ensure_marketing_jobs on a fake durable scheduler (add/list_jobs/
   remove): registers 3 jobs, second call churn-free, stale spec
-  replaced exactly once; legacy schedule_cron shape still works.
+  replaced exactly once; legacy schedule_cron shape refused (wave 16).
 * tick handlers run: AEO skips without brand, guardrails evaluate
   recorded metrics and report not-executed, send drain refuses with
   no backend and leaves the queue untouched.
@@ -125,7 +125,7 @@ def test_ensure_weekly_and_schedule_on_durable_scheduler():
     assert ensure_schedule(object()) is False
 
 
-def test_legacy_schedule_cron_shape_still_works():
+def test_legacy_schedule_cron_shape_refused():
     calls = []
 
     class Legacy:
@@ -135,10 +135,9 @@ def test_legacy_schedule_cron_shape_still_works():
         async def schedule_cron(self, **kw):
             calls.append(kw)
 
-    assert ensure_weekly(Legacy()) is True
-    assert ensure_schedule(Legacy()) is True
-    assert [c["action"] for c in calls] == ["aeo_weekly_check",
-                                            "guardrails.run"]
+    assert ensure_weekly(Legacy()) is False
+    assert ensure_schedule(Legacy()) is False
+    assert calls == []  # never registered on the retired store
 
 
 # ── tick handlers ─────────────────────────────────────────────────────

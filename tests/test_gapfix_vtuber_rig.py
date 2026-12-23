@@ -62,6 +62,7 @@ from nomorals.media.rig.remap import BoneRemap
 from nomorals.media.rig.render import render_pose
 from nomorals.media.rig.rig import Bone
 from nomorals.social.chat.control import parse_control
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from nomorals.voice.livekit_call import LiveKitUnavailable, rig_frame_source
 from tests.registry_census import TOOL_CENSUS
@@ -590,7 +591,9 @@ class ToolTest(unittest.TestCase):
         reset_sessions()
 
     def _call(self, **kwargs):
-        registry = ToolRegistry(SimpleNamespace())
+        # Owner context (CR-7): bare registry is deny-closed.
+        registry = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         outcome = registry.call("mocap", **kwargs)
         if getattr(outcome, "ok", False):
@@ -599,7 +602,8 @@ class ToolTest(unittest.TestCase):
             f"mocap call failed: {getattr(outcome, 'error', outcome)}")
 
     def _raw_call(self, **kwargs):
-        registry = ToolRegistry(SimpleNamespace())
+        registry = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         return registry.call("mocap", **kwargs)
 

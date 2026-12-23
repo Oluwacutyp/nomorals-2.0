@@ -55,13 +55,30 @@ class FakeNotifier:
 
 
 class FakeScheduler:
+    """Canonical scheduler shape (add/list_jobs/remove)."""
+
     def __init__(self):
         self.reminders = []
+        self.jobs = []
 
-    def create_reminder(self, text, due_at, user_id, **kwargs):
-        self.reminders.append({"text": text, "due_at": due_at,
-                               "user_id": user_id, **kwargs})
-        return {"task_id": f"r{len(self.reminders)}"}
+    def list_jobs(self):
+        return list(self.jobs)
+
+    def add(self, name, spec, kind, payload, **kwargs):
+        from datetime import datetime as _dt
+
+        due = _dt.strptime(spec.removeprefix("at "),
+                           "%Y-%m-%d %H:%M:%S").timestamp()
+        self.reminders.append({"text": payload.get("text", name),
+                               "due_at": due, "spec": spec})
+        job = {"id": f"r{len(self.reminders)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
+
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return True
 
 
 def _fake_fetch(url):

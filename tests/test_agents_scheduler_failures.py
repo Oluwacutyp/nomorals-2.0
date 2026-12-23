@@ -430,7 +430,8 @@ def test_site_tick_query():
 def test_site_tick_heartbeat(monkeypatch):
     from nomorals.core import error_system
     s = _sched()
-    s.db = types.SimpleNamespace(query=lambda *a, **k: [])
+    s.db = types.SimpleNamespace(query=lambda *a, **k: [],
+                                 execute=lambda *a, **k: None)
     s._pressure_gate = lambda: (False, [])
     monkeypatch.setattr(error_system, "heartbeat", _boom)
     assert s.tick() == []
@@ -552,16 +553,15 @@ def test_excl_health_recent_runs():
 
 
 def test_excl_ensure_persona_jobs_list(monkeypatch):
-    # E4: list failure → add attempt surfaces any genuine breakage.
+    # E4: registration goes through the canonical ensure_job upsert
+    # (its internal list-failure handling is pinned in the registrar
+    # suites); a created job reports scheduled with no failure site.
     class FakeSched:
         def __init__(self, context):
             pass
 
-        def list_jobs(self, **k):
-            raise RuntimeError("table missing")
-
-        def add(self, *a, **k):
-            return {"id": "new1"}
+        def ensure_job(self, *a, **k):
+            return {"id": "new1", "status": "created"}
 
     monkeypatch.setattr(sch, "Scheduler", FakeSched)
     out = sch.ensure_persona_jobs(types.SimpleNamespace())

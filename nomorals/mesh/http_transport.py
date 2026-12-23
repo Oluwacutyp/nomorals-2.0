@@ -228,8 +228,12 @@ class _KeepAlivePool:
                                         parts.query, ""))
 
         with self._lock:
-            idle = self._idle.setdefault(key, [])
+            idle = self._idle.get(key) or []
             conn = idle.pop() if idle else None
+            if not idle:
+                # No empty-list residue: a dropped/broken conn
+                # leaves the pool exactly as it found it.
+                self._idle.pop(key, None)
         if conn is None:
             conn = self._new_connection(scheme, host, port, timeout)
         else:

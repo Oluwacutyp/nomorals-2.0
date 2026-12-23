@@ -2,8 +2,10 @@
 
 One test per revived item (D1-D6, D8, B1, B2), success path plus the
 failure path where one exists.  Fakes stand in for Gmail, the
-registry and the schedulers; the real async cron scheduler and the
+registry and the schedulers; the real canonical scheduler and the
 real tool registry are used where the claim is about them.
+Wave 16: registrars are canonical-only; the async fake remains only
+as a refusal double.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import pytest
 
 
 class FakeAsyncScheduler:
-    """Minimal async cron scheduler (nomorals/scheduler/scheduler.py shape)."""
+    """Legacy-shaped scheduler double: registrars must refuse it."""
 
     def __init__(self):
         self.actions: dict = {}
@@ -125,15 +127,18 @@ def test_d1_daily_job_end_to_end_fake_gmail(tmp_path, monkeypatch):
     monkeypatch.setattr(et, "_get_gmail", lambda context: gmail)
     queue_path = tmp_path / "email_triage.json"
     ctx = _email_ctx(queue_path)
-    sched = FakeAsyncScheduler()
+    sched = FakeDurableScheduler()
     assert asyncio.run(et.ensure_email_triage_job(sched, ctx)) is True
-    assert [j.task_id for j in sched.jobs] == [et.EMAIL_DAILY_TASK_ID]
+    assert [j["name"] for j in sched.jobs] == [et.EMAIL_TRIAGE_JOB]
+    assert sched.jobs[0]["payload"]["tool"] == "__email_triage_tick__"
     # Idempotent: a second registration is a no-op.
     assert asyncio.run(et.ensure_email_triage_job(sched, ctx)) is True
     assert len(sched.jobs) == 1
+    # Legacy-shaped scheduler: honest refusal, no duplicate job.
+    assert asyncio.run(et.ensure_email_triage_job(
+        FakeAsyncScheduler(), ctx)) is False
 
-    run = sched.actions[et.EMAIL_DAILY_ACTION]
-    asyncio.run(run())
+    et.run_daily_triage(ctx, gmail=gmail)
     result = et.run_daily_triage(ctx, gmail=gmail)
     # triage() saw 3 unread (1 urgent, 1 action, 1 fyi); the first run
     # queued drafts for the 2 needs-reply threads, the direct re-run
@@ -158,26 +163,32 @@ def test_d1_daily_run_without_gmail_is_a_clean_noop(tmp_path, monkeypatch):
                       "drafts_queued": 0, "drafts_made": 0}
 
 
-def test_d1_registers_on_the_real_async_scheduler(tmp_path, monkeypatch):
-    """The registrar works against the real cron scheduler class, not
-    just a fake: the job row persists and the action is dispatchable."""
+def test_d1_registers_on_the_real_canonical_scheduler(tmp_path, monkeypatch):
+    """The registrar works against the real canonical scheduler class,
+    not just a fake: the job row persists with the tick tool payload."""
     import nomorals.agents.email_triage as et
-    from nomorals.scheduler.scheduler import Scheduler
+    from nomorals.agents.scheduler import Scheduler
     from nomorals.storage.db import Database
 
     monkeypatch.setattr(et, "_get_gmail", lambda context: FakeGmail([]))
     db = Database(":memory:")
     try:
         db.migrate()
-        sched = Scheduler(db)
-        ctx = _email_ctx(tmp_path / "q.json")
-        assert asyncio.run(et.ensure_email_triage_job(sched, ctx)) is True
-        jobs = asyncio.run(sched.list_cron_jobs())
-        assert [j.task_id for j in jobs] == [et.EMAIL_DAILY_TASK_ID]
-        assert jobs[0].cron_expr == et.EMAIL_DAILY_CRON
-        # The worker loop dispatches through _action_handlers.
-        assert et.EMAIL_DAILY_ACTION in sched._action_handlers
-        asyncio.run(sched._action_handlers[et.EMAIL_DAILY_ACTION]())
+        ctx = SimpleNamespace(
+            db=db, settings=SimpleNamespace(), extras={},
+            tools=SimpleNamespace(call=lambda *a, **k: None))
+        sched = Scheduler(ctx)
+        assert asyncio.run(et.ensure_email_triage_job(
+            sched, _email_ctx(tmp_path / "q.json"))) is True
+        jobs = [j for j in sched.list_jobs()
+                if j["name"] == et.EMAIL_TRIAGE_JOB]
+        assert len(jobs) == 1
+        assert et.EMAIL_DAILY_CRON in str(jobs[0])
+        row = db.query(
+            "SELECT payload FROM schedule_jobs WHERE name = ?",
+            (et.EMAIL_TRIAGE_JOB,))[0]
+        assert json.loads(row["payload"])["tool"] == \
+            "__email_triage_tick__"
     finally:
         db.close()
 
@@ -186,7 +197,10 @@ def test_d1_ensure_returns_false_when_listing_fails():
     import nomorals.agents.email_triage as et
 
     class _Broken:
-        async def list_cron_jobs(self):
+        def list_jobs(self):
+            return []
+
+        def add(self, *a, **k):
             raise RuntimeError("db down")
 
     assert asyncio.run(et.ensure_email_triage_job(
@@ -213,7 +227,7 @@ def test_d2_alerts_delegate_to_finance_jobs_on_durable_scheduler():
     assert len(sched.list_jobs()) == 2
 
 
-def test_d2_async_run_evaluates_and_notifies(tmp_path, monkeypatch):
+def test_d2_evaluation_notifies_once(tmp_path, monkeypatch):
     """The 15-minute evaluation itself: a crossed price alert fires
     once through the Notifier and a one-shot alert disables."""
     from nomorals.finance import alerts as alerts_mod
@@ -235,15 +249,24 @@ def test_d2_async_run_evaluates_and_notifies(tmp_path, monkeypatch):
     monkeypatch.setattr(alerts_mod, "_default_price_fn",
                         lambda symbol, market: {"price": 95000.0,
                                                 "change_pct_24h": 1.0})
-    sched = FakeAsyncScheduler()
+    # Legacy-shaped scheduler refused; canonical registration is
+    # proven by the delegate test above.  The evaluation the tick
+    # tool runs is exercised directly here.
     ctx = SimpleNamespace()
-    assert asyncio.run(alerts_mod.ensure_alerts_job(sched, ctx)) is True
-    asyncio.run(sched.actions[alerts_mod.ALERTS_ACTION]())
+    assert asyncio.run(alerts_mod.ensure_alerts_job(
+        FakeAsyncScheduler(), ctx)) is False
+    alerts_mod.evaluate_alerts(
+        store=store,
+        notify=lambda title, body: published.append(
+            ("price_alert", title, body)))
     assert len(published) == 1
     assert published[0][0] == "price_alert"
     assert "BTC" in published[0][1]
     assert store.list()[0].enabled is False  # one-shot: fired, disabled
-    asyncio.run(sched.actions[alerts_mod.ALERTS_ACTION]())
+    alerts_mod.evaluate_alerts(
+        store=store,
+        notify=lambda title, body: published.append(
+            ("price_alert", title, body)))
     assert len(published) == 1  # no double delivery on the next tick
 
 
@@ -289,11 +312,14 @@ def test_d4_weekly_job_registers_and_runs(monkeypatch):
 
     monkeypatch.setattr("nomorals.core.profiles.get_profile_kind",
                         lambda: "workstation")
-    sched = FakeAsyncScheduler()
+    sched = FakeDurableScheduler()
     assert asyncio.run(R.ensure_redteam_weekly_job(sched)) is True
-    assert [j.task_id for j in sched.jobs] == [R.REDTEAM_WEEKLY_TASK_ID]
+    assert [j["name"] for j in sched.jobs] == [R.REDTEAM_JOB]
+    assert sched.jobs[0]["payload"]["tool"] == "__redteam_tick__"
     assert asyncio.run(R.ensure_redteam_weekly_job(sched)) is True
     assert len(sched.jobs) == 1
+    assert asyncio.run(R.ensure_redteam_weekly_job(
+        FakeAsyncScheduler())) is False
 
     ran: list = []
 
@@ -308,8 +334,6 @@ def test_d4_weekly_job_registers_and_runs(monkeypatch):
                 to_dict=lambda: {"findings": []})
 
     monkeypatch.setattr(R, "RedTeam", _FakeTeam)
-    asyncio.run(sched.actions[R.REDTEAM_WEEKLY_ACTION]())
-    assert ran == [True]
     out = R.run_weekly_redteam(db=None)
     assert out["ok"] is True and out["ran"] is True
     assert out["report"] == {"findings": []}

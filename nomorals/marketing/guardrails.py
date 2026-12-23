@@ -1404,10 +1404,8 @@ def recorded_metrics_fn(store: GuardrailStore):
 def ensure_schedule(scheduler: Any) -> bool:
     """Register the daily guardrail evaluation job. Never raises.
 
-    Delegates to ``marketing.jobs`` — the one registrar that speaks
-    both the durable scheduler (``add``/``list_jobs``, what the
-    partner runtime holds) and the legacy async ``schedule_cron``
-    scheduler. Churn-free: an identical job is left untouched.
+    Delegates to ``marketing.jobs`` — the one registrar, canonical
+    only (wave 16). Churn-free: an identical job is left untouched.
     """
     try:
         from .jobs import ensure_guardrails_job

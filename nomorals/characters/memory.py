@@ -52,13 +52,34 @@ class CharacterMemory:
         self.char = char
         self.scope = _scope_for(getattr(char, "id", "unknown"))
         self._manager: Any | None = None
+        self._view: Any | None = None
         if db is not None:
             try:
                 from ..memory.manager import MemoryManager
                 self._manager = MemoryManager(_ShimContext(db))
+                # Wave 16 convergence: character memory is a named
+                # namespace of the canonical manager (scoped view
+                # with provenance), never a shadow store.
+                self._view = self._manager.scoped(
+                    self.scope, purpose="character memory",
+                    created_by="nomorals.characters.memory")
             except Exception as exc:  # noqa: BLE001 — flat fallback
                 _log.debug("character memory backend unavailable: %s", exc)
                 self._manager = None
+                self._view = None
+
+    @property
+    def namespace(self) -> str:
+        """Namespace identity of this character's memory space."""
+        return self.scope
+
+    def provenance(self) -> dict[str, Any]:
+        """Namespace provenance (deep backend or flat fallback)."""
+        if self._view is not None:
+            return {**self._view.provenance(), "deep": True}
+        return {"name": self.scope, "deep": False,
+                "purpose": "character memory (flat fallback)",
+                "created_by": "nomorals.characters.memory"}
 
     @classmethod
     def for_character(cls, char: Any, db: Any | None = None) -> "CharacterMemory":
@@ -77,10 +98,8 @@ class CharacterMemory:
             return
         if self._manager is not None:
             try:
-                self._manager.remember(
-                    text, kind=kind, importance=importance,
-                    scope=self.scope,
-                )
+                self._view.remember(
+                    text, kind=kind, importance=importance)
                 return
             except Exception as exc:  # noqa: BLE001
                 _log.debug("character deep remember failed: %s", exc)
@@ -94,10 +113,14 @@ class CharacterMemory:
     def recall(self, query: str, limit: int = 5) -> list[str]:
         if self._manager is not None:
             try:
-                result = self._manager.recall(
-                    query, limit=limit, scope=self.scope)
+                result = self._view.recall(query, limit=limit)
                 records = getattr(result, "records", []) or []
-                out = [str(getattr(r, "text", "")).strip() for r in records]
+                # MemoryRecord.content is the canonical field; the old
+                # `.text` read always missed, silently flattening
+                # deep recall to the fallback list (wave 16 root fix).
+                out = [str(getattr(r, "content", "")
+                           or getattr(r, "text", "")).strip()
+                       for r in records]
                 return [t for t in out if t][:limit]
             except Exception as exc:  # noqa: BLE001
                 _log.debug("character deep recall failed: %s", exc)
@@ -191,10 +214,8 @@ class CharacterMemory:
         if self._manager is not None:
             try:
                 from ..memory.contradictions import detect_for
-                rec_id = self._manager.remember(
-                    text, kind="episode", importance=0.5,
-                    scope=self.scope,
-                )
+                rec_id = self._view.remember(
+                    text, kind="episode", importance=0.5)
                 # remember() returns the id or a record — normalize
                 rid = getattr(rec_id, "id", rec_id)
                 if isinstance(rid, str):

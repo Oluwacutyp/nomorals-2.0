@@ -93,7 +93,7 @@ class BotfatherListTests(unittest.TestCase):
         self.assertEqual(
             kinds[len(kinds) - len(PERSONAL_OWNER_COMMANDS):],
             list(PERSONAL_OWNER_COMMANDS))
-        self.assertEqual(len(PERSONAL_OWNER_COMMANDS), 48)
+        self.assertEqual(len(PERSONAL_OWNER_COMMANDS), 49)
         # The public side is exactly the priority fill.
         priority: list[str] = []
         for kind in (*_PUBLIC_ORDER, *PUBLIC_GAME_COMMANDS,

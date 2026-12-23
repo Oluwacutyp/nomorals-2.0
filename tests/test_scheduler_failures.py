@@ -312,202 +312,45 @@ def test_restart_corrupt_store_recovers(tmp_path):
 
 
 # ---- Site pins ------------------------------------------------------------
+# Wave 16: legacy-engine site pins retired.  Quiet-hours/presentation
+# helpers live in nomorals.scheduler.quiet (same ledger site names);
+# canonical catch-up/tick/health/recent-runs failure sites are pinned
+# in tests/test_agents_scheduler_failures.py (test_site_catch_up_query,
+# test_site_tick_query, test_site_recent_runs,
+# test_site_health_queue_depth, test_excl_health_recent_runs).
+# Legacy eta_for/record_outcome were planning-estimate helpers with
+# no canonical twin; the department learning loop records outcomes
+# (scheduler/department.py record_scheduler_outcome).
 
-from nomorals.scheduler.scheduler import (
-    Scheduler,
-    _fmt_next,
-    _quiet_shift,
-    _ts_date,
-)
-
-
-class _Boom(Exception):
-    pass
-
-
-class FakeDB:
-    """query/query_one raise unless the SQL contains `fail_on` (None = always)."""
-
-    def __init__(self, fail_on=None):
-        self.fail_on = fail_on
-
-    def _maybe_raise(self, sql):
-        if self.fail_on is None or self.fail_on in sql:
-            raise _Boom("db down")
-
-    def query(self, sql, params=()):
-        self._maybe_raise(sql)
-        return []
-
-    def query_one(self, sql, params=()):
-        self._maybe_raise(sql)
-        return None
-
-    def execute(self, sql, params=()):
-        raise _Boom("db down")
-
-    def transaction(self):
-        import contextlib
-        return contextlib.nullcontext()
-
-
-def _sched(db):
-    s = Scheduler.__new__(Scheduler)
-    s.db = db
-    s._resources = None
-    s._running = False
-    s._worker_thread = None
-    s._started_at = None
-    s._tick_errors = 0
-    s._in_flight = set()
-    s._flight_lock = threading.Lock()
-    s._deferrals = {}
-    s._listeners = {}
-    s._listeners_lock = threading.Lock()
-    s._action_handlers = {}
-    s.run_history_limit = 100
-    return s
+from nomorals.scheduler.quiet import fmt_next, quiet_shift, ts_date
 
 
 def test_site_quiet_shift_zone_records_and_falls_back():
     import time
-    result = _quiet_shift(time.time(), ("23:00", "07:00"), "Not/AZone")
+    result = quiet_shift(time.time(), ("23:00", "07:00"), "Not/AZone")
     assert result is None or isinstance(result, float)
     assert "scheduler.quiet_shift_zone" in _sites()
 
 
 def test_site_ts_date_zone_records_and_falls_back():
     import datetime
-    result = _ts_date(1760000000, "Not/AZone")
+    result = ts_date(1760000000, "Not/AZone")
     assert isinstance(result, datetime.date)
     assert "scheduler.ts_date_zone" in _sites()
 
 
 def test_site_fmt_next_zone_records_and_falls_back():
-    result = _fmt_next(1760000000, "Not/AZone")
+    result = fmt_next(1760000000, "Not/AZone")
     assert isinstance(result, str) and result
     assert "scheduler.fmt_next_zone" in _sites()
 
 
-def test_site_catchup_cron_rows_records_and_skips():
-    s = _sched(FakeDB())
-    assert s.catch_up_on_startup() == []
-    assert "scheduler.catchup_cron_rows" in _sites()
-
-
-def test_site_catchup_reminder_rows_records_and_skips():
-    s = _sched(FakeDB())
-    assert s.catch_up_on_startup() == []
-    assert "scheduler.catchup_reminder_rows" in _sites()
-
-
-def test_site_catchup_task_rows_records_and_skips():
-    s = _sched(FakeDB())
-    assert s.catch_up_on_startup() == []
-    assert "scheduler.catchup_task_rows" in _sites()
-
-
-def test_site_run_count_records_and_returns_zero():
-    s = _sched(FakeDB())
-    assert s._run_count("task-x") == 0
-    assert "scheduler.run_count" in _sites()
-
-
-def test_site_health_tasks_records_and_keeps_default():
-    s = _sched(FakeDB("GROUP BY status"))
-    out = s.health()
-    assert out["tasks"] == {}
-    assert "scheduler.health_tasks" in _sites()
-
-
-def test_site_health_due_now_records_and_keeps_default():
-    import time
-
-    class _RowDB(FakeDB):
-        def query_one(self, sql, params=()):
-            # next_task must return a row: the due_now query runs only
-            # inside `if row:` in the same try block.
-            if "LEFT JOIN cron_jobs" in sql:
-                return {"task_id": "t1", "at_ts": time.time()}
-            return super().query_one(sql, params)
-
-    s = _sched(_RowDB("FROM cron_jobs c JOIN"))
-    out = s.health()
-    assert out["due_now"] == 0
-    assert "scheduler.health_due_now" in _sites()
-
-
-def test_site_health_upcoming_records_and_keeps_default():
-    s = _sched(FakeDB("ORDER BY r.due_at ASC"))
-    out = s.health()
-    assert out["upcoming"] == []
-    assert "scheduler.health_upcoming" in _sites()
-
-
-def test_site_health_stale_records_and_keeps_default():
-    s = _sched(FakeDB("c.last_run IS NOT"))
-    out = s.health()
-    assert out["stale"] == []
-    assert "scheduler.health_stale" in _sites()
-
-
-def test_site_health_dead_records_and_keeps_default():
-    s = _sched(FakeDB("status = 'dead'"))
-    out = s.health()
-    assert out["dead"] == []
-    assert "scheduler.health_dead" in _sites()
-
-
-def test_site_health_recent_runs_records_and_keeps_default():
-    s = _sched(FakeDB("FROM task_runs ORDER BY started_at DESC"))
-    out = s.health()
-    assert out["recent_runs"] == []
-    assert "scheduler.health_recent_runs" in _sites()
-
-
-def test_site_tick_cron_rows_records_and_skips():
-    s = _sched(FakeDB())
-    s._tick()  # must not raise
-    assert "scheduler.tick_cron_rows" in _sites()
-
-
-def test_site_tick_reminder_rows_records_and_skips():
-    s = _sched(FakeDB())
-    s._tick()
-    assert "scheduler.tick_reminder_rows" in _sites()
-
-
-def test_site_tick_task_rows_records_and_skips():
-    s = _sched(FakeDB())
-    s._tick()
-    assert "scheduler.tick_task_rows" in _sites()
-
-
-def test_site_recent_runs_records_and_returns_empty():
-    s = _sched(FakeDB())
-    assert s.recent_runs("task-x") == []
-    assert "scheduler.recent_runs" in _sites()
-
-
-def test_site_eta_estimate_records_and_returns_unavailable(monkeypatch):
-    s = _sched(FakeDB())
-    with patch.dict(sys.modules, {"nomorals.planning.estimates": None}):
-        assert s.eta_for("cron") == "⏱️ estimate unavailable"
-    assert "scheduler.eta_estimate" in _sites()
-
-
-def test_site_record_outcome_records_and_returns_false(monkeypatch):
-    s = _sched(FakeDB())
-    with patch.dict(sys.modules, {"nomorals.planning.estimates": None}):
-        assert s.record_outcome("cron", 5.0, 6.0) is False
-    assert "scheduler.record_outcome" in _sites()
-
-
 # ---- Exclusion pin ---------------------------------------------------------
 
-def test_excluded_resolve_cron_expr_dispatch_records_nothing():
-    assert Scheduler._resolve_cron_expr("every day at 9am") == "0 9 * * *"
-    assert Scheduler._resolve_cron_expr("0 9 * * *") == "0 9 * * *"
+def test_excluded_natural_schedule_dispatch_records_nothing():
+    from nomorals.scheduler.recurrence import parse_natural_schedule
+
+    assert parse_natural_schedule("every day at 9am") == ("cron", "0 9 * * *")
     assert _sites() == []
     with pytest.raises(ValueError):
-        Scheduler._resolve_cron_expr("blargh zzz")
+        parse_natural_schedule("blargh zzz")

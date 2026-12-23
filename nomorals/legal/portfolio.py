@@ -1294,44 +1294,20 @@ def run_portfolio_check_once(context: Any = None, *,
 
 def ensure_schedule(scheduler: Any) -> bool:
     """Register the daily portfolio cron on the canonical agent
-    scheduler (boot-wired); async path kept for that stack."""
+    scheduler (boot-wired).  Wave 16: canonical only — a
+    non-canonical scheduler is refused honestly instead of
+    registering on a retired store.  Returns True when a job was
+    (or is already) registered."""
     try:
         from ..scheduler.ensure import ensure_job, is_canonical_scheduler
 
-        if is_canonical_scheduler(scheduler):
-            ensure_job(scheduler, PORTFOLIO_JOB,
-                       f"cron {PORTFOLIO_CRON}", "tool",
-                       {"tool": PORTFOLIO_TICK_TOOL, "args": {}},
-                       routine=True)
-            return True
-        import asyncio
-
-        async def _ensure() -> bool:
-            jobs: list[Any] = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception as exc:  # noqa: BLE001
-                record_failure("portfolio.ensure_schedule._ensure", exc)
-            for j in jobs or []:
-                params = getattr(j, "parameters", {}) or {}
-                if (j.get("action") if isinstance(j, dict) else getattr(j, "action", "")) == PORTFOLIO_CHECK_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="contracts-portfolio-daily",
-                cron_expr=PORTFOLIO_CRON,
-                action=PORTFOLIO_CHECK_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            loop.create_task(_ensure())
-            return True
-        return asyncio.run(_ensure())
+        if not is_canonical_scheduler(scheduler):
+            return False
+        ensure_job(scheduler, PORTFOLIO_JOB,
+                   f"cron {PORTFOLIO_CRON}", "tool",
+                   {"tool": PORTFOLIO_TICK_TOOL, "args": {}},
+                   routine=True)
+        return True
     except Exception:  # noqa: BLE001
         _log.debug("ensure_schedule failed", exc_info=True)
         return False

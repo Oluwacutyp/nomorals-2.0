@@ -90,21 +90,32 @@ class _FakeSocialManager:
 
 
 class _FakeScheduler:
-    """The runtime scheduler's shape for schedule_post: an async
-    ``schedule_once`` is NOT required — schedule_post accepts any
-    return; what matters is the call and its timestamp."""
+    """Canonical scheduler shape for schedule_post (add/list/remove);
+    ``once`` records (name, when_ts, tool, args) for assertions."""
 
     def __init__(self) -> None:
-        self.registered: list[str] = []
+        self.jobs: list[dict] = []
         self.once: list[tuple[str, float, str, dict]] = []
 
-    def register_action(self, name: str, fn: Any) -> None:
-        self.registered.append(name)
+    def list_jobs(self) -> list[dict]:
+        return list(self.jobs)
 
-    def schedule_once(self, task_id: str, when_ts: float, action: str,
-                      params: dict) -> None:
-        self.once.append((task_id, when_ts, action, params))
-        return None
+    def add(self, name: str, spec: str, kind: str, payload: dict,
+            **kwargs: Any) -> dict:
+        from datetime import datetime as _dt
+
+        when_ts = _dt.strptime(
+            spec.removeprefix("at "), "%Y-%m-%d %H:%M:%S").timestamp()
+        self.once.append((name, when_ts, payload.get("tool", ""),
+                          payload.get("args", {})))
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
+
+    def remove(self, job_id: str) -> bool:
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return True
 
 
 class _FakeBotSession:
@@ -429,13 +440,20 @@ class WhatsAppFormTests(unittest.TestCase):
         self.assertNotIn("buttons_style", send_cmd)
         flat = [data for row in send_cmd["buttons"] for _l, data in row]
         self.assertEqual(len(flat), 3)
-        self.assertIn(f"draft:discard:{self.draft.id}", flat)
+        # Page 1 is the first two actions in card order + Next;
+        # Discard (#5) and Edit (#4) ride the page session and
+        # stay tappable through nav — never demoted to text.
+        self.assertEqual(flat[:2], [f"draft:post:{self.draft.id}",
+                                    f"draft:schedule:{self.draft.id}"])
+        self.assertTrue(flat[2].startswith("wa_page ")
+                        and flat[2].endswith(" 2"), flat)
         sessions = adapter._load_button_pages()
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))
         self.assertEqual(len(session["buttons"]), 5)
-        self.assertIn(f"draft:edit:{self.draft.id}",
-                      [data for _l, data in session["buttons"]])
+        session_data = [data for _l, data in session["buttons"]]
+        self.assertIn(f"draft:edit:{self.draft.id}", session_data)
+        self.assertIn(f"draft:discard:{self.draft.id}", session_data)
 
     def test_four_action_standing_question_nav_pages(self) -> None:
         adapter, calls = _wa_adapter(

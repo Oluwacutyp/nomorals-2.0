@@ -1083,10 +1083,8 @@ AEO_WEEKLY_ACTION = "aeo_weekly_check"
 def ensure_weekly(scheduler) -> bool:
     """Register the Monday-morning AEO check. Never raises.
 
-    Delegates to ``marketing.jobs`` — the one registrar that speaks
-    both the durable scheduler (``add``/``list_jobs``, what the
-    partner runtime holds) and the legacy async ``schedule_cron``
-    scheduler. Churn-free: an identical job is left untouched, a
+    Delegates to ``marketing.jobs`` — the one registrar, canonical
+    only (wave 16). Churn-free: an identical job is left untouched, a
     stale one is replaced exactly once.
     """
     try:

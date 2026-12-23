@@ -210,15 +210,22 @@ class RegistrySweepTests(unittest.TestCase):
     def test_idempotency_key_replays_result(self):
         reg = ToolRegistry(FakeContext())
         calls = []
-        # Same CR-7 declaration as test_close_name_suggestion: the
-        # dummy "flip" tool touches nothing real.
+        # A capability-less tool is deny-closed at call time unless
+        # allowlisted by name (PUBLIC_CAPABILITYLESS_ALLOWLIST), so
+        # the dummy declares a real capability and the call carries
+        # the owner grant (wave 16 capability drift).
+        from nomorals.core.policy import CapabilitySet
+
         reg.register("flip", description="x", parameters={},
-                     capability="none",
-                     annotations={"read_only": True})(lambda: calls.append(1))
-        reg.call("flip", actor="t", idempotency_key="k1")
-        reg.call("flip", actor="t", idempotency_key="k1")
+                     capability="db.write")(lambda: calls.append(1))
+        grant = CapabilitySet.all()
+        reg.call("flip", actor="t", capabilities=grant,
+                 idempotency_key="k1")
+        reg.call("flip", actor="t", capabilities=grant,
+                 idempotency_key="k1")
         self.assertEqual(len(calls), 1)
-        reg.call("flip", actor="t", idempotency_key="k2")
+        reg.call("flip", actor="t", capabilities=grant,
+                 idempotency_key="k2")
         self.assertEqual(len(calls), 2)
 
 

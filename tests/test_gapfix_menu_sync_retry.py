@@ -85,18 +85,22 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(out["pushed"], 50)
         self.assertEqual(out["attempts"], [100, 50])
         kinds = out["commands"]
-        # Retry priority head: all 48 owner commands first (they are
-        # non-negotiable), then the public fill in priority order.
-        self.assertEqual(kinds[:48], list(PERSONAL_OWNER_COMMANDS))
-        self.assertEqual(kinds[48:], _public_priority()[:2])
+        # Retry priority head: every owner command first (they are
+        # non-negotiable), then the public fill in priority order
+        # up to the 50 ceiling. Derived from the live owner count
+        # (49 since the census drift fix), never a stale literal.
+        n_owner = len(PERSONAL_OWNER_COMMANDS)
+        n_fill = 50 - n_owner
+        self.assertEqual(kinds[:n_owner], list(PERSONAL_OWNER_COMMANDS))
+        self.assertEqual(kinds[n_owner:], _public_priority()[:n_fill])
         self.assertEqual(adapter.pushed[1],
                          [(k, d) for k, d in
                           personal_botfather_commands()
-                          if k in PERSONAL_OWNER_COMMANDS][:48]
+                          if k in PERSONAL_OWNER_COMMANDS][:n_owner]
                          + [(k, d) for k, d in
-                            gated_botfather_commands()][:2])
-        self.assertEqual(out["skipped"], (len(_public_priority()) - 2)
-                         + (len(PERSONAL_OWNER_COMMANDS) - 48))
+                            gated_botfather_commands()][:n_fill])
+        self.assertEqual(out["skipped"],
+                         len(_public_priority()) - n_fill)
 
     def test_raised_too_much_retries_the_same_way(self):
         adapter = _RaisingTooMuchAdapter(owner_only=False, ceiling=50)

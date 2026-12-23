@@ -106,8 +106,9 @@ PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
                  "workstation")
 
 MODULES = (
-    "department", "ensure", "facade", "failures", "migration",
-    "recurrence", "scheduler", "unified_scheduler",
+    "conditions", "department", "ensure", "facade", "failures",
+    "migration", "quiet", "recurrence", "scheduler",
+    "unified_scheduler",
 )
 
 CAPABILITIES = (
@@ -117,6 +118,7 @@ CAPABILITIES = (
     "claim_fencing", "lease_heartbeat", "legacy_migration",
     "legacy_compat", "parallel_dispatch", "owner_lane",
     "duplication_census", "learning", "metrics", "doctor",
+    "event_conditions", "quiet_hours",
 )
 
 TOOL_SPEC = {
@@ -197,6 +199,20 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "are not double-fired, CAS stale recovery, declared-"
         "failure journaling, sync-handler timeout, run_now claim "
         "fencing with owner force. Not constructed in production."),
+    Specialist(
+        "conditions", "conditions", ("event_conditions",),
+        ("predicate-operators", "boolean-combinators"),
+        "nomorals.scheduler.conditions.evaluate_conditions",
+        "Event-condition predicates: operators, dotted paths, "
+        "$or/$and/$not combinators; unknown ops fail closed. "
+        "Relocated from the retired legacy engine (wave 16)."),
+    Specialist(
+        "quiet", "quiet", ("quiet_hours",),
+        ("quiet-window-math", "firing-time-presentation"),
+        "nomorals.scheduler.quiet.quiet_shift",
+        "Quiet-hours window math (overnight/DST-zone aware) and "
+        "human firing labels; the one implementation migration "
+        "and every surface share (wave 16 relocation)."),
     Specialist(
         "failures", "failures", ("metrics",),
         ("failure-ledger",),
@@ -583,10 +599,11 @@ def duplication_census() -> dict[str, Any]:
         "deprecated_legacy": {
             "system": "nomorals.scheduler.scheduler.Scheduler",
             "role": "retired compat engine; no production "
-                    "construction found (only lazy package exports "
-                    "and doc mentions); TriggerEngine context-less "
-                    "fallback is canonical, explicitly no legacy "
-                    "fallback",
+                    "construction, zero test imports, no lazy "
+                    "package exports, no injected-legacy seams "
+                    "(wave 16); stays only as the migration "
+                    "source until live rows are proven gone on "
+                    "every owner machine",
             "store": "scheduled_tasks/cron_jobs/reminders/"
                      "event_hooks/task_runs",
         },
@@ -622,37 +639,38 @@ def deprecated_deletion_verdict(db: Any = None) -> dict[str, Any]:
     evidence from the owner's actual store; without it the verdict
     rests on static audit evidence and says so.
     """
+    # Wave 16 cleared the test-import and injected-seam blockers:
+    # zero test files import the legacy module (CronParser ->
+    # recurrence, evaluate_conditions -> conditions, quiet-hours
+    # -> quiet), lazy package exports are gone, and every
+    # injected-legacy seam (marketing/legal/social/travel/
+    # triggers/email/redteam/finance/community/inbox/presence)
+    # now speaks canonical only.  What remains is per-machine
+    # live-row proof, which no static audit can supply.
     blockers = [
-        "15 legacy test files import nomorals.scheduler.scheduler "
-        "directly (incl. CronParser) — deletion requires retiring/"
-        "rewriting them against the canonical engine/facade and "
-        "relocating or retiring the CronParser surface",
         "owner machines may hold live legacy rows migration could "
         "not move (event hooks have no timed canonical twin; "
         "unknown/closure actions have no tool twin; quiet-hours, "
         "nag re-fires, max_runs, goal_id do not survive) — those "
         "rows are owed work the owner must see resolved, not "
-        "silently deleted",
-        "injected-legacy compatibility seams remain: marketing "
-        "jobs accept a legacy async schedule_cron scheduler and "
-        "TriggerEngine accepts an injected legacy-shaped "
-        "scheduler (its own fallback is already canonical)",
+        "silently deleted; deletion requires per-machine "
+        "legacy_store_status live_rows == 0 or every remaining "
+        "row migrated / explicitly accepted as unmigratable",
     ]
     verdict: dict[str, Any] = {
         "deletable_now": False,
         "engine": "nomorals.scheduler.scheduler.Scheduler",
-        "evidence_basis": "static audit (wave-8 code read)",
-        "production_construction": "none found under nomorals/ "
-                                   "outside lazy exports + docs",
+        "evidence_basis": "static audit (wave-16 code read + "
+                           "import census test)",
+        "production_construction": "none under nomorals/; zero "
+                                   "test imports; no lazy exports",
         "blockers": blockers,
         "safe_next_steps": [
-            "retire/rewrite the 15 legacy test files against "
-            "canonical/facade; relocate CronParser if still needed",
             "prove each owner DB's legacy live rows zero, migrated, "
             "or explicitly accepted as unmigratable "
             "(legacy_store_status + nm schedule migrate)",
-            "remove marketing/TriggerEngine injected-legacy seams",
-            "then delete the module and its lazy package exports",
+            "then delete scheduler/scheduler.py; keep migration.py "
+            "+ journal/ledger until every store is proven drained",
         ],
     }
     if db is not None:
@@ -665,8 +683,8 @@ def deprecated_deletion_verdict(db: Any = None) -> dict[str, Any]:
                 "static audit + live store status")
             if not status.get("live"):
                 verdict["live_rows_note"] = (
-                    "this store holds no live legacy rows; the "
-                    "test/seam blockers still apply")
+                    "this store holds no live legacy rows; other "
+                    "owner machines remain unproven")
         except Exception as exc:  # noqa: BLE001 - honest absence
             verdict["live_rows_error"] = (
                 f"{type(exc).__name__}: {exc}")
@@ -779,7 +797,7 @@ def qa_self_check() -> dict[str, Any]:
     verdict = deprecated_deletion_verdict()
     check("deletion-verdict-honest",
           verdict["deletable_now"] is False
-          and len(verdict["blockers"]) >= 3,
+          and len(verdict["blockers"]) >= 1,
           "not deletable now; blockers named with evidence")
     check("tool-spec", TOOL_SPEC["name"] == "scheduler_department"
           and bool(TOOL_SPEC["department_actions"]))
@@ -1014,7 +1032,7 @@ def self_test() -> dict[str, Any]:
         verdict = deprecated_deletion_verdict()
         check("deletion-verdict",
               verdict["deletable_now"] is False
-              and len(verdict["blockers"]) >= 3,
+              and len(verdict["blockers"]) >= 1,
               "not deletable now; blockers named")
         check("capability-invariant",
               capability_matrix()["capability_invariant_holds"]

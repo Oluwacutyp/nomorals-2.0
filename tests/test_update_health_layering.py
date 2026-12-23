@@ -35,59 +35,12 @@ if TESTS_DIR not in sys.path:
 
 import test_layering  # noqa: E402
 
-#: The accepted grandfathered pairs at the fix's base (bf9afba):
-#: 13 (importer, target) pairs producing 15 violation lines.
-#: GROWN since bf9afba: ebaf90f2 grandfathered the 3
-#: music_sources.live pairs (registry_bridge precedent — the live
-#: registry-play collaborators wrap the media engine from the
-#: shared layer) without updating this pin, so the live set is now
-#: 16 pairs producing 18 violation lines.
-#: RE-PINNED slice 144 (base b9ca7ae4): the live set is now 23 pairs
-#: producing 36 violation lines on the rebased tree (the slice's 21
-#: plus 2 main-side pairs: tools.power -> os.resources,
-#: tools.system_profile -> system_profile).  Of the 16 pairs pinned above, 14
-#: stopped violating in slices 109–141 — the imports still exist
-#: but their layers were adjudicated so they are no longer upward
-#: (agency.failures / identity.chat / museum_failures L1 -> core
-#: L1; anime.present L4 -> tgbot_buttons / typography L4;
-#: anime.transport L4 -> core.http L1; museum L5 ->
-#: agents.apkforge.museum L5 / characters.store L4;
-#: music_sources.live / registry_bridge L4 -> media.* L4 /
-#: storage.kv L2) — debt closed, not grandfathered; and 19 pairs
-#: joined the live set meanwhile (tgbot_buttons x3, benchmark,
-#: exhibitor, artifacts, backup, music.search x3, music.download,
-#: group_exchange, total_recall, tools.economy x6, mcp_client).
-#: Only group_gangs -> join_codes and os.update -> verify_install
-#: survive from the 1686b544 pin.  This pin tracks the LIVE set
-#: (no KNOWN_VIOLATIONS entry added or removed here — D2
-#: untouched); when the owner rules on D2 and L16 removes entries,
-#: update this pin in the same change.  Per-pair live lines:
-#: see docs/CAPS_SWEEP_SLICE144.md.
-EXPECTED_BASELINE = frozenset({
-    ("nomorals.agents.benchmark", "nomorals.cli"),
-    ("nomorals.community.group_exchange", "nomorals.games.economy"),
-    ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
-    ("nomorals.media.trendclip.exhibitor", "nomorals.museum"),
-    ("nomorals.memory.total_recall", "nomorals.partner.chat_profile"),
-    ("nomorals.music.download", "nomorals.connectors.spotify"),
-    ("nomorals.music.search", "nomorals.connectors.soundcloud"),
-    ("nomorals.music.search", "nomorals.connectors.spotify"),
-    ("nomorals.music.search", "nomorals.connectors.wiring"),
-    ("nomorals.os.update", "nomorals.os.verify_install"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"),
-    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"),
-    ("nomorals.storage.artifacts", "nomorals.archives"),
-    ("nomorals.storage.backup", "nomorals.archives"),
-    ("nomorals.tools.economy", "nomorals.games.achievements"),
-    ("nomorals.tools.economy", "nomorals.games.economy"),
-    ("nomorals.tools.economy", "nomorals.games.gear"),
-    ("nomorals.tools.economy", "nomorals.games.players"),
-    ("nomorals.tools.economy", "nomorals.tools.games"),
-    ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"),
-    ("nomorals.tools.power", "nomorals.os.resources"),
-    ("nomorals.tools.system_profile", "nomorals.system_profile"),
-})
+#: The pinned snapshot of the accepted grandfathered pairs lives
+#: in exactly one place (tests/layering_baseline.py, wave 16).
+from tests.layering_baseline import (  # noqa: E402
+    EXPECTED_KNOWN_LINES,
+    EXPECTED_KNOWN_VIOLATIONS as EXPECTED_BASELINE,
+)
 
 
 def _health_layering():
@@ -118,7 +71,7 @@ class TestHealthLayeringSemantics(unittest.TestCase):
         # differ: [the 15] != []") — the live failure.  Fixed: True.
         ok, detail = _health_layering()()
         self.assertTrue(ok, detail)
-        self.assertIn("34 known grandfathered, 0 new", detail)
+        self.assertIn(f"{EXPECTED_KNOWN_LINES} known grandfathered, 0 new", detail)
 
     def test_health_layering_names_a_new_violation(self) -> None:
         new = ["synthetic.py:9 (L0) imports nomorals.core (L1)"]

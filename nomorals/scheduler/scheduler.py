@@ -11,10 +11,12 @@
    moves its live rows onto the canonical engine (run at boot and via
    ``nm schedule migrate``). No production caller remains (the
    context-less ``TriggerEngine`` now builds an owned canonical
-   scheduler); this module stays only until its dedicated legacy
-   test files (15+ direct importers) are retired and live-row
-   migration is proven empty in the wild — deleting it today would
-   break those tests and the lazy package exports, so it is kept,
+   scheduler); wave 16 retired its dedicated legacy test files (zero test
+   imports; CronParser/evaluate_conditions/quiet-hours relocated
+   to canonical homes) and removed the injected-legacy seams;
+   this module stays only until live-row migration is proven
+   empty on every owner machine — deleting it today could strand
+   unmigrated rows, so it is kept,
    parallelised on the shared priority lanes (profile-aware width,
    ``_legacy_scheduler_width``), and constructing :class:`Scheduler`
    emits a ``DeprecationWarning``.
@@ -61,10 +63,14 @@ from typing import Any, Protocol
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
+from .conditions import CONDITION_OPS, evaluate_conditions
+from .conditions import match_condition as _match_condition
 from .failures import record_failure
-from .recurrence import (
-    CronSpec,
-)
+from .quiet import fmt_next as _fmt_next
+from .quiet import parse_quiet_hours as _parse_quiet_hours
+from .quiet import quiet_shift as _quiet_shift
+from .quiet import ts_date as _ts_date
+from .recurrence import CronParser, CronSpec
 from .recurrence import (
     describe_cron as _describe_cron,
 )
@@ -107,12 +113,6 @@ __all__ = [
 MISSED_FIRE_POLICIES = frozenset({"fire_now", "skip"})
 #: Overlap policies for user-facing tasks.
 OVERLAP_POLICIES = frozenset({"concurrent", "skip", "queue"})
-#: Predicate operators for event-hook conditions.
-CONDITION_OPS = frozenset({
-    "eq", "ne", "gt", "gte", "lt", "lte",
-    "contains", "icontains", "in", "nin",
-    "startswith", "endswith", "regex",
-})
 
 _log = get_logger(__name__)
 
@@ -351,105 +351,8 @@ class EventHook(ScheduledTask):
         return evaluate_conditions(self.conditions, event_data)
 
 
-def _match_condition(actual: Any, expected: Any) -> bool:
-    """One predicate: bare value = equality, dict = operator."""
-    if not isinstance(expected, dict):
-        return actual == expected
-    for op, want in expected.items():
-        op = str(op).lower()
-        try:
-            if op == "eq":
-                if not (actual == want):
-                    return False
-            elif op == "ne":
-                if not (actual != want):
-                    return False
-            elif op == "gt":
-                if not (actual is not None and actual > want):
-                    return False
-            elif op == "gte":
-                if not (actual is not None and actual >= want):
-                    return False
-            elif op == "lt":
-                if not (actual is not None and actual < want):
-                    return False
-            elif op == "lte":
-                if not (actual is not None and actual <= want):
-                    return False
-            elif op == "contains":
-                if want not in (actual or ""):
-                    return False
-            elif op == "icontains":
-                if str(want).lower() not in str(actual or "").lower():
-                    return False
-            elif op == "in":
-                if actual not in (want or []):
-                    return False
-            elif op == "nin":
-                if actual in (want or []):
-                    return False
-            elif op == "startswith":
-                if not str(actual or "").startswith(str(want)):
-                    return False
-            elif op == "endswith":
-                if not str(actual or "").endswith(str(want)):
-                    return False
-            elif op == "regex":
-                if not re.search(str(want), str(actual or "")):
-                    return False
-            else:
-                _log.warning("unknown event-hook condition op %r — no match", op)
-                return False
-        except TypeError:
-            # incomparable types (e.g. None > 5) simply don't match
-            return False
-    return True
 
 
-def evaluate_conditions(conditions: dict[str, Any],
-                        event_data: dict[str, Any]) -> bool:
-    """True when every condition matches the event data.
-
-    Keys support dotted paths (``{"user.tier": "pro"}``).  A missing key
-    never matches an operator predicate (only ``ne``/``nin`` against a
-    present-but-unequal value can pass — absent stays absent).
-
-    Boolean combinators (MongoDB query-language style) compose groups::
-
-        {"$or": [{"kind": "email"}, {"price": {"lt": 100}}]}
-        {"$and": [{"kind": "email"}, {"$not": {"spam": True}}]}
-        {"$not": {"user.tier": "free"}}
-    """
-    for key, expected in conditions.items():
-        if key == "$or":
-            if (not isinstance(expected, list) or not any(
-                    isinstance(sub, dict)
-                    and evaluate_conditions(sub, event_data)
-                    for sub in expected)):
-                return False
-            continue
-        if key == "$and":
-            if (not isinstance(expected, list) or not all(
-                    isinstance(sub, dict)
-                    and evaluate_conditions(sub, event_data)
-                    for sub in expected)):
-                return False
-            continue
-        if key == "$not":
-            if (not isinstance(expected, dict)
-                    or evaluate_conditions(expected, event_data)):
-                return False
-            continue
-        actual: Any = event_data
-        for part in str(key).split("."):
-            if isinstance(actual, dict) and part in actual:
-                actual = actual[part]
-            else:
-                actual = None
-                break
-        if not _match_condition(actual, expected):
-            return False
-    return True
 
 
 def _interpret_naive(dt: datetime, tz: str | None) -> datetime:
@@ -490,82 +393,10 @@ def _validate_policy(value: str, allowed: frozenset, name: str) -> str:
     return value
 
 
-def _parse_quiet_hours(value: Any) -> tuple[str, str] | None:
-    """Validate ``quiet_hours`` → (start, end) "HH:MM" strings.  Raises ValueError."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        parts = [p.strip() for p in value.split("-")]
-        if len(parts) != 2:
-            raise ValueError(
-                f"quiet_hours must be 'HH:MM-HH:MM' or a (start, end) pair, "
-                f"got {value!r}")
-        start, end = parts
-    else:
-        try:
-            start, end = value
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"quiet_hours must be 'HH:MM-HH:MM' or a (start, end) pair, "
-                f"got {value!r}")
-        start, end = str(start).strip(), str(end).strip()
-    for label, hhmm in (("start", start), ("end", end)):
-        if not re.fullmatch(r"\d{1,2}:\d{2}", hhmm):
-            raise ValueError(
-                f"quiet_hours {label} must be HH:MM, got {hhmm!r}")
-        h, m = int(hhmm.split(":")[0]), int(hhmm.split(":")[1])
-        if not (0 <= h <= 23 and 0 <= m <= 59):
-            raise ValueError(
-                f"quiet_hours {label} out of range: {hhmm!r}")
-    return start, end
 
 
-def _quiet_shift(now_ts: float, quiet: tuple[str, str] | None,
-                 tz: str | None) -> float | None:
-    """End-of-window timestamp when ``now_ts`` falls inside quiet hours.
-
-    Returns None when not quiet right now.  Overnight windows
-    (``23:00``–``07:00``) are handled.  Times are wall-clock in ``tz``
-    (IANA) or server-local when None.
-    """
-    if not quiet:
-        return None
-    start_s, end_s = quiet
-    sh, sm = int(start_s.split(":")[0]), int(start_s.split(":")[1])
-    eh, em = int(end_s.split(":")[0]), int(end_s.split(":")[1])
-    zone = None
-    if tz:
-        try:
-            from zoneinfo import ZoneInfo
-            zone = ZoneInfo(tz)
-        except Exception as exc:
-            record_failure("scheduler.quiet_shift_zone", exc)
-            zone = None
-    now_dt = datetime.fromtimestamp(now_ts, tz=zone)
-    start_dt = now_dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
-    end_dt = now_dt.replace(hour=eh, minute=em, second=0, microsecond=0)
-    if end_dt <= start_dt:
-        # overnight window: which side of midnight is "now" on?
-        if now_dt >= start_dt:
-            end_dt += timedelta(days=1)    # today 23:00 → tomorrow 07:00
-        else:
-            start_dt -= timedelta(days=1)  # yesterday 23:00 → today 07:00
-    if start_dt <= now_dt < end_dt:
-        return end_dt.timestamp()
-    return None
 
 
-def _ts_date(ts: float, tz: str | None) -> Any:
-    """Calendar date of a unix timestamp in ``tz`` (or server-local)."""
-    zone = None
-    if tz:
-        try:
-            from zoneinfo import ZoneInfo
-            zone = ZoneInfo(tz)
-        except Exception as exc:
-            record_failure("scheduler.ts_date_zone", exc)
-            zone = None
-    return datetime.fromtimestamp(ts, tz=zone).date()
 
 
 def _normalize_skip_dates(dates: Any) -> list[str]:
@@ -594,35 +425,8 @@ def _normalize_skip_dates(dates: Any) -> list[str]:
     return sorted(out)
 
 
-def _fmt_clock(dt: datetime) -> str:
-    """'9:05 AM' — no platform-dependent strftime codes."""
-    return f"{dt.hour % 12 or 12}:{dt.minute:02d} " \
-        f"{'AM' if dt.hour < 12 else 'PM'}"
 
 
-def _fmt_next(ts: float, tz: str | None = None) -> str:
-    """Human firing label: 'today 9:00 AM', 'tomorrow 6:30 PM', …"""
-    zone = None
-    if tz:
-        try:
-            from zoneinfo import ZoneInfo
-            zone = ZoneInfo(tz)
-        except Exception as exc:
-            record_failure("scheduler.fmt_next_zone", exc)
-            zone = None
-    dt = datetime.fromtimestamp(ts, tz=zone)
-    today = datetime.now(tz=zone).date()
-    if dt.date() == today:
-        day = "today"
-    elif dt.date() == today + timedelta(days=1):
-        day = "tomorrow"
-    elif dt.date() == today - timedelta(days=1):
-        day = "yesterday"
-    elif dt.date() < today + timedelta(days=7):
-        day = dt.strftime("%A")  # "Monday"
-    else:
-        day = dt.strftime("%b %d")  # "Oct 21"
-    return f"{day} {_fmt_clock(dt)}"
 
 
 def _dtstart(now_ts: float, tz: str | None) -> datetime:
@@ -640,145 +444,8 @@ def _next_rrule(rule_text: str, dtstart_ts: float, after_ts: float,
     return rule.next_timestamp(after_ts, tz or "")
 
 
-class CronParser:
-    """Parse cron expressions — now calendar-grade.
-
-    Classic 5-field cron (minute hour day_of_month month day_of_week) plus
-    the extended fields from :mod:`nomorals.scheduler.recurrence`:
-
-    - ``L`` / ``LW`` / ``nW`` in day-of-month (last day, last weekday,
-      nearest weekday)
-    - ``n#k`` / ``nL`` in day-of-week (k-th / last *n* weekday)
-    - ``?`` (no specific value), day names (``MON-FRI``), month names
-      (``JAN-MAR``, full names too)
-
-    Examples:
-        "0 9 * * *"        - 9am every day
-        "0 9 * * MON-FRI"  - 9am weekdays
-        "0 9 * JAN *"      - 9am every day in January
-        "0 9 * JAN-MAR *"  - 9am every day, January through March
-        "*/15 * * * *"     - Every 15 minutes
-        "0 0 1 * *"        - Midnight on 1st of each month
-        "0 9 L * *"        - 9am on the last day of each month
-        "0 9 * * 5#3"      - 9am on the 3rd Friday of each month
-    """
-
-    DAY_NAMES = {
-        "SUN": 0, "MON": 1, "TUE": 2, "WED": 3,
-        "THU": 4, "FRI": 5, "SAT": 6,
-    }
-
-    #: Month names → month number (abbreviations + full names, mirroring
-    #: ``recurrence._MONTH_NAMES``; kept here so this parser stays
-    #: usable without importing the recurrence module's privates).
-    MONTH_NAMES = {
-        "JAN": 1, "JANUARY": 1, "FEB": 2, "FEBRUARY": 2, "MAR": 3,
-        "MARCH": 3, "APR": 4, "APRIL": 4, "MAY": 5, "JUN": 6, "JUNE": 6,
-        "JUL": 7, "JULY": 7, "AUG": 8, "AUGUST": 8, "SEP": 9, "SEPT": 9,
-        "SEPTEMBER": 9, "OCT": 10, "OCTOBER": 10, "NOV": 11,
-        "NOVEMBER": 11, "DEC": 12, "DECEMBER": 12,
-    }
-
-    @classmethod
-    def parse(cls, expr: str) -> dict[str, Any]:
-        """Parse (and validate) a cron expression.
-
-        Returns the classic component dict (``minute``/``hour``/
-        ``day_of_month``/``month``/``day_of_week``); extended day fields
-        that can't be expressed as sets come back as their original
-        string, and ``spec`` always holds the parsed
-        :class:`CronSpec`.  Raises ValueError on garbage.
-        """
-        spec = CronSpec(expr)  # validates eagerly
-        out: dict[str, Any] = {"spec": spec}
-        minute_s, hour_s, dom_s, month_s, dow_s = (
-            p.strip() for p in spec.expression.split())
-        out["minute"] = cls._parse_field(minute_s, 0, 59)
-        out["hour"] = cls._parse_field(hour_s, 0, 23)
-        out["month"] = cls._parse_field(
-            cls._resolve_month_names(month_s), 1, 12)
-        out["day_of_month"] = (cls._parse_field(dom_s, 1, 31)
-                               if _is_plain_field(dom_s) else dom_s)
-        out["day_of_week"] = (cls._parse_day_field(dow_s)
-                              if _is_plain_field(dow_s) else dow_s)
-        return out
-
-    @classmethod
-    def _parse_field(cls, field: str, min_val: int, max_val: int) -> set[int]:
-        """Parse a classic cron field, including wrap ranges
-        (``FRI-SUN``, ``NOV-FEB``), stepped ranges and lists."""
-        out: set[int] = set()
-        for part in str(field).split(","):
-            part = part.strip()
-            if not part:
-                continue
-            step = 1
-            if "/" in part:
-                part, step_s = part.split("/", 1)
-                step = max(1, int(step_s))
-            if part in ("*", "?"):
-                seq = list(range(min_val, max_val + 1))
-            elif "-" in part:
-                a, b = part.split("-", 1)
-                lo = int(cls._resolve_day_name(a.strip()))
-                hi = int(cls._resolve_day_name(b.strip()))
-                if lo <= hi:
-                    seq = list(range(lo, hi + 1))
-                else:  # wrap: FRI-SUN, NOV-FEB
-                    seq = (list(range(lo, max_val + 1))
-                           + list(range(min_val, hi + 1)))
-            else:
-                seq = [int(cls._resolve_day_name(part))]
-            out.update(seq[::step])
-        return out
-
-    @classmethod
-    def _resolve_day_name(cls, token: str) -> str:
-        token = token.strip().upper()
-        return str(cls.DAY_NAMES[token]) if token in cls.DAY_NAMES else token
-
-    @classmethod
-    def _resolve_month_names(cls, field: str) -> str:
-        """Rewrite month names (JAN, JANUARY, …) to numbers.
-
-        Longest names first: ``JANUARY`` must be rewritten before
-        ``JAN`` (and ``SEPT`` before ``SEP``) or the abbreviation's
-        word boundary never matches inside the longer name.
-        """
-        field = field.upper()
-        for name in sorted(cls.MONTH_NAMES, key=len, reverse=True):
-            field = re.sub(rf"\b{name}\b", str(cls.MONTH_NAMES[name]),
-                           field)
-        return field
-
-    @classmethod
-    def _parse_day_field(cls, field: str) -> set[int]:
-        """Parse day of week field (supports names)."""
-        if field == "*":
-            return set(range(7))
-
-        # Replace day names with numbers
-        for name, num in cls.DAY_NAMES.items():
-            field = field.replace(name, str(num))
-
-        return cls._parse_field(field, 0, 6)
-
-    @classmethod
-    def next_run(cls, expr: str, after: float | None = None,
-                 tz: str | None = None) -> float:
-        """Next run time for a cron expression, strictly after ``after``.
-
-        ``tz`` is an optional IANA timezone name — the wall-clock math
-        runs in that zone (DST-safe).  Without it, server-local time.
-        """
-        after = after if after is not None else time.time()
-        return _rec_next_cron(
-            expr, datetime.fromtimestamp(after), tz or "")
 
 
-def _is_plain_field(field: str) -> bool:
-    """True when a cron field uses only classic syntax (set-expressible)."""
-    return not re.search(r"[LW#?]", field.upper())
 
 
 class Scheduler:

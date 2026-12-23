@@ -48,19 +48,24 @@ def _raise(*args, **kwargs):
 # ── 587: profile recheck crash -> weekly run skipped ────────────
 
 class _Sched:
-    db = None
+    """Canonical scheduler shape (add/list_jobs/remove)."""
 
     def __init__(self):
-        self.actions: dict = {}
+        self.jobs: list = []
 
-    async def list_cron_jobs(self):
-        return []
+    def list_jobs(self):
+        return list(self.jobs)
 
-    def register_action(self, action_id, fn):
-        self.actions[action_id] = fn
+    def add(self, name, spec, kind, payload, **kwargs):
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
 
-    async def schedule_cron(self, *args, **kwargs):
-        return None
+    def remove(self, job_id):
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return len(self.jobs) < before
 
 
 def test_587_profile_recheck_crash_skips_weekly_run():
@@ -69,7 +74,7 @@ def test_587_profile_recheck_crash_skips_weekly_run():
     with mock.patch("nomorals.core.profiles.get_profile_kind",
                     lambda: "workstation"):
         assert asyncio.run(R.ensure_redteam_weekly_job(sched)) is True
-    weekly = sched.actions[R.REDTEAM_WEEKLY_ACTION]
+    assert sched.jobs[0]["payload"]["tool"] == "__redteam_tick__"
 
     ran: list = []
 
@@ -85,13 +90,13 @@ def test_587_profile_recheck_crash_skips_weekly_run():
     # closed gate stays closed; no suite runs, no exception escapes.
     with mock.patch("nomorals.core.profiles.get_profile_kind", _raise), \
             mock.patch.object(R, "RedTeam", _FakeTeam):
-        assert asyncio.run(weekly()) is None
+        assert R.run_weekly_redteam(db=None)["ran"] is False
     assert ran == []
     # control: workstation confirmed at fire time -> the suite runs.
     with mock.patch("nomorals.core.profiles.get_profile_kind",
                     lambda: "workstation"), \
             mock.patch.object(R, "RedTeam", _FakeTeam):
-        asyncio.run(weekly())
+        R.run_weekly_redteam(db=None)
     assert ran == [True]
     assert _snap() == before
 

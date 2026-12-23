@@ -329,21 +329,29 @@ def test_ensure_weekly_registers_and_is_idempotent():
     calls = []
 
     class FakeSched:
-        def list_jobs(self):
-            return []
+        def __init__(self):
+            self.jobs = []
 
-        async def schedule_cron(self, **kw):
-            calls.append(kw)
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **kw):
+            calls.append({"name": name, "spec": spec,
+                          "payload": payload})
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, job_id):
+            self.jobs = [j for j in self.jobs if j["id"] != job_id]
             return True
 
     s = FakeSched()
     assert ensure_weekly(s) is True
-    assert calls[0]["cron_expr"] == "0 9 * * MON"
-    assert calls[0]["action"] == AEO_WEEKLY_ACTION
-
-    s2 = FakeSched()
-    s2.list_jobs = lambda: [SimpleNamespace(action=AEO_WEEKLY_ACTION)]
-    assert ensure_weekly(s2) is True
+    assert "0 9 * * MON" in calls[0]["spec"]
+    assert calls[0]["payload"]["tool"] == "__marketing_aeo_tick__"
+    assert ensure_weekly(s) is True
     assert len(calls) == 1  # no duplicate registration
 
 

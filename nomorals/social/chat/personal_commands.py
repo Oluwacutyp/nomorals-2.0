@@ -4,7 +4,7 @@ The personal bot is owner-only. Its BotFather ``/setcommands`` list is
 capped by BotFather at 100 commands, while the public catalog
 (``PUBLIC_COMMANDS`` in :mod:`nomorals.social.chat.control`) has long
 outgrown that cap — so the personal list is a curated subset by design:
-all 48 owner-only commands (``PERSONAL_OWNER_COMMANDS``) plus the
+all 49 owner-only commands (``PERSONAL_OWNER_COMMANDS``) plus the
 highest-priority public commands filling the remaining slots (see
 :func:`personal_botfather_commands` for the priority order). Public
 commands that do not fit are not gone: they stay in the public catalog,
@@ -50,12 +50,12 @@ _PUBLIC_ORDER: tuple[str, ...] = (
     "cipher", "wisdom", "think", "game",
 )
 
-#: Curated owner-only commands on the personal bot (48). Every entry is in
+#: Curated owner-only commands on the personal bot (49). Every entry is in
 #: ``CONTROL_COMMANDS`` and NOT in ``PUBLIC_COMMANDS``; no aliases
 #: (``books``/``wis``/``commands``/``menu`` are covered by their primaries;
 #: ``gmail``/``mail``/``inbox`` are covered by ``email``).
 #: Ordered by group: control → updates → search → build → memory/money →
-#: catalog. All 48 always fit: the public side fills only the slots this
+#: catalog. All 49 always fit: the public side fills only the slots this
 #: list leaves under the BotFather maximum of 100.
 #: ``searchleads`` is NOT on the menu (email took its slot — the mailbox
 #: surface matters more in the menu); it stays registered and runs when
@@ -104,8 +104,8 @@ def _retry_order(entries: list[tuple[str, str]],
     """The order a truncated retry pushes in.
 
     The gated list is already priority order. The personal list is
-    public-fill first, owner after — but the 48 owner commands are
-    non-negotiable ("all 48 always fit"), so a retry keeps every
+    public-fill first, owner after — but the 49 owner commands are
+    non-negotiable ("all 49 always fit"), so a retry keeps every
     owner command first, then the public fill in priority order.
     A retry therefore never drops the owner's own surface to make
     room for public commands.

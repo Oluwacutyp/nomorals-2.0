@@ -1913,9 +1913,13 @@ def _handle_file(inbox: Inbox, item: InboxItem) -> ActionResult:
 def _schedule_reminder(inbox: Inbox, text: str, due: float,
                        item: InboxItem) -> Any:
     """Create a reminder on the CANONICAL agent scheduler (a message
-    job the tick loop actually fires/delivers — the async reminder
-    table had no worker).  An explicitly injected async/fake
-    scheduler with only ``create_reminder`` keeps that seam."""
+    job the tick loop actually fires/delivers).
+
+    Wave 16: canonical only — the injected ``create_reminder`` seam
+    is retired.  With no scheduler (or a non-canonical one) a
+    canonical scheduler is built over the inbox DB, so the reminder
+    lands in the one job store either way.
+    """
     sched = inbox._scheduler  # noqa: SLF001
     context = getattr(inbox, "_context", None)
     if sched is None and context is not None:
@@ -1924,39 +1928,24 @@ def _schedule_reminder(inbox: Inbox, text: str, due: float,
             sched = extras.get("scheduler")
     from ..scheduler.ensure import is_canonical_scheduler
 
-    if sched is None or is_canonical_scheduler(sched):
-        if sched is None:
-            from ..agents.scheduler import Scheduler
+    if sched is None or not is_canonical_scheduler(sched):
+        from ..agents.scheduler import Scheduler
 
-            ctx = context or SimpleNamespace(
-                db=inbox.db, settings=None, extras={})
-            if getattr(ctx, "db", None) is None:
-                ctx.db = inbox.db
-            try:
-                inbox.db.migrate()
-            except Exception:  # noqa: BLE001 - table may exist already
-                pass
-            sched = Scheduler(ctx)
-        when = datetime.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
-        return sched.add(
-            f"reminder: {text[:60]}", f"at {when}", "message",
-            {"text": f"⏰ reminder: {text}",
-             "inbox_item": item.id, "item_path": item.path,
-             "item_name": item.name})
-    res = sched.create_reminder(
-        text=text, due_at=due, user_id="owner",
-        parameters={"inbox_item": item.id, "item_path": item.path,
-                    "item_name": item.name})
-    if inspect.isawaitable(res):
+        ctx = context or SimpleNamespace(
+            db=inbox.db, settings=None, extras={})
+        if getattr(ctx, "db", None) is None:
+            ctx.db = inbox.db
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None and loop.is_running():
-            loop.create_task(res)  # fire-and-forget inside a live agent
-            return {"scheduled": "background"}
-        return asyncio.run(res)
-    return res
+            inbox.db.migrate()
+        except Exception:  # noqa: BLE001 - table may exist already
+            pass
+        sched = Scheduler(ctx)
+    when = datetime.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
+    return sched.add(
+        f"reminder: {text[:60]}", f"at {when}", "message",
+        {"text": f"⏰ reminder: {text}",
+         "inbox_item": item.id, "item_path": item.path,
+         "item_name": item.name})
 
 
 def _handle_remind(inbox: Inbox, item: InboxItem) -> ActionResult:

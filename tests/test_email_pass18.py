@@ -76,19 +76,24 @@ def _ctx(queue_path: Path):
 # ── bug 1: the daily job must dedupe like the chat path ─────────────────────
 
 class _FakeScheduler:
+    """Canonical scheduler shape (add/list_jobs/remove)."""
+
     def __init__(self):
-        self.actions: dict = {}
         self.jobs: list = []
 
-    async def list_cron_jobs(self):
+    def list_jobs(self):
         return list(self.jobs)
 
-    def register_action(self, name, fn):
-        self.actions[name] = fn
+    def add(self, name, spec, kind, payload, **kwargs):
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
 
-    async def schedule_cron(self, task_id, cron, action, parameters=None):
-        self.jobs.append(SimpleNamespace(task_id=task_id))
-        return True
+    def remove(self, job_id):
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return len(self.jobs) < before
 
 
 def test_daily_job_does_not_duplicate_drafts(tmp_path, monkeypatch):
@@ -103,9 +108,9 @@ def test_daily_job_does_not_duplicate_drafts(tmp_path, monkeypatch):
     ctx = _ctx(queue_path)
     sched = _FakeScheduler()
     assert asyncio.run(et.ensure_email_triage_job(sched, ctx))
-    run = sched.actions[et.EMAIL_DAILY_ACTION]
-    asyncio.run(run())
-    asyncio.run(run())  # next day: same unread mail, still needs a reply
+    assert sched.jobs[0]["payload"]["tool"] == "__email_triage_tick__"
+    et.run_daily_triage(ctx, gmail=gmail)
+    et.run_daily_triage(ctx, gmail=gmail)  # next day: same unread mail
     pending = DraftQueue(path=queue_path).pending()
     assert len(pending) == 1, (
         f"daily job queued {len(pending)} drafts for one thread — "

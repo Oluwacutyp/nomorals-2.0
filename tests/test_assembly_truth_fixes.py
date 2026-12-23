@@ -388,83 +388,14 @@ class TestDedupTruth:
 # AA-67 — schedulers journal non-runs as non-runs
 # ═══════════════════════════════════════════════════════════════════
 
-def _core_scheduler():
-    from nomorals.scheduler.scheduler import Scheduler
-    from nomorals.storage.db import Database
-    db = Database(":memory:")
-    sched = Scheduler(db)
-    calls = []
-
-    async def ok_handler(**kwargs):
-        calls.append(kwargs)
-
-    sched.register_action("ok", ok_handler)
-    return sched, db, calls
-
-
-def _core_cron_row(db, task_id):
-    return dict(db.query_one(
-        """SELECT c.*, t.action, t.parameters, t.metadata, t.task_type,
-                  t.status, t.created_at FROM cron_jobs c
-           JOIN scheduled_tasks t ON c.task_id = t.task_id
-           WHERE c.task_id = ?""", (task_id,)))
-
-
-class TestCoreSchedulerRunTruth:
-    def test_missed_cron_journals_missed_not_success(self):
-        sched, db, _calls = _core_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
-                   (MIDDAY_TS - 90000, job.task_id))
-        ran = asyncio.run(
-            sched._fire_cron(_core_cron_row(db, job.task_id), MIDDAY_TS))
-        assert ran is False
-        runs = sched.recent_runs(job.task_id)
-        assert runs[0]["status"] == "missed"
-        assert runs[0]["ok"] is False
-
-    def test_policy_skip_journals_skipped(self):
-        sched, db, _calls = _core_scheduler()
-        job = asyncio.run(sched.schedule_cron(
-            None, "* * * * *", "ok", missed_fire_policy="skip"))
-        db.execute("UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
-                   (MIDDAY_TS - 120, job.task_id))
-        ran = asyncio.run(
-            sched._fire_cron(_core_cron_row(db, job.task_id), MIDDAY_TS))
-        assert ran is False
-        runs = sched.recent_runs(job.task_id)
-        assert runs[0]["status"] == "skipped"
-        assert runs[0]["ok"] is False
-
-    def test_overlap_skip_journals_skipped(self):
-        sched, db, _calls = _core_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        sched._mark_flight(job.task_id, True)
-        ran = asyncio.run(
-            sched._fire_cron(_core_cron_row(db, job.task_id), MIDDAY_TS))
-        assert ran is False
-        runs = sched.recent_runs(job.task_id)
-        assert runs[0]["status"] == "skipped"
-        assert runs[0]["ok"] is False
-
-    def test_real_run_still_journals_ran_ok(self):
-        sched, db, calls = _core_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        ran = asyncio.run(
-            sched._fire_cron(_core_cron_row(db, job.task_id), MIDDAY_TS))
-        assert ran is True and len(calls) == 1
-        runs = sched.recent_runs(job.task_id)
-        assert runs[0]["status"] == "ran"
-        assert runs[0]["ok"] is True
-
-    def test_record_run_guard_never_journals_a_non_run_as_ok(self):
-        sched, db, _calls = _core_scheduler()
-        sched._record_run("t1", MIDDAY_TS, 0.0, True,
-                          "skipped: forced", "tick", status="skipped")
-        row = db.query_one("SELECT ok, status FROM task_runs "
-                           "WHERE task_id = 't1'")
-        assert row["ok"] == 0 and row["status"] == "skipped"
-
+# Wave 16: the legacy core-scheduler twin of this class is retired.
+# Its five proofs map onto TestAgentsSchedulerRunTruth below:
+# missed/policy-skip -> test_missed_fire_skip_journals_skipped +
+# test_too_stale_fire_now_journals_skipped_not_success; overlap ->
+# test_blackout_and_overlap_skips_journal_skipped; real run ->
+# test_real_run_still_journals_ran_ok; record guard ->
+# test_record_run_guard.  Canonical journals a too-stale firing as
+# "skipped" (never ok) where legacy said "missed" — same truth.
 
 def _agents_scheduler():
     from nomorals.agents.scheduler import Scheduler
@@ -493,6 +424,22 @@ def _agents_row(sched, job_id):
 
 
 class TestAgentsSchedulerRunTruth:
+    def test_too_stale_fire_now_journals_skipped_not_success(self):
+        sched = _agents_scheduler()
+        job = sched.add("stale job", "every 1h", "tool",
+                        {"tool": "echo"})
+        with sched.db.transaction():
+            sched.db.execute(
+                "UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
+                (MIDDAY_TS - 90000, job["id"]))
+        out = sched._apply_missed_fire(
+            _agents_row(sched, job["id"]), MIDDAY_TS,
+            cutoff=MIDDAY_TS - 86400)
+        assert out is None
+        runs = sched.recent_runs(job["id"])
+        assert runs[0]["status"] == "skipped"
+        assert runs[0]["ok"] is False
+
     def test_missed_fire_skip_journals_skipped(self):
         sched = _agents_scheduler()
         job = sched.add("missed skip job", "every 1h", "tool",

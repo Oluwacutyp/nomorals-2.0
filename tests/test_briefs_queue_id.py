@@ -44,19 +44,23 @@ def _sites():
 
 
 class _FakeScheduler:
-    """Recording-only scheduler: records, never raises."""
+    """Canonical scheduler shape: records add() one-shot tool jobs."""
 
     def __init__(self):
-        self.actions = []
-        self.once = []
+        self.jobs = []
 
-    def register_action(self, name, fn):
-        self.actions.append(name)
+    def list_jobs(self):
+        return list(self.jobs)
 
-    def schedule_once(self, task_id, when_ts, action, params):
-        self.once.append((task_id, when_ts, action, params))
-        return None
+    def add(self, name, spec, kind, payload, **kwargs):
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
 
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return True
 
 def _briefed_store(tmp_path):
     store = BriefStore(db_path=os.path.join(str(tmp_path), "briefs.db"))
@@ -89,10 +93,10 @@ def test_schedule_draft_end_to_end_with_real_queue(tmp_path):
     assert qd.scheduled_time == when_ts
     assert (qd.metadata or {}).get("brief_id") == draft.brief_id
     assert (qd.metadata or {}).get("pipeline") == "brief_first"
-    assert scheduler.actions == ["social.post_draft"]
-    assert scheduler.once == [
-        (f"post-draft-{qd.id}", when_ts, "social.post_draft",
-         {"draft_id": qd.id, "platforms": [draft.platform]})]
+    assert len(scheduler.jobs) == 1
+    assert scheduler.jobs[0]["payload"] == {
+        "tool": "__draft_post__",
+        "args": {"draft_id": qd.id, "platforms": [draft.platform]}}
     assert store.get_draft(draft.draft_id).scheduled_for == when_ts
 
 

@@ -207,30 +207,42 @@ def test_kernel_partial_start_rolls_back():
 
 
 def test_scheduler_catchup_one_bad_row_does_not_block_rest():
-    from nomorals.scheduler.scheduler import Scheduler
+    """Canonical catch-up: a poison due job (tool raises) is recorded
+    failed and the rest of the catch-up still fires (wave 16 —
+    was the legacy scheduler's catch-up)."""
+    from types import SimpleNamespace
 
-    class FakeDB:
-        def query(self, sql, params=()):
-            if "cron_jobs" in sql:
-                return [{"task_id": "bad", "next_run": 1.0},
-                        {"task_id": "good", "next_run": 2.0}]
-            return []
+    from nomorals.agents.scheduler import Scheduler
+    from nomorals.storage.db import Database
 
-    scheduler = Scheduler.__new__(Scheduler)
-    scheduler.db = FakeDB()
-    scheduler._deferrals = {}
     fired = []
 
-    async def fire_cron(row, now):
-        if row["task_id"] == "bad":
-            raise RuntimeError("poison row")
-        fired.append(row["task_id"])
-        return True
+    class _Tools:
+        def call(self, tool, capabilities=None, **args):
+            if tool == "poison":
+                raise RuntimeError("poison row")
+            fired.append(tool)
+            return SimpleNamespace(ok=True, value={"ok": True},
+                                   error=None)
 
-    scheduler._fire_cron = fire_cron
-    scheduler._row_metadata = lambda row: {}
-    assert scheduler.catch_up_on_startup() == ["good"]
-    assert fired == ["good"]
+    db = Database(":memory:")
+    db.migrate()
+    ctx = SimpleNamespace(db=db, tools=_Tools(),
+                          settings=SimpleNamespace(), extras={})
+    sched = Scheduler(ctx)
+    sched.notifier = SimpleNamespace(
+        publish=lambda *a, **k: {"delivered": True})
+    bad = sched.add("bad job", "every 1h", "tool", {"tool": "poison"})
+    good = sched.add("good job", "every 1h", "tool", {"tool": "echo"})
+    past = time.time() - 600
+    with db.transaction():
+        db.execute("UPDATE schedule_jobs SET next_run = ?", (past,))
+    outcomes = sched.catch_up_on_startup()
+    assert fired == ["echo"]
+    by_id = {o.get("job_id") or o.get("id"): o for o in outcomes}
+    assert good["id"] in by_id or len(outcomes) == 2
+    assert sched.recent_runs(good["id"])[0]["status"] == "ran"
+    assert sched.recent_runs(bad["id"])[0]["ok"] is False
 
 
 def test_whatsapp_reader_poison_frame_does_not_kill_reader():

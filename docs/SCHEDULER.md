@@ -5,7 +5,7 @@
 | Engine | Module | Store | Role |
 |---|---|---|---|
 | **Agent scheduler (canonical executor)** | `nomorals/agents/scheduler.py` | `schedule_jobs` + `schedule_runs` (SQLite) | Owns the tick loop, atomic firing claim, minimal tool grants, dependencies, blackouts, missed-fire/overlap/retry policies. **All surfaces below drive this engine.** Boot registrars register here (~95 jobs). |
-| User scheduler | `nomorals/scheduler/scheduler.py` | `scheduled_tasks`/`reminders`/`cron_jobs` | **RETIRED** (unification, games-classes slice 2): its own tables + tick loop, superseded by the canonical engine. Kept only for the context-less `TriggerEngine` fallback and its legacy tests, until both are removed. Live rows move via `nm schedule migrate` / boot migration (`nomorals/scheduler/migration.py`). |
+| User scheduler | `nomorals/scheduler/scheduler.py` | `scheduled_tasks`/`reminders`/`cron_jobs` | **RETIRED** (unification, games-classes slice 2): its own tables + tick loop, superseded by the canonical engine. Kept only as migration source until per-owner-machine live rows are proven gone (wave 16: zero production/test imports, zero injected seams, no lazy exports). Live rows move via `nm schedule migrate` / boot migration (`nomorals/scheduler/migration.py`). |
 | Unified scheduler | `nomorals/scheduler/unified_scheduler.py` | JSON store | Timing-view library (cron / interval / mission / organ-tick views over one `next_run`), **not** a production job store — nothing in production ticks it. |
 
 `nomorals/scheduler/facade.py` (`SchedulerFacade`) is the single access
@@ -40,8 +40,9 @@ What changed:
   named `trigger:<id>`, with the trigger's missed-fire / overlap /
   timezone policies mapped onto the canonical ones. It never starts
   or stops the shared canonical loop (the runtime owns it). A
-  context-less engine (tests, standalone scripts) still falls back
-  to the legacy engine — the only remaining legacy construction site.
+  context-less engine builds an owned canonical scheduler; an
+  injected non-canonical scheduler is replaced by the canonical
+  engine over the same DB (wave 16).
   `register_saved_search` no longer calls `register_action` on a
   canonical scheduler. `CronParser` uses in `triggers/` moved to the
   shared recurrence engine (`validate_cron` / `next_cron`).
@@ -63,16 +64,14 @@ What changed:
   job (`/schedule add` options, `/schedule update`, `schedule_add` /
   `schedule_update` tools) — no change needed there.
 
-Deliberately left for a later slice: physically deleting the retired
-`nomorals/scheduler/scheduler.py` engine and its dedicated test files
-(`test_scheduler_user_abandoned`, `test_scheduler_sweep`,
-`test_scheduler_section_b`, `test_scheduler_resources`,
-`test_scheduler_oom_bounds`, `test_scheduler_failures` legacy parts,
-`test_scheduler_facade_parity` user-backend parts), and removing the
-dormant legacy branches of the dual-path registrars (email triage,
-red-team, legal, events, watchers, saved search, evergreen, shorts,
-marketing, drafts, inbox) once no caller can hand them a legacy
-scheduler.
+Wave 16 retired the dedicated legacy test files onto the canonical
+engine and removed the dormant legacy branches of every dual-path
+registrar (email triage, red-team, legal, events, watchers, saved
+search, evergreen, shorts, marketing, drafts, inbox, triggers).
+Physically deleting `nomorals/scheduler/scheduler.py` waits on one
+gate: per-owner-machine live-row proof (`legacy_store_status`
+live_rows == 0 or every row migrated/accepted). See
+`nomorals/scheduler/PARITY.md`.
 
 Shared surface grammar/rendering lives in
 `nomorals/agents/scheduler_surfaces.py` so chat, CLI and brain tools

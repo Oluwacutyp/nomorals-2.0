@@ -759,7 +759,12 @@ def test_fedauto_is_registered():
         PUBLIC_COMMANDS,
     )
 
-    for registry in (PUBLIC_COMMANDS, CONTROL_COMMANDS,
+    # Scope audit 2026-12-22: fedauto is owner-only, so it is
+    # personal scope — registered everywhere EXCEPT the public set
+    # (listing it public promised strangers a command that refuses
+    # them and refused the owner on the public bot).
+    assert "fedauto" not in PUBLIC_COMMANDS
+    for registry in (CONTROL_COMMANDS,
                      COMMAND_DETAILS, LIST_ONELINERS):
         assert "fedauto" in registry
     assert any("fedauto" in kinds for _, kinds in _HELP_GROUPS)

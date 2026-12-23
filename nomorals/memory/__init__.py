@@ -59,8 +59,21 @@ from .ephemeral_notes import (
     sweep_expired,
 )
 from .extract import MemoryDecision, decide, forget_targets
+from .convergence import (
+    canonical_surface,
+    normalize_strategy,
+    strategy_descriptor,
+    strategy_names,
+)
 from .hybrid import Hit, mmr_select, rrf_fuse
-from .manager import CoreBlocks, MemoryManager
+from .manager import CoreBlocks, MemoryManager, RecallResult, ScopedMemoryView
+from .namespaces import (
+    MemoryNamespace,
+    NamespaceDB,
+    namespace_descriptor,
+    open_namespace,
+    registered_namespaces,
+)
 from .persona import Community
 from .repetition import (
     FSRS,
@@ -79,17 +92,52 @@ from .scopes import (
     scope_tag,
     scopes_summary,
 )
+from .spaces import (
+    UNTAGGED_SPACES,
+    SpaceMismatchError,
+    assert_space_compatible,
+    is_untagged,
+    make_space,
+    normalize_space,
+    space_compatible,
+    space_matches,
+)
 from .vector_backends import (
     BACKEND_NAMES,
     LegacyStoreBackend,
     SqliteVecBackend,
+    StorageVectorBackend,
     USearchBackend,
     VectorBackend,
+    WisdomVectorBackend,
+    adapt_vector_backend,
     available_backends,
     select_vector_backend,
 )
 
 __all__ = [
+    "strategy_names",
+    "strategy_descriptor",
+    "space_matches",
+    "space_compatible",
+    "registered_namespaces",
+    "open_namespace",
+    "normalize_strategy",
+    "normalize_space",
+    "namespace_descriptor",
+    "make_space",
+    "is_untagged",
+    "canonical_surface",
+    "assert_space_compatible",
+    "adapt_vector_backend",
+    "WisdomVectorBackend",
+    "UNTAGGED_SPACES",
+    "StorageVectorBackend",
+    "SpaceMismatchError",
+    "ScopedMemoryView",
+    "RecallResult",
+    "NamespaceDB",
+    "MemoryNamespace",
     "trust_reason",
     "person_scope",
     "maybe_run_maintenance",

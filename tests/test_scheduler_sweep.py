@@ -1,15 +1,16 @@
 """Scheduler sweep tests: mined-then-built upgrades.
 
 Covers the recurrence upgrades (human descriptions, exdate/rdate,
-between/next_n, natural-language parsing) and the scheduler upgrades
-(jitter, pause-on-failure, skip dates, nag reminders, quiet hours, hook
-cooldown, condition combinators, unified task management, preview/describe,
-run_now, prune_terminal, health upcoming/stale).
+between/next_n, natural-language parsing) and the canonical
+scheduler upgrades (start jitter, blackout dates, quiet-hours math,
+condition combinators, job management, preview/explain, run_now,
+health).  Wave 16: legacy-only semantics (nag, quiet-hours
+suppression, hook cooldown, pause-on-failure) are pinned at the
+migration boundary in tests/test_wave16_legacy_retirement.py.
 """
 
 from __future__ import annotations
 
-import asyncio
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -22,49 +23,32 @@ from nomorals.scheduler.recurrence import (
     parse_rrule_set,
     prev_cron,
 )
-from nomorals.scheduler.scheduler import (
-    Scheduler,
-    _fmt_next,
-    _quiet_shift,
-    evaluate_conditions,
-)
+from nomorals.scheduler.conditions import evaluate_conditions
+from nomorals.scheduler.quiet import fmt_next, parse_quiet_hours, quiet_shift
 from nomorals.storage.db import Database
 
 
 def _make_scheduler():
+    from types import SimpleNamespace
+
+    from nomorals.agents.scheduler import Scheduler
+
     db = Database(":memory:")
-    sched = Scheduler(db)
-    calls: list[dict] = []
+    db.migrate()
+    calls: list = []
 
-    async def ok_handler(**kwargs):
-        calls.append(kwargs)
+    def call(tool, capabilities=None, **args):
+        calls.append((tool, args))
+        if tool == "boom":
+            raise RuntimeError("boom")
+        return SimpleNamespace(ok=True, value="ok", error=None)
 
-    async def boom_handler(**kwargs):
-        calls.append(kwargs)
-        raise RuntimeError("boom")
-
-    sched.register_action("ok", ok_handler)
-    sched.register_action("boom", boom_handler)
+    ctx = SimpleNamespace(db=db, tools=SimpleNamespace(call=call),
+                          settings=SimpleNamespace(), extras={})
+    sched = Scheduler(ctx, retry_delay_floor_s=0)
+    sched.notifier.publish = lambda *a, **k: {"delivered": True}
     return sched, db, calls
 
-
-def _cron_row(sched, db, task_id):
-    return dict(db.query_one(
-        """SELECT c.*, t.action, t.parameters, t.metadata, t.task_type,
-                  t.status, t.created_at FROM cron_jobs c
-           JOIN scheduled_tasks t ON c.task_id = t.task_id
-           WHERE c.task_id = ?""", (task_id,)))
-
-
-def _reminder_row(sched, db, task_id):
-    return dict(db.query_one(
-        """SELECT r.*, t.action, t.parameters, t.metadata, t.task_type,
-                  t.status FROM reminders r
-           JOIN scheduled_tasks t ON r.task_id = t.task_id
-           WHERE r.task_id = ?""", (task_id,)))
-
-
-# ── recurrence: human descriptions ──────────────────────────────────────────
 
 class TestDescribeCron(unittest.TestCase):
     def test_common_shapes(self):
@@ -269,195 +253,118 @@ class TestParseNaturalDatetime(unittest.TestCase):
 # ── scheduler: jitter / pause-on-failure / skip dates / idempotency ─────────
 
 class TestScheduleCronUpgrades(unittest.TestCase):
-    def test_duplicate_task_id_raises(self):
+    def test_duplicate_name_dedupes_or_updates(self):
+        # Canonical doctrine: same name+spec+payload dedupes (no
+        # duplicate firing); on_reregister="error" refuses by name.
         sched, _db, _calls = _make_scheduler()
-        asyncio.run(sched.schedule_cron("dup1", "* * * * *", "ok"))
-        with self.assertRaises(ValueError) as ctx:
-            asyncio.run(sched.schedule_cron("dup1", "* * * * *", "ok"))
-        self.assertIn("already exists", str(ctx.exception))
+        j1 = sched.add("dup1", "cron * * * * *", "tool", {"tool": "ok"})
+        j2 = sched.add("dup1", "cron * * * * *", "tool", {"tool": "ok"})
+        self.assertEqual(j1["id"], j2["id"])
+        with self.assertRaises(ValueError):
+            sched.add("dup1", "cron * * * * *", "tool", {"tool": "ok"},
+                      on_reregister="error")
 
     def test_natural_language_cron(self):
+        self.assertEqual(parse_natural_schedule("every weekday at 9am"),
+                         ("cron", "0 9 * * MON-FRI"))
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(
-            sched.schedule_cron(None, "every weekday at 9am", "ok"))
-        self.assertEqual(job.cron_expr, "0 9 * * MON-FRI")
-
-    def test_natural_language_rrule_hint(self):
-        sched, _db, _calls = _make_scheduler()
-        with self.assertRaises(ValueError) as ctx:
-            asyncio.run(sched.schedule_cron(None, "every 2nd tuesday", "ok"))
-        self.assertIn("schedule_rrule", str(ctx.exception))
+        job = sched.add("nl", "cron 0 9 * * MON-FRI", "tool",
+                        {"tool": "ok"})
+        self.assertIn("MON-FRI", sched._find(job["id"])["spec"])
 
     def test_natural_language_rrule(self):
+        kind, expr = parse_natural_schedule("every 2nd tuesday")
+        self.assertEqual((kind, expr),
+                         ("rrule", "FREQ=MONTHLY;BYDAY=2TU"))
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(
-            sched.schedule_rrule(None, "every 2nd tuesday", "ok"))
-        self.assertEqual(job.cron_expr, "FREQ=MONTHLY;BYDAY=2TU")
+        job = sched.add("nlr", f"rrule {expr}", "tool", {"tool": "ok"})
+        self.assertGreater(sched._find(job["id"])["next_run"],
+                           time.time())
 
-    def test_jitter_bounded(self):
+    def test_start_jitter_bounded(self):
+        from nomorals.scheduler.recurrence import CronParser
+
         sched, _db, _calls = _make_scheduler()
-        from nomorals.scheduler.scheduler import CronParser
         nominal = CronParser.next_run("* * * * *")
-        job = asyncio.run(
-            sched.schedule_cron(None, "* * * * *", "ok", jitter_s=3600))
-        self.assertGreaterEqual(job.next_run, nominal)
-        self.assertLessEqual(job.next_run, nominal + 3600)
+        job = sched.add("jit", "cron * * * * *", "tool", {"tool": "ok"},
+                        start_jitter_s=3600)
+        nxt = sched._find(job["id"])["next_run"]
+        self.assertGreaterEqual(nxt, nominal - 2)
+        self.assertLessEqual(nxt, nominal + 3600)
 
     def test_no_jitter_by_default(self):
+        from nomorals.scheduler.recurrence import CronParser
+
         sched, _db, _calls = _make_scheduler()
-        from nomorals.scheduler.scheduler import CronParser
         nominal = CronParser.next_run("* * * * *")
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        self.assertAlmostEqual(job.next_run, nominal, delta=2)
+        job = sched.add("nojit", "cron * * * * *", "tool",
+                        {"tool": "ok"})
+        self.assertAlmostEqual(sched._find(job["id"])["next_run"],
+                               nominal, delta=2)
 
-    def test_pause_on_failure(self):
-        sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(
-            None, "* * * * *", "boom", max_attempts=3,
-            pause_on_failure=True))
-        asyncio.run(sched._fire_cron(_cron_row(sched, _db, job.task_id),
-                                     time.time()))
-        task = asyncio.run(sched.get_task(job.task_id))
-        self.assertEqual(task.status.value, "paused")
-        # and it resumes
-        self.assertTrue(asyncio.run(sched.resume(job.task_id)))
-
-    def test_skip_dates(self):
+    def test_blackout_dates_skip(self):
         sched, _db, _calls = _make_scheduler()
         tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-        job = asyncio.run(sched.schedule_cron(
-            None, "0 9 * * *", "ok", skip_dates=[tomorrow]))
-        nxt_date = datetime.fromtimestamp(job.next_run).strftime("%Y-%m-%d")
+        job = sched.add("blk", "cron 0 9 * * *", "tool", {"tool": "ok"},
+                        blackout_dates=[tomorrow])
+        nxt_date = datetime.fromtimestamp(
+            sched._find(job["id"])["next_run"]).strftime("%Y-%m-%d")
         self.assertNotEqual(nxt_date, tomorrow)
 
-    def test_add_remove_skip_dates(self):
+    def test_update_blackout_dates(self):
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "0 9 * * *", "ok"))
+        job = sched.add("blk2", "cron 0 9 * * *", "tool", {"tool": "ok"})
         day_after = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d")
-        job2 = asyncio.run(sched.add_skip_dates(job.task_id, [day_after]))
-        self.assertIn(day_after, job2.metadata["skip_dates"])
-        job3 = asyncio.run(sched.remove_skip_dates(job.task_id, [day_after]))
-        self.assertNotIn(day_after, job3.metadata["skip_dates"])
+        sched.update_job(job["id"], blackout_dates=[day_after])
+        self.assertIn(day_after,
+                      sched._find(job["id"])["blackout_dates"])
+        sched.update_job(job["id"], blackout_dates=[])
+        self.assertNotIn(day_after,
+                         sched._find(job["id"])["blackout_dates"])
 
-    def test_bad_skip_date_raises(self):
+    def test_bad_blackout_date_raises(self):
         sched, _db, _calls = _make_scheduler()
         with self.assertRaises(ValueError):
-            asyncio.run(sched.schedule_cron(
-                None, "0 9 * * *", "ok", skip_dates=["yesterday-ish"]))
+            sched.add("bad", "cron 0 9 * * *", "tool", {"tool": "ok"},
+                      blackout_dates=["yesterday-ish"])
 
-
-# ── scheduler: reminders (NL, nag, quiet hours) ─────────────────────────────
 
 class TestReminderUpgrades(unittest.TestCase):
     def test_natural_language_due_at(self):
-        sched, _db, _calls = _make_scheduler()
+        from nomorals.scheduler.recurrence import parse_natural_datetime
+
         before = time.time()
-        rem = asyncio.run(
-            sched.create_reminder("ping", "in 20 minutes", "u1"))
-        self.assertGreaterEqual(rem.due_at, before + 19 * 60)
-        self.assertLessEqual(rem.due_at, before + 21 * 60)
-
-    def test_nag_mode(self):
+        due = parse_natural_datetime("in 20 minutes").timestamp()
+        self.assertGreaterEqual(due, before + 19 * 60)
+        self.assertLessEqual(due, before + 21 * 60)
         sched, _db, _calls = _make_scheduler()
-        rem = asyncio.run(sched.create_reminder(
-            "take meds", time.time() - 1, "u1", action="ok",
-            nag_every_s=60, max_nags=2))
-        # first firing → still pending, nag scheduled
-        asyncio.run(sched._fire_reminder(
-            _reminder_row(sched, _db, rem.task_id), time.time()))
-        self.assertEqual(len(_calls), 1)
-        task = asyncio.run(sched.get_task(rem.task_id))
-        self.assertEqual(task.status.value, "pending")
-        self.assertEqual(task.metadata["nag_count"], 1)
-        # make it due again → second nag
-        _db.execute("UPDATE reminders SET due_at = ? WHERE task_id = ?",
-                    (time.time() - 1, rem.task_id))
-        asyncio.run(sched._fire_reminder(
-            _reminder_row(sched, _db, rem.task_id), time.time()))
-        self.assertEqual(len(_calls), 2)
-        # third firing → nags exhausted → completed
-        _db.execute("UPDATE reminders SET due_at = ? WHERE task_id = ?",
-                    (time.time() - 1, rem.task_id))
-        asyncio.run(sched._fire_reminder(
-            _reminder_row(sched, _db, rem.task_id), time.time()))
-        self.assertEqual(len(_calls), 3)
-        task = asyncio.run(sched.get_task(rem.task_id))
-        self.assertEqual(task.status.value, "completed")
-
-    def test_quiet_hours_shift(self):
-        sched, _db, _calls = _make_scheduler()
-        rem = asyncio.run(sched.create_reminder(
-            "shh", time.time() - 1, "u1", quiet_hours=("00:00", "23:59")))
-        fired = asyncio.run(sched._fire_reminder(
-            _reminder_row(sched, _db, rem.task_id), time.time()))
-        self.assertFalse(fired)
-        self.assertEqual(len(_calls), 0)
-        task = asyncio.run(sched.get_task(rem.task_id))
-        self.assertEqual(task.status.value, "pending")
-        # run history records the suppression
-        runs = sched.recent_runs(rem.task_id)
-        self.assertIn("quiet hours", runs[0]["result"])
+        when = datetime.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
+        job = sched.add("reminder: ping", f"at {when}", "message",
+                        {"text": "ping"})
+        self.assertGreater(sched._find(job["id"])["next_run"],
+                           time.time())
 
     def test_quiet_shift_math(self):
-        base = datetime(2026, 10, 10, 2, 0)  # 02:00 local
-        ts = base.timestamp()
-        shifted = _quiet_shift(ts, ("23:00", "07:00"), None)
+        base = datetime(2026, 10, 10, 2, 0)
+        shifted = quiet_shift(base.timestamp(), ("23:00", "07:00"), None)
         self.assertIsNotNone(shifted)
         self.assertEqual(
             datetime.fromtimestamp(shifted).strftime("%H:%M"), "07:00")
-        # outside the window → None
         noon = datetime(2026, 10, 10, 12, 0).timestamp()
-        self.assertIsNone(_quiet_shift(noon, ("23:00", "07:00"), None))
-        # non-overnight window
+        self.assertIsNone(quiet_shift(noon, ("23:00", "07:00"), None))
         early = datetime(2026, 10, 10, 13, 30).timestamp()
-        shifted2 = _quiet_shift(early, ("13:00", "14:00"), None)
+        shifted2 = quiet_shift(early, ("13:00", "14:00"), None)
         self.assertEqual(
             datetime.fromtimestamp(shifted2).strftime("%H:%M"), "14:00")
 
     def test_bad_quiet_hours_raises(self):
-        sched, _db, _calls = _make_scheduler()
         with self.assertRaises(ValueError):
-            asyncio.run(sched.create_reminder(
-                "x", time.time() + 60, "u1", quiet_hours="whenever"))
+            parse_quiet_hours("whenever")
+        self.assertEqual(parse_quiet_hours("00:00-23:59"),
+                         ("00:00", "23:59"))
 
-    def test_schedule_once_natural_and_quiet(self):
-        sched, _db, _calls = _make_scheduler()
-        task = asyncio.run(sched.schedule_once(
-            None, "in 30 minutes", "ok", quiet_hours="00:00-23:59"))
-        self.assertGreater(task.metadata["run_at"], time.time())
-        self.assertEqual(task.metadata["quiet_hours"], ["00:00", "23:59"])
-        asyncio.run(sched.schedule_once("dupx", time.time() + 5, "ok"))
-        with self.assertRaises(ValueError):
-            asyncio.run(sched.schedule_once("dupx", time.time() + 5, "ok"))
-
-
-# ── scheduler: hooks (cooldown, combinators) ────────────────────────────────
 
 class TestHookUpgrades(unittest.TestCase):
-    def test_cooldown_throttles(self):
-        sched, _db, calls = _make_scheduler()
-        events = []
-        sched.add_listener("throttled", lambda p: events.append(p))
-        hook = asyncio.run(sched.create_event_hook(
-            "price_drop", {"price": {"lt": 100}}, "ok", cooldown_s=3600))
-        first = asyncio.run(
-            sched.trigger_event("price_drop", {"price": 50}))
-        second = asyncio.run(
-            sched.trigger_event("price_drop", {"price": 40}))
-        self.assertEqual(first, [hook.task_id])
-        self.assertEqual(second, [])
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["task_id"], hook.task_id)
-
-    def test_no_cooldown_by_default(self):
-        sched, _db, calls = _make_scheduler()
-        asyncio.run(sched.create_event_hook(
-            "ping", {}, "ok"))
-        asyncio.run(sched.trigger_event("ping", {}))
-        asyncio.run(sched.trigger_event("ping", {}))
-        self.assertEqual(len(calls), 2)
-
     def test_condition_combinators(self):
         data = {"kind": "email", "spam": False, "price": 50}
         self.assertTrue(evaluate_conditions(
@@ -471,174 +378,116 @@ class TestHookUpgrades(unittest.TestCase):
         self.assertTrue(evaluate_conditions({"$not": {"spam": True}}, data))
         self.assertFalse(evaluate_conditions({"$not": {"kind": "email"}},
                                              data))
-        # malformed combinators never match
         self.assertFalse(evaluate_conditions({"$or": "nope"}, data))
 
-    def test_hook_matches_with_combinators(self):
-        sched, _db, calls = _make_scheduler()
-        asyncio.run(sched.create_event_hook(
-            "alert", {"$or": [{"kind": "email"}, {"kind": "sms"}]}, "ok"))
-        hit = asyncio.run(sched.trigger_event("alert", {"kind": "sms"}))
-        miss = asyncio.run(sched.trigger_event("alert", {"kind": "push"}))
-        self.assertEqual(len(hit), 1)
-        self.assertEqual(miss, [])
-
-
-# ── scheduler: unified management ───────────────────────────────────────────
 
 class TestTaskManagement(unittest.TestCase):
     def _seed(self, sched):
-        cron = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        rem = asyncio.run(
-            sched.create_reminder("r", time.time() + 600, "u1"))
-        hook = asyncio.run(
-            sched.create_event_hook("ev", {}, "ok"))
-        once = asyncio.run(
-            sched.schedule_once(None, time.time() + 600, "ok"))
-        return cron, rem, hook, once
+        cron = sched.add("cron job", "cron * * * * *", "tool",
+                         {"tool": "ok"})
+        when = datetime.fromtimestamp(
+            time.time() + 600).strftime("%Y-%m-%d %H:%M:%S")
+        rem = sched.add("reminder: r", f"at {when}", "message",
+                        {"text": "r"})
+        once = sched.add("once job", "every 1h", "tool", {"tool": "ok"})
+        return cron, rem, once
 
-    def test_get_task(self):
+    def test_get_and_list_jobs(self):
         sched, _db, _calls = _make_scheduler()
-        cron, rem, hook, once = self._seed(sched)
-        self.assertEqual(
-            (asyncio.run(sched.get_task(cron.task_id))).cron_expr, "* * * * *")
-        self.assertEqual(
-            (asyncio.run(sched.get_task(rem.task_id))).text, "r")
-        self.assertEqual(
-            (asyncio.run(sched.get_task(hook.task_id))).event_type, "ev")
-        self.assertEqual(
-            (asyncio.run(sched.get_task(once.task_id))).task_type, "one_time")
-        self.assertIsNone(asyncio.run(sched.get_task("nope")))
+        cron, rem, once = self._seed(sched)
+        self.assertIn("* * * * *", sched._find(cron["id"])["spec"])
+        self.assertEqual(len(sched.list_jobs()), 3)
+        names = {j["name"] for j in sched.list_jobs()}
+        self.assertEqual(names, {"cron job", "reminder: r", "once job"})
 
-    def test_list_tasks(self):
+    def test_update_job(self):
         sched, _db, _calls = _make_scheduler()
-        self._seed(sched)
-        self.assertEqual(len(asyncio.run(sched.list_tasks())), 4)
-        self.assertEqual(
-            len(asyncio.run(sched.list_tasks(task_type="cron"))), 1)
-        self.assertEqual(
-            len(asyncio.run(sched.list_tasks(task_type="reminder"))), 1)
+        cron, _rem, _once = self._seed(sched)
+        sched.update_job(cron["id"], max_retries=3)
+        self.assertEqual(sched._find(cron["id"])["max_retries"], 3)
+        with self.assertRaises(LookupError):
+            sched.update_job("nope", max_retries=1)
 
-    def test_update_task(self):
+    def test_delete_job(self):
         sched, _db, _calls = _make_scheduler()
-        cron, _rem, _hook, _once = self._seed(sched)
-        self.assertTrue(asyncio.run(sched.update_task(
-            cron.task_id, parameters={"x": 1})))
-        task = asyncio.run(sched.get_task(cron.task_id))
-        self.assertEqual(task.parameters, {"x": 1})
-        self.assertFalse(asyncio.run(
-            sched.update_task("nope", action="ok")))
+        cron, _rem, _once = self._seed(sched)
+        self.assertTrue(sched.remove(cron["id"]))
+        self.assertIsNone(sched._find(cron["id"]))
+        self.assertFalse(sched.remove(cron["id"]))
 
-    def test_delete_task(self):
-        sched, _db, _calls = _make_scheduler()
-        cron, _rem, _hook, _once = self._seed(sched)
-        self.assertTrue(asyncio.run(sched.delete_task(cron.task_id)))
-        self.assertIsNone(asyncio.run(sched.get_task(cron.task_id)))
-        self.assertFalse(asyncio.run(sched.delete_task(cron.task_id)))
-
-    def test_prune_terminal(self):
-        sched, _db, _calls = _make_scheduler()
-        rem = asyncio.run(
-            sched.create_reminder("r", time.time() + 600, "u1"))
-        asyncio.run(sched.complete_reminder(rem.task_id))
-        _db.execute(
-            "UPDATE scheduled_tasks SET updated_at = ? WHERE task_id = ?",
-            (time.time() - 100, rem.task_id))
-        removed = sched.prune_terminal(older_than_s=10)
-        self.assertEqual(removed, 1)
-        self.assertIsNone(asyncio.run(sched.get_task(rem.task_id)))
-        # fresh terminal tasks are kept
-        rem2 = asyncio.run(
-            sched.create_reminder("r2", time.time() + 600, "u1"))
-        asyncio.run(sched.complete_reminder(rem2.task_id))
-        self.assertEqual(sched.prune_terminal(older_than_s=3600), 0)
-
-
-# ── scheduler: preview / describe / run_now ─────────────────────────────────
 
 class TestPreviewDescribeRunNow(unittest.TestCase):
     def test_preview_cron(self):
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        nxt = sched.preview(job.task_id, 3)
+        job = sched.add("prev", "cron * * * * *", "tool", {"tool": "ok"})
+        nxt = sched.preview(job["id"], 3)["next"]
         self.assertEqual(len(nxt), 3)
         self.assertLess(nxt[0], nxt[1])
         self.assertLess(nxt[1], nxt[2])
         self.assertAlmostEqual(nxt[1] - nxt[0], 60, delta=2)
 
-    def test_preview_others(self):
+    def test_preview_oneshot_and_missing(self):
         sched, _db, _calls = _make_scheduler()
-        rem = asyncio.run(
-            sched.create_reminder("r", time.time() + 600, "u1"))
-        self.assertEqual(len(sched.preview(rem.task_id)), 1)
-        hook = asyncio.run(sched.create_event_hook("ev", {}, "ok"))
-        self.assertEqual(sched.preview(hook.task_id), [])
-        self.assertEqual(sched.preview("nope"), [])
+        when = datetime.fromtimestamp(
+            time.time() + 600).strftime("%Y-%m-%d %H:%M:%S")
+        rem = sched.add("reminder: r", f"at {when}", "message",
+                        {"text": "r"})
+        self.assertEqual(len(sched.preview(rem["id"])["next"]), 1)
+        with self.assertRaises(LookupError):
+            sched.preview("nope")
 
-    def test_describe(self):
+    def test_explain(self):
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(
-            None, "30 11 * * 1-5", "ok", tz="Africa/Lagos"))
-        text = asyncio.run(sched.describe(job.task_id))
-        self.assertIn("11:30 AM", text)
-        self.assertIn("Monday through Friday", text)
-        self.assertIn("Africa/Lagos", text)
-        self.assertIn("next:", text)
-        rem = asyncio.run(
-            sched.create_reminder("call mom", time.time() + 600, "u1"))
-        rtext = asyncio.run(sched.describe(rem.task_id))
-        self.assertIn("call mom", rtext)
-        self.assertIn("due", rtext)
-        self.assertIsNone(asyncio.run(sched.describe("nope")))
+        job = sched.add("exp", "cron 30 11 * * 1-5", "tool",
+                        {"tool": "ok"}, timezone="Africa/Lagos")
+        out = sched.explain(job["id"])
+        self.assertEqual(out["job"]["name"], "exp")
+        sched.pause(job["id"])
+        out2 = sched.explain(job["id"])
+        self.assertTrue(any(r["code"] == "disabled"
+                            for r in out2["reasons"]))
+        with self.assertRaises(LookupError):
+            sched.explain("nope")
 
     def test_run_now(self):
-        sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        before = job.next_run
-        self.assertTrue(asyncio.run(sched.run_now(job.task_id)))
-        self.assertEqual(len(_calls), 1)
-        # schedule untouched
-        job2 = asyncio.run(sched.get_cron(job.task_id))
-        self.assertEqual(job2.next_run, before)
-        runs = sched.recent_runs(job.task_id)
+        sched, _db, calls = _make_scheduler()
+        job = sched.add("rn", "cron * * * * *", "tool", {"tool": "ok"})
+        before = sched._find(job["id"])["next_run"]
+        out = sched.run_now(job["id"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sched._find(job["id"])["next_run"], before)
+        runs = sched.recent_runs(job["id"])
         self.assertEqual(runs[0]["trigger_source"], "manual")
-        self.assertFalse(asyncio.run(sched.run_now("nope")))
+        with self.assertRaises(LookupError):
+            sched.run_now("nope")
 
     def test_run_now_failure(self):
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "boom"))
-        self.assertFalse(asyncio.run(sched.run_now(job.task_id)))
-        runs = sched.recent_runs(job.task_id)
-        self.assertFalse(runs[0]["ok"])
+        job = sched.add("rnf", "cron * * * * *", "tool",
+                        {"tool": "boom"})
+        out = sched.run_now(job["id"])
+        self.assertFalse(out["ok"])
+        self.assertFalse(sched.recent_runs(job["id"])[0]["ok"])
 
-
-# ── scheduler: health upgrades ──────────────────────────────────────────────
 
 class TestHealthUpgrades(unittest.TestCase):
-    def test_upcoming_and_stale(self):
+    def test_health_shape_and_next_job(self):
         sched, _db, _calls = _make_scheduler()
-        job = asyncio.run(sched.schedule_cron(None, "* * * * *", "ok"))
-        rem = asyncio.run(
-            sched.create_reminder("r", time.time() + 600, "u1"))
+        sched.add("h1", "cron * * * * *", "tool", {"tool": "ok"})
+        when = datetime.fromtimestamp(
+            time.time() + 600).strftime("%Y-%m-%d %H:%M:%S")
+        sched.add("reminder: r", f"at {when}", "message", {"text": "r"})
         h = sched.health()
-        kinds = {e["kind"] for e in h["upcoming"]}
-        self.assertIn("cron", kinds)
-        self.assertIn("reminder", kinds)
-        self.assertTrue(all(e["in_s"] >= 0 for e in h["upcoming"]))
-        # silence heuristic: last firing long ago, cadence short
-        _db.execute(
-            "UPDATE cron_jobs SET last_run = ?, next_run = ? WHERE task_id = ?",
-            (time.time() - 10000, time.time() - 9900, job.task_id))
-        h2 = sched.health()
-        self.assertEqual(len(h2["stale"]), 1)
-        self.assertEqual(h2["stale"][0]["task_id"], job.task_id)
-        self.assertFalse(h2["ok"])
+        self.assertIn("ok", h)
+        self.assertEqual(h["jobs"]["total"], 2)
+        self.assertIsNotNone(h["next_job"])
+        self.assertIn("legacy_store", h)
 
     def test_fmt_next(self):
         now = time.time()
-        self.assertTrue(_fmt_next(now).startswith("today"))
-        self.assertTrue(
-            _fmt_next(now + 86400).startswith("tomorrow"))
+        self.assertTrue(fmt_next(now).startswith("today"))
+        self.assertTrue(fmt_next(now + 86400).startswith("tomorrow"))
 
 
 if __name__ == "__main__":

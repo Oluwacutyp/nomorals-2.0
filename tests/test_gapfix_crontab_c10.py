@@ -35,7 +35,7 @@ from nomorals.scheduler.recurrence import (
     parse_cron_preview_args,
     render_cron_preview,
 )
-from nomorals.scheduler.scheduler import CronParser
+from nomorals.scheduler.recurrence import CronParser
 from nomorals.storage.db import Database
 from tests.registry_census import TOOL_CENSUS
 

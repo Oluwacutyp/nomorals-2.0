@@ -63,6 +63,7 @@ from nomorals.media.show import (
     reset_shows,
 )
 from nomorals.media.show.states import TRANSITIONS, legal
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -149,7 +150,9 @@ def _tool(registry, **kwargs):
 
 
 def _registry(tmp_path):
-    registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
+    # Owner context (CR-7): bare registry is deny-closed.
+    registry = ToolRegistry(SimpleNamespace(
+        home=str(tmp_path), capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 

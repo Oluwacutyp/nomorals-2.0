@@ -614,15 +614,26 @@ class TriggerEngine:
         return self._owned_scheduler()
 
     def _ensure_scheduler(self) -> Any:
+        """The canonical scheduler, always (wave 16).
+
+        An injected canonical scheduler is used as-is (shared loop
+        never owned here); an injected non-canonical (legacy-shaped)
+        scheduler is replaced by the canonical engine over the same
+        DB — there is no legacy seam left to honour, and silently
+        wiring triggers onto a retired store would strand them.
+        """
         if self._scheduler is not None:
             from ..scheduler.ensure import is_canonical_scheduler
 
-            self._scheduler_canonical = bool(
-                is_canonical_scheduler(self._scheduler))
-            if self._scheduler_canonical and \
-                    not self._ensure_trigger_tool(self._scheduler):
+            if not is_canonical_scheduler(self._scheduler):
+                _log.warning(
+                    "trigger engine: injected non-canonical scheduler "
+                    "replaced by the canonical engine over the same DB")
+                self._scheduler = self._canonical_scheduler()
+            elif not self._ensure_trigger_tool(self._scheduler):
                 self._scheduler = self._owned_scheduler()
                 self._scheduler_owned = False
+            self._scheduler_canonical = True
             return self._scheduler
         self._scheduler = self._canonical_scheduler()
         self._scheduler_canonical = True
@@ -634,13 +645,12 @@ class TriggerEngine:
 
     def _clear_scheduler_job(self, job_id: str) -> None:
         """Delete any scheduler rows for this job id (idempotent re-wire)."""
-        if getattr(self, "_scheduler_canonical", False):
-            sch = self._scheduler
-            if sch is not None:
-                try:
-                    sch.remove(job_id)
-                except Exception:  # noqa: BLE001 - missing is fine
-                    pass
+        sch = self._scheduler
+        if sch is not None:
+            try:
+                sch.remove(job_id)
+            except Exception:  # noqa: BLE001 - missing is fine
+                pass
         self._clear_legacy_rows(job_id)
 
     def _clear_legacy_rows(self, job_id: str) -> None:
@@ -671,14 +681,11 @@ class TriggerEngine:
         """
         sch = self._ensure_scheduler()
         job_id = self._job_id(trigger.id)
-        if getattr(self, "_scheduler_canonical", False):
-            # Canonical re-wire is an ensure-by-name upsert (dedupe):
-            # spec/policy reconcile in place, owner disable state,
-            # next_run phase and run history survive. Only stale
-            # legacy-table rows are cleared.
-            self._clear_legacy_rows(job_id)
-        else:
-            self._clear_scheduler_job(job_id)
+        # Canonical re-wire is an ensure-by-name upsert (dedupe):
+        # spec/policy reconcile in place, owner disable state,
+        # next_run phase and run history survive. Only stale
+        # legacy-table rows are cleared.
+        self._clear_legacy_rows(job_id)
         kind, plan = schedule_plan(trigger.condition)
         cond = trigger.condition
         missed_fire_policy = str(cond.get("misfire", "fire_now")
@@ -690,51 +697,27 @@ class TriggerEngine:
         if overlap_policy not in ("concurrent", "skip", "queue"):
             overlap_policy = "skip"
         tz = cond.get("timezone") or None
-        if getattr(self, "_scheduler_canonical", False):
-            # Canonical engine: a tool job calling __trigger_fire__.
-            # The engine's own scheduler loop is owned by the runtime
-            # (or the daemon sharing this DB) — this only registers.
-            from datetime import datetime as _dt, timezone as _tz
+        # Canonical engine: a tool job calling __trigger_fire__.
+        # The engine's own scheduler loop is owned by the runtime
+        # (or the daemon sharing this DB) — this only registers.
+        from datetime import datetime as _dt, timezone as _tz
 
-            from ..scheduler.ensure import ensure_job
+        from ..scheduler.ensure import ensure_job
 
-            if kind == "cron":
-                spec = f"cron {plan['cron_expr']}"
-            else:
-                spec = "at " + _dt.fromtimestamp(
-                    float(plan["run_at"]), tz=_tz.utc).isoformat()
-            ensure_job(
-                sch, job_id, spec, "tool",
-                {"tool": SCHEDULER_ACTION,
-                 "args": {"trigger_id": trigger.id}},
-                missed_fire_policy=missed_fire_policy,
-                overlap_policy=overlap_policy,
-                timezone=str(tz or ""), routine=True)
-            _log.info("wired schedule trigger %s (%s %s) on the "
-                      "canonical scheduler", trigger.id, kind, plan)
-            return
-        params = {"trigger_id": trigger.id}
-        missed_fire_policy = cond.get("misfire", "fire_now")
-        stale_after_s = float(cond.get("stale_after_s") or 86400)
-        overlap_policy = cond.get("overlap", "skip")
-        tz = cond.get("timezone") or None
-        sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
         if kind == "cron":
-            _await(sch.schedule_cron(
-                job_id, plan["cron_expr"], SCHEDULER_ACTION, params,
-                missed_fire_policy=missed_fire_policy,
-                stale_after_s=stale_after_s,
-                overlap_policy=overlap_policy,
-                tz=tz))
+            spec = f"cron {plan['cron_expr']}"
         else:
-            _await(sch.schedule_once(
-                job_id, plan["run_at"], SCHEDULER_ACTION, params,
-                missed_fire_policy=missed_fire_policy,
-                stale_after_s=stale_after_s,
-                overlap_policy=overlap_policy,
-                tz=tz))
-        _log.info("wired schedule trigger %s (%s %s)",
-                  trigger.id, kind, plan)
+            spec = "at " + _dt.fromtimestamp(
+                float(plan["run_at"]), tz=_tz.utc).isoformat()
+        ensure_job(
+            sch, job_id, spec, "tool",
+            {"tool": SCHEDULER_ACTION,
+             "args": {"trigger_id": trigger.id}},
+            missed_fire_policy=missed_fire_policy,
+            overlap_policy=overlap_policy,
+            timezone=str(tz or ""), routine=True)
+        _log.info("wired schedule trigger %s (%s %s) on the "
+                  "canonical scheduler", trigger.id, kind, plan)
 
     def wire_schedule(self, trigger: Trigger) -> None:
         """Wire an already-persisted schedule trigger into the
@@ -862,15 +845,6 @@ class TriggerEngine:
         self._batch_collectors[batch_key] = collector
         try:
             sch = self._ensure_scheduler()
-            if not getattr(self, "_scheduler_canonical", False):
-                for item in items:
-                    result = self._execute_wakeup(
-                        item["trigger"], item["evidence"],
-                        item["dedupe_key"])
-                    item["placeholder"].clear()
-                    item["placeholder"].update(
-                        {**result, "emission": "legacy_direct"})
-                return
             spec = "at " + datetime.fromtimestamp(
                 max(self._clock(), time.time()) + 5.0,
                 tz=timezone.utc).isoformat()
@@ -971,17 +945,6 @@ class TriggerEngine:
             return {"dedupe_key": dedupe_key, "job_name": job_name,
                     "duplicate": True, "deterministic": deterministic}
         sch = self._ensure_scheduler()
-        if not getattr(self, "_scheduler_canonical", False):
-            # Legacy injected scheduler: no canonical store to emit
-            # onto. Roll the ledger row back so the caller can use
-            # the legacy direct path exactly once.
-            self.db.execute(
-                "DELETE FROM trigger_wakeups WHERE dedupe_key = ?",
-                (dedupe_key,))
-            with self._wakeup_lock:
-                self._wakeup_evidence.pop(dedupe_key, None)
-            return {"dedupe_key": dedupe_key, "job_name": job_name,
-                    "duplicate": False, "legacy_scheduler": True}
         # Due shortly: run_now drives it now; if we die first, the
         # runtime tick fires it (missed_fire_policy=fire_now — a
         # wake-up is never skipped for lateness). The encoded
@@ -1815,10 +1778,6 @@ class TriggerEngine:
             return {"fired": False, "outcome": OUTCOME_ERROR,
                     "error": f"{type(exc).__name__}: {exc}",
                     "emission": "canonical_wakeup_failed"}
-        if emitted.get("legacy_scheduler"):
-            result = self._fire_execute(trigger, evidence)
-            result["emission"] = "legacy_direct"
-            return result
         if emitted.get("duplicate"):
             self.store.record(
                 trigger.id, OUTCOME_SKIPPED,

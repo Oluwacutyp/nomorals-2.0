@@ -36,6 +36,7 @@ from nomorals.media.edit_engine.spawn import (
     spawn_into_file,
     tick_file,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -82,7 +83,10 @@ def _scene_file(tmp_path: Path) -> str:
 
 
 def _registry(tmp_path: Path) -> ToolRegistry:
-    registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
+    # Owner context (CR-7): a bare registry is deny-closed; the
+    # context Devon runs under carries the full grant.
+    registry = ToolRegistry(SimpleNamespace(
+        home=str(tmp_path), capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 

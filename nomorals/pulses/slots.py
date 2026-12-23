@@ -247,8 +247,14 @@ def parse_policy(raw: str) -> str:
 
 # ── durable store (pulse_prefs.json, owner edits) ────────────────────
 
-def load_store(workspace_dir: str | Path | None) -> dict[str, Any]:
-    """The prefs document ({} when absent/corrupt — never raises)."""
+def load_store(workspace_dir: str | Path | None,
+               on_error: Any = None) -> dict[str, Any]:
+    """The prefs document ({} when absent/corrupt — never raises).
+
+    A corrupt document is "no edits" for flow, but it is still a
+    failure the owner should see: ``on_error(exc)`` (the caller's
+    failure-ledger recorder) hears about it instead of the parse
+    error vanishing here (wave 16)."""
     if not workspace_dir:
         return {}
     path = Path(workspace_dir) / "pulse_prefs.json"
@@ -256,7 +262,9 @@ def load_store(workspace_dir: str | Path | None) -> dict[str, Any]:
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001 — a corrupt prefs file is "no edits"
+    except Exception as exc:  # noqa: BLE001 — corrupt = "no edits"
+        if on_error is not None:
+            on_error(exc)
         return {}
     return {}
 

@@ -2,6 +2,7 @@
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.memory import register as register_memory_tools
 from nomorals.tools.registry import ToolRegistry
 from nomorals.memory.proactive import surface, distill_candidates
@@ -46,6 +47,12 @@ class _FakeMemory:
 
 
 class _FakeCtx:
+    # Owner context (CR-7): the context Devon runs under carries the
+    # full grant (AgentContext's capabilities default). A context
+    # with no capabilities is deny-closed by design, and the
+    # actor="owner" label alone never mints a grant.
+    capabilities = CapabilitySet.all()
+
     def __init__(self):
         self.memory = _FakeMemory()
 
@@ -74,9 +81,11 @@ def test_remember_roundtrip():
 def test_forget_refuses_without_confirmation():
     r = _registry()
     out = r.call("memory_forget", record_id="r1", actor="owner")
-    assert out.ok  # tool ran
-    assert out.value["ok"] is False  # but refused
-    assert "confirmed" in out.value["error"]
+    # Tool ran and refused in-band; the registry translates an
+    # {"ok": False, "error": ...} result to a typed Err (F08), so
+    # the refusal surfaces as not-ok with the reason, not Ok(value).
+    assert not out.ok
+    assert "confirmed" in out.error.message
     assert r.context.memory.forgotten == []
 
 

@@ -121,6 +121,34 @@ class EmbeddingBackend(ABC):
         """Vector dimensionality, or None if unknown until first embed."""
         return None
 
+    @property
+    def space(self) -> str:
+        """Embedder-space tag, in the canonical memory format.
+
+        Wave 16 convergence: wisdom embedders mint tags exactly as
+        :mod:`nomorals.memory.spaces` defines them —
+        ``wisdom:<key>:<model>:<dim>`` — so a wisdom vector entering
+        any backend carries the same comparability identity as a
+        memory vector, and cross-space comparison is refused by the
+        same rule everywhere. Dimension is included when known;
+        ``open_index`` pins the fitted dimension into the store.
+        """
+        try:
+            dim = self.dim
+        except Exception:  # noqa: BLE001 — identity must never raise
+            dim = None
+        parts = ["wisdom", self.key, self.model]
+        if dim:
+            parts.append(str(int(dim)))
+        return ":".join(p for p in parts if p)
+
+    @property
+    def last_space(self) -> str:
+        """Manager-Embedder-compatible alias: this backend is
+        single-space by construction, so the last batch's space is
+        always :attr:`space`."""
+        return self.space
+
     def close(self) -> None:
         """Release native resources (model sessions). No-op by default."""
 

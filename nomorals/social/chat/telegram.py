@@ -8319,11 +8319,20 @@ class TelegramBotAdapter(ChatAdapter):
             # for anyone; personal payloads only for the owner
             # (identity, any surface). Kind-only classification
             # killed reader/menu taps here (2026-12-22).
+            # Exception: on the PERSONAL bot (owner_only) an
+            # explicit chat_allow is the owner's own chat
+            # restriction — owner identity does not override it
+            # for personal payloads, exactly as a typed owner
+            # command in a non-allowlisted chat is dropped by
+            # _convert. The identity-any-surface pass is the
+            # GATED bot's shape (owner tapping a personal button
+            # in a group; dispatch + private reply handle it).
             kind = callback_command_kind(data)
             _tap_is_owner = self._is_owner_sender(
                 sender.get("id", ""), chat_id)
             if kind != "arena" and not callback_may_run(
-                    data, is_owner=_tap_is_owner):
+                    data,
+                    is_owner=_tap_is_owner and not self.owner_only):
                 _log.info("telegram-bot: ignoring callback from %s — not in allowlist",
                           chat_id)
                 self._answer_callback(query_id, text="Not authorized")

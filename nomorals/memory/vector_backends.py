@@ -60,14 +60,25 @@ from ..core.errors import StorageError, ValidationError
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.vectors import VectorStore
+from .spaces import (
+    UNTAGGED_SPACES,
+    SpaceMismatchError,
+    assert_space_compatible,
+    is_untagged,
+    normalize_space,
+    space_matches,
+)
 
 __all__ = [
     "BACKEND_NAMES",
     "LegacyStoreBackend",
     "SqliteVecBackend",
+    "StorageVectorBackend",
     "USearchBackend",
     "VectorBackend",
     "VectorHit",
+    "WisdomVectorBackend",
+    "adapt_vector_backend",
     "available_backends",
     "select_vector_backend",
 ]
@@ -111,13 +122,11 @@ def _normalize(vector: Sequence[float]) -> list[float]:
     return [v / norm for v in values]
 
 
-#: Stored tags that mean "written before space tagging existed".
-_UNTAGGED = ("", "default")
-
-
-def _space_matches(stored: str, wanted: str) -> bool:
-    stored = stored or ""
-    return not wanted or stored == wanted or stored in _UNTAGGED
+#: Backwards-compatible private aliases. The comparability rule itself
+#: lives in ONE place now — :mod:`nomorals.memory.spaces` (wave 16
+#: convergence); this module no longer keeps its own copy of the truth.
+_UNTAGGED = UNTAGGED_SPACES
+_space_matches = space_matches
 
 
 def _pack_f32(values: Sequence[float]) -> bytes:
@@ -852,6 +861,138 @@ class USearchBackend(VectorBackend):
             "path": self._path,
             "spaces": spaces,
         }
+
+
+# ── wisdom corpus index, as a backend ────────────────────────────────────────
+
+
+class WisdomVectorBackend(VectorBackend):
+    """The wisdom corpus :class:`VectorIndex` under the backend contract.
+
+    Wave 16 convergence: wisdom's index was a third vector truth with
+    its own implicit space discipline (backend+dim pin). It is now a
+    backend like the others — same ``put``/``search``/``delete``/
+    ``count`` contract, same embedder-space tags
+    (:mod:`nomorals.memory.spaces`). The index is *single-space* by
+    construction, so the contract takes its pinned form: a write
+    tagged with a different space is refused fast
+    (:class:`SpaceMismatchError`, naming both spaces), an untagged
+    write adopts the pinned space, and a search tagged with a
+    different space has no comparable vectors and returns ``[]``
+    rather than cross-space garbage. Capability is untouched — the
+    corpus index keeps its vec0/python tiers, tradition filters and
+    embedding cache; only the duplicate truth was removed.
+    """
+
+    name = "wisdom"
+
+    def __init__(self, index: Any, *, owner_type: str = "memory",
+                 truncate_dims: int = 0) -> None:
+        # No Database handle: the index owns its own SQLite file.
+        super().__init__(None, owner_type=owner_type,  # type: ignore[arg-type]
+                         truncate_dims=truncate_dims)
+        self._index = index
+
+    @classmethod
+    def available(cls) -> tuple[bool, str]:
+        return (True, "built in — pure-Python tier always available")
+
+    @property
+    def space(self) -> str:
+        """The one embedder space this backend serves."""
+        return normalize_space(getattr(self._index, "space", "")) or \
+            f"wisdom:{getattr(self._index, 'backend_name', '')}:" \
+            f"{getattr(self._index, 'dim', '')}"
+
+    def _key(self, owner_id: str) -> str:
+        return f"{self.owner_type}:{owner_id}"
+
+    def put(self, vector: Sequence[float], owner_id: str, *,
+            space: str = "") -> str:
+        assert_space_compatible(self.space, space,
+                                context="wisdom vector backend")
+        key = self._key(str(owner_id))
+        self._index.upsert(key, list(self._truncate(vector)))
+        return key
+
+    def delete(self, record_id: str) -> int:
+        delete = getattr(self._index, "delete", None)
+        if delete is None:  # pre-convergence index shape
+            return 0
+        return int(delete(str(record_id)))
+
+    def delete_owner(self, owner_id: str) -> int:
+        return self.delete(self._key(str(owner_id)))
+
+    def search(
+        self, vector: Sequence[float], *, limit: int = 10,
+        min_score: float = -1.0, space: str = ""
+    ) -> list[VectorHit]:
+        if space and not is_untagged(space) \
+                and normalize_space(space) != self.space:
+            return []  # no comparable vectors in this space
+        prefix = f"{self.owner_type}:"
+        hits = self._index.search(
+            list(self._truncate(vector)), top=max(limit, 0),
+            min_score=min_score if min_score > 0 else 0.0)
+        out: list[VectorHit] = []
+        for key, score in hits:
+            if not str(key).startswith(prefix):
+                continue  # another owner's vectors share the index
+            if score < min_score:
+                continue
+            out.append(VectorHit(
+                id=str(key), owner_type=self.owner_type,
+                owner_id=str(key)[len(prefix):], score=float(score),
+                model=self.space))
+        return out[:limit]
+
+    def count(self) -> int:
+        return int(self._index.count())
+
+    def stats_snapshot(self) -> dict[str, Any]:
+        stats = {}
+        index_stats = getattr(self._index, "stats", None)
+        if callable(index_stats):
+            try:
+                stats = dict(index_stats())
+            except Exception:  # noqa: BLE001 — stats never break recall
+                stats = {}
+        return {"backend": self.name, "space": self.space, **stats}
+
+
+#: The storage VectorStore's backend name in the converged surface.
+#: ``LegacyStoreBackend`` remains the historical name; both construct
+#: the same adapter — alias, never a second implementation.
+StorageVectorBackend = LegacyStoreBackend
+
+
+def adapt_vector_backend(store: Any, *, db: Database | None = None,
+                         owner_type: str = "memory") -> VectorBackend:
+    """Bring any system vector store under the one backend contract.
+
+    Dispatch: a :class:`VectorBackend` passes through unchanged;
+    ``storage.vectors.VectorStore`` becomes :class:`LegacyStoreBackend`;
+    ``wisdom.vectorstore.VectorIndex`` (duck-typed, so this module
+    never imports wisdom at module level) becomes
+    :class:`WisdomVectorBackend`. Anything else raises with the menu —
+    a store that cannot honour the space-tag contract must not sneak
+    into recall as a parallel truth.
+    """
+    if isinstance(store, VectorBackend):
+        return store
+    if isinstance(store, VectorStore):
+        return LegacyStoreBackend(db or store.db, owner_type=owner_type,
+                                  vectors=store)
+    if all(hasattr(store, attr) for attr in
+           ("upsert", "search", "count", "backend_name", "dim")):
+        return WisdomVectorBackend(store, owner_type=owner_type)
+    raise TypeError(
+        f"cannot adapt {type(store).__name__} as a vector backend; "
+        "expected a VectorBackend, storage.vectors.VectorStore, or "
+        "wisdom.vectorstore.VectorIndex — every store serving recall "
+        "must honour the embedder-space contract "
+        "(nomorals.memory.spaces)")
 
 
 # ── selection ────────────────────────────────────────────────────────────────

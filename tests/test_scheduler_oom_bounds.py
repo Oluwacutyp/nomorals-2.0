@@ -4,9 +4,10 @@ Before (base 757d14b probe): 40 due detached jobs -> 40 live threads
 (cap default unlimited, check-then-start race); _dispatch_pool queued
 198 of 200 futures in memory; 6 concurrent dispatch callers spawned
 12 pool threads at max_concurrent=2; agent tick materialized all
-3,001 due rows at once (14.7MB traced); user tick loaded 3,000 FUTURE
-one-time tasks every second (2.9MB, 0.24s); dead abandoned-registry
-keys and duplicate listeners never pruned.
+3,001 due rows at once (14.7MB traced); the legacy user tick
+loaded 3,000 FUTURE one-time tasks every second (2.9MB, 0.24s);
+dead abandoned-registry keys and duplicate listeners never pruned.
+Wave 16: legacy proofs retired onto the canonical engine.
 
 Bounds here are supervision, not capability caps: every due job still
 runs in the same tick (pagination), detached excess defers with retry
@@ -14,7 +15,6 @@ runs in the same tick (pagination), detached excess defers with retry
 """
 from __future__ import annotations
 
-import asyncio
 import os
 import threading
 import time
@@ -23,7 +23,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.agents.scheduler import Scheduler as AgentScheduler
-from nomorals.scheduler.scheduler import Scheduler as UserScheduler
 from nomorals.storage.db import Database
 
 
@@ -39,12 +38,6 @@ def _agent(**kw):
     db = Database(":memory:")
     db.migrate()
     return AgentScheduler(_ctx(db), **kw), db
-
-
-def _user(**kw):
-    db = Database(":memory:")
-    db.migrate()
-    return UserScheduler(db, **kw), db
 
 
 class DetachedBoundTests(unittest.TestCase):
@@ -90,7 +83,6 @@ class DetachedBoundTests(unittest.TestCase):
             return SimpleNamespace(ok=True, value="ok", error=None), None, None
 
         sched._run_tool_report = slow
-        base = threading.active_count()
         for i in range(10):
             job = sched.add(f"det-{i}", "every 1h", "tool",
                             {"tool": "t", "args": {}}, detached=True)
@@ -99,7 +91,14 @@ class DetachedBoundTests(unittest.TestCase):
         try:
             outcomes = sched.tick()
             time.sleep(0.3)
-            self.assertLessEqual(threading.active_count() - base, 3)
+            # Count the detached workers themselves, not every thread
+            # in the process: unrelated shared infrastructure (the
+            # vCPU farm, DB agents) may legitimately start during a
+            # tick and is not detached-job load.
+            detached_threads = [
+                thread for thread in threading.enumerate()
+                if thread.name.startswith("sched-detached-det-")]
+            self.assertLessEqual(len(detached_threads), 3)
             self.assertEqual(sched._detached_active, 3)
             deferred = [o for o in outcomes if not o["ok"]]
             self.assertEqual(len(deferred), 7)
@@ -203,29 +202,31 @@ class DuePaginationTests(unittest.TestCase):
         outcomes = sched.catch_up_on_startup()
         self.assertEqual(len(outcomes), 11)
 
-    def test_user_tick_does_not_load_future_onetime(self):
-        sched, db = _user(due_batch_size=5)
-        ran = []
-        sched.register_action("noop", lambda **kw: ran.append(1))
+    def test_tick_does_not_load_future_onetime(self):
+        sched, db = _agent(max_concurrent=2, due_batch_size=5)
         now = time.time()
         for i in range(50):
-            asyncio.run(sched.schedule_once(
-                f"future-{i}", now + 86400 + i, "noop", {}))
+            when = time.strftime("%Y-%m-%d %H:%M:%S",
+                                 time.localtime(now + 86400 + i))
+            sched.add(f"future-{i}", f"at {when}", "message",
+                      {"text": "hi"})
         for i in range(23):
-            asyncio.run(sched.schedule_once(
-                f"due-{i}", now - 1, "noop", {}))
+            job = sched.add(f"due-{i}", "every 1h", "message",
+                            {"text": "hi"})
+            db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+                       (now - 1, job["id"]))
         seen_max = {"n": 0}
         orig_query = db.query
 
         def counting_query(sql, params=()):
             rows = orig_query(sql, params)
-            if "scheduled_tasks" in sql and "one_time" in sql:
+            if "FROM schedule_jobs" in sql and "next_run <=" in sql:
                 seen_max["n"] = max(seen_max["n"], len(rows))
             return rows
 
         db.query = counting_query
-        sched._tick()
-        self.assertEqual(len(ran), 23)
+        outcomes = sched.tick()
+        self.assertEqual(len(outcomes), 23)
         self.assertLessEqual(seen_max["n"], 5)
 
 
@@ -250,31 +251,18 @@ class RegistryPruneTests(unittest.TestCase):
         self.assertNotIn((job["id"], "dep-1"), sched._dep_alerted)
         self.assertNotIn(job["id"], sched._abandoned)
 
-    def test_user_listeners_dedupe_and_delete_cleans(self):
-        sched, db = _user()
-        cb = lambda payload: None  # noqa: E731
-        for _ in range(20):
-            sched.add_listener("fired", cb)
-        self.assertEqual(len(sched._listeners["fired"]), 1)
-        asyncio.run(sched.schedule_once(
-            "t1", time.time() + 3600, "noop", {}))
-        sched._deferrals["t1"] = 3
-        sched._overlap_recorded.add(("t1", time.time()))
-        asyncio.run(sched.delete_task("t1"))
-        self.assertNotIn("t1", sched._deferrals)
-        self.assertFalse(any(k[0] == "t1"
-                             for k in sched._overlap_recorded))
-
-    def test_user_deferral_cleared_when_task_fires(self):
-        sched, db = _user()
-        ran = []
-        sched.register_action("noop", lambda **kw: ran.append(1))
-        asyncio.run(sched.schedule_once(
-            "t2", time.time() - 1, "noop", {}))
-        sched._deferrals["t2"] = 5
-        sched._tick()
-        self.assertEqual(len(ran), 1)
-        self.assertNotIn("t2", sched._deferrals)
+    def test_deferral_cleared_when_job_fires(self):
+        # Canonical twin of the legacy listener/deferral prune pins:
+        # listener callbacks were legacy-only (canonical emits on
+        # the event bus); deferral state must not outlive a firing.
+        sched, db = _agent(max_concurrent=2)
+        job = sched.add("t2", "every 1h", "message", {"text": "x"})
+        db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+                   (time.time() - 1, job["id"]))
+        sched._deferrals[job["id"]] = 5
+        outcomes = sched.tick()
+        self.assertEqual(len(outcomes), 1)
+        self.assertNotIn(job["id"], sched._deferrals)
 
 
 class StartFailureTests(unittest.TestCase):
@@ -292,23 +280,6 @@ class StartFailureTests(unittest.TestCase):
             threading.Thread.start = real_start
         self.assertFalse(sched.running())
         self.assertTrue(sched.start(catch_up=False))
-        sched.stop(timeout=2)
-
-    def test_user_start_thread_starvation_recovers(self):
-        sched, _db = _user()
-        real_start = threading.Thread.start
-
-        def _raise(self, *a, **kw):
-            raise RuntimeError("can't start new thread")
-
-        threading.Thread.start = _raise
-        try:
-            sched.start(catch_up=False)  # must not raise into boot
-        finally:
-            threading.Thread.start = real_start
-        self.assertFalse(sched._running)
-        sched.start(catch_up=False)
-        self.assertTrue(sched._running)
         sched.stop(timeout=2)
 
 

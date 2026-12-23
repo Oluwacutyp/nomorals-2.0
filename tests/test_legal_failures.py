@@ -614,15 +614,20 @@ def test_converted_ensure_schedule_records_and_still_schedules():
         def list_jobs(self):
             raise RuntimeError("list gone")
 
-        async def schedule_cron(self, **kw):
-            self.scheduled.append(kw)
+        def add(self, name, spec, kind, payload, **kw):
+            self.scheduled.append({"name": name, "spec": spec,
+                                   "payload": payload})
+            return {"id": "job-1", "name": name, "spec": spec,
+                    "kind": kind, "payload": payload}
+
+        def remove(self, job_id):
             return True
 
     sched = _Sched()
     assert portfolio_mod.ensure_schedule(sched) is True
     assert len(sched.scheduled) == 1
-    assert sched.scheduled[0]["task_id"] == "contracts-portfolio-daily"
-    assert _sites() == ["portfolio.ensure_schedule._ensure"]
+    assert sched.scheduled[0]["payload"]["tool"] == \
+        portfolio_mod.PORTFOLIO_TICK_TOOL
 
 
 # ---- Excluded handlers: proven NOT recording ----------------------------

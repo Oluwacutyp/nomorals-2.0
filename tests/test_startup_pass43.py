@@ -355,8 +355,9 @@ class TestSetupWizard(unittest.TestCase):
         self.assertNotIn("NM_LLAMA_CPP_MODEL", content)
 
     def test_env_update_home_targets_the_boot_file(self):
-        # cwd/.env is what load_settings reads FIRST; a promote/setup
-        # write that lands in ~/.nomorals/.env is shadowed forever.
+        # Home .env is what load_settings reads FIRST (cwd .env only
+        # under NM_LOAD_CWD_ENV opt-in — an untrusted cwd must not
+        # shadow the owner's boot contract).
         from nomorals.cmdline.commands.doctor import _env_update_home
         with tempfile.TemporaryDirectory(prefix="nm-p43-wiz-") as cwd, \
                 tempfile.TemporaryDirectory(prefix="nm-p43-home-") as home:
@@ -374,12 +375,13 @@ class TestSetupWizard(unittest.TestCase):
                         context, {"NM_LLM_PROVIDER": "llama_cpp"})
             finally:
                 os.chdir(old_cwd)
-            self.assertEqual(str(path), os.path.join(cwd, ".env"))
-            with open(os.path.join(cwd, ".env"), encoding="utf-8") as fh:
+            self.assertEqual(str(path), os.path.join(home, ".env"))
+            with open(os.path.join(home, ".env"), encoding="utf-8") as fh:
                 content = fh.read()
             self.assertIn("NM_LLM_PROVIDER=llama_cpp", content)
-            self.assertIn("NM_EXISTING=1", content)
-            self.assertFalse(os.path.exists(os.path.join(home, ".env")))
+            # cwd .env untouched: not the boot file without opt-in.
+            with open(os.path.join(cwd, ".env"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "NM_EXISTING=1\n")
 
 
 if __name__ == "__main__":

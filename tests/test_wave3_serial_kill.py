@@ -1,8 +1,8 @@
 """Wave 3: kill the remaining serial points.
 
 Browser (one thread for every session), tool batches (serial by
-default), deprecated scheduler (inline-serial tick), canonical
-scheduler (semaphore(1) between dispatch callers).  Each proof uses
+default), canonical scheduler (semaphore(1) between dispatch
+callers; wave 16 retired the deprecated-scheduler proofs onto it).  Each proof uses
 simulated slow ops with timing vs the serial shape, ordering where
 required, and failure isolation.  Sizing comes from
 ``build_tune(settings).sizing`` (runtune envelope), consumed
@@ -343,84 +343,77 @@ def test_canonical_tick_parallel_timing():
     sched.stop()
 
 
-# ── deprecated scheduler: parallel tick, hung job isolation ─────────
+# ── canonical scheduler: hung job isolation + parallel catch-up ────
+# (wave 16: these pinned the deprecated scheduler; canonical tick
+# parallelism is proven above, hung isolation + catch-up here)
 
-def _user_sched(**kw):
-    from nomorals.scheduler.scheduler import Scheduler as UserScheduler
+def _canonical_sched(tool_fn, **kw):
+    from nomorals.agents.scheduler import Scheduler as AgentScheduler
     db = Database(":memory:")
     db.migrate()
-    return UserScheduler(db, **kw), db
+    ctx = _agent_ctx(db)
+    ctx.tools = SimpleNamespace(
+        call=lambda tool, capabilities=None, **args: tool_fn(tool))
+    sched = AgentScheduler(ctx, **kw)
+    sched.notifier = SimpleNamespace(
+        publish=lambda *a, **k: {"delivered": True})
+    return sched, db
 
 
-def test_deprecated_tick_parallel_and_hung_isolation():
-    sched, _db = _user_sched(max_concurrent=8)
+def test_canonical_tick_hung_job_isolation():
     ran: list[str] = []
     lock = threading.Lock()
     release = threading.Event()
 
-    def slow(**kw):
-        time.sleep(0.25)
+    def tool_fn(tool):
+        if tool == "hung":
+            release.wait(10)
+        elif tool == "slow":
+            time.sleep(0.25)
         with lock:
-            ran.append("slow")
+            ran.append(tool)
+        return SimpleNamespace(ok=True, value={"ok": True}, error=None)
 
-    def hung(**kw):
-        release.wait(10)
-        with lock:
-            ran.append("hung")
-
-    def fast(**kw):
-        with lock:
-            ran.append("fast")
-
-    sched.register_action("slow", slow)
-    sched.register_action("hung", hung)
-    sched.register_action("fast", fast)
-    now = time.time()
+    sched, db = _canonical_sched(tool_fn, max_concurrent=8)
+    jobs = []
     for i in range(6):
-        asyncio.run(sched.schedule_once(f"slow-{i}", now - 1, "slow", {}))
-    asyncio.run(sched.schedule_once("hung-1", now - 1, "hung", {}))
-    asyncio.run(sched.schedule_once("fast-1", now - 1, "fast", {}))
-
-    # Worker-loop shape: tick returns without waiting for the hung
-    # job; every other job still fires.
+        jobs.append(sched.add(f"slow-{i}", "every 1h", "tool",
+                              {"tool": "slow"}))
+    hung = sched.add("hung-1", "every 1h", "tool", {"tool": "hung"},
+                     run_timeout_s=0.3)
+    jobs.append(sched.add("fast-1", "every 1h", "tool",
+                          {"tool": "fast"}))
+    with db.transaction():
+        db.execute("UPDATE schedule_jobs SET next_run = ?",
+                   (time.time() - 1,))
     start = time.monotonic()
-    sched._tick(wait=False)  # noqa: SLF001
-    tick_elapsed = time.monotonic() - start
-    assert tick_elapsed < 0.5, f"tick blocked {tick_elapsed:.2f}s"
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        with lock:
-            done = list(ran)
-        if done.count("slow") == 6 and "fast" in done:
-            break
-        time.sleep(0.02)
+    sched.tick()
+    elapsed = time.monotonic() - start
     with lock:
         done = list(ran)
     assert done.count("slow") == 6 and "fast" in done
-    assert "hung" not in done  # still hung, wedging only its lane
-    # Serial shape would be 6x0.25 + hung = never.  Parallel slow
-    # jobs finished well under their serial 1.5s.
-    assert time.monotonic() - start < 1.2
-    # A second tick does not re-fire dispatched rows.
-    sched._tick(wait=False)  # noqa: SLF001
-    time.sleep(0.2)
-    with lock:
-        assert ran.count("slow") == 6
+    assert "hung" not in done  # abandoned, wedging only its lane
+    assert sched.recent_runs(hung["id"])[0]["status"] == "abandoned"
+    # Serial shape would be 6x0.25 + hung = never.
+    assert elapsed < 1.2, f"tick {elapsed:.2f}s"
     release.set()
     sched.stop()
 
 
-def test_deprecated_catchup_parallel():
-    sched, _db = _user_sched(max_concurrent=8)
+def test_canonical_catchup_parallel():
     ran: list[int] = []
 
-    def slow(**kw):
+    def tool_fn(tool):
         time.sleep(0.25)
         ran.append(1)
-    sched.register_action("slow", slow)
-    now = time.time()
+        return SimpleNamespace(ok=True, value={"ok": True}, error=None)
+
+    sched, db = _canonical_sched(tool_fn, max_concurrent=8)
     for i in range(6):
-        asyncio.run(sched.schedule_once(f"c-{i}", now - 60, "slow", {}))
+        sched.add(f"c-{i}", "every 1h", "tool", {"tool": "slow"})
+    with db.transaction():
+        db.execute("UPDATE schedule_jobs SET next_run = ?",
+                   (time.time() - 60,))
     start = time.monotonic()
     fired = sched.catch_up_on_startup()
     elapsed = time.monotonic() - start
@@ -445,8 +438,6 @@ def test_sizing_envelope_consumed_exactly(monkeypatch):
     from nomorals.agents.scheduler import _scheduler_width
     ctx = SimpleNamespace(settings=None, extras={"tune": tune})
     assert _scheduler_width(ctx) == 24
-    from nomorals.scheduler.scheduler import _legacy_scheduler_width
-    assert _legacy_scheduler_width(tune=tune) == 24
     # Env override wins over the envelope.
     monkeypatch.setenv("NM_BROWSER_SESSION_LANES", "3")
     assert browser_lane_width(tune=tune) == 3

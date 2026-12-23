@@ -552,11 +552,18 @@ class _FakeScheduler:
     def list_jobs(self):
         return self.jobs
 
-    async def schedule_cron(self, **kwargs):
+    def add(self, name, spec, kind, payload, **kwargs):
         if self.schedule_exc is not None:
             raise self.schedule_exc
-        self.scheduled.append(kwargs)
-        return None
+        self.scheduled.append({"name": name, "spec": spec,
+                               "payload": payload})
+        job = {"id": "job-1", "name": name, "spec": spec,
+               "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
+
+    def remove(self, job_id):
+        return True
 
 
 class _RaisingListJobs(_FakeScheduler):

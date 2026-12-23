@@ -13,8 +13,9 @@ brain tools over the same :class:`~nomorals.workspace.Workspace`:
 * ``nm workspace remote unregister <name>``
 * ``nm workspace vcpu|util|idle`` — utilization dashboard: fleet
   busy/idle %, per-core tasks, virtual-farm cores, labelled idle
-  work, borrowing.  Also folded into ``status`` and reachable today
-  as ``nm workspace metrics vcpu`` (parser choices predate it).
+  work, borrowing, and department-pool migration (wave 16: pools
+  on the shared farm vs private opt-out vs fallback, threads
+  avoided).  Also folded into ``status``.
 """
 from __future__ import annotations
 
@@ -66,16 +67,41 @@ def _utilization(context: Any, ws: Any) -> dict[str, Any]:
                       for d in details],
         },
         "virtual_farm": None, "idle_work": None, "borrow": None,
-        "why_idle": ("only chat turns submitted to the farm "
-                     "(ConversationRouter); departments run private "
-                     "lane pools. Idle slices now fill with labelled "
-                     "prefetch/indexing/evals/learning/cache-warming/"
-                     "speculative work via IdleWorkRegistry."),
+        "department_pools": None,
+        "why_idle": "",
     }
     farm = getattr(context, "virtual_farm", None)
     adapter = getattr(context, "runtime_vcpu_adapter", None)
     if farm is None and adapter is not None:
         farm = getattr(adapter, "virtual_farm", None)
+    # Wave 16: department pools ride the shared farm by default,
+    # so the dashboard finds it even when no adapter was attached
+    # to this context — and reports migrated vs private pools.
+    pools = None
+    try:
+        from ...core.lanes import department_pool_stats, peek_shared_farm
+        pools = department_pool_stats()
+        if farm is None:
+            farm = peek_shared_farm()
+    except Exception:  # noqa: BLE001 - dashboard never breaks
+        pools = {"error": "department pool stats unavailable"}
+    out["department_pools"] = pools
+    if pools and pools.get("active_farm_pools"):
+        out["why_idle"] = (
+            f"{pools['active_farm_pools']} department pool(s) ride "
+            f"the shared farm ({pools['active_private_pools']} "
+            f"private opt-out, {pools['active_fallback_pools']} "
+            "fallback); remaining idle slices fill with labelled "
+            "prefetch/indexing/evals/learning/cache-warming/"
+            "speculative work via IdleWorkRegistry.")
+    else:
+        out["why_idle"] = (
+            "no department pool is riding the farm yet in this "
+            "process (pools migrate on construction; NM_DEPT_FARM=off "
+            "or per-department opt-out keeps private threads). "
+            "Idle slices fill with labelled prefetch/indexing/evals/"
+            "learning/cache-warming/speculative work via "
+            "IdleWorkRegistry.")
     if farm is not None:
         try:
             out["virtual_farm"] = farm.stats()
@@ -117,6 +143,15 @@ def _utilization_line(util: dict[str, Any]) -> str:
                  f"steals {u['steals']} preemptions {u['preemptions']}")
     else:
         line += " | virtual farm: not attached to this context"
+    pools = util.get("department_pools") or {}
+    if pools.get("active_pools") is not None:
+        line += (f" | dept pools: {pools['active_farm_pools']}/"
+                 f"{pools['active_pools']} on farm "
+                 f"({pools['active_private_pools']} private, "
+                 f"{pools['active_fallback_pools']} fallback) "
+                 f"threads avoided "
+                 f"{pools['private_threads_avoided_active']} "
+                 f"net saved {pools['net_threads_saved_active']}")
     return line
 
 

@@ -599,10 +599,25 @@ def test_engine_probes_are_honest(monkeypatch):
     assert set(ENGINE_NAMES) == {"chromium", "devon", "adspower",
                                  "dolphin", "octo", "kameleo",
                                  "multilogin", "gologin"}
-    ok, _reason = probe_engine("chromium")
-    assert ok is True  # Playwright is installed in this venv
-    ok, _reason = probe_engine("devon")
-    assert ok is True  # Devon's own browser: builtin, like chromium
+    # Chromium is drivable only with the optional Playwright
+    # stack; the probe must say so honestly either way (wave 16:
+    # this venv has no playwright, and the probe naming the
+    # missing package is the correct answer, not a failure).
+    import importlib.util
+
+    ok, reason = probe_engine("chromium")
+    if importlib.util.find_spec("playwright") is None:
+        assert ok is False
+        assert "playwright" in reason.lower()
+    else:
+        assert ok is True
+    # Devon's own browser rides the same Playwright stack.
+    ok, reason = probe_engine("devon")
+    if importlib.util.find_spec("playwright") is None:
+        assert ok is False
+        assert "playwright" in reason.lower()
+    else:
+        assert ok is True
     ok, reason = probe_engine("octo")
     assert ok is False  # nothing listens on 58888 here
     assert "58888" in reason
@@ -859,15 +874,15 @@ def _fake_engine_profile(engine="octo", profile_id="uuid-9",
 
 def _patch_engine(monkeypatch, name, *, start=None, stop=None,
                   set_proxy=None):
-    """Pretend ``name``'s app is running on this box. Other
-    engines still probe for real (notably chromium, which the
-    switch-back path probes)."""
+    """Pretend ``name``'s app is running on this box (a tuple
+    fakes several). Other engines still probe for real."""
     import nomorals.browser.engines as eng
 
+    names = (name,) if isinstance(name, str) else tuple(name)
     real_probe = eng.probe_engine
 
     def _probe(n, **kw):
-        if n == name:
+        if n in names:
             return True, f"{n} local API is listening (fake)"
         return real_probe(n, **kw)
 
@@ -930,7 +945,9 @@ def test_browser_switch_to_external_and_back(runtime, monkeypatch):
     rt._control_browser("start https://example.test/",
                         chat_key="telegram:111",
                         message=_owner_msg())
-    _patch_engine(monkeypatch, "octo",
+    # Chromium is faked available too: the switch logic is under
+    # test, not this box's optional Playwright stack (wave 16).
+    _patch_engine(monkeypatch, ("octo", "chromium"),
                   start=lambda e, ref, **kw: _fake_engine_profile(),
                   stop=lambda e, ref, **kw: True)
     reply = rt._control_browser(
@@ -1207,8 +1224,12 @@ def test_takeover_page_options_user_session(runtime):
     assert {e["name"] for e in opts["engines"]} == {
         "chromium", "devon", "adspower", "dolphin", "octo", "kameleo",
         "multilogin", "gologin"}
+    # Chromium availability tracks the optional Playwright stack.
+    import importlib.util
+
     assert [e["available"] for e in opts["engines"]
-            if e["name"] == "chromium"] == [True]
+            if e["name"] == "chromium"] == [
+        importlib.util.find_spec("playwright") is not None]
     assert [e["available"] for e in opts["engines"]
             if e["name"] == "octo"] == [False]
     assert opts["proxies"][0]["ref"] == "http://1.2.3.4:8080"
@@ -1368,8 +1389,17 @@ def test_browser_give_external_attaches_over_cdp(runtime, monkeypatch):
     def _fake_open(browser, url):
         return SimpleNamespace(url=url)
 
-    monkeypatch.setattr("playwright.sync_api.sync_playwright",
-                        lambda: _FakePW())
+    # Inject a fake playwright package: the CDP attach logic is
+    # under test, and the real optional stack may be absent.
+    import sys
+    import types as _types
+
+    _pw_pkg = _types.ModuleType("playwright")
+    _pw_sync = _types.ModuleType("playwright.sync_api")
+    _pw_sync.sync_playwright = lambda: _FakePW()
+    _pw_pkg.sync_api = _pw_sync
+    monkeypatch.setitem(sys.modules, "playwright", _pw_pkg)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", _pw_sync)
     monkeypatch.setattr("nomorals.browser.engines.connect_attached",
                         _fake_connect)
     monkeypatch.setattr("nomorals.browser.engines.open_attached_page",

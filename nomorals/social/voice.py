@@ -848,44 +848,25 @@ def install_evergreen_job(
     categories: Sequence[str] = ("tips", "wins", "questions"),
     task_id: str = "social.evergreen",
 ) -> Any:
-    """Register the recycling cron: each run reposts due winners.
+    """Register the recycling cron on the canonical scheduler.
 
-    ``publish_fn(content, category)`` does the actual posting (Postiz
-    adapter, drafts.execute_post, …). Follows the ``social.post_draft``
-    action pattern from drafts.py.
+    Each run reposts due winners; ``publish_fn(content, category)``
+    does the actual posting and rides in the in-process runtime
+    seam the tick tool consumes.  Wave 16: canonical only (the
+    register_action/schedule_cron seam is retired) — a
+    non-canonical scheduler is refused honestly.
     """
     _EVERGREEN_RUNTIME.update(queue=queue, publish_fn=publish_fn,
                               categories=tuple(categories))
     from ..scheduler.ensure import is_canonical_scheduler
 
-    if is_canonical_scheduler(scheduler):
-        return ensure_evergreen_job(scheduler, cron=cron)
-
-    async def _fire(**params: Any) -> None:
-        for cat in categories:
-            for post in queue.next_due(cat, limit=1):
-                try:
-                    res = publish_fn(post.content, post.category)
-                    if hasattr(res, "__await__"):
-                        res = await res
-                    queue.mark_posted(post.id)
-                    _log.info("evergreen reposted %s (%s)", post.id, cat)
-                except Exception as exc:  # noqa: BLE001 - one failure
-                    _log.warning("evergreen repost failed: %s", exc)
-
-    scheduler.register_action(task_id, _fire)
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None:
-        return loop.create_task(
-            scheduler.schedule_cron(task_id, cron, task_id))
-    # No running loop (tests / sync callers): register only.
-    _log.info("evergreen job registered (cron %s); schedule when a loop runs",
-              cron)
-    return None
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "evergreen: non-canonical scheduler refused — the job "
+            "lives on the canonical agent scheduler")
+        return {"status": "refused",
+                "error": "non-canonical scheduler"}
+    return ensure_evergreen_job(scheduler, cron=cron)
 
 
 # ── 4. auto-plug ─────────────────────────────────────────────────────────────

@@ -197,8 +197,14 @@ def test_778_list_jobs_failure_registers_anyway():
                 raise RuntimeError("scheduler down")
             return self._jobs
 
-        async def schedule_cron(self, **kw):
-            self.cron_calls.append(kw)
+        def add(self, name, spec, kind, payload, **kw):
+            self.cron_calls.append({"name": name, "spec": spec,
+                                    "payload": payload})
+            return {"id": "job-1", "name": name, "spec": spec,
+                    "kind": kind, "payload": payload}
+
+        def remove(self, job_id):
+            return True
 
     bad = Sched(list_raises=True)
     assert W.ensure_schedule(bad) is True
@@ -206,8 +212,9 @@ def test_778_list_jobs_failure_registers_anyway():
     assert len(bad.cron_calls) == 1  # registration proceeded
 
     class Job:
-        action = W.PRICE_WATCH_ACTION
-        parameters = {}
+        name = W.PRICE_WATCH_JOB
+        spec = f"cron {W.WATCH_CRON}"
+        id = "job-0"
 
     good = Sched(jobs=[Job()])
     assert W.ensure_schedule(good) is True

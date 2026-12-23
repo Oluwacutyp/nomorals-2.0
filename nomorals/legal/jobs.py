@@ -9,10 +9,11 @@ is the durable one (``add(name, spec, "tool", {...}, routine=True)``
 + ``list_jobs()`` dicts, the shape every other organ registers with:
 finance, backup, snapshot-prune, …).
 
-Both shapes are supported here, churn-free: a job that already
-matches name+spec is returned untouched, a stale spec is replaced
-exactly once, and a disabled job (``NM_LEGAL_*_JOB=off``) is removed
-rather than left firing. The tick tools
+Canonical only (wave 16 — the async ``schedule_cron`` seam is
+retired), churn-free: a job that already matches name+spec is
+returned untouched, a stale spec is replaced exactly once, and a
+disabled job (``NM_LEGAL_*_JOB=off``) is removed rather than left
+firing.  A non-canonical scheduler is refused honestly (``False``). The tick tools
 (``__legal_portfolio_tick__`` / ``__legal_regulatory_tick__``,
 registered in :mod:`nomorals.legal.tools`) run one check each and
 publish through the Notifier only when something actually needs
@@ -82,44 +83,6 @@ def _ensure_durable(scheduler: Any, name: str, spec: str, tool: str,
     return {"name": name, "scheduled": True, "spec": spec, "job_id": job_id}
 
 
-def _ensure_unified(scheduler: Any, *, task_id: str, cron_expr: str,
-                    action: str, record_site: str | None = None) -> bool:
-    """The unified scheduler's async ``schedule_cron`` shape.
-
-    Idempotent by action. Works with or without a running loop —
-    the regulatory registrar previously returned False whenever no
-    loop was running, so it could never register from a sync boot.
-    """
-    import asyncio
-
-    async def _ensure() -> bool:
-        jobs: list[Any] = []
-        try:
-            jobs = scheduler.list_jobs() or []
-        except Exception as exc:  # noqa: BLE001 — list is best-effort
-            # Portfolio records this (converted handler); regulatory
-            # is a proven not-recording handler — keep both semantics.
-            if record_site:
-                record_failure(record_site, exc)
-        for job in jobs:
-            if isinstance(job, dict):
-                if job.get("action") == action:
-                    return True
-            elif getattr(job, "action", "") == action:
-                return True
-        await scheduler.schedule_cron(
-            task_id=task_id, cron_expr=cron_expr, action=action,
-            parameters={})
-        return True
-
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None:
-        loop.create_task(_ensure())
-        return True
-    return bool(asyncio.run(_ensure()))
 
 
 def _is_durable(scheduler: Any) -> bool:
@@ -130,9 +93,8 @@ def _is_durable(scheduler: Any) -> bool:
 def ensure_portfolio_job(scheduler: Any) -> Any:
     """Register the daily portfolio/obligation check. Never raises.
 
-    Durable scheduler → status dict; unified scheduler → bool (the
-    historical ``ensure_schedule`` contract). ``None``/unknown shapes
-    return ``False``.
+    Canonical scheduler → status dict; ``None``/non-canonical
+    shapes return ``False`` (wave 16: no legacy seam).
     """
     if scheduler is None:
         return False
@@ -142,14 +104,6 @@ def ensure_portfolio_job(scheduler: Any) -> Any:
                 scheduler, PORTFOLIO_JOB, limits.portfolio_spec(),
                 PORTFOLIO_TICK_TOOL,
                 enabled=limits.portfolio_job_enabled())
-        if callable(getattr(scheduler, "schedule_cron", None)):
-            from .portfolio import PORTFOLIO_CHECK_ACTION, PORTFOLIO_CRON
-            if not limits.portfolio_job_enabled():
-                return False
-            return _ensure_unified(
-                scheduler, task_id="contracts-portfolio-daily",
-                cron_expr=PORTFOLIO_CRON, action=PORTFOLIO_CHECK_ACTION,
-                record_site="portfolio.ensure_schedule._ensure")
         return False
     except Exception as exc:  # noqa: BLE001 — registration is best-effort
         record_failure("legal.jobs.ensure_portfolio_job", exc)
@@ -167,13 +121,6 @@ def ensure_regwatch_job(scheduler: Any) -> Any:
                 scheduler, REGWATCH_JOB, limits.regwatch_spec(),
                 REGWATCH_TICK_TOOL,
                 enabled=limits.regwatch_job_enabled())
-        if callable(getattr(scheduler, "schedule_cron", None)):
-            from .regulatory import REGCHECK_ACTION, REGCHECK_CRON
-            if not limits.regwatch_job_enabled():
-                return False
-            return _ensure_unified(
-                scheduler, task_id="regulatory-daily",
-                cron_expr=REGCHECK_CRON, action=REGCHECK_ACTION)
         return False
     except Exception:  # noqa: BLE001 — registration is best-effort
         # Regulatory ensure_schedule is a proven not-recording

@@ -4,8 +4,9 @@ Pins the wave-8 bug fixes and honesty invariants: parallel lane
 dispatch with hung isolation and owner reserve, claim-lease fencing,
 not_verified never recorded verified, budget reservations, weakness
 fix-memory honesty, facade backend honesty, missed-fire counts,
-migration preservation, legacy-engine lease heartbeat / declared
-failure / sync timeout / run_now fencing, department organs and
+migration preservation, canonical-engine lease heartbeat /
+declared failure / sync timeout / run_now fencing (wave 16:
+retired off the legacy engine), department organs and
 tool surfaces. Fakes + temp stores only; deterministic where the
 clock is injectable.
 """
@@ -509,108 +510,129 @@ def test_ensure_payload_reconciliation():
     assert reg.jobs["job"]["payload"]["v"] == 2
 
 
-# -- legacy engine ----------------------------------------------------------------
+# -- canonical engine (wave 16: retired off the legacy engine) -------------------
 
-def _legacy_sched(**kw):
-    from nomorals.scheduler.scheduler import Scheduler
+def _canonical_sched(tool_fn, **kw):
+    from types import SimpleNamespace
+
+    from nomorals.agents.scheduler import Scheduler
     from nomorals.storage.db import Database
     db = Database(":memory:")
     db.migrate()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        return Scheduler(db, **kw), db
+    ctx = SimpleNamespace(
+        db=db, settings=SimpleNamespace(), extras={},
+        tools=SimpleNamespace(
+            call=lambda tool, capabilities=None, **args: tool_fn(tool)))
+    sched = Scheduler(ctx, **kw)
+    sched.notifier = SimpleNamespace(
+        publish=lambda *a, **k: {"delivered": True})
+    return sched, db
 
 
-def test_legacy_declared_failure_journals_failed():
-    sched, db = _legacy_sched(max_concurrent=4)
-    sched.register_action("no", lambda **kw: {"ok": False})
-    now = time.time()
-    task = asyncio.run(sched.schedule_once("t-no", now - 1, "no", {}))
-    sched._tick(wait=True)
-    rows = db.query(
-        "SELECT status FROM task_runs WHERE task_id = ?",
-        (task.task_id,))
+def _due(db, job):
+    with db.transaction():
+        db.execute("UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
+                   (time.time() - 1, job["id"]))
+
+
+def test_canonical_declared_failure_journals_failed():
+    from types import SimpleNamespace
+
+    sched, db = _canonical_sched(
+        lambda tool: SimpleNamespace(ok=False, value={"ok": False},
+                                     error="declared no"),
+        max_concurrent=4)
+    job = sched.add("t-no", "every 1h", "tool", {"tool": "no"})
+    _due(db, job)
+    sched.tick()
+    runs = sched.recent_runs(job["id"])
     sched.stop()
-    assert rows and rows[-1]["status"] != "success"
+    assert runs and runs[0]["status"] == "failed"
+    assert runs[0]["ok"] is False
 
 
-def test_legacy_sync_handler_timeout_abandoned():
-    sched, db = _legacy_sched(max_concurrent=4)
+def test_canonical_sync_handler_timeout_abandoned():
+    from types import SimpleNamespace
 
-    def slow(**kw):
+    def slow(tool):
         time.sleep(2)
-        return "late"
+        return SimpleNamespace(ok=True, value="late", error=None)
 
-    sched.register_action("slow", slow)
-    now = time.time()
-    task = asyncio.run(sched.schedule_once(
-        "t-slow", now - 1, "slow", {}, timeout_s=0.1))
+    sched, db = _canonical_sched(slow, max_concurrent=4)
+    job = sched.add("t-slow", "every 1h", "tool", {"tool": "slow"},
+                    run_timeout_s=0.1)
+    _due(db, job)
     started = time.perf_counter()
-    sched._tick(wait=True)
+    sched.tick()
     elapsed = time.perf_counter() - started
-    rows = db.query(
-        "SELECT status FROM task_runs WHERE task_id = ?",
-        (task.task_id,))
+    runs = sched.recent_runs(job["id"])
     sched.stop()
     assert elapsed < 1.0  # timeout enforced, thread abandoned
-    assert rows and rows[-1]["status"] == "abandoned"
+    assert runs and runs[0]["status"] == "abandoned"
 
 
-def test_legacy_run_now_claim_fencing_and_force():
-    sched, db = _legacy_sched(max_concurrent=4)
+def test_canonical_run_now_claim_fencing():
+    from types import SimpleNamespace
+
     release = threading.Event()
     started = threading.Event()
     runs: list[int] = []
 
-    def slow(**kw):
+    def slow(tool):
         runs.append(1)
         started.set()
         release.wait(timeout=5)
-        return "ok"
+        return SimpleNamespace(ok=True, value="ok", error=None)
 
-    sched.register_action("slow", slow)
-    task = asyncio.run(sched.schedule_once(
-        "t-manual", time.time() + 3600, "slow", {}))
+    sched, db = _canonical_sched(slow, max_concurrent=4)
+    job = sched.add("t-manual", "every 1h", "tool", {"tool": "slow"},
+                    overlap_policy="skip")
     outcome: dict = {}
-    runner = threading.Thread(target=lambda: outcome.update(
-        first=asyncio.run(sched.run_now(task.task_id))))
+    runner = threading.Thread(
+        target=lambda: outcome.update(first=sched.run_now(job["id"])))
     runner.start()
     assert started.wait(timeout=3)
-    # Second manual run refused while in flight; force overrides.
-    assert asyncio.run(sched.run_now(task.task_id)) is False
+    # Second manual firing is claim-fenced while the first is in
+    # flight: it does not start a second worker.
+    second = sched.run_now(job["id"])
+    assert second["ok"] is False
+    assert len(runs) == 1
     release.set()
     runner.join(timeout=5)
-    assert outcome["first"] is True
+    assert outcome["first"]["ok"] is True
     sched.stop()
 
 
-def test_legacy_lease_heartbeat_renews_claim():
-    sched, db = _legacy_sched(max_concurrent=4,
-                              claim_stale_after_s=0.3)
+def test_canonical_lease_heartbeat_renews_claim():
+    from types import SimpleNamespace
+
     release = threading.Event()
     started = threading.Event()
 
-    def slow(**kw):
+    def slow(tool):
         started.set()
         release.wait(timeout=5)
-        return "ok"
+        return SimpleNamespace(ok=True, value="ok", error=None)
 
-    sched.register_action("slow", slow)
-    task = asyncio.run(sched.schedule_once(
-        "t-lease", time.time() - 1, "slow", {}))
-    runner = threading.Thread(target=lambda: sched._tick(wait=True))
+    sched, db = _canonical_sched(slow, max_concurrent=4,
+                                 claim_stale_after_s=0.3)
+    job = sched.add("t-lease", "every 1h", "tool", {"tool": "slow"},
+                    overlap_policy="skip")
+    _due(db, job)
+    runner = threading.Thread(target=sched.tick)
     runner.start()
     assert started.wait(timeout=3)
     row1 = db.query_one(
-        "SELECT claimed_at FROM scheduled_tasks WHERE task_id = ?",
-        (task.task_id,))
-    time.sleep(0.45)  # past the stale horizon; heartbeat must renew
+        "SELECT firing_claim FROM schedule_jobs WHERE id = ?",
+        (job["id"],))
+    time.sleep(0.6)  # past the stale horizon; heartbeat must renew
     row2 = db.query_one(
-        "SELECT claimed_at, status FROM scheduled_tasks "
-        "WHERE task_id = ?", (task.task_id,))
-    assert row2["claimed_at"] > row1["claimed_at"]
-    # Stale recovery must not steal the renewed live claim.
-    assert sched._recover_stale_running() == []
+        "SELECT firing_claim FROM schedule_jobs WHERE id = ?",
+        (job["id"],))
+    assert row1["firing_claim"] and row2["firing_claim"]
+    stamp1 = float(str(row1["firing_claim"]).rsplit(":", 1)[1])
+    stamp2 = float(str(row2["firing_claim"]).rsplit(":", 1)[1])
+    assert stamp2 > stamp1
     release.set()
     runner.join(timeout=5)
     sched.stop()
@@ -648,7 +670,11 @@ def test_scheduler_department_organ_and_verdict():
             "autonomy_unified"} <= set(census)
     verdict = dept.deprecated_deletion_verdict()
     assert verdict["deletable_now"] is False
-    assert len(verdict["blockers"]) >= 3
+    # Wave 16: test imports, lazy exports and injected seams are
+    # retired; the one remaining blocker is per-owner-machine
+    # live-row proof.
+    assert len(verdict["blockers"]) == 1
+    assert "live" in verdict["blockers"][0]
 
 
 def test_department_speed_proofs():

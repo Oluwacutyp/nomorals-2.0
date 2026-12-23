@@ -140,14 +140,91 @@ Measured (this VM, simulated tiny hosts):
 | Process-pool peer / RemoteFarm mesh peer | borrowed, correct results |
 | Capability 1 vs 8 threads | manifests identical except width; identical results |
 
+
+## Wave 16: department pools ride the farm
+
+The 132 private `PriorityLaneExecutor(` sites are migrated: the
+executor is now a **shared-farm adapter by default**
+(`nomorals/core/lanes.py`), so every existing department pool
+executes on its department virtual core (`dept:<name>`, derived
+from the pool's thread-name prefix or calling module — no
+call-site edits) with **zero private threads**, while the adapter
+enforces the pool's exact semantics before dispatch: `workers`
+concurrency cap, interactive reserve (background never takes the
+reserve slot), per-key FIFO (keys namespaced per pool instance,
+so two departments' `chat-1` never serialise against each
+other), aging (background caps below owner, idle caps at
+background), and per-lane `max_pending` backpressure.
+
+- **Owner never waits:** INTERACTIVE jobs dispatch to the farm's
+  reserved owner lane and bypass a cap saturated by non-owner
+  work. Owner work filling the cap still bounds owner
+  concurrency (an owner batch keeps its width), and an
+  explicitly serial pool (`workers=1, interactive_reserve=0`)
+  keeps serial FIFO — those are department invariants, not
+  artificial limits. A wave-15 owner-lane race was fixed along
+  the way: owner jobs dispatched from completion callbacks while
+  their key was still held farm-side now spawn overflow when the
+  key frees instead of serialising on the reserved thread.
+- **Opt-out / fallback, per department:** `farm=False`
+  constructor arg, `NM_DEPT_FARM=off` kill switch,
+  `NM_DEPT_FARM_ONLY=a,b` opt-in list, `NM_DEPT_FARM_EXCLUDE=a,b`
+  exemptions. If the farm cannot be built or dies under a live
+  pool, the pool converts to private threads, requeues
+  undispatched work, and reports `backend="private-fallback"`
+  with the reason — work is never lost, farm semantics never
+  faked. `shutdown()` drains the pool, never the shared farm.
+- **Elastic shared farm:** initial width near CPU width
+  (`NM_FARM_THREADS` pin), growing on real demand — deep queue
+  immediately, all-workers-busy-with-pending after a 10 ms
+  recheck (the nested cross-department submit shape that
+  deadlocks a fixed shared pool) — up to `NM_FARM_MAX_THREADS`
+  (default `min(256, max(64, cpu*32))`), shrinking back after
+  30 s parked. Migrating departments never designs concurrency
+  down; stride weight per department core is its summed pool
+  cap, preserving relative throughput under saturation.
+  Utilization capacity is a time integral, so growth/shrink
+  never flatters busy %.
+- **Labelled idle only:** `pool.submit(priority=IDLE)` without a
+  category is refused; `pool.submit_idle(work, category=...)`
+  runs cooperative preemptible idle work that never consumes a
+  pool slot. `RuntimeVCPUAdapter` now shares the same farm by
+  default (explicit `physical_threads` = private tiny-host farm),
+  offers `department_pool(name)` as the on-ramp, and
+  `register_default_idle_jobs(root, modules)` for opt-in
+  indexing/cache-warming.
+- **Dashboard:** `nm workspace vcpu|util|idle` (and `status`)
+  now finds the shared farm even with no adapter attached and
+  reports department pools on farm vs private vs fallback,
+  private threads avoided, net threads saved, per-department
+  caps/queues, and a why-idle line that reflects migration.
+
+Proof (`tests/test_wave16_department_farm.py`, isolated env,
+plus `test_core_lanes`, `test_wave15_vcpu_farm`,
+`test_command_lanes`, `test_group_runtime_lanes`,
+`test_remaining_tier0`, `test_wave14_cmdline_lanes`,
+`test_api_surface` green):
+
+| Scenario | Result |
+|---|---|
+| Static audit | 133 sites (132 base + 1 adapter on-ramp), 129 production excl. lanes self-proof + bench proofs, **0 explicit opt-outs — all migrate by default** |
+| Owner latency, pool cap + 1-thread farm saturated | **0.37 ms** |
+| Owner 2 keys × 4×0.15 s (per-key serial floor 0.60 s) | 0.603 s (cross-key parallel) |
+| 20 departments × 5 jobs, 2 physical threads | 0.28 s, every department completed 5/5 |
+| Elastic nested cross-department submit, 2 threads | no deadlock, grew 2 → 4; deep queue 4 → 8; shrank 8 → 2 after idle |
+| Utilization before dept pools + idle work | busy 0.0% / idle 100.0% |
+| Utilization after (8 dept pools + labelled indexing) | **busy 99.3% / idle 0.7%**, by-kind `dept:*` + `idle:indexing` |
+| Dashboard, 21 pools active | 21/21 on farm, 164 private threads avoided, **net 155 threads saved** |
+
 ## Remaining, honestly
 
-- Departments still run private lane pools (132 sites) — migrating
-  them onto virtual cores is per-department work beyond this scope;
-  the adapter/registry/dashboard are the on-ramp, and chat turns
-  already ride the Workspace farm.
-- `nm workspace vcpu` needs the one-line parser-choices addition
-  (outside scope); `metrics vcpu` and `status` work today.
+- ~190 raw `ThreadPoolExecutor(` constructions still bypass the
+  farm (wave-16 scope was the 132 lane pools); migrating those is
+  the next on-ramp, same adapter shape.
+- No production caller starts the idle-work ticker yet:
+  `register_default_idle_jobs` is explicit opt-in, department
+  real work now feeds the farm, but periodic labelled idle
+  filling awaits a runtime wiring decision.
 - Borrowed peer queueing: when all peer slots are full, work runs
   local rather than queueing for a peer (deliberate: local latency
   beats peer queueing on a saturated small host; revisit with

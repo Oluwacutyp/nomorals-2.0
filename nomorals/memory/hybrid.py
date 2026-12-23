@@ -3,6 +3,13 @@
 Vector-only retrieval is a single signal — vectors blur exact identifiers
 ("Ada", "2026-10-14") while BM25 catches them. Fusing both with
 Reciprocal Rank Fusion gives precision over vibes.
+
+Wave 16 convergence: hybrid is a recall *strategy* dispatched inside
+the canonical ``MemoryManager`` (``recall(strategy="hybrid")`` fuses
+the manager's own semantic and FTS lanes through
+:func:`hybrid_search`, then applies the manager's scope/trust gates)
+— fusion depth stays here, ranking truth stays the manager's. The
+standalone functions remain for the tiers specialist and other lanes.
 """
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 The personal bot is **owner-only**: only the owner can use it. Its
 BotFather `/setcommands` list holds **100 commands** (the BotFather
-maximum): all **48 owner-only commands** plus the **52 highest-priority
+maximum): all **49 owner-only commands** plus the **51 highest-priority
 public commands**. The full public catalog is far larger than
 BotFather's cap, so the personal list is a curated subset by design —
 public commands that do not fit stay fully available in the catalog,
@@ -28,10 +28,10 @@ doc and the generator agree, so hand edits here would fail the suite:
 edit the registry / generator, re-render, and paste the fresh block.
 
 ```
-help - this help — the full catalog, or the detail page for one command.
-search - quick research: searches and replies with a cited summary.
-news - fetch and summarize the news feeds.
-book - BookForge: writes a real book on a topic (research → outline → chapters → PDF with table of contents) and sends the finished PDF to you when it's done.
+help - this help — the full catalog, the detail page for one command, or a search by what you want to do: /help save a song to my list finds the command even when you don't know its name.
+search - quick research with a cited summary; /search all <query> federated across memory/books/wisdom/docs/code/web, /search local <query> local only, /search status shows configured backends.
+news - fetch and summarize the news feeds: run/briefing digests the latest, brief shows what is held undelivered, poll fetches without pushing, status is delivery/interest health, interest/pin/unpin steer what counts, target/original control translation.
+book - BookForge + story reader + fiction studio: writes a real book on a topic (research → outline → chapters → PDF with table of contents) and sends the finished PDF to you when it's done (explicit chapter counts honoured — no clamp; caps only bite when you...
 music - MusicCreator: composes a REAL song from a topic — style-aware lyrics, section structure, chord progression, melody description, and a playable .mid file (real MIDI, opens in any player).
 play - media player: durable queue + transport for audio.
 video - VideoFinder: finds videos across the open web — multi-engine search, ranked by video-URL confidence + relevance, enriched with oEmbed (author/thumbnail) and yt-dlp metadata (duration).
@@ -47,7 +47,7 @@ whois - domain registration data via RDAP.
 cipher - Real cryptography: AES-256 (PBKDF2) sealed blobs with an integrity tag — wrong passphrases and tampered blobs are rejected, not returned as garbage.
 wisdom - WisdomKeeper: ask the esoteric corpus (answer + provenance), browse the history timeline, or run a guided breathing / sitting session right here in chat with timed messages.
 think - explicit multi-step reasoning with the full trace shown.
-game - the social game engine — 45 games across DM, group and channel, with a shared economy, items and leaderboards.
+game - the social game engine — 51 games across DM, group and channel, with a shared economy, items and leaderboards.
 wordchain - word chain — each word must start with the last letter of the previous one; the house breaks dead ends.
 hangman - hangman — the house picks a word, you send letters one at a time; the board draws as you miss.
 numberguess - number guess — the house thinks of a number, you narrow the range.
@@ -76,10 +76,9 @@ craps - craps table — pass/don't't pass, come-out rolls and points.
 memory - memory match — flip pairs, fewest moves wins.
 mines - minesweeper cashout — step on a mine and the pot is gone.
 wordle - wordle — five letters, six guesses, shared daily word.
+bingo - bingo — group bingo: cards dealt, numbers drawn, first full line shouts bingo.
 2048 - 2048 — slide and merge to 2048 on a 4×4 board.
 snake - snake — eat, grow, don't bite yourself.
-connect4 - connect four — drop discs, line four up.
-battleship - battleship — your fleet vs hers, 10×10.
 status - her live state — platforms, model budget, active goals, loop cadence.
 platforms - which chat platforms are running in this session.
 mood - set her mood — a label (happy, tired, playful, calm, …), or set dimensions directly (0-100): affection, happiness, energy, trust, jealousy, frustration, intimacy, distance, insecurity, pride.
@@ -95,7 +94,7 @@ start - hot-start a chat platform without restarting the system.
 stop - hot-stop a chat platform (it keeps running data on disk).
 quit - shut the whole system down (everything is already on disk).
 mode - her autonomy level: off (asleep) | suggest (proposes, you approve) | auto (acts).
-profile - the profile-aware runtime: detected environment (termux/mobile/pc/vps/workstation) and every tuned knob — threads, VCPUs, download caps, memory pressure, parallel chats, mission aggressiveness, model preference — with the source of each value.
+profile - Switchable per-person profile — which person a chat runs as: the owner, a household member, Devon, or a custom profile, each with its own locale, timezone, model/provider override and verbosity.
 mind - the Core Mind — the always-on layer that turns a natural-language goal into routed work: research swarm, builder, browser, downloader, missions, games, orchestrator.
 features - list or toggle system features: arena, group_posts, proactive_dm, vision, search.
 email - the owner's mailbox over Gmail: list/search/read mail, classify unread mail (urgent/action/fyi), draft voice-matched replies for review, and resurface threads gone quiet 48h.
@@ -110,6 +109,7 @@ research - web research — one-shot swarm research on any topic with a brief ba
 code - the coding bot: drafts code, runs it in the sandbox, fixes until the acceptance command passes; the real file lands in her workspace.
 py - run python in the sandbox; -s name keeps a session, -r resets it.
 devon - the autonomous dev & investigation agent: he plans the tools himself, runs them, digests, replies — for anything you say.
+general - the general agent — same Agent shape as the fixed specialists, not scoped to one job, directed by the brain: any goal, full tool harness inline or a durable mission for long work, graded by living-learning.
 task - queued instructions she runs and reports back on.
 mission - mission progress in chat: % complete, current step, an honest ETA, and — when stuck — the concrete stall reason.
 schedule - cron-style jobs that run in-process (at / every / daily / cron / rrule; message|tool|command actions).
@@ -119,11 +119,11 @@ impossible - Impossible Made Possible — always-on cross-domain conceive-and-so
 arena - the content arena: research a topic, stream drafts, review, export, approve builds.
 trial - plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.
 exec - Execution system: runs code in the sandbox with structured results (stdout, stderr, exit code, wall time, timeout flag, files written).
-db - inspect the database: tables, schema, counts, or a query.
+db - inspect the database: tables, schema, counts, or a query (read-only SELECT, limit forced, max 5000 rows).
 remember - store something in her long-term memory.
 recall - what she remembers, ranked; a query narrows it.
 forget - delete a memory by id or description.
-memories - trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance.
+memories - trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance, and /memories backup — snapshot the whole memory store now (manifest + files, verifiable).
 spend - log a spend in Naira.
 budget - monthly spending budgets per category.
 spending - spending summary vs your budgets, with a weekly digest view.

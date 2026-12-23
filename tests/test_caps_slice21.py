@@ -41,33 +41,12 @@ from nomorals.voice.standalone import _VOICE_CAP_DEFAULTS
 
 # ── registry completeness ────────────────────────────────────────────
 
-EXPECTED_AREAS = {
-    "media": 152, "characters": 5, "core": 42, "books": 33,
-    "craftlibs": 32, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
-    "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
-    "security": 16, "audio": 10, "visuals": 16, "archive": 2,
-    "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
-    "retrieval": 2, "arena": 7, "memory": 10, "property": 7,
-    "search": 7, "skill": 9, "social": 61, "tools": 44,
-    "storage": 11, "adaptive": 2, "llm": 4, "power": 1,
-    "train": 6, "research": 14, "scam": 3, "resource": 1,
-    "community": 7, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 3, "shows": 5, "prompt": 4, "specialist": 1,
-    "codews": 10, "api": 5, "immune": 5, "workspace": 8,
-    "anime": 2, "archives": 2, "partner": 3, "stream": 2,
-    "vision": 1, "missions": 3, "museum": 3, "wiki": 1,
-    "goals": 2, "cognition": 2, "computer": 1, "execbox": 1,
-    "tui": 2, "accounts": 3, "music_sources": 2, "native": 1,
-    "triage": 1, "training": 2, "wisdom": 1, "cmdline": 2,
-    "console": 1, "travel": 7, "relay": 4, "impossible": 2,
-    "learn": 2, "mesh": 1, "plugins": 2, "ta": 2,
-    "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
-    "decisions": 1, "focus": 1, "planning": 4, "people": 2,
-    "identity": 1, "life": 1, "family": 2, "household": 2,
-    "chat-jobs": 1,
-}
+from tests.caps_census import (  # noqa: E402
+    CAPS_PROTECTIVE,
+    CAPS_TOTAL,
+    CAPS_UNLIMITED,
+    EXPECTED_AREAS,
+)
 
 SLICE21_KEYS = {
     "NM_ARCHIVE_MAX_EXTRACT_FILES",
@@ -99,9 +78,9 @@ def test_registry_totals_after_slice21():
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1015
-    assert data["unlimited_count"] == 265
-    assert data["protective_count"] == 284
+    assert data["count"] == CAPS_TOTAL
+    assert data["unlimited_count"] == CAPS_UNLIMITED
+    assert data["protective_count"] == CAPS_PROTECTIVE
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

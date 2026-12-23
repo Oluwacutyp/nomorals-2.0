@@ -22,11 +22,9 @@ This module is the one registrar + tick home, following the
     - ``marketing send drain``      every 15m      (NM_MARKETING_SEND_DRAIN_SPEC)
   Job payloads are tool calls (``__marketing_*_tick__``) registered
   by ``marketing/tools.py`` alongside the ``marketing`` brain tool.
-* The legacy async ``schedule_cron`` scheduler is still supported
-  (same action strings as before: ``aeo_weekly_check``,
-  ``guardrails.run``, ``marketing.send.process_due``) so existing
-  consumers/tests keep working; failure-ledger site names for those
-  paths are preserved.
+* Canonical only (wave 16): the legacy async ``schedule_cron``
+  seam is retired; a non-canonical scheduler is refused honestly
+  in the status dict instead of registering on a retired store.
 * Tick handlers never raise and never fabricate: no AEO brand
   configured -> honest skip; no send backend configured -> queue
   waits untouched; guardrails evaluate over recorded metric
@@ -67,8 +65,6 @@ def _job_defs() -> tuple[dict[str, Any], ...]:
             "spec": env_str("NM_MARKETING_AEO_SPEC", "cron 0 9 * * MON"),
             "tool": AEO_TICK_TOOL,
             "routine": False,  # the weekly report is the point
-            "legacy": {"task_id": "aeo-weekly", "cron_expr": "0 9 * * MON",
-                       "action": "aeo_weekly_check"},
             "site": "aeo.ensure_weekly",
         },
         {
@@ -76,8 +72,6 @@ def _job_defs() -> tuple[dict[str, Any], ...]:
             "spec": env_str("NM_MARKETING_GUARDRAILS_SPEC", "cron 0 6 * * *"),
             "tool": GUARDRAILS_TICK_TOOL,
             "routine": True,
-            "legacy": {"task_id": "guardrails_daily",
-                       "cron_expr": "0 6 * * *", "action": "guardrails.run"},
             "site": "guardrails.ensure_schedule",
         },
         {
@@ -85,9 +79,6 @@ def _job_defs() -> tuple[dict[str, Any], ...]:
             "spec": env_str("NM_MARKETING_SEND_DRAIN_SPEC", "every 15m"),
             "tool": SEND_DRAIN_TICK_TOOL,
             "routine": True,
-            "legacy": {"task_id": "marketing-send-drain",
-                       "cron_expr": "*/15 * * * *",
-                       "action": "marketing.send.process_due"},
             "site": "send.ensure_drain",
         },
     )
@@ -100,7 +91,7 @@ def _field(job: Any, key: str) -> Any:
 
 
 def _ensure_one(scheduler: Any, job: dict[str, Any]) -> dict[str, Any]:
-    """Register one job churn-free on either scheduler shape."""
+    """Register one job churn-free on the canonical scheduler."""
     out: dict[str, Any] = {"name": job["name"], "spec": job["spec"],
                            "ok": False, "already_scheduled": False,
                            "scheduled": False, "replaced": False,
@@ -121,7 +112,12 @@ def _ensure_one(scheduler: Any, job: dict[str, Any]) -> dict[str, Any]:
             # scheduler's own ensure_job uses.
             from ..scheduler.ensure import specs_equivalent
 
-            for existing in scheduler.list_jobs() or []:
+            try:
+                existing_jobs = scheduler.list_jobs() or []
+            except Exception as exc:  # noqa: BLE001 - still schedule
+                record_failure(f"{site}._ensure.list_jobs", exc)
+                existing_jobs = []
+            for existing in existing_jobs:
                 if _field(existing, "name") != job["name"]:
                     continue
                 # No kind hint: list_jobs() specs are self-describing
@@ -145,9 +141,8 @@ def _ensure_one(scheduler: Any, job: dict[str, Any]) -> dict[str, Any]:
             out.update(ok=True, scheduled=True,
                        job_id=_field(added, "id"))
             return out
-        if callable(getattr(scheduler, "schedule_cron", None)):
-            return _ensure_legacy(scheduler, job, out)
-        out["error"] = "scheduler has neither add() nor schedule_cron()"
+        out["error"] = ("non-canonical scheduler refused — marketing "
+                        "jobs live on the canonical agent scheduler")
         return out
     except Exception as exc:  # noqa: BLE001 - registrar never raises
         record_failure(f"{site}._ensure", exc)
@@ -155,50 +150,6 @@ def _ensure_one(scheduler: Any, job: dict[str, Any]) -> dict[str, Any]:
         return out
 
 
-def _ensure_legacy(scheduler: Any, job: dict[str, Any],
-                   out: dict[str, Any]) -> dict[str, Any]:
-    """Legacy async schedule_cron scheduler (pre-census seam)."""
-    import asyncio
-
-    site = job["site"]
-    legacy = job["legacy"]
-
-    async def _ensure() -> bool:
-        try:
-            jobs = []
-            try:
-                jobs = scheduler.list_jobs()
-            except Exception as exc:  # noqa: BLE001
-                record_failure(f"{site}._ensure.list_jobs", exc)
-            for j in jobs or []:
-                if (_field(j, "action") == legacy["action"]
-                        or _field(j, "task_id") == legacy["task_id"]
-                        or _field(j, "id") == legacy["task_id"]):
-                    out["already_scheduled"] = True
-                    return True
-            result = scheduler.schedule_cron(
-                task_id=legacy["task_id"], cron_expr=legacy["cron_expr"],
-                action=legacy["action"], parameters={})
-            if asyncio.iscoroutine(result):
-                await result
-            out["scheduled"] = True
-            return True
-        except Exception as exc:  # noqa: BLE001
-            record_failure(f"{site}._ensure", exc)
-            out["error"] = f"{type(exc).__name__}: {exc}"
-            return False
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        out["ok"] = bool(asyncio.run(_ensure()))
-        return out
-    # Inside a running loop: schedule the registration as a task
-    # (guardrails' old behaviour; aeo's old behaviour was to refuse).
-    asyncio.get_running_loop().create_task(_ensure())
-    out["ok"] = True
-    out["scheduled"] = True
-    return out
 
 
 def ensure_aeo_job(scheduler: Any) -> dict[str, Any]:

@@ -325,26 +325,29 @@ class CronHonestyTests(unittest.TestCase):
         self.assertEqual(job.recurrence["type"], "cron")
 
     def test_user_facing_schedule_cron_refuses_by_name(self):
-        from nomorals.scheduler.scheduler import Scheduler as UserSched
+        # Wave 16: canonical add() refuses by name (the legacy
+        # schedule_cron surface is retired).
+        from types import SimpleNamespace
+
+        from nomorals.agents.scheduler import Scheduler
 
         db = Database(":memory:")
-        sched = UserSched(db)
-
-        async def noop(**kwargs):
-            return None
-
-        sched.register_action("noop", noop)
+        db.migrate()
+        ctx = SimpleNamespace(
+            db=db, settings=SimpleNamespace(), extras={},
+            tools=SimpleNamespace(call=lambda *a, **k: None))
+        sched = Scheduler(ctx)
+        payload = {"tool": "noop", "args": {}}
         with self.assertRaises(CronNeverMatchesError):
-            asyncio.run(sched.schedule_cron(
-                "impossible", "0 0 31 2 *", "noop", {}))
+            sched.add("impossible", "cron 0 0 31 2 *", "tool", payload)
         with self.assertRaises(CronTimezoneError):
-            asyncio.run(sched.schedule_cron(
-                "badzone", "0 9 * * *", "noop", {},
-                tz="America/Denverr"))
-        job = asyncio.run(sched.schedule_cron(
-            "leap", "0 0 29 2 *", "noop", {}))
+            sched.add("badzone", "cron 0 9 * * *", "tool", payload,
+                      timezone="America/Denverr")
+        job = sched.add("leap", "cron 0 0 29 2 *", "tool", payload)
         self.assertIsNotNone(job)
-        self.assertEqual(job.cron_expr, "0 0 29 2 *")
+        rows = [j for j in sched.list_jobs() if j["name"] == "leap"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("0 0 29 2 *", rows[0]["spec"])
 
 
 if __name__ == "__main__":

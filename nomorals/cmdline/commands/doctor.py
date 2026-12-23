@@ -285,23 +285,28 @@ def _env_update_home(context: Any, pairs: dict[str, str]) -> "Path":
     (replace-or-append, one line per key; every other line — comments,
     commented-out keys, unrelated settings — is preserved).
 
-    Boot reads the FIRST existing candidate of ``cwd/.env`` then
-    ``$NM_HOME/.env`` (see ``core.config._env_file_candidates``), so the
-    write must land in that same file: writing the home file while a
-    cwd ``.env`` exists would be silently shadowed forever while the
-    caller reports success. Falls back to the home ``.env`` when no
-    candidate exists yet. The durable contract the next process reads
-    on boot."""
+    Boot reads the FIRST existing candidate from
+    ``core.config._env_file_candidates`` (home ``.env`` first; the
+    cwd ``.env`` only under the NM_LOAD_CWD_ENV opt-in), so the
+    write must land in that same file or it is silently shadowed
+    while the caller reports success. Falls back to the home
+    ``.env`` when no candidate exists yet. The context's own
+    ``settings.home`` is the home truth here (wave 16): an ambient
+    ``NM_HOME`` naming a different instance must not steal this
+    context's boot contract. The durable contract the next process
+    reads on boot."""
     import os
     from pathlib import Path
 
     from ...core.config import _env_file_candidates
 
-    home = Path(os.path.expanduser(os.environ.get("NM_HOME")
-                                    or getattr(context.settings, "home",
-                                               "~/.nomorals")))
+    home = Path(os.path.expanduser(
+        getattr(context.settings, "home", None)
+        or os.environ.get("NM_HOME") or "~/.nomorals"))
+    environ = dict(os.environ)
+    environ["NM_HOME"] = str(home)
     env_path = None
-    for candidate in _env_file_candidates(dict(os.environ), str(home)):
+    for candidate in _env_file_candidates(environ, str(home)):
         if candidate.is_file():
             env_path = candidate
             break

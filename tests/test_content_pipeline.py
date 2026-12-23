@@ -227,26 +227,37 @@ def test_pipeline_no_findings_honest_fallback(queue):
 # ── weekly cron ─────────────────────────────────────────────────────────────
 
 
-def test_install_weekly_content_job_registers():
-    presented = []
-
+def test_install_weekly_content_job_registers(queue):
     class FakeScheduler:
-        def __init__(self):
-            self.actions = {}
+        """Canonical shape (add/list_jobs/remove)."""
 
-        def register_action(self, task_id, fn):
-            self.actions[task_id] = fn
+        def __init__(self):
+            self.jobs = []
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **kwargs):
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, job_id):
+            self.jobs = [j for j in self.jobs if j["id"] != job_id]
+            return True
 
     sched = FakeScheduler()
-    install_weekly_content_job(
-        sched, "AI agents", cron="0 8 * * MON",
-        present_fn=presented.append,
-        pipeline_kwargs={"findings": SAMPLE_FINDINGS})
-    assert "social.weekly_content" in sched.actions
-    # Fire it synchronously: the action is async, run it.
-    import asyncio
-    fn = sched.actions["social.weekly_content"]
-    result = asyncio.run(fn())
+    out = install_weekly_content_job(
+        sched, "AI agents", cron="0 8 * * MON")
+    assert out and out[0]["name"] == "weekly content"
+    job = sched.jobs[0]
+    assert job["spec"] == "cron 0 8 * * MON"
+    # Niche survives in the payload (wave 16 — previously dropped).
+    assert job["payload"] == {"tool": "weekly_content",
+                              "args": {"niche": "AI agents"}}
+    # The pipeline the tool fires: drafts queued for review.
+    result = weekly_content("AI agents", findings=SAMPLE_FINDINGS,
+                            queue=queue)
     assert len(result.drafts) >= 5
-    assert presented  # the batch was presented for review
-    assert "ready for review" in presented[0]
+    assert "ready for review" in result.message

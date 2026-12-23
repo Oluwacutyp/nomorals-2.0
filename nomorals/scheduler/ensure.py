@@ -177,10 +177,17 @@ def _job_field(job: Any, key: str, default: Any = None) -> Any:
     return getattr(job, key, default)
 
 
-def _find_by_name(scheduler: Any, name: str) -> Any | None:
+def _find_by_name(scheduler: Any, name: str,
+                  on_error: Any = None) -> Any | None:
     try:
         jobs = scheduler.list_jobs() or []
-    except Exception:  # noqa: BLE001 - caller decides; treat as none
+    except Exception as exc:  # noqa: BLE001 - treat as none, but
+        # never silently: the registrar's failure ledger hears it
+        # through on_error when it supplied one (wave 16: pulse /
+        # briefing ensure_* recorded list_jobs/remove failures
+        # before the upsert seam swallowed them).
+        if on_error is not None:
+            on_error("list_jobs", exc)
         return None
     for job in jobs:
         if _job_field(job, "name") == name:
@@ -225,13 +232,17 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
     """
     if scheduler is None:
         raise ValueError("ensure_job needs a scheduler")
+    # Registrar failure-ledger seam: on_error(site, exc) for the
+    # failures this duck path absorbs (list_jobs, remove). Popped
+    # here so it never reaches the native scheduler as a policy.
+    on_error = policies.pop("on_error", None)
     native = getattr(scheduler, "ensure_job", None)
     if callable(native):
         return native(name, spec, payload_kind, payload, **policies)
     # Duck-typed scheduler (fakes / other stacks): same contract.
     owned = policies.pop("owned_fields", None)
     preserve = set(policies.pop("preserve_fields", None) or ())
-    existing = _find_by_name(scheduler, name)
+    existing = _find_by_name(scheduler, name, on_error)
     if existing is None:
         job = scheduler.add(name, spec, payload_kind, payload, **policies)
         out = dict(job) if isinstance(job, dict) else {
@@ -320,8 +331,10 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
     if job_id is not None:
         try:
             scheduler.remove(job_id)
-        except Exception:  # noqa: BLE001 - see above
+        except Exception as exc:  # noqa: BLE001 - see above
             remove_failed = True
+            if on_error is not None:
+                on_error("remove", exc)
     job = scheduler.add(name, spec, payload_kind, payload, **policies)
     out = dict(job) if isinstance(job, dict) else {
         "id": _job_field(job, "id"), "name": name}
@@ -369,8 +382,10 @@ def _values_equal(a: Any, b: Any) -> bool:
 
 def is_canonical_scheduler(scheduler: Any) -> bool:
     """True for the canonical agent scheduler (ensure_job/add tool
-    payloads), False for the async user scheduler (schedule_cron
-    actions) and for None/garbage."""
+    payloads), False for legacy-shaped schedulers (schedule_cron
+    actions — seam retired wave 16, detection kept so a stray
+    legacy object is refused, never silently used) and for
+    None/garbage."""
     if scheduler is None:
         return False
     if callable(getattr(scheduler, "ensure_job", None)):

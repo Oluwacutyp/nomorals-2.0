@@ -31,6 +31,7 @@ from nomorals.documents.sheets.formula import (
     parse_formula,
 )
 from nomorals.documents.sheets.fuzz import run_fuzzer
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "gridcraft"
@@ -513,9 +514,21 @@ class AttributionTests(unittest.TestCase):
         self.assertTrue(len(data["assets"]) >= 12)
 
     def test_attribution_verifies_against_clone(self) -> None:
+        from nomorals.documents.sheets.attribution import (
+            DEFAULT_CLONE_ROOT, load_attribution)
+
         result = verify_gridcraft_attribution()
         self.assertEqual(result["failed"], [])
-        self.assertEqual(result["skipped"], [])
+        if DEFAULT_CLONE_ROOT.is_dir():
+            self.assertEqual(result["skipped"], [])
+        else:
+            # No upstream clone on this box (isolated HOME): every
+            # upstream entry must report skipped — never a silent
+            # pass — and nothing else may skip.
+            upstream = [a["path"] for a in load_attribution()["assets"]
+                        if a.get("kind", "upstream") == "upstream"]
+            self.assertEqual(sorted(result["skipped"]),
+                             sorted(upstream))
 
 
 class FuzzTests(unittest.TestCase):
@@ -539,8 +552,10 @@ class FuzzTests(unittest.TestCase):
 
 class ToolTests(unittest.TestCase):
     def _registry(self) -> ToolRegistry:
+        # Owner context (CR-7): bare registry is deny-closed.
         registry = ToolRegistry(context=SimpleNamespace(
-            home=Path(__file__).resolve().parent.parent))
+            home=Path(__file__).resolve().parent.parent,
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         return registry
 

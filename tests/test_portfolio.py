@@ -397,8 +397,14 @@ def test_ensure_schedule_never_raises():
         def list_jobs(self):
             raise AttributeError("no list_jobs")
 
-        async def schedule_cron(self, **kwargs):
-            self.jobs.append(kwargs)
+        def add(self, name, spec, kind, payload, **kwargs):
+            job = {"id": "job-1", "name": name, "spec": spec,
+                   "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, job_id):
+            return True
 
     assert ensure_schedule(FakeScheduler())
     assert ensure_schedule(None) is False

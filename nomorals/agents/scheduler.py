@@ -100,8 +100,10 @@ import math
 import os
 import random
 import re
+import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, wait
 from datetime import datetime, timedelta
@@ -131,6 +133,7 @@ from ..core.progress import (
 from ..scheduler.ensure import USER_PRESERVED_FIELDS, canonical_spec, specs_equivalent
 from ..scheduler.recurrence import (
     CronSpec,
+    CronTimezoneError,
 )
 from ..scheduler.recurrence import (
     cron_matches as _rec_cron_matches,
@@ -1358,6 +1361,26 @@ class Scheduler:
         self._last_redeliver_at = 0.0
         self._tick_errors = 0
         self._last_tick_error_at: float | None = None
+        #: Tick-stall watchdog (wave 16 port from the retired legacy
+        #: engine, hang-fix 2026-12-13): the tick waits for its
+        #: dispatch pool, so one wedged firing (or a wedged DB read)
+        #: can stall the whole loop while ``_last_tick_at`` — set at
+        #: tick start — still looks fresh.  ``_tick_started_at`` +
+        #: ``_tick_job`` name the in-flight tick; the watchdog thread
+        #: stack-dumps + journals it past the threshold.  Detection
+        #: only — no job is killed for running long (abandonment
+        #: doctrine); the wedge becomes visible instead of silent.
+        #: Env NM_SCHEDULER_TICK_STALL_S (legacy
+        #: NM_USER_SCHEDULER_TICK_STALL_S honoured), default 300 s,
+        #: 0 = off.
+        self._tick_started_at: float | None = None
+        self._tick_job: str | None = None
+        self._tick_stall_reported_at: float | None = None
+        self._tick_stall_s = _env_float(
+            "NM_SCHEDULER_TICK_STALL_S",
+            _env_float("NM_USER_SCHEDULER_TICK_STALL_S", 300.0))
+        self._tick_watchdog_thread: threading.Thread | None = None
+        self._tick_watchdog_stop = threading.Event()
 
     # ── per-execution state (thread-local, never shared) ─────────────
     @property
@@ -2007,7 +2030,7 @@ class Scheduler:
         failing advisor fails closed for heavy work while light jobs
         still run.
         """
-        advisor = self._resources
+        advisor = getattr(self, "_resources", None)
         if advisor is None:
             return False, []
         try:
@@ -2196,7 +2219,7 @@ class Scheduler:
             try:
                 ZoneInfo(timezone)
             except ZoneInfoNotFoundError:
-                raise ValueError(f"unknown timezone: {timezone!r}") from None
+                raise CronTimezoneError(f"unknown timezone: {timezone!r}") from None
         elif kind == "daily":
             # spec like "daily 22:00 America/New_York" embeds the tz in detail
             _, embedded_tz = _split_daily_detail(str(detail))
@@ -2217,6 +2240,19 @@ class Scheduler:
             # systemd RandomizedDelaySec: spread the first firing so jobs
             # created together don't thundering-herd the first tick.
             next_run += self._rng.uniform(0, start_jitter_s)
+        if blackout:
+            # The first firing never lands on a blackout day (wave 16:
+            # add() previously stored it there and only the tick
+            # skipped it, so next_run lied about when work would run).
+            probe = {"kind": kind, "spec": str(detail),
+                     "timezone": timezone,
+                     "blackout_dates": json.dumps(blackout),
+                     "created_at": now,
+                     "rrule_month_end": rrule_month_end,
+                     "dst_gap": dst_gap}
+            adjusted = self._next_non_blackout(probe, next_run)
+            if adjusted is not None:
+                next_run = adjusted
         job_id = new_id()
         # store the detail; for daily keep "HH:MM [tz]" so the tz survives
         if kind == "every":
@@ -2394,7 +2430,7 @@ class Scheduler:
             try:
                 ZoneInfo(timezone)
             except ZoneInfoNotFoundError:
-                raise ValueError(f"unknown timezone: {timezone!r}") from None
+                raise CronTimezoneError(f"unknown timezone: {timezone!r}") from None
         elif kind == "daily":
             _, timezone = _split_daily_detail(str(detail))
         want = canonical_spec(spec, timezone=timezone)
@@ -2922,7 +2958,7 @@ class Scheduler:
                     try:
                         ZoneInfo(tz)
                     except ZoneInfoNotFoundError:
-                        raise ValueError(f"unknown timezone: {tz!r}") from None
+                        raise CronTimezoneError(f"unknown timezone: {tz!r}") from None
                 sets[key] = tz
             elif key == "depends_on":
                 deps = []
@@ -3659,9 +3695,13 @@ class Scheduler:
                     "ORDER BY next_run ASC, id ASC", (now,))
             except Exception as exc:  # noqa: BLE001
                 self._due_query_failed = True
-                record_failure(failure_label, exc)
                 if note_tick_failure:
+                    # _note_tick_query_failure records the site;
+                    # recording failure_label too would double-count
+                    # one failure in the ledger.
                     self._note_tick_query_failure(exc)
+                else:
+                    record_failure(failure_label, exc)
             return
         cursor_run: float | None = None
         cursor_id = ""
@@ -3682,9 +3722,13 @@ class Scheduler:
                         (now, cursor_run, cursor_run, cursor_id, batch))
             except Exception as exc:  # noqa: BLE001
                 self._due_query_failed = True
-                record_failure(failure_label, exc)
                 if note_tick_failure:
+                    # _note_tick_query_failure records the site;
+                    # recording failure_label too would double-count
+                    # one failure in the ledger.
                     self._note_tick_query_failure(exc)
+                else:
+                    record_failure(failure_label, exc)
                 return
             if not rows:
                 return
@@ -3900,6 +3944,22 @@ class Scheduler:
 
     # ── execution ────────────────────────────────────────────────────────────
     def tick(self) -> list[dict[str, Any]]:
+        """Run everything due right now (see :meth:`_tick_once`).
+
+        Stamps the in-flight tick for the stall watchdog and clears
+        it on every exit path — a tick that returns is never
+        reported stalled, a tick that wedges is named with its job.
+        """
+        self._tick_started_at = time.time()
+        self._tick_job = None
+        try:
+            return self._tick_once()
+        finally:
+            self._tick_started_at = None
+            self._tick_job = None
+            self._tick_stall_reported_at = None
+
+    def _tick_once(self) -> list[dict[str, Any]]:
         """Run everything due right now. Returns the outcomes (for tests too).
 
         Due jobs are dispatched onto a bounded worker pool
@@ -3944,6 +4004,8 @@ class Scheduler:
             for row in due:
                 row = dict(row)
                 job_id = row["id"]
+                self._tick_job = f"{row.get('kind') or 'job'}:" \
+                    f"{row.get('name') or job_id}"
                 if not self._dependency_ok(row):
                     # dependency hasn't succeeded yet — leave for a later tick
                     continue
@@ -4721,7 +4783,13 @@ class Scheduler:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    worker.join(min(self._WATCHDOG_SLICE_S, remaining))
+                    # Slice bounded by the claim-renewal cadence too:
+                    # a 5s slice with a sub-second stale horizon would
+                    # let the claim go stale before its first renewal.
+                    _slice = self._WATCHDOG_SLICE_S
+                    if _renew_every:
+                        _slice = min(_slice, _renew_every)
+                    worker.join(min(_slice, remaining))
                     if not worker.is_alive():
                         break
                     if _renew_every and _claim_token and \
@@ -5774,7 +5842,34 @@ class Scheduler:
         failure = getattr(self, "_last_run_failure", None) or {}
         effective_max = self._effective_max_retries(row, failure)
         will_retry = False
-        if not ok and retry_count < effective_max:
+        refire_owed = False
+        if timed_out:
+            # Abandoned is not failed (owner doctrine, wave 16 pin):
+            # the failure streak is untouched, no retry is burned,
+            # and a one-shot is owed a refire instead of being
+            # consumed dead.  Recurring jobs advance on their own
+            # clock; the ghost gate defers the refire while the
+            # abandoned worker is still alive.
+            attempts = retry_count
+            if consume and row.get("kind") == "at":
+                next_run = completed + retry_delay
+                still_enabled = True
+                refire_owed = True
+                summary = (f"{summary} (refire owed in "
+                           f"{int(retry_delay)}s)")
+            elif advanced:
+                next_run = advanced_next
+                still_enabled = next_run is not None
+            elif not consume:
+                current = self._find(job_id) or {}
+                next_run = current.get("next_run", row.get("next_run"))
+                still_enabled = bool(current.get("enabled", True))
+            else:
+                next_run, still_enabled = self._next_after_run(
+                    row, completed)
+                if still_enabled:
+                    next_run = self._next_non_blackout(row, next_run)
+        elif not ok and retry_count < effective_max:
             will_retry = True
             retry_count += 1
             delay = _backoff_delay(backoff, retry_delay, retry_count,
@@ -5830,7 +5925,7 @@ class Scheduler:
                             (started, self._truncate_result(summary),
                              retry_count, time.time(), job_id,
                              f"{_claim}:%"))
-                        if will_retry:
+                        if will_retry or refire_owed:
                             self.db.execute(
                                 "UPDATE schedule_jobs SET next_run = ?, "
                                 "enabled = 1 WHERE id = ? AND "
@@ -5858,7 +5953,7 @@ class Scheduler:
                         "last_run IS NOT ?",
                         (started, self._truncate_result(summary),
                          retry_count, time.time(), job_id, started))
-                    if will_retry:
+                    if will_retry or refire_owed:
                         self.db.execute(
                             "UPDATE schedule_jobs SET next_run = ?, "
                             "enabled = 1 WHERE id = ? AND "
@@ -6314,6 +6409,98 @@ class Scheduler:
         return text, doc, silent
 
     # ── loop ─────────────────────────────────────────────────────────────────
+
+    # ── tick-stall watchdog ──────────────────────────────────────────────
+    def _start_tick_watchdog(self) -> None:
+        """Start the tick-stall watchdog thread. Idempotent; a
+        non-positive stall threshold disables it entirely.  A
+        thread-starved start is recorded, never raised into boot —
+        scheduling without the watch beats not scheduling."""
+        if float(getattr(self, "_tick_stall_s", 0) or 0) <= 0:
+            return
+        thread = getattr(self, "_tick_watchdog_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        self._tick_watchdog_stop.clear()
+        thread = threading.Thread(
+            target=self._tick_watchdog_loop, daemon=True,
+            name="scheduler-watchdog")
+        self._tick_watchdog_thread = thread
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            self._tick_watchdog_thread = None
+            record_failure("scheduler.tick_watchdog_start", exc)
+            _log.error("scheduler tick watchdog failed to start "
+                       "(thread starvation): %s", exc)
+
+    def _stop_tick_watchdog(self) -> None:
+        """Stop the tick-stall watchdog (bounded join)."""
+        stop = getattr(self, "_tick_watchdog_stop", None)
+        if stop is not None:
+            stop.set()
+        thread = getattr(self, "_tick_watchdog_thread", None)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+        if thread is not None and not thread.is_alive():
+            self._tick_watchdog_thread = None
+
+    def _tick_watchdog_loop(self) -> None:
+        """Sweep every 30 s; a failed sweep never kills the watch."""
+        while not self._tick_watchdog_stop.is_set():
+            try:
+                self._tick_watchdog_once()
+            except Exception as exc:  # noqa: BLE001 - the watch must not die
+                _log.debug("scheduler tick watchdog sweep failed: %s", exc)
+            self._tick_watchdog_stop.wait(30.0)
+
+    def _tick_watchdog_once(self) -> None:
+        """One sweep: journal a tick stalled past the threshold.
+
+        Detection only — no job is killed.  The loop thread's stack
+        is captured so the log says which job wedged the tick and
+        where; one report per episode (re-armed when a tick
+        completes, and at most one per threshold window while the
+        same tick stays wedged).
+        """
+        started_at = getattr(self, "_tick_started_at", None)
+        if started_at is None:
+            return
+        stall_s = float(getattr(self, "_tick_stall_s", 0) or 0)
+        if stall_s <= 0:
+            return
+        age = time.time() - float(started_at)
+        if age <= stall_s:
+            return
+        reported_at = getattr(self, "_tick_stall_reported_at", None)
+        if reported_at is not None and \
+                time.time() - float(reported_at) < stall_s:
+            return
+        self._tick_stall_reported_at = time.time()
+        job = getattr(self, "_tick_job", None) or "?"
+        stack = ""
+        worker = getattr(self, "_thread", None) or \
+            getattr(self, "_worker_thread", None)
+        if worker is not None:
+            try:
+                frame = sys._current_frames().get(worker.ident or 0)
+                if frame is not None:
+                    stack = "".join(
+                        traceback.format_stack(frame))[-4000:]
+            except Exception:  # noqa: BLE001 - stack capture is best-effort
+                stack = ""
+        detail = (f"scheduler tick stalled for {age:.0f}s "
+                  f"(threshold {stall_s:.0f}s) on job {job}")
+        _log.warning("scheduler tick watchdog: %s", detail)
+        if stack:
+            _log.warning("scheduler tick watchdog: stuck stack:\n%s", stack)
+        try:
+            record_failure(
+                "scheduler.tick_stall",
+                RuntimeError(detail + ("\n" + stack if stack else "")))
+        except Exception:  # noqa: BLE001 - journaling never breaks the watch
+            pass
+
     def start(self, *, catch_up: bool = True,
               catch_up_max_age_hours: float = 24.0) -> bool:
         """Start the tick loop.  Catch-up runs IN the loop thread:
@@ -6352,6 +6539,7 @@ class Scheduler:
             _log.error("scheduler start failed (thread starvation): %s",
                        exc)
             return False
+        self._start_tick_watchdog()
         _log.info("scheduler started (tick %.0fs)", self.tick_seconds)
         return True
 
@@ -6362,6 +6550,7 @@ class Scheduler:
         self._stopping = True
         self._generation = getattr(self, "_generation", 0) + 1
         self._stop.set()
+        self._stop_tick_watchdog()
         executor = getattr(self, "_dispatch_executor", None)
         if executor is not None:
             # Retire the lanes with the loop; the next dispatch (or a
@@ -6461,6 +6650,13 @@ class Scheduler:
             "last_tick_at": self._last_tick_at,
             "last_tick_age_s": None,
             "tick_errors": self._tick_errors,
+            "tick_job": getattr(self, "_tick_job", None),
+            "tick_age_s": (
+                None if getattr(self, "_tick_started_at", None) is None
+                else round(time.time()
+                           - float(self._tick_started_at), 1)),
+            "tick_stall_s": float(
+                getattr(self, "_tick_stall_s", 0) or 0),
             "jobs": {"total": 0, "enabled": 0, "due_now": 0},
             "next_job": None,
             "last_job": None,

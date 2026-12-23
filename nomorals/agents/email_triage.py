@@ -806,10 +806,7 @@ def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
 
     This is THE boot-wired path (runtime registrar census): one live
     registration, idempotent by name via ``ensure_job`` upsert;
-    routine (drafts queue silently, failures still surface).  The
-    async registrar below is a compatibility twin for async-scheduler
-    surfaces and is NOT called at boot — registering both would
-    double-fire the daily run."""
+    routine (drafts queue silently, failures still surface)."""
     job = ensure_job(scheduler, EMAIL_TRIAGE_JOB, f"cron {EMAIL_DAILY_CRON}",
                         "tool", {"tool": "__email_triage_tick__", "args": {}},
                         routine=True)
@@ -818,36 +815,33 @@ def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
 
 
 async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
-    """Register the daily triage run. Idempotent. Profile-agnostic.
+    """Register the daily triage run on the canonical scheduler.
 
-    Compatibility twin for async-cron surfaces only.  The partner
-    runtime does NOT call this at boot: the one live registration is
-    :func:`ensure_email_triage_agent_job` on the canonical agent
-    scheduler (boot also cancels any persisted async cron row left
-    by older builds so the run cannot double-fire).  The run itself
-    is :func:`run_daily_triage`, shared by both surfaces.
+    Wave 16: the legacy async-cron twin is retired — this registrar
+    speaks canonical only (delegating to
+    :func:`ensure_email_triage_agent_job`, the boot-wired path) and
+    refuses honestly on a non-canonical scheduler instead of
+    registering a second job on a retired store that could
+    double-fire or never fire.  The async signature is kept for
+    existing callers; ``context`` is accepted for compatibility
+    (the run itself, :func:`run_daily_triage`, resolves its own
+    context at fire time through the ``__email_triage_tick__``
+    tool).  Returns True when the job is (now) scheduled.
     """
-    try:
-        existing = await scheduler.list_cron_jobs()
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("email triage: could not list cron jobs: %s", exc)
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "email triage: non-canonical scheduler refused — the "
+            "daily job lives on the canonical agent scheduler")
         return False
-    if any(getattr(j, "task_id", "") == EMAIL_DAILY_TASK_ID
-           for j in existing):
-        return True
-
-    async def _daily_run(**params: Any) -> None:
-        run_daily_triage(context)
-
-    scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
-    await scheduler.schedule_cron(
-        EMAIL_DAILY_TASK_ID,
-        EMAIL_DAILY_CRON,
-        EMAIL_DAILY_ACTION,
-        parameters={},
-    )
-    _log.info("email triage daily job scheduled (%s)", EMAIL_DAILY_CRON)
-    return True
+    try:
+        result = ensure_email_triage_agent_job(scheduler)
+    except Exception as exc:  # noqa: BLE001 - registrar never raises
+        _log.warning("email triage: registration failed: %s", exc)
+        return False
+    return bool(result.get("scheduled")
+                or result.get("already_scheduled"))
 
 
 # ── explicit-override in the NL path ─────────────────────────────────────────

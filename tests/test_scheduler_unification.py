@@ -3,8 +3,9 @@
 Proves the census fix #1 landing:
 
 * the legacy user scheduler is constructed in NO production path
-  (the context-less ``TriggerEngine`` builds an owned canonical
-  scheduler); it remains only as migration source + legacy tests;
+  and imported by NO test (wave 16: legacy rows are seeded raw);
+  it remains only as migration source until live rows are proven
+  gone on every owner machine;
 * schedule triggers wire onto the canonical agent scheduler as
   ``__trigger_fire__`` tool jobs, and the engine never starts or
   stops the shared canonical loop;
@@ -18,7 +19,6 @@ Proves the census fix #1 landing:
 
 from __future__ import annotations
 
-import asyncio
 import io
 import os
 import re
@@ -26,7 +26,6 @@ import shutil
 import tempfile
 import time
 import unittest
-import warnings
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,13 +81,70 @@ def _ctx(db: Database) -> SimpleNamespace:
                            settings=SimpleNamespace(), extras={})
 
 
-def _legacy(db: Database):
-    """Legacy user scheduler (deprecated — warnings suppressed here)."""
-    from nomorals.scheduler.scheduler import Scheduler as LegacyScheduler
+_LEGACY_DDL = """
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    task_id TEXT PRIMARY KEY, task_type TEXT NOT NULL,
+    action TEXT NOT NULL, parameters TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL NOT NULL, updated_at REAL NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    claim_token TEXT NOT NULL DEFAULT '', claimed_at REAL,
+    last_error TEXT NOT NULL DEFAULT '', paused_at REAL);
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    task_id TEXT PRIMARY KEY, cron_expr TEXT NOT NULL,
+    next_run REAL NOT NULL, last_run REAL,
+    run_count INTEGER NOT NULL DEFAULT 0,
+    max_runs INTEGER, goal_id TEXT);
+CREATE TABLE IF NOT EXISTS reminders (
+    task_id TEXT PRIMARY KEY, text TEXT NOT NULL,
+    due_at REAL NOT NULL, user_id TEXT NOT NULL,
+    snooze_count INTEGER NOT NULL DEFAULT 0, completed_at REAL);
+CREATE TABLE IF NOT EXISTS event_hooks (
+    task_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
+    conditions TEXT NOT NULL DEFAULT '{}',
+    trigger_count INTEGER NOT NULL DEFAULT 0, max_triggers INTEGER);
+"""
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        return LegacyScheduler(db)
+
+def _seed_legacy_row(db, task_id, kind, action, *, params=None,
+                     meta=None, status="pending", cron=None,
+                     reminder=None, hook=None):
+    """Seed one raw legacy row (wave 16: no legacy engine import)."""
+    import json
+
+    for stmt in _LEGACY_DDL.split(";"):
+        if stmt.strip():
+            db.execute(stmt)
+    now = time.time()
+    db.execute(
+        "INSERT INTO scheduled_tasks (task_id, task_type, action, "
+        "parameters, status, created_at, updated_at, metadata) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (task_id, kind, action, json.dumps(params or {}), status,
+         now, now, json.dumps(meta or {})))
+    if cron is not None:
+        db.execute(
+            "INSERT INTO cron_jobs (task_id, cron_expr, next_run) "
+            "VALUES (?, ?, ?)",
+            (task_id, cron, now + 86400))
+    if reminder is not None:
+        db.execute(
+            "INSERT INTO reminders (task_id, text, due_at, user_id) "
+            "VALUES (?, ?, ?, ?)",
+            (task_id, reminder["text"], reminder["due_at"],
+             reminder.get("user_id", "user1")))
+    if hook is not None:
+        db.execute(
+            "INSERT INTO event_hooks (task_id, event_type, conditions) "
+            "VALUES (?, ?, ?)",
+            (task_id, hook["event_type"],
+             json.dumps(hook.get("conditions", {}))))
+
+
+def _seed_trigger_cron(db):
+    _seed_legacy_row(db, "trigger:abc", "cron", "__trigger_fire__",
+                     params={"trigger_id": "abc"}, cron="0 9 * * *")
 
 
 def _canonical(db: Database) -> agent_mod.Scheduler:
@@ -107,27 +163,28 @@ class _Base(unittest.TestCase):
 
 class MigrationTests(_Base):
     def _seed_legacy(self):
-        sched = _legacy(self.db)
-        asyncio.run(sched.schedule_cron(
-            "trigger:abc", "0 9 * * *", "__trigger_fire__",
-            {"trigger_id": "abc"}))
-        asyncio.run(sched.schedule_once(
-            "post-draft-d1", FUTURE, "social.post_draft",
-            {"draft_id": "d1", "platforms": []}))
-        asyncio.run(sched.create_reminder(
-            "Call mom", FUTURE, "user1"))
-        asyncio.run(sched.schedule_cron(
-            "weird-1", "0 10 * * *", "some.closure.action", {}))
-        asyncio.run(sched.create_event_hook(
-            "price", {"price": {"lt": 100}, "sym": "BTC"}, "ok",
-            {"text": "dip"}))
-        # Terminal history: created then cancelled — never migrated,
-        # never resurrected.
-        asyncio.run(sched.schedule_cron(
-            "old-job", "0 11 * * *", "__trigger_fire__",
-            {"trigger_id": "old"}))
-        asyncio.run(sched.cancel_cron("old-job"))
-        return sched
+        _seed_trigger_cron(self.db)
+        _seed_legacy_row(
+            self.db, "post-draft-d1", "one_time", "social.post_draft",
+            params={"draft_id": "d1", "platforms": []},
+            meta={"run_at": FUTURE})
+        _seed_legacy_row(
+            self.db, "rem-1", "reminder", "send_reminder",
+            reminder={"text": "Call mom", "due_at": FUTURE})
+        _seed_legacy_row(
+            self.db, "weird-1", "cron", "some.closure.action",
+            cron="0 10 * * *")
+        _seed_legacy_row(
+            self.db, "hook-1", "event_hook", "ok",
+            params={"text": "dip"},
+            hook={"event_type": "price",
+                  "conditions": {"price": {"lt": 100}, "sym": "BTC"}})
+        # Terminal history: cancelled — never migrated, never
+        # resurrected.
+        _seed_legacy_row(
+            self.db, "old-job", "cron", "__trigger_fire__",
+            params={"trigger_id": "old"}, cron="0 11 * * *",
+            status="cancelled")
 
     def test_migrates_live_rows_reports_the_rest(self) -> None:
         self._seed_legacy()
@@ -423,10 +480,7 @@ class LegacyConstructionGuardTests(unittest.TestCase):
 
 class HealthLegacyTests(_Base):
     def test_health_reports_legacy_rows_then_clears(self) -> None:
-        legacy = _legacy(self.db)
-        asyncio.run(legacy.schedule_cron(
-            "trigger:abc", "0 9 * * *", "__trigger_fire__",
-            {"trigger_id": "abc"}))
+        _seed_trigger_cron(self.db)
         canon = _canonical(self.db)
         health = canon.health()
         self.assertEqual(health["legacy_store"]["live_rows"], 1)
@@ -445,10 +499,7 @@ class HealthLegacyTests(_Base):
         from nomorals.cmdline.commands.schedule import _cmd_schedule
         from nomorals.cmdline.parser import _parser
 
-        legacy = _legacy(self.db)
-        asyncio.run(legacy.schedule_cron(
-            "trigger:abc", "0 9 * * *", "__trigger_fire__",
-            {"trigger_id": "abc"}))
+        _seed_trigger_cron(self.db)
         ctx = _ctx(self.db)
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -464,10 +515,7 @@ class HealthLegacyTests(_Base):
         from nomorals.cmdline.commands.schedule import _cmd_schedule
         from nomorals.cmdline.parser import _parser
 
-        legacy = _legacy(self.db)
-        asyncio.run(legacy.schedule_cron(
-            "trigger:abc", "0 9 * * *", "__trigger_fire__",
-            {"trigger_id": "abc"}))
+        _seed_trigger_cron(self.db)
         ctx = _ctx(self.db)
         buf = io.StringIO()
         with redirect_stdout(buf):

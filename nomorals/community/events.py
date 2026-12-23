@@ -950,44 +950,18 @@ def run_event_reminders_once(context: Any = None, *,
 
 def ensure_schedule(scheduler: Any) -> bool:
     """Register the daily event-reminder cron on the canonical agent
-    scheduler (boot-wired); the async user-scheduler path remains
-    for that stack's consumers."""
+    scheduler (boot-wired).  Wave 16: canonical only — a
+    non-canonical scheduler is refused honestly."""
     try:
         from ..scheduler.ensure import ensure_job, is_canonical_scheduler
 
-        if is_canonical_scheduler(scheduler):
-            ensure_job(scheduler, REMINDERS_JOB,
-                       f"cron {REMINDERS_CRON}", "tool",
-                       {"tool": REMINDERS_TICK_TOOL, "args": {}},
-                       routine=True)
-            return True
-        import asyncio
-
-        async def _ensure() -> bool:
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                jobs = []
-            for j in jobs or []:
-                if getattr(j, "action", "") == REMINDERS_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="community-event-reminders",
-                cron_expr=REMINDERS_CRON,
-                action=REMINDERS_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            # called from async context — schedule as a task and assume ok
-            loop.create_task(_ensure())
-            return True
-        return bool(asyncio.run(_ensure()))
+        if not is_canonical_scheduler(scheduler):
+            return False
+        ensure_job(scheduler, REMINDERS_JOB,
+                   f"cron {REMINDERS_CRON}", "tool",
+                   {"tool": REMINDERS_TICK_TOOL, "args": {}},
+                   routine=True)
+        return True
     except Exception as exc:  # noqa: BLE001 — scheduling must never raise
         _log.warning("ensure_schedule failed: %s", exc)
         return False

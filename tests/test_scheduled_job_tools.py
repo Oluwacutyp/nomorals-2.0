@@ -19,12 +19,18 @@ from unittest.mock import MagicMock
 
 def _registry_with_context(workspace_dir: str):
     """Full tool registry with a context pointing at ``workspace_dir``."""
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
+    # Owner context (CR-7): the registry Devon runs under carries
+    # the full grant (AgentContext's capabilities default); a bare
+    # context is deny-closed, so capability tools (heartbeat's
+    # mem.read) would refuse a bare system call by design.
     reg.context = SimpleNamespace(
         settings=SimpleNamespace(workspace_dir=workspace_dir),
         db=None,
+        capabilities=CapabilitySet.all(),
     )
     reg.register_builtins()
     return reg
@@ -178,12 +184,18 @@ class ScheduledJobToolsExistTests(unittest.TestCase):
         ctx.settings.workspace_dir = "/tmp"
         ctx.settings.pulse = None
         sched = MagicMock()
-        sched.list_jobs.return_value = []
-        sched.add.return_value = {"id": "job-1"}
+        # Canonical seam (wave 16): ensure_pulse_job rides
+        # scheduler.ensure_job (the in-place upsert), which calls
+        # add internally on the real Scheduler — a MagicMock
+        # auto-creates ensure_job, so add is never called on the
+        # mock and the payload is read from ensure_job's args.
+        sched.ensure_job.return_value = {"id": "job-1",
+                                         "status": "created"}
         with patch("nomorals.agents.scheduler.Scheduler",
                    return_value=sched):
             ensure_pulse_job(ctx)
-        args, _kwargs = sched.add.call_args
+        sched.ensure_job.assert_called_once()
+        args, _kwargs = sched.ensure_job.call_args
         self._assert_tool_exists(args[3]["tool"])
 
 

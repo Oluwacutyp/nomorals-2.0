@@ -66,12 +66,10 @@ def test_gateway_logs_non_brain_send_into_history():
                               message_id="99")
 
     db = _db()
-    gw = ChatGateway.__new__(ChatGateway)
-    gw.db = db
-    gw.dry_run = False
-    gw.durable_outbox = False
-    gw.outbox = None
-    gw._adapter_for = lambda platform: Adapter()
+    # Real construction (wave 16): __new__ bypass left the outbox
+    # lane state uninitialised and send() died on it.
+    gw = ChatGateway({"telegram-bot": Adapter()}, db=db,
+                     durable_outbox=False)
     gw._send_direct = lambda platform, chat, text, **kw: Adapter().send(
         chat, text)
     chat = ChatRef(platform="telegram-bot", chat_id="-100123",

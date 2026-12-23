@@ -395,7 +395,8 @@ def test_converted_prefs_sidecar_records_and_returns_defaults(tmp_path):
     out = mp._prefs(_ctx(tmp_path, ws))
     assert out["time"] == mp.DEFAULT_PULSE_TIME
     assert out["timezone"] == mp.PULSE_TIMEZONE
-    assert "morning_pulse._prefs.sidecar" in _sites()
+    # One store reader: corrupt sidecar records at _store.
+    assert "morning_pulse._store.sidecar" in _sites()
 
 
 def test_converted_marker_path_records_and_returns_none():
@@ -413,7 +414,8 @@ def test_converted_read_marker_records_and_returns_empty(tmp_path):
 
 def test_converted_pulse_due_today_records_and_returns_zero():
     assert mp._pulse_due_today(_ctx_pulse(time="bogus")) == 0.0
-    assert "morning_pulse._pulse_due_today" in _sites()
+    # _pulse_due_today delegates to the slot implementation.
+    assert "morning_pulse._slot_due_today" in _sites()
 
 
 def test_converted_ensure_pulse_list_jobs_records_and_still_schedules(tmp_path, monkeypatch):
@@ -479,7 +481,8 @@ def test_converted_register_status_jobs_records_and_lists_none(tmp_path, monkeyp
     mp.register(reg)
     out = reg.fn(action="status", slot="morning")
     assert out["job"] is None
-    assert "morning_pulse.register.list_jobs" in _sites()
+    # Status rows come from slot_rows; its jobs list records.
+    assert "morning_pulse.slot_rows.jobs" in _sites()
 
 
 def test_converted_slot_prefs_records_and_returns_defaults(tmp_path):
@@ -488,7 +491,7 @@ def test_converted_slot_prefs_records_and_returns_defaults(tmp_path):
     (ws / "pulse_prefs.json").write_text("{not json", encoding="utf-8")
     out = mp._slot_prefs(_ctx(tmp_path, ws), "afternoon")
     assert out["time"] == "13:00"
-    assert "morning_pulse._slot_prefs" in _sites()
+    assert "morning_pulse._store.sidecar" in _sites()
 
 
 def test_converted_slot_marker_path_records_and_returns_none():

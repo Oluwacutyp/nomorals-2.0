@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**56,341 test functions across 2,739 test files** (measured 2026-12-23 wave-15 on `main`); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**56,350 test functions across 2,742 test files** (measured 2026-12-23 wave-16 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,527,334 non-blank, non-comment lines of Python across 6,559 files (1,680,794 lines in `nomorals/` across 3,783 files), with 56,341 test functions in 2,739 test files. Measured 2026-12-23 wave-15 on `main` with
+around. 2,529,793 non-blank, non-comment lines of Python across 6,570 files (1,682,635 lines in `nomorals/` across 3,789 files), with 56,350 test functions in 2,742 test files. Measured 2026-12-23 wave-16 working tree with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,7 +256,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 56,341 test functions (measured 2026-12-23 wave-15); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 56,350 test functions (measured 2026-12-23 wave-16); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

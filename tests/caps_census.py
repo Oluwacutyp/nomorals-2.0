@@ -1,0 +1,52 @@
+"""The one pinned caps census — registry totals + per-area counts.
+
+Before wave 16 this pin was copy-pasted into 18
+``tests/test_caps_slice*.py`` files (identical EXPECTED_AREAS dicts
+plus 1015/265/284 totals in every file), so four caps added by later
+lanes drifted all 18 pins red at once and no single edit could
+re-pin them. Same ruling as ``tests/registry_census.py``: a census
+move is a one-file edit here, with the accounting below.
+
+Re-pinned wave 16 (2026-12-23, base a8fe1d6d), measured live via
+``nomorals.tools.core_surfaces.caps_data()`` in an isolated venv:
+1015 -> 1019 caps, unlimited 265 -> 266, protective 284 unchanged.
+The +4, by area: context 11 -> 13 (NM_CONTEXT_BUDGET_TOKENS,
+NM_CONTEXT_WORKERS — the latter default 0, hence unlimited +1),
+wiki 1 -> 2 (NM_WIKI_AUDIT_MAX), workspace 8 -> 9
+(NM_INBOX_SWEEP_WORKERS). No cap was removed or re-defaulted;
+``caps_data()["unavailable"]`` is empty.
+"""
+
+from __future__ import annotations
+
+CAPS_TOTAL = 1019
+CAPS_UNLIMITED = 266
+CAPS_PROTECTIVE = 284
+
+EXPECTED_AREAS = {
+    "accounts": 3, "adaptive": 2, "agents": 137, "anime": 2,
+    "api": 5, "archive": 2, "archives": 2, "arena": 7,
+    "audio": 10, "autonomy": 1, "books": 33, "browser": 30,
+    "characters": 5, "chat-jobs": 1, "cmdline": 2, "codews": 10,
+    "cognition": 2, "commerce": 12, "commitments": 1, "community": 7,
+    "computer": 1, "connectors": 16, "console": 1, "context": 13,
+    "core": 42, "craftlibs": 32, "decisions": 1, "decoder": 2,
+    "documents": 11, "execbox": 1, "failure": 1, "family": 2,
+    "finance": 15, "focus": 1, "games": 36, "goals": 2,
+    "heal": 1, "health": 9, "household": 2, "hub": 4,
+    "identity": 1, "immune": 5, "impossible": 2, "learn": 2,
+    "legal": 4, "life": 1, "llm": 4, "maps": 11,
+    "marketing": 8, "media": 152, "memory": 10, "mesh": 1,
+    "missions": 3, "museum": 3, "music": 3, "music_sources": 2,
+    "native": 1, "novel": 4, "partner": 3, "people": 2,
+    "planning": 4, "plugins": 2, "power": 1, "preferences": 3,
+    "prompt": 4, "property": 7, "relay": 4, "research": 14,
+    "resource": 1, "retrieval": 2, "scam": 3, "scheduler": 8,
+    "search": 7, "security": 16, "shows": 5, "skill": 9,
+    "social": 61, "specialist": 1, "storage": 11, "stream": 2,
+    "studio": 15, "sync": 14, "ta": 2, "tools": 44,
+    "train": 6, "training": 2, "travel": 7, "triage": 1,
+    "trigger": 26, "tui": 2, "vision": 1, "visuals": 16,
+    "voice": 16, "webgames": 1, "wiki": 2, "wisdom": 1,
+    "workspace": 9,
+}

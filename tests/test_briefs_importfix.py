@@ -87,19 +87,23 @@ class _FakeQueue:
 
 
 class _FakeScheduler:
-    """Duck-typed stand-in for the scheduler: records, never raises."""
+    """Canonical scheduler shape: records add() one-shot tool jobs."""
 
     def __init__(self):
-        self.actions = []
-        self.once = []
+        self.jobs = []
 
-    def register_action(self, name, fn):
-        self.actions.append(name)
+    def list_jobs(self):
+        return list(self.jobs)
 
-    def schedule_once(self, task_id, when_ts, action, params):
-        self.once.append((task_id, when_ts, action, params))
-        return None
+    def add(self, name, spec, kind, payload, **kwargs):
+        job = {"id": f"job-{len(self.jobs)}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload}
+        self.jobs.append(job)
+        return job
 
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        return True
 
 def test_brand_voice_is_real_virality_score_not_fallback():
     """(a) score_draft returns the live virality_score, not 50.0."""
@@ -125,15 +129,17 @@ def test_schedule_post_runs_through_briefs_path():
     res = store.schedule_draft(draft.draft_id, when_ts,
                                scheduler=scheduler, queue=queue)
     assert res["ok"] is True
-    # The real schedule_post ran: queue step, action registration, timed task.
+    # The real schedule_post ran: queue step + canonical timed job.
     # The id it schedules is the QUEUE's id (the fake's "qd_fake"), never
     # the briefs bd_ id — DraftQueue only knows its own ids (idfix pin:
     # passing the bd_ id raised KeyError "unknown draft" on a real queue).
     assert queue.scheduled == [("qd_fake", when_ts)]
-    assert scheduler.actions == ["social.post_draft"]
-    assert scheduler.once == [
-        ("post-draft-qd_fake", when_ts, "social.post_draft",
-         {"draft_id": "qd_fake", "platforms": [draft.platform]})]
+    assert len(scheduler.jobs) == 1
+    job = scheduler.jobs[0]
+    assert job["name"] == "draft post qd_fake"
+    assert job["payload"] == {
+        "tool": "__draft_post__",
+        "args": {"draft_id": "qd_fake", "platforms": [draft.platform]}}
     assert store.get_draft(draft.draft_id).scheduled_for == when_ts
     assert "briefs.BriefStore.schedule_draft.scheduler" not in _sites()
 

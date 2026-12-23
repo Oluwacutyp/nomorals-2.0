@@ -1,7 +1,11 @@
-"""Root-round scheduler engine probes (agent + user + unified + recurrence)."""
+"""Root-round scheduler engine probes (canonical + unified + recurrence).
+
+Wave 16: the user-engine section is rewritten on the canonical
+engine; hook cooldown lives in the triggers engine tests, snooze /
+pause-on-failure are migration-caveat semantics (wave-15/16 pins).
+"""
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 import time
@@ -15,7 +19,6 @@ from nomorals.agents.scheduler import Scheduler as AgentScheduler
 from nomorals.agents.scheduler import parse_schedule_spec
 from nomorals.scheduler.facade import SchedulerFacade
 from nomorals.scheduler.recurrence import next_cron, parse_rrule
-from nomorals.scheduler.scheduler import Scheduler as UserScheduler
 from nomorals.scheduler.unified_scheduler import UnifiedJob, UnifiedScheduler
 from nomorals.storage.db import Database
 
@@ -203,12 +206,13 @@ def test_blackout_oneshot_defer():
     job = sched.add("b", f"at {at}", "message", {"text": "hi"},
                     blackout_dates=[tomorrow])
     row = sched._find(job["id"])
-    assert sched._is_blackout_day(row, time.time(),
-                                  scheduled_for=row["next_run"])
-    sched._skip_blackout(row, time.time())
-    row2 = sched._find(job["id"])
-    assert row2["enabled"]
-    assert datetime.fromtimestamp(row2["next_run"]).strftime("%Y-%m-%d") != tomorrow
+    # Wave 16: add() defers the first firing past the blackout day
+    # up front — next_run never lies on a blackout date, the job
+    # stays enabled (deferred, not dropped).
+    assert not sched._is_blackout_day(row, time.time(),
+                                      scheduled_for=row["next_run"])
+    assert row["enabled"]
+    assert datetime.fromtimestamp(row["next_run"]).strftime("%Y-%m-%d") != tomorrow
 
 
 def test_caps_configurable_unlimited():
@@ -296,133 +300,108 @@ def test_cron_nth_wrap_aliases_until_tz():
     assert "No/Such_Zone" in str(exc.value)
 
 
-# ── user engine ──────────────────────────────────────────────────────
+# ── canonical engine (wave 16: was the user engine) ─────────────────
 
-def _user(**kw):
-    db = Database(":memory:")
-    db.migrate()
-    sched = UserScheduler(db, **kw)
-    calls = []
-    async def ok(**args):
-        calls.append(args)
-    async def boom(**args):
-        calls.append(args)
-        raise RuntimeError("boom")
-    sched.register_action("ok", ok)
-    sched.register_action("boom", boom)
-    return sched, db, calls
+def test_skip_grace_and_run_count():
+    sched, db, calls, _pub = _agent()
+    job = sched.add("c1", "cron * * * * *", "tool", {"tool": "t"},
+                    missed_fire_policy="skip")
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (time.time() - 60, job["id"]))
+    sched.tick()
+    assert len(calls) == 1  # within grace: fires
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (time.time() - 1000, job["id"]))
+    sched.tick()
+    assert len(calls) == 1  # beyond grace + skip: journaled, not run
+    assert sched.recent_runs(job["id"])[0]["status"] == "skipped"
 
 
-def test_user_skip_grace_and_run_count():
-    sched, db, calls = _user()
-    asyncio.run(sched.schedule_cron("c1", "* * * * *", "ok", {},
-                                    missed_fire_policy="skip"))
-    db.execute("UPDATE cron_jobs SET next_run=? WHERE task_id='c1'",
-               (time.time() - 60,))
-    sched._tick()
+def test_corrupt_payload_isolated_and_missing_tool_revives():
+    sched, db, calls, _pub = _agent()
+    bad = sched.add("bad", "every 1h", "tool", {"tool": "t"})
+    good = sched.add("good", "every 1h", "tool", {"tool": "t"})
+    db.execute("UPDATE schedule_jobs SET payload='{bad', next_run=? "
+               "WHERE id=?", (time.time() - 1, bad["id"]))
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (time.time() - 1, good["id"]))
+    sched.tick()  # corrupt row must not block the good job
     assert len(calls) == 1
-    assert asyncio.run(sched.get_cron("c1")).run_count == 1
-    db.execute("UPDATE cron_jobs SET next_run=? WHERE task_id='c1'",
-               (time.time() - 1000,))
-    sched._tick()
-    assert len(calls) == 1
-    assert asyncio.run(sched.get_cron("c1")).run_count == 1
+    assert sched.recent_runs(good["id"])[0]["status"] == "ran"
+    # Missing tool: failure journaled, job revivable (not dead).
+    def missing(tool, args):
+        raise RuntimeError("unknown tool 'ghost'")
+
+    sched2, db2, _c, _p = _agent(handler=missing)
+    ghost = sched2.add("ghost", "every 1h", "tool", {"tool": "ghost"},
+                       max_retries=0)
+    db2.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+                (time.time() - 1, ghost["id"]))
+    sched2.tick()
+    assert sched2.recent_runs(ghost["id"])[0]["status"] == "failed"
+    out = sched2.revive(ghost["id"], when="now")
+    assert out["enabled"] and sched2._find(ghost["id"])["retry_count"] == 0
 
 
-def test_user_corrupt_quarantine_and_missing_park_revive():
-    sched, db, calls = _user()
-    asyncio.run(sched.schedule_once("bad", time.time() - 1, "ok", {}))
-    asyncio.run(sched.schedule_once("good", time.time() - 1, "ok", {}))
-    db.execute("UPDATE scheduled_tasks SET parameters='{bad' "
-               "WHERE task_id='bad'")
-    sched._tick()
-    assert asyncio.run(sched.get_task("bad")).status.value == "quarantined"
-    assert asyncio.run(sched.get_task("good")).status.value == "completed"
-    assert sched.health()["quarantined"]
-    asyncio.run(sched.schedule_once("parked1", time.time() - 1,
-                                    "missing_action", {}))
-    sched._tick()
-    task = asyncio.run(sched.get_task("parked1"))
-    assert task.status.value == "parked"
-    assert task.metadata.get("fail_count", 0) == 0
-    assert sched.register_action("missing_action",
-                                 lambda **k: None) == 1
-    assert asyncio.run(sched.get_task("parked1")).status.value == "pending"
-
-
-def test_user_dead_revive_pause_max1_and_crud():
-    sched, db, calls = _user()
-    asyncio.run(sched.schedule_cron("p1", "* * * * *", "boom", {},
-                                    max_attempts=1,
-                                    pause_on_failure=True))
-    db.execute("UPDATE cron_jobs SET next_run=? WHERE task_id='p1'",
-               (time.time() - 1,))
-    sched._tick()
-    assert asyncio.run(sched.get_task("p1")).status.value == "paused"
-    asyncio.run(sched.schedule_once("d1", time.time() - 1, "boom", {},
-                                    max_attempts=1))
-    sched._tick()
-    assert asyncio.run(sched.get_task("d1")).status.value == "dead"
-    assert asyncio.run(sched.revive_task("d1"))
-    task = asyncio.run(sched.get_task("d1"))
-    assert task.status.value == "pending"
-    assert task.metadata.get("fail_count") == 0
-    assert asyncio.run(sched.cancel_cron("nope")) is False
-    assert asyncio.run(sched.complete_reminder("d1")) is False
+def test_pause_resume_revive_and_crud_errors():
+    sched, db, calls, _pub = _agent(handler=_fail)
+    job = sched.add("p1", "cron * * * * *", "tool", {"tool": "t"},
+                    max_retries=0)
+    sched.pause(job["id"])
+    assert not sched._find(job["id"])["enabled"]
+    sched.resume(job["id"])
+    assert sched._find(job["id"])["enabled"]
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (time.time() - 1, job["id"]))
+    sched.tick()
+    assert sched.recent_runs(job["id"])[0]["status"] == "failed"
+    out = sched.revive(job["id"])
+    assert out["enabled"]
+    with pytest.raises(LookupError):
+        sched.pause("nope")
     with pytest.raises(ValueError):
-        asyncio.run(sched.snooze_reminder("d1", 0))
-    assert asyncio.run(sched.snooze_reminder("d1", 5)) is False
+        sched.revive(job["id"], when="whenever")
 
 
-def test_user_hook_event_data_cooldown_attempt():
-    sched, db, calls = _user()
-    asyncio.run(sched.create_event_hook(
-        "ping", {}, "boom", {}, cooldown_s=3600, max_attempts=5))
-    asyncio.run(sched.trigger_event("ping", {"x": 1}))
-    assert calls[-1]["event_data"] == {"x": 1}
-    # failed attempt still starts cooldown (default attempt)
-    asyncio.run(sched.trigger_event("ping", {"x": 2}))
-    assert len(calls) == 1
+def test_claim_no_double_fire_two_stacks(tmp_path):
+    path = str(tmp_path / "c.db")
+    s1, db1, calls1, _ = _agent()
+    # Rebuild both stacks over one file DB (claim fencing is DB truth).
+    from nomorals.agents.scheduler import Scheduler as _Sched
+
+    def stack():
+        db = Database(path)
+        db.migrate()
+        ctx = SimpleNamespace(
+            db=db, settings=SimpleNamespace(), extras={},
+            tools=SimpleNamespace(
+                call=lambda tool, capabilities=None, **a:
+                calls1.append(tool) or SimpleNamespace(
+                    ok=True, value="ok", error=None)))
+        s = _Sched(ctx)
+        s.notifier.publish = lambda *a, **k: {"delivered": True}
+        return s, db
+
+    s1, db1 = stack()
+    job = s1.add("t1", "every 1h", "tool", {"tool": "t"},
+                 overlap_policy="skip")
+    db1.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+                (time.time() - 1, job["id"]))
+    s2, _db2 = stack()
+    s1.tick()
+    s2.tick()
+    assert len(calls1) == 1  # exactly once across stacks
 
 
-def test_user_claim_no_double_fire_and_stale_recovery(tmp_path):
-    path = str(tmp_path / "u.db")
-    db1 = Database(path)
-    db1.migrate()
-    s1 = UserScheduler(db1)
-    calls = []
-    async def ok(**args):
-        calls.append(args)
-    s1.register_action("ok", ok)
-    asyncio.run(s1.schedule_once("t1", time.time() - 1, "ok", {}))
-    db2 = Database(path)
-    s2 = UserScheduler(db2)
-    s2.register_action("ok", ok)
-    s1._tick()
-    s2._tick()
-    assert len(calls) == 1
-    # stale running recovery
-    asyncio.run(s1.schedule_once("t2", time.time() - 1, "ok", {}))
-    db1.execute("UPDATE scheduled_tasks SET status='running', "
-                "claim_token='x', claimed_at=? WHERE task_id='t2'",
-                (time.time() - 10000,))
-    assert s1._recover_stale_running() == ["t2"]
-    assert asyncio.run(s1.get_task("t2")).status.value == "pending"
-    assert s1.recent_runs("t2")[0]["status"] == "interrupted"
-
-
-def test_user_resume_shifts_due():
-    sched, db, calls = _user()
-    rem = asyncio.run(sched.create_reminder("hi", time.time() + 3600,
-                                            "u", action="ok"))
-    assert asyncio.run(sched.pause(rem.task_id))
-    db.execute("UPDATE scheduled_tasks SET paused_at=? WHERE task_id=?",
-               (time.time() - 600, rem.task_id))
-    sched._write_meta(rem.task_id, {"paused_at": time.time() - 600})
-    before = asyncio.run(sched.get_task(rem.task_id)).due_at
-    assert asyncio.run(sched.resume(rem.task_id))
-    after = asyncio.run(sched.get_task(rem.task_id)).due_at
-    assert after - before > 590
+def test_resume_recomputes_stale_recurring():
+    sched, db, calls, _pub = _agent()
+    job = sched.add("rec", "cron 0 9 * * *", "message", {"text": "hi"})
+    sched.pause(job["id"])
+    db.execute("UPDATE schedule_jobs SET next_run=? WHERE id=?",
+               (time.time() - 86400, job["id"]))
+    sched.resume(job["id"])  # recompute: future grid, not a stale burst
+    row = sched._find(job["id"])
+    assert row["enabled"] and row["next_run"] > time.time()
 
 
 # ── unified + facade ─────────────────────────────────────────────────

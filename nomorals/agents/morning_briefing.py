@@ -2396,11 +2396,17 @@ def ensure_briefing_job(context: Any) -> dict[str, Any]:
 
     sched = Scheduler(context)
     want = briefing_time(context)
-    job = ensure_job(sched, BRIEFING_JOB_NAME, f"daily {want}", "tool",
-                    {"tool": "briefing", "args": {"action": "run"}})
+    job = ensure_job(
+        sched, BRIEFING_JOB_NAME, f"daily {want}", "tool",
+        {"tool": "briefing", "args": {"action": "run"}},
+        # The absorbed remove failure keeps its pre-upsert ledger
+        # site name; a list failure records beside it.
+        on_error=lambda site, exc: record_failure(
+            "morning_briefing.ensure_briefing_job."
+            + ("remove_stale" if site == "remove" else site), exc))
     _log.info("scheduled briefing job: %s (daily %s)", BRIEFING_JOB_NAME,
               want)
-    return {"name": BRIEFING_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+    return {"name": BRIEFING_JOB_NAME, "scheduled": job.get("status") in ("created", "updated"), "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

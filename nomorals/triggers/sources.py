@@ -2,10 +2,10 @@
 
 Each source knows how to decide "did it fire?" for one evaluation:
 
-* ``schedule`` — not polled here; wired into the existing scheduler
-  (``Scheduler.schedule_cron`` / ``schedule_once``) by the engine, which
-  registers a ``__trigger_fire__`` action handler.  This module only
-  renders the scheduler call plan.
+* ``schedule`` — not polled here; wired into the canonical
+  scheduler by the engine as a ``__trigger_fire__`` tool job
+  (wave 16: no legacy schedule_cron/schedule_once seam).  This
+  module only renders the scheduler call plan.
 * ``file`` — hash-baseline polling.  First sight establishes the
   baseline and never fires (same semantics as ``watchers.FileKind``);
   restarts re-baseline rather than firing spuriously.

@@ -18,20 +18,21 @@ This package holds the shared pieces around it:
   one ``next_run``); a view helper, not a production job store —
   nothing in production ticks it;
 * :mod:`nomorals.scheduler.migration` — the one-way move of the
-  retired legacy store's live rows onto the canonical engine.
+  retired legacy store's live rows onto the canonical engine;
+* :mod:`nomorals.scheduler.conditions` — the event-condition
+  predicate evaluator (wave 16 relocation from the legacy engine);
+* :mod:`nomorals.scheduler.quiet` — quiet-hours math + firing-time
+  presentation (wave 16 relocation; one implementation).
 
 .. deprecated:: scheduler-unification (games-classes slice 2)
-   ``Scheduler`` / ``CronJob`` / ``Reminder`` / ``EventHook`` here are
-   the RETIRED user scheduler (:mod:`nomorals.scheduler.scheduler`):
-   its own tables and tick loop, superseded by the canonical engine.
-   No production path constructs them any more (the context-less
-   ``TriggerEngine`` builds an owned canonical scheduler).  They
-   stay exported only for the legacy test files and external
-   importers of the lazy package surface — deleting the module is
-   blocked on retiring those dedicated tests (15+ files import it
-   directly, incl. ``CronParser``) and on the boot migration of
-   any live legacy rows.  New code must use the facade / agent
-   scheduler.
+   The RETIRED user scheduler (:mod:`nomorals.scheduler.scheduler`)
+   is no longer exported from this package (wave 16: its dedicated
+   tests are retired, ``CronParser`` relocated to
+   :mod:`nomorals.scheduler.recurrence`, and the injected-legacy
+   seams removed).  No production path constructs it; the module
+   itself stays only until live-row migration is proven empty on
+   every owner machine (see ``PARITY.md`` deletion checklist).
+   New code must use the facade / agent scheduler.
 
 For agent-internal task scheduling (routine words, progress
 reporting), see :mod:`nomorals.agents.scheduler` — that IS the
@@ -54,9 +55,11 @@ import importlib as _importlib
 from typing import Any as _Any
 
 _LAZY = {
-    "Scheduler": ".scheduler", "CronJob": ".scheduler",
-    "Reminder": ".scheduler", "EventHook": ".scheduler",
-    "ScheduledTask": ".scheduler",
+    "CronParser": ".recurrence",
+    "evaluate_conditions": ".conditions",
+    "CONDITION_OPS": ".conditions",
+    "quiet_shift": ".quiet", "parse_quiet_hours": ".quiet",
+    "fmt_next": ".quiet",
     "CronNeverMatchesError": ".recurrence", "CronSpec": ".recurrence",
     "CronTimezoneError": ".recurrence", "RRule": ".recurrence",
     "describe_cron": ".recurrence", "describe_rrule": ".recurrence",

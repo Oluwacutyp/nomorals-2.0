@@ -968,44 +968,19 @@ def run_regulatory_check_once(context: Any = None, *,
 
 def ensure_schedule(scheduler: Any) -> bool:
     """Register the daily regulatory cron on the canonical agent
-    scheduler (boot-wired); async path kept for that stack."""
+    scheduler (boot-wired).  Wave 16: canonical only — a
+    non-canonical scheduler is refused honestly.  Returns True
+    when a job was (or is already) registered."""
     try:
         from ..scheduler.ensure import ensure_job, is_canonical_scheduler
 
-        if is_canonical_scheduler(scheduler):
-            ensure_job(scheduler, REGCHECK_JOB,
-                       f"cron {REGCHECK_CRON}", "tool",
-                       {"tool": REGCHECK_TICK_TOOL, "args": {}},
-                       routine=True)
-            return True
-        import asyncio
-
-        async def _ensure() -> bool:
-            jobs: list[Any] = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                pass
-            for j in jobs or []:
-                params = getattr(j, "parameters", {}) or {}
-                if (j.get("action") if isinstance(j, dict) else getattr(j, "action", "")) == REGCHECK_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="regulatory-daily",
-                cron_expr=REGCHECK_CRON,
-                action=REGCHECK_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            loop.create_task(_ensure())
-            return True
-        return asyncio.run(_ensure())
+        if not is_canonical_scheduler(scheduler):
+            return False
+        ensure_job(scheduler, REGCHECK_JOB,
+                   f"cron {REGCHECK_CRON}", "tool",
+                   {"tool": REGCHECK_TICK_TOOL, "args": {}},
+                   routine=True)
+        return True
     except Exception:  # noqa: BLE001
         return False
 

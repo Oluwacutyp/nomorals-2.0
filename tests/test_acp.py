@@ -244,8 +244,10 @@ def test_batch():
 def test_devon_tools_matches_registry_filtered_by_grant():
     registry = ToolRegistry()
 
+    # CR-7: empty capability no longer registers; a genuinely
+    # public read declares capability="none" + read_only=True.
     @registry.register("safe_read", description="reads things",
-                       capability="")
+                       capability="none", read_only=True)
     def _safe():
         return "ok"
 

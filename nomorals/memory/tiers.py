@@ -1,9 +1,14 @@
 """Two-tier memory architecture (Khoj pattern) — build-map #36.
 
-ADD-ON-TOP, NEVER REPLACE: the existing ``MemoryManager`` (remember/recall)
-is completely untouched by this module. This is a parallel, opt-in memory
-layer the agent can consult *additionally*. The user's trusted recall stays
-exactly as it is.
+Wave 16 convergence: the tiers are a recall *strategy* inside the
+canonical ``MemoryManager`` (``recall(strategy="tiers")`` /
+``recall_strategy("tiers", ...)``), not a parallel memory truth.
+This module keeps the specialist depth — event chunks, distilled
+facts, session notes — and attaches to the manager via
+:meth:`TwoTierMemory.attach_to`; scope/trust/provenance truth stays
+the manager's. Standalone construction remains fully supported
+(MCP server, proofs): convergence removes duplicate truth, never
+capability.
 
 Tier 1 — EventStore: conversation events split into ~256-token recursive
 chunks (never mid-sentence), embedded and vector-searched for temporal /
@@ -656,7 +661,17 @@ class TwoTierRecall:
 
 
 class TwoTierMemory:
-    """The two-tier facade. Parallel to MemoryManager — never a replacement."""
+    """The two-tier specialist: the manager's ``tiers`` strategy store.
+
+    Attach to a MemoryManager with :meth:`attach_to` (or the
+    manager's ``two_tier=`` constructor argument) so tier recall is
+    dispatched inside the canonical truth; standalone use keeps
+    working exactly as before.
+    """
+
+    #: Namespace identity under the memory department.
+    namespace = "memory.tiers"
+    strategy = "tiers"
 
     def __init__(self, db: Database | str | Path | None = None, *,
                  embedder: Embedder | None = None,
@@ -688,6 +703,21 @@ class TwoTierMemory:
         self.session = SessionMemory(db)
         self._lock = threading.RLock()
         self.stats = {"observed": 0, "distilled": 0, "distill_errors": 0}
+
+    def attach_to(self, manager: Any) -> "TwoTierMemory":
+        """Attach as ``manager``'s tiers-strategy specialist."""
+        manager.attach_two_tier(self)
+        return self
+
+    def provenance(self) -> dict[str, Any]:
+        """Namespace + embedder-space provenance of this store."""
+        return {
+            "namespace": self.namespace,
+            "strategy": self.strategy,
+            "canonical": "nomorals.memory.manager.MemoryManager",
+            "embedder_space": _space_of(self.embedder),
+            "stats": dict(self.stats),
+        }
 
     # ── write path ───────────────────────────────────────────────────────
     def observe(self, exchange_text: str, *, tags: str = "",

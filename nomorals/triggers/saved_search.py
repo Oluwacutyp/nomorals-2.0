@@ -1147,57 +1147,23 @@ def run_saved_search_once(context: Any = None, *,
 
 def ensure_schedule(scheduler: Any) -> bool:
     """Register the hourly saved-search cron on the canonical agent
-    scheduler (boot-wired); async path kept for that stack.
-
-    Uses ``list_cron_jobs()`` (the scheduler's actual API — the old
-    ``list_jobs()`` call never existed there, so this always failed)
-    and ``schedule_cron(task_id, cron_expr, action, parameters)``.
-    Returns True when a job was (or is already) registered.  The host
-    must also register the action handler — see
-    :func:`register_saved_search`, which does both.
-    """
+    scheduler (boot-wired).  Wave 16: canonical only — a
+    non-canonical scheduler is refused honestly (recorded).
+    Returns True when a job was (or is already) registered."""
     try:
         from ..scheduler.ensure import ensure_job, is_canonical_scheduler
 
-        if is_canonical_scheduler(scheduler):
-            ensure_job(scheduler, SAVED_SEARCH_JOB,
-                       f"cron {CHECK_CRON}", "tool",
-                       {"tool": SAVED_SEARCH_TICK_TOOL, "args": {}},
-                       routine=True)
-            return True
-        import asyncio
-
-        async def _ensure() -> bool:
-            try:
-                jobs = await scheduler.list_cron_jobs(active_only=False)
-            except Exception as exc:  # noqa: BLE001 - still try to schedule
-                record_failure("saved_search.ensure_schedule", exc)
-                jobs = []
-            for j in jobs or []:
-                if getattr(j, "action", "") == SAVED_SEARCH_ACTION or \
-                        getattr(j, "task_id", "") == "saved-search-hourly":
-                    return True
-            try:
-                await scheduler.schedule_cron(
-                    task_id="saved-search-hourly",
-                    cron_expr=_cfg.watch_check_cron(),
-                    action=SAVED_SEARCH_ACTION,
-                    parameters={},
-                )
-            except Exception as exc:  # noqa: BLE001
-                if "exist" in str(exc).lower():
-                    return True  # already registered (race / re-boot)
-                record_failure("saved_search.ensure_schedule", exc)
-                return False
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return bool(asyncio.run(_ensure()))
-        # Inside a running loop (boot on the scheduler's own thread):
-        # schedule the registration instead of refusing.
-        loop.create_task(_ensure())
+        if not is_canonical_scheduler(scheduler):
+            record_failure(
+                "saved_search.ensure_schedule",
+                RuntimeError("non-canonical scheduler refused"))
+            return False
+        ensure_job(scheduler, SAVED_SEARCH_JOB,
+                   f"cron {_cfg.watch_check_cron()}", "tool",
+                   {"tool": SAVED_SEARCH_TICK_TOOL, "args": {}},
+                   routine=True,
+                   on_error=lambda _site, exc: record_failure(
+                       "saved_search.ensure_schedule", exc))
         return True
     except Exception as exc:  # noqa: BLE001
         record_failure("saved_search.ensure_schedule", exc)
@@ -1213,12 +1179,11 @@ def register_saved_search(scheduler: Any,
                           ) -> dict[str, Any]:
     """Wire /watch end-to-end on a host scheduler. THE boot call.
 
-    Installs the default web-search matchers, registers the
-    ``saved_search_check`` action handler (check_all + deliver_digests,
-    pushing via ``sender_fn(text)`` — the owner-DM seam), ensures the
-    cron job, and publishes store/sender on the context so
-    ``control_watch`` resolves the same instances.  Returns a status
-    dict; never raises.
+    Installs the default web-search matchers, ensures the canonical
+    ``__saved_search_tick__`` cron job, and publishes store/sender on
+    the context so ``control_watch`` and the tick tool resolve the
+    same instances (``sender_fn(text)`` is the owner-DM seam).
+    Returns a status dict; never raises.
     """
     status: dict[str, Any] = {"action": SAVED_SEARCH_ACTION,
                               "scheduled": False, "handler": False}
@@ -1233,26 +1198,13 @@ def register_saved_search(scheduler: Any,
         status["matchers"] = install_default_matchers(
             context=context, search_fn=search_fn)
 
-        async def _handler(**_params: Any) -> dict[str, Any]:
-            import asyncio
-
-            def _sweep() -> dict[str, Any]:
-                found = check_all(store, sender=sender_fn)
-                digests = deliver_digests(store, sender=sender_fn)
-                return {"matches": len(found), "digests": digests}
-
-            # Web search blocks; keep it off the scheduler loop.
-            return await asyncio.to_thread(_sweep)
-
         if scheduler is not None:
-            # The action handler is a legacy-scheduler seam only: the
-            # canonical engine fires the __saved_search_tick__ tool job
-            # instead (ensure_schedule's canonical branch), and the
-            # canonical Scheduler has no register_action.
-            if hasattr(scheduler, "register_action"):
-                scheduler.register_action(SAVED_SEARCH_ACTION, _handler)
-                status["handler"] = True
+            # Wave 16: canonical only — the engine fires the
+            # __saved_search_tick__ tool job (ensure_schedule); there
+            # is no register_action handler seam any more.  "handler"
+            # reports that the firing path is armed.
             status["scheduled"] = ensure_schedule(scheduler)
+            status["handler"] = bool(status["scheduled"])
         if context is not None:
             extras = getattr(context, "extras", None)
             if isinstance(extras, dict):

@@ -24,6 +24,7 @@ from unittest import mock
 from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
 from nomorals.tools import proxy_rotation as PR
 from nomorals.tools.proxy_rotation import ProxyHealth, RotationPool
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 _FAST = "http://198.51.100.7:3128"
@@ -63,8 +64,10 @@ def _ctx(known: str = "") -> types.SimpleNamespace:
     proxy = types.SimpleNamespace(
         probe_url="https://api.ipify.org", probe_timeout=1.0,
         known=known, active="", url="")
+    # Owner context (CR-7): bare registry is deny-closed.
     return types.SimpleNamespace(
-        settings=types.SimpleNamespace(proxy=proxy), db=None)
+        settings=types.SimpleNamespace(proxy=proxy), db=None,
+        capabilities=CapabilitySet.all())
 
 
 class TestProxyHealthScore(unittest.TestCase):

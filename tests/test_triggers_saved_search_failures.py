@@ -341,8 +341,13 @@ class _Sched:
     def list_jobs(self):
         raise RuntimeError("jobs down")
 
-    async def schedule_cron(self, **kw):
-        self.scheduled.append(kw)
+    def add(self, name, spec, kind, payload, **kw):
+        self.scheduled.append({"name": name, "spec": spec,
+                               "payload": payload})
+        return {"id": "job-1", "name": name, "spec": spec,
+                "kind": kind, "payload": payload}
+
+    def remove(self, job_id):
         return True
 
 
@@ -425,7 +430,8 @@ def test_pin_saved_search_dedup_key():
 def test_pin_saved_search_ensure_schedule():
     sched = _Sched()
     assert ss.ensure_schedule(sched) is True
-    assert sched.scheduled and sched.scheduled[0]["task_id"] == "saved-search-hourly"
+    assert sched.scheduled and sched.scheduled[0]["payload"]["tool"] == \
+        ss.SAVED_SEARCH_TICK_TOOL
     assert "saved_search.ensure_schedule" in _sites()
 
 

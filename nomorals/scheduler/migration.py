@@ -84,12 +84,13 @@ import json
 import time
 import uuid
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.logging_setup import get_logger
 from .ensure import ensure_job
+from .quiet import quiet_shift as _canonical_quiet_shift
 
 _log = get_logger(__name__)
 
@@ -292,36 +293,20 @@ def _quiet_window(meta: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+
+
 def _quiet_shift(ts: float, quiet: tuple[str, str],
                  tz: str) -> float | None:
-    """Window-end ts when ``ts`` falls inside quiet hours (legacy
-    semantics, overnight windows included); None when outside or the
-    window is malformed."""
-    try:
-        sh, sm = (int(x) for x in quiet[0].split(":"))
-        eh, em = (int(x) for x in quiet[1].split(":"))
-        if not (0 <= sh <= 23 and 0 <= eh <= 23
-                and 0 <= sm <= 59 and 0 <= em <= 59):
-            return None
-    except (ValueError, AttributeError):
-        return None
-    zone = None
-    if tz:
-        try:
-            zone = ZoneInfo(tz)
-        except (ZoneInfoNotFoundError, KeyError, ValueError):
-            return None
-    dt = datetime.fromtimestamp(ts, tz=zone)
-    start = dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
-    end = dt.replace(hour=eh, minute=em, second=0, microsecond=0)
-    if end <= start:  # overnight window
-        if dt >= start:
-            end += timedelta(days=1)
-        else:
-            start -= timedelta(days=1)
-    if start <= dt < end:
-        return end.timestamp()
-    return None
+    """Window-end ts inside quiet hours, else None.
+
+    One implementation (:func:`nomorals.scheduler.quiet.quiet_shift`,
+    wave 16 — this module carried a duplicate).  Migration passes
+    ``bad_zone="none"``: a zone that does not resolve must not shift
+    a real firing by server-local math; the row migrates unshifted
+    with its caveat instead.
+    """
+    return _canonical_quiet_shift(ts, quiet, tz or None,
+                                  bad_zone="none")
 
 
 # ── census ───────────────────────────────────────────────────────────

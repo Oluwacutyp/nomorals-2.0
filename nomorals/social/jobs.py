@@ -29,13 +29,11 @@ Jobs:
   feeds the same briefs outcome loop. Marked ``routine`` for the
   same reason — the board and the briefing carry it.
 
-Why not ``content_pipeline.install_weekly_content_job``? That
-installer targets the OTHER scheduler (``nomorals/scheduler`` —
-``register_action``/``schedule_cron``), which the partner runtime
-does not hold. The runtime's durable scheduler
-(``agents/scheduler``) runs tool payloads, so the pipeline is
-installed here as a tool job, exactly like the finance family. The
-cron-scheduler installer stays for that scheduler's consumers.
+``content_pipeline.install_weekly_content_job`` delegates here
+(wave 16: canonical only — the register_action/schedule_cron seam
+is retired). The runtime's durable scheduler (``agents/scheduler``)
+runs tool payloads, so the pipeline is installed here as a tool
+job, exactly like the finance family.
 
 Idempotent by name; no-ops when the job already exists.
 """
@@ -72,16 +70,21 @@ _ENGAGEMENT_JOBS = (
 )
 
 
-def ensure_weekly_content_jobs(scheduler: Any) -> list[dict[str, Any]]:
+def ensure_weekly_content_jobs(scheduler: Any, *, niche: str = "",
+                               cron: str = "0 8 * * MON",
+                               ) -> list[dict[str, Any]]:
     """Register the weekly content pipeline job.
 
-    Idempotent by name. Returns one status dict per job.
+    Idempotent by name; ``niche`` rides in the tool payload args so
+    an installer's niche survives (wave 16 — previously dropped).
+    Returns one status dict per job.
     """
     out: list[dict[str, Any]] = []
-    for name, spec, payload in _JOBS:
-        job = ensure_job(scheduler, name, spec, "tool", payload, routine=False)
-        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
-                    "job_id": job.get("id")})
+    payload = {"tool": "weekly_content", "args": {"niche": niche or ""}}
+    job = ensure_job(scheduler, WEEKLY_CONTENT_JOB, f"cron {cron}",
+                     "tool", payload, routine=False)
+    out.append({"name": WEEKLY_CONTENT_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+                "job_id": job.get("id")})
     return out
 
 

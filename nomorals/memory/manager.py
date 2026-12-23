@@ -20,7 +20,7 @@ import hashlib
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
 from ..llm.brain import brain_for
@@ -47,10 +47,17 @@ from .cadence import status as _cadence_status
 from .embeddings import Embedder
 from .failures import record_failure
 from .learning import record_outcome as _record_outcome
+from .convergence import canonical_surface, normalize_strategy
+from .namespaces import MemoryNamespace, namespace_descriptor
 from .scopes import normalize_scope, record_matches_scope, scope_tag
-from .vector_backends import VectorBackend, select_vector_backend
+from .vector_backends import (
+    VectorBackend,
+    adapt_vector_backend,
+    select_vector_backend,
+)
 
-__all__ = ["CoreBlocks", "MemoryManager"]
+__all__ = ["CoreBlocks", "MemoryManager", "RecallResult",
+           "ScopedMemoryView"]
 
 
 #: Default char limit per core block (the Letta default is 2000 chars).
@@ -333,6 +340,13 @@ class RecallResult:
     records: list[MemoryRecord]
     query: str
     elapsed_ms: float = 0.0
+    #: Which recall strategy produced this (wave 16 convergence:
+    #: canonical/tiers/hybrid/total/deep, all dispatched inside the
+    #: manager — one result shape whatever the strategy).
+    strategy: str = "canonical"
+    #: Strategy-specific extras (tier texts, fused hits, cross-chat
+    #: lines, fallback notes) with provenance. Empty for canonical.
+    strategy_result: dict[str, Any] = field(default_factory=dict)
 
     def __iter__(self):
         return iter(self.records)
@@ -349,8 +363,48 @@ class RecallResult:
             "query": self.query,
             "count": len(self.records),
             "elapsed_ms": round(self.elapsed_ms, 3),
+            "strategy": self.strategy,
             "records": [r.to_dict() for r in self.records],
         }
+
+
+class ScopedMemoryView:
+    """A named namespace view into the canonical manager.
+
+    Wave 16: shadow stores (character memory, department memories)
+    are namespaces of the one MemoryManager, not parallel truths.
+    The view forces its scope on every write/read and stamps
+    namespace provenance into record metadata, while ranking, trust
+    and tombstones stay the manager's. Nothing is restricted: the
+    underlying manager remains fully reachable via ``.manager``.
+    """
+
+    def __init__(self, manager: "MemoryManager", scope: str, *,
+                 purpose: str = "", created_by: str = "") -> None:
+        self.manager = manager
+        self.scope = normalize_scope(scope)
+        if not self.scope:
+            raise ValueError(
+                "a scoped memory view needs a scope — anonymous "
+                "namespaces are what convergence removes")
+        self.namespace: MemoryNamespace = namespace_descriptor(
+            self.scope, purpose=purpose, created_by=created_by,
+            parent="memory", ephemeral=False)
+
+    def remember(self, content: str, **kw: Any) -> str:
+        metadata = dict(kw.pop("metadata", None) or {})
+        metadata.setdefault("namespace", self.namespace.to_dict())
+        kw["scope"] = self.scope
+        return self.manager.remember(content, metadata=metadata, **kw)
+
+    def recall(self, query: str, **kw: Any) -> RecallResult:
+        kw["scope"] = self.scope
+        return self.manager.recall(query, **kw)
+
+    def provenance(self) -> dict[str, Any]:
+        return {**self.namespace.to_dict(),
+                "backend": self.manager.semantic.name,
+                "space": self.manager._embed_space()}
 
 
 class MemoryManager:
@@ -376,7 +430,8 @@ class MemoryManager:
         *,
         embedder: Embedder | None = None,
         weights: dict[str, float] | None = None,
-        vector_backend: str | None = None,
+        vector_backend: str | Any | None = None,
+        two_tier: Any | None = None,
     ) -> None:
         """``vector_backend`` selects the semantic-recall vector store:
 
@@ -385,7 +440,15 @@ class MemoryManager:
         installed gets exact in-database KNN and every other box keeps the
         zero-dependency legacy store. A named backend that is not installed
         fails fast with the ``pip install`` command. ``"legacy"`` pins the
-        historical behaviour exactly.
+        historical behaviour exactly. A store *instance* (a
+        ``VectorBackend``, ``storage.vectors.VectorStore`` or wisdom
+        ``VectorIndex``) is adapted under the one backend contract —
+        every vector store serving recall honours the embedder-space
+        tags, none is a parallel truth (wave 16 convergence).
+
+        ``two_tier`` optionally attaches a ``TwoTierMemory`` specialist
+        for the ``tiers`` recall strategy; without it the strategy
+        runs over the manager's own records.
         """
         self.context = context
         self.db: Database = context.db
@@ -423,12 +486,18 @@ class MemoryManager:
                             available=_fts_on and None)
         # Semantic-recall substrate. The legacy store instance is shared with
         # the backend when "legacy" is selected, so introspection stays coherent.
-        self.semantic: VectorBackend = select_vector_backend(
-            self.db,
-            preference=vector_backend or "auto",
-            owner_type="memory",
-            vectors=self.vectors,
-        )
+        if vector_backend is None or isinstance(vector_backend, str):
+            self.semantic: VectorBackend = select_vector_backend(
+                self.db,
+                preference=vector_backend or "auto",
+                owner_type="memory",
+                vectors=self.vectors,
+            )
+        else:
+            self.semantic = adapt_vector_backend(
+                vector_backend, db=self.db, owner_type="memory")
+        #: Attached two-tier specialist for the tiers strategy (or None).
+        self.two_tier = two_tier
         self.embedder = embedder or Embedder(
             provider=getattr(getattr(settings, "embedding", None), "provider", "auto") if settings else "auto",
             model=getattr(getattr(settings, "embedding", None), "model", "") if settings else "",
@@ -794,6 +863,7 @@ class MemoryManager:
         scope: str = "",
         diversify: float = 0.0,
         mmr_backend: str = "vector",
+        strategy: str = "canonical",
     ) -> RecallResult:
         """Merged semantic + lexical + recency recall.
 
@@ -844,6 +914,21 @@ class MemoryManager:
         continues on the lexical lane and the incident is recorded for
         ``health()``. Recall never raises.
         """
+        # Wave 16 convergence: tiers/hybrid/total/deep are strategies
+        # dispatched inside the manager, not parallel stores. The
+        # canonical path below is untouched; every strategy returns
+        # the same RecallResult shape with strategy provenance.
+        strategy_name = normalize_strategy(strategy)
+        if strategy_name != "canonical":
+            return self._recall_via_strategy(
+                strategy_name, query, limit=limit, kind=kind,
+                min_score=min_score, source=source,
+                include_expired=include_expired,
+                include_private=include_private, tags=tags,
+                origin=origin, include_superseded=include_superseded,
+                include_quarantined=include_quarantined,
+                trust_filter=trust_filter, explain=explain, scope=scope,
+                diversify=diversify, mmr_backend=mmr_backend)
         wanted_tags = {t.strip() for t in (tags or "").split(",") if t.strip()}
         trust_wanted = (trust_filter or "").strip().lower()
         if trust_wanted not in (TRUSTED, UNTRUSTED):
@@ -2425,6 +2510,209 @@ class MemoryManager:
                 "weights": dict(self.weights),
                 "provenance": self.provenance(record_id)}
 
+    # ── converged recall strategies (wave 16) ────────────────────────
+    def scoped(self, scope: str, *, purpose: str = "",
+               created_by: str = "") -> ScopedMemoryView:
+        """A named namespace view into this manager (character memory,
+        department memories — namespaces, not shadow stores)."""
+        return ScopedMemoryView(self, scope, purpose=purpose,
+                                created_by=created_by)
+
+    def attach_two_tier(self, two_tier: Any) -> Any:
+        """Attach a TwoTierMemory specialist for the tiers strategy."""
+        self.two_tier = two_tier
+        return two_tier
+
+    def convergence_report(self) -> dict[str, Any]:
+        """The converged memory surface as this manager sees it:
+        canonical owners, strategies, active backend + space, live
+        namespaces. The map, as data, from the canonical truth."""
+        report = canonical_surface()
+        report["active"] = {
+            "vector_backend": self.semantic.name,
+            "embedder_space": self._embed_space(),
+            "two_tier_attached": self.two_tier is not None,
+        }
+        return report
+
+    def recall_strategy(self, strategy: str, query: str,
+                        **kw: Any) -> dict[str, Any]:
+        """Run one recall strategy by name; dict-shaped result.
+
+        ``strategy`` is canonical/tiers/hybrid/total/deep (aliases
+        accepted — see :mod:`nomorals.memory.convergence`). Same
+        dispatch as ``recall(..., strategy=...)``; this form also
+        surfaces the strategy extras (tier texts, fused hits,
+        cross-chat lines) at top level.
+        """
+        result = self.recall(query, strategy=strategy, **kw)
+        return {
+            "strategy": result.strategy,
+            "query": result.query,
+            "elapsed_ms": round(result.elapsed_ms, 3),
+            "records": [r.to_dict() for r in result.records],
+            "texts": result.texts,
+            **result.strategy_result,
+        }
+
+    def _recall_via_strategy(self, strategy: str, query: str,
+                             **kw: Any) -> RecallResult:
+        """Dispatch a non-canonical strategy inside the manager.
+
+        Every strategy keeps its specialist depth; scope/trust/
+        provenance truth stays the manager's. A strategy failure
+        degrades to canonical recall with the failure named in
+        ``strategy_result`` — failures teach, recall never dies.
+        """
+        started = time.perf_counter()
+        limit = kw.get("limit") or self.limit
+        scope = kw.get("scope", "")
+        try:
+            if strategy == "deep":
+                from .deep_recall import recall_deep
+                deep_kw = {k: v for k, v in kw.items()
+                           if k in ("kind", "scope", "origin",
+                                    "trust_filter", "include_private",
+                                    "include_superseded")}
+                deep = recall_deep(self, query, limit=limit, **deep_kw)
+                return RecallResult(
+                    records=list(deep.records), query=query,
+                    elapsed_ms=(time.perf_counter() - started) * 1000,
+                    strategy="deep",
+                    strategy_result={
+                        "hops": deep.hops,
+                        "expansion_terms": list(deep.expansion_terms),
+                        "fallback": deep.fallback})
+            if strategy == "total":
+                unified = self.unified_recall(
+                    query, limit=limit, scope=scope,
+                    current_chat=(kw.get("origin", "")[5:]
+                                  if str(kw.get("origin", ""))
+                                  .startswith("chat:") else ""))
+                records = [r for r in (self.get(str(m.get("id", "")))
+                                       for m in unified.get("memories", []))
+                           if r is not None]
+                return RecallResult(
+                    records=records, query=query,
+                    elapsed_ms=(time.perf_counter() - started) * 1000,
+                    strategy="total", strategy_result=dict(unified))
+            if strategy == "tiers":
+                return self._recall_tiers(query, limit=limit, kw=kw,
+                                          started=started)
+            if strategy == "hybrid":
+                return self._recall_hybrid(query, limit=limit, kw=kw,
+                                           started=started)
+        except Exception as exc:  # noqa: BLE001 — degrade, never die
+            _log.warning("recall strategy %s failed; canonical floor",
+                         strategy, exc_info=True)
+            self._note_health_event(f"strategy:{strategy}", str(exc))
+            floor = self.recall(query, **kw)
+            floor.strategy = strategy
+            floor.strategy_result = {
+                "fallback": f"{strategy} strategy failed: {exc}; "
+                            "canonical recall served"}
+            return floor
+        raise ValueError(f"unhandled recall strategy {strategy!r}")
+
+    def _recall_tiers(self, query: str, *, limit: int,
+                      kw: dict[str, Any],
+                      started: float) -> RecallResult:
+        """Tiers strategy: facts before events (direct questions),
+        events before facts (temporal), over canonical records; an
+        attached TwoTierMemory contributes its distilled tiers as
+        strategy extras with provenance."""
+        from .tiers import _DIRECT_Q_RE, _TEMPORAL_RE
+        facts_first = not (query and _TEMPORAL_RE.search(query)
+                           and not _DIRECT_Q_RE.search(query))
+        base = self.recall(query, **{**kw, "limit": max(limit * 2, limit)})
+        fact_kinds = {MemoryKind.FACT, MemoryKind.PREFERENCE,
+                      MemoryKind.DECISION, MemoryKind.RELATIONSHIP,
+                      MemoryKind.SKILL, MemoryKind.LESSON}
+        facts = [r for r in base.records if r.kind in fact_kinds]
+        events = [r for r in base.records if r.kind not in fact_kinds]
+        ordered = (facts + events) if facts_first else (events + facts)
+        extras: dict[str, Any] = {
+            "facts_first": facts_first,
+            "fact_ids": [r.id for r in facts],
+            "event_ids": [r.id for r in events],
+            "two_tier_attached": self.two_tier is not None,
+        }
+        if self.two_tier is not None:
+            tier_result = self.two_tier.recall(query, limit=limit)
+            extras["tier_texts"] = list(tier_result.texts)
+            extras["tier_facts_first"] = bool(tier_result.facts_first)
+        return RecallResult(
+            records=ordered[:limit], query=query,
+            elapsed_ms=(time.perf_counter() - started) * 1000,
+            strategy="tiers", strategy_result=extras)
+
+    def _recall_hybrid(self, query: str, *, limit: int,
+                       kw: dict[str, Any],
+                       started: float) -> RecallResult:
+        """Hybrid strategy: RRF fusion (memory.hybrid.hybrid_search)
+        of the manager's own semantic lane and FTS/BM25 lane, then
+        the manager's scope/private/superseded gates on the fused
+        order — fusion is a strategy, gating truth stays canonical."""
+        from .hybrid import hybrid_search
+        scope = normalize_scope(kw.get("scope", ""))
+        overfetch = max(limit * 4, limit)
+
+        def _gate(record: MemoryRecord | None) -> MemoryRecord | None:
+            if record is None:
+                return None
+            if scope and not record_matches_scope(record, scope):
+                return None
+            if not kw.get("include_private") and _is_private(record):
+                return None
+            if not kw.get("include_superseded") and \
+                    (record.metadata or {}).get("superseded_by"):
+                return None
+            if kw.get("kind") and record.kind != kw["kind"]:
+                return None
+            return record
+
+        def vector_fn(q: str, n: int) -> list[tuple[str, str]]:
+            vector = self.embedder.embed(q)
+            out: list[tuple[str, str]] = []
+            for hit in self.semantic.search(
+                    vector, limit=n, space=self._embed_space()):
+                record = _gate(self.get(hit.owner_id))
+                if record is not None:
+                    out.append((record.id, record.content))
+            return out
+
+        def bm25_fn(q: str, n: int) -> list[tuple[str, str]]:
+            hits = self.fts.search(q, limit=n)
+            if not hits:
+                return []
+            placeholders = ", ".join("?" for _ in hits)
+            rows = self.db.query(
+                f"SELECT rowid, id FROM memories "
+                f"WHERE rowid IN ({placeholders})",
+                [h.rowid for h in hits])
+            rowid_to_id = {row["rowid"]: row["id"] for row in rows}
+            out = []
+            for hit in hits:
+                record = _gate(self.get(rowid_to_id.get(hit.rowid, "")))
+                if record is not None:
+                    out.append((record.id, record.content))
+            return out
+
+        fused = hybrid_search(query, vector_fn=vector_fn,
+                              bm25_fn=bm25_fn, limit=overfetch)
+        records = [r for r in (self.get(h.id) for h in fused)
+                   if r is not None][:limit]
+        if not records:  # both lanes dry: canonical floor (recency)
+            floor = self.recall(query, **kw)
+            records = floor.records
+        return RecallResult(
+            records=records, query=query,
+            elapsed_ms=(time.perf_counter() - started) * 1000,
+            strategy="hybrid",
+            strategy_result={
+                "fused_hits": [h.to_dict() for h in fused],
+                "scope": scope})
+
     # ── total recall: every chat, every surface ─────────────────────
     def ingest_message(self, message: Any, *, is_owner: bool = False) -> dict[str, Any]:
         """Remember one message from any surface (gateway choke point)."""
@@ -2523,6 +2811,7 @@ class MemoryManager:
             "degraded_recalls": health.get("degraded_recalls"),
             "core_blocks": self.core_blocks.stats_snapshot(),
             "stats": dict(self.stats),
+            "convergence": self.convergence_report(),
         }
 
     def correct(self, record_id: str, new_content: str, *,

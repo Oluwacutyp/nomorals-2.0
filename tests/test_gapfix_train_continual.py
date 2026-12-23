@@ -335,7 +335,12 @@ class JobTests(unittest.TestCase):
         sched = _FakeScheduler()
         first = mod.ensure_continual_update_job(sched)
         second = mod.ensure_continual_update_job(sched)
-        self.assertEqual(first, second)
+        # Idempotent = same job, no duplicate; the status dict
+        # honestly reports created -> unchanged on the second call.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "unchanged")
+        self.assertTrue(second["already_scheduled"])
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(first["name"], mod.CONTINUAL_JOB)
         self.assertEqual(first["payload"]["tool"], mod.CONTINUAL_TOOL)

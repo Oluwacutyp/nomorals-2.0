@@ -208,13 +208,17 @@ def test_no_explicit_intent_no_approval_never_posts(queue):
     assert queue.get(d.id).status == PENDING_REVIEW
 
 
-def test_schedule_post_registers_action(queue):
+def test_schedule_post_arms_canonical_job(queue):
     sched = MagicMock()
+    sched.list_jobs.return_value = []
     d = queue.create_draft("timed", ["x"])
     queue.propose(d.id)
     schedule_post(sched, queue, d.id, 1791482400.0, platforms=["x"])
-    sched.register_action.assert_called_once()
-    assert sched.register_action.call_args.args[0] == "social.post_draft"
+    sched.add.assert_called_once()
+    args = sched.add.call_args.args
+    assert args[2] == "tool"
+    assert args[3]["tool"] == "__draft_post__"
+    assert args[3]["args"]["draft_id"] == d.id
     assert queue.get(d.id).status == SCHEDULED
 
 

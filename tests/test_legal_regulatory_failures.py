@@ -483,20 +483,20 @@ def test_not_recording_859_list_jobs_failure_still_schedules():
         def list_jobs(self):
             raise RuntimeError("list down")
 
-        async def schedule_cron(self, **kw):
-            self.scheduled.append(kw)
+        def add(self, name, spec, kind, payload, **kw):
+            self.scheduled.append({"name": name, "spec": spec,
+                                   "payload": payload})
+            return {"id": "job-1", "name": name, "spec": spec,
+                    "kind": kind, "payload": payload}
+
+        def remove(self, job_id):
             return True
 
-    async def _run():
-        sched = _Sched()
-        ok = R.ensure_schedule(sched)
-        await asyncio.sleep(0.1)
-        return ok, sched
-
-    ok, sched = asyncio.run(_run())
-    assert ok is True
+    sched = _Sched()
+    assert R.ensure_schedule(sched) is True
     assert len(sched.scheduled) == 1
-    assert sched.scheduled[0]["task_id"] == "regulatory-daily"
+    assert sched.scheduled[0]["payload"]["tool"] == \
+        R.REGCHECK_TICK_TOOL
     _assert_silent()
 
 

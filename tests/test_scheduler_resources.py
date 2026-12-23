@@ -1,26 +1,20 @@
-"""Scheduler resource-aware execution: heavy tasks defer under pressure.
+"""Canonical scheduler resource-aware execution: heavy jobs defer.
 
-The Scheduler (L4) never imports nomorals.os (L6); the resource advisor is
-injected via the ``resources`` constructor kwarg and only needs to satisfy
-the ``consult()`` protocol.  These tests use a deterministic stub advisor
-so pressure is scripted, not sampled.
+Wave 16: rewritten from the legacy user scheduler onto the canonical
+agent scheduler (same doctrine): the resource advisor is injected via
+the ``resources`` constructor kwarg and only needs the ``consult()``
+protocol.  Deterministic stub advisor — pressure is scripted.
 """
 
-import asyncio
-import json
 import time
 import unittest
+from types import SimpleNamespace
 
-from nomorals.scheduler.scheduler import (
-    HEAVY_WEIGHT_THRESHOLD,
-    Scheduler,
-)
+from nomorals.agents.scheduler import HEAVY_WEIGHT_THRESHOLD, Scheduler
 from nomorals.storage.db import Database
 
 
 class StubAdvisor:
-    """Duck-typed ResourceManager stand-in with a scripted consult()."""
-
     def __init__(self, *, ok=True, throttled=False, reasons=None):
         self.ok = ok
         self.throttled = throttled
@@ -29,225 +23,189 @@ class StubAdvisor:
 
     def consult(self, mission=None):
         self.calls += 1
-        return {
-            "ok": self.ok,
-            "throttled": self.throttled,
-            "reasons": list(self.reasons),
-            "pressure": {"overall": 0.9 if self.throttled else 0.1},
-            "sample": {},
-        }
+        return {"ok": self.ok, "throttled": self.throttled,
+                "reasons": list(self.reasons),
+                "pressure": {"overall": 0.9 if self.throttled else 0.1},
+                "sample": {}}
 
 
 class ExplodingAdvisor:
-    """An advisor that raises: the tick must survive it."""
-
-    def consult(self, mission=None):  # noqa: D102 - test stub
+    def consult(self, mission=None):
         raise RuntimeError("boom")
 
 
 def _make_scheduler(advisor=None):
     db = Database(":memory:")
-    sched = Scheduler(db, resources=advisor)
+    db.migrate()
     calls = []
 
-    async def handler(**kwargs):
-        calls.append(kwargs)
+    class _Tools:
+        def call(self, tool, capabilities=None, **args):
+            calls.append(tool)
+            return SimpleNamespace(ok=True, value={"ok": True},
+                                   error=None)
 
-    sched.register_action("test_action", handler)
+    ctx = SimpleNamespace(db=db, tools=_Tools(),
+                          settings=SimpleNamespace(), extras={})
+    sched = Scheduler(ctx, resources=advisor)
+    sched.notifier = SimpleNamespace(
+        publish=lambda *a, **k: {"delivered": True})
     return sched, db, calls
 
 
+def _due_job(sched, db, name, **kw):
+    job = sched.add(name, "every 1h", "tool", {"tool": "echo"}, **kw)
+    with db.transaction():
+        db.execute("UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
+                   (time.time() - 1, job["id"]))
+    return job
+
+
 class TestResourceGating(unittest.TestCase):
-    def test_light_one_time_runs_under_pressure(self):
-        sched, _db, calls = _make_scheduler(
-            StubAdvisor(throttled=True, reasons=["thermal state warm"])
-        )
-        asyncio.run(sched.schedule_once(None, time.time() - 1, "test_action"))
-        sched._tick()
+    def test_light_job_runs_under_pressure(self):
+        sched, db, calls = _make_scheduler(
+            StubAdvisor(throttled=True, reasons=["thermal state warm"]))
+        _due_job(sched, db, "light")
+        sched.tick()
         self.assertEqual(len(calls), 1)
 
-    def test_heavy_one_time_deferred_under_throttle(self):
-        advisor = StubAdvisor(throttled=True, reasons=["thermal state warm"])
+    def test_heavy_job_deferred_under_throttle(self):
+        advisor = StubAdvisor(throttled=True,
+                              reasons=["thermal state warm"])
         sched, db, calls = _make_scheduler(advisor)
-        task = asyncio.run(
-            sched.schedule_once(None, time.time() - 1, "test_action", heavy=True)
-        )
-        sched._tick()
+        job = _due_job(sched, db, "heavy", heavy=True)
+        sched.tick()
         self.assertEqual(calls, [])
-        # Not dropped: still pending in the DB, deferral counted.
         row = db.query(
-            "SELECT status FROM scheduled_tasks WHERE task_id = ?", (task.task_id,)
-        )[0]
-        self.assertEqual(row["status"], "pending")
-        self.assertEqual(sched.deferral_counts.get(task.task_id), 1)
-        # One consult per tick even with several due tasks.
-        self.assertEqual(advisor.calls, 1)
+            "SELECT enabled, next_run FROM schedule_jobs WHERE id = ?",
+            (job["id"],))[0]
+        self.assertTrue(row["enabled"])  # not dropped
+        self.assertLess(row["next_run"], time.time())  # still due
+        self.assertEqual(sched._deferrals.get(job["id"]), 1)
+        self.assertEqual(advisor.calls, 1)  # one consult per tick
 
-    def test_heavy_task_picked_up_when_pressure_eases(self):
-        advisor = StubAdvisor(throttled=True, reasons=["cpu pressure 0.80 >= throttle"])
+    def test_heavy_job_picked_up_when_pressure_eases(self):
+        advisor = StubAdvisor(throttled=True, reasons=["cpu pressure"])
         sched, db, calls = _make_scheduler(advisor)
-        task = asyncio.run(
-            sched.schedule_once(None, time.time() - 1, "test_action", heavy=True)
-        )
-        sched._tick()
+        job = _due_job(sched, db, "heavy", heavy=True)
+        sched.tick()
         self.assertEqual(calls, [])
-        # Pressure eases -> next tick runs it.
         advisor.throttled = False
         advisor.reasons = []
-        sched._tick()
+        sched.tick()
         self.assertEqual(len(calls), 1)
-        row = db.query(
-            "SELECT status FROM scheduled_tasks WHERE task_id = ?", (task.task_id,)
-        )[0]
-        self.assertEqual(row["status"], "completed")
+        # Deferral cleared on fire.
+        self.assertNotIn(job["id"], sched._deferrals)
 
     def test_critical_ok_false_defers_heavy_light_still_runs(self):
-        advisor = StubAdvisor(ok=False, reasons=["battery 10% <= minimum 15%"])
-        sched, _db, calls = _make_scheduler(advisor)
-        light = asyncio.run(sched.schedule_once(None, time.time() - 1, "test_action"))
-        heavy = asyncio.run(
-            sched.schedule_once(None, time.time() - 1, "test_action", heavy=True)
-        )
-        sched._tick()
+        advisor = StubAdvisor(ok=False,
+                              reasons=["battery 10% <= minimum 15%"])
+        sched, db, calls = _make_scheduler(advisor)
+        light = _due_job(sched, db, "light")
+        heavy = _due_job(sched, db, "heavy", heavy=True)
+        sched.tick()
         self.assertEqual(len(calls), 1)
-        self.assertEqual(sched.deferral_counts.get(heavy.task_id), 1)
-        self.assertIsNone(sched.deferral_counts.get(light.task_id))
+        self.assertEqual(sched._deferrals.get(heavy["id"]), 1)
+        self.assertIsNone(sched._deferrals.get(light["id"]))
 
     def test_weight_threshold_marks_heavy(self):
-        advisor = StubAdvisor(throttled=True, reasons=["cpu pressure high"])
-        sched, _db, calls = _make_scheduler(advisor)
-        heavy = asyncio.run(
-            sched.schedule_once(
-                None, time.time() - 1, "test_action",
-                weight=HEAVY_WEIGHT_THRESHOLD + 1.0,
-            )
-        )
-        feather = asyncio.run(
-            sched.schedule_once(
-                None, time.time() - 1, "test_action", weight=0.5
-            )
-        )
-        sched._tick()
-        self.assertEqual(len(calls), 1)  # only the light one ran
-        self.assertEqual(sched.deferral_counts.get(heavy.task_id), 1)
-        self.assertIsNone(sched.deferral_counts.get(feather.task_id))
-
-    def test_reminder_default_light_runs_under_pressure(self):
-        sched, _db, calls = _make_scheduler(
-            StubAdvisor(throttled=True, reasons=["memory pressure 0.85 >= throttle"])
-        )
-        reminder = asyncio.run(
-            sched.create_reminder(
-                "drink water", time.time() - 1, "u1", action="test_action"
-            )
-        )
-        self.assertFalse(reminder.metadata["heavy"])
-        sched._tick()
+        advisor = StubAdvisor(throttled=True, reasons=["cpu pressure"])
+        sched, db, calls = _make_scheduler(advisor)
+        heavy = _due_job(sched, db, "heavy",
+                         weight=HEAVY_WEIGHT_THRESHOLD + 1.0)
+        feather = _due_job(sched, db, "feather", weight=0.5)
+        sched.tick()
         self.assertEqual(len(calls), 1)
+        self.assertEqual(sched._deferrals.get(heavy["id"]), 1)
+        self.assertIsNone(sched._deferrals.get(feather["id"]))
 
-    def test_heavy_reminder_marked_heavy_defers(self):
-        sched, _db, calls = _make_scheduler(
-            StubAdvisor(throttled=True, reasons=["thermal state hot"])
-        )
-        reminder = asyncio.run(
-            sched.create_reminder(
-                "big report", time.time() - 1, "u1", heavy=True
-            )
-        )
-        sched._tick()
-        self.assertEqual(calls, [])
-        self.assertEqual(sched.deferral_counts.get(reminder.task_id), 1)
+    def test_message_job_default_light_runs_under_pressure(self):
+        # The reminder equivalent: a message job is light by default.
+        sched, db, calls = _make_scheduler(
+            StubAdvisor(throttled=True, reasons=["memory pressure"]))
+        job = sched.add("reminder: drink water", "every 1h", "message",
+                        {"text": "drink water"})
+        with db.transaction():
+            db.execute(
+                "UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
+                (time.time() - 1, job["id"]))
+        row = db.query("SELECT heavy FROM schedule_jobs WHERE id = ?",
+                       (job["id"],))[0]
+        self.assertFalse(row["heavy"])
+        sched.tick()
+        self.assertNotIn(job["id"], sched._deferrals)
 
     def test_heavy_cron_deferred_without_advancing(self):
         advisor = StubAdvisor(throttled=True, reasons=["metered network"])
         sched, db, calls = _make_scheduler(advisor)
-        job = asyncio.run(
-            sched.schedule_cron(None, "0 9 * * *", "test_action", heavy=True)
-        )
-        db.execute(
-            "UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
-            (time.time() - 1, job.task_id),
-        )
-        next_run_before = db.query(
-            "SELECT next_run, run_count FROM cron_jobs WHERE task_id = ?",
-            (job.task_id,),
-        )[0]
-        sched._tick()
+        job = sched.add("heavy cron", "cron 0 9 * * *", "tool",
+                        {"tool": "echo"}, heavy=True)
+        due = time.time() - 1
+        with db.transaction():
+            db.execute("UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
+                       (due, job["id"]))
+        sched.tick()
         self.assertEqual(calls, [])
         after = db.query(
-            "SELECT next_run, run_count FROM cron_jobs WHERE task_id = ?",
-            (job.task_id,),
-        )[0]
-        # Deferred cron keeps its schedule: next_run untouched, no run counted.
-        self.assertEqual(after["next_run"], next_run_before["next_run"])
-        self.assertEqual(after["run_count"], 0)
-        # Pressure eases -> cron fires and advances normally.
+            "SELECT next_run FROM schedule_jobs WHERE id = ?",
+            (job["id"],))[0]
+        self.assertEqual(after["next_run"], due)  # untouched
         advisor.throttled = False
         advisor.reasons = []
-        sched._tick()
+        sched.tick()
         self.assertEqual(len(calls), 1)
         fired = db.query(
-            "SELECT run_count FROM cron_jobs WHERE task_id = ?", (job.task_id,)
-        )[0]
-        self.assertEqual(fired["run_count"], 1)
+            "SELECT next_run FROM schedule_jobs WHERE id = ?",
+            (job["id"],))[0]
+        self.assertGreater(fired["next_run"], due)  # advanced
 
     def test_no_advisor_runs_everything_ungated(self):
-        sched, _db, calls = _make_scheduler(None)  # backwards compatible
-        asyncio.run(sched.schedule_once(None, time.time() - 1, "test_action", heavy=True))
-        sched._tick()
+        sched, db, calls = _make_scheduler(None)
+        _due_job(sched, db, "heavy", heavy=True)
+        sched.tick()
         self.assertEqual(len(calls), 1)
-        self.assertEqual(sched.deferral_counts, {})
+        self.assertEqual(sched._deferrals, {})
 
     def test_consult_failure_defers_heavy_but_tick_survives(self):
-        sched, _db, calls = _make_scheduler(ExplodingAdvisor())
-        asyncio.run(sched.schedule_once(None, time.time() - 1, "test_action", heavy=True))
-        asyncio.run(sched.schedule_once(None, time.time() - 1, "test_action"))
-        sched._tick()  # must not raise
-        self.assertEqual(len(calls), 1)  # light ran, heavy deferred
+        sched, db, calls = _make_scheduler(ExplodingAdvisor())
+        _due_job(sched, db, "heavy", heavy=True)
+        _due_job(sched, db, "light")
+        sched.tick()  # must not raise
+        self.assertEqual(len(calls), 1)
 
     def test_deferral_is_logged(self):
-        advisor = StubAdvisor(throttled=True, reasons=["thermal state warm"])
-        sched, _db, _calls = _make_scheduler(advisor)
-        task = asyncio.run(
-            sched.schedule_once(None, time.time() - 1, "test_action", heavy=True)
-        )
-        with self.assertLogs("nomorals.scheduler.scheduler", level="WARNING") as logs:
-            sched._tick()
+        advisor = StubAdvisor(throttled=True,
+                              reasons=["thermal state warm"])
+        sched, db, _calls = _make_scheduler(advisor)
+        job = _due_job(sched, db, "heavy", heavy=True)
+        with self.assertLogs("nomorals.agents.scheduler",
+                             level="WARNING") as logs:
+            sched.tick()
         output = "\n".join(logs.output)
-        self.assertIn(task.task_id, output)
-        self.assertIn("Deferring heavy", output)
+        self.assertIn(job["id"], output)
+        self.assertIn("deferring heavy", output)
         self.assertIn("thermal state warm", output)
 
-    def test_heavy_metadata_persists(self):
+    def test_heavy_weight_persist(self):
         sched, db, _calls = _make_scheduler()
-        task = asyncio.run(
-            sched.schedule_once(None, time.time() + 60, "test_action",
-                                heavy=True, weight=2.5)
-        )
+        job = sched.add("heavy", "every 1h", "tool", {"tool": "echo"},
+                        heavy=True, weight=2.5)
         row = db.query(
-            "SELECT metadata FROM scheduled_tasks WHERE task_id = ?", (task.task_id,)
-        )[0]
-        meta = json.loads(row["metadata"])
-        self.assertTrue(meta["heavy"])
-        self.assertEqual(meta["weight"], 2.5)
-        # And on the returned dataclass.
-        self.assertTrue(task.metadata["heavy"])
+            "SELECT heavy, weight FROM schedule_jobs WHERE id = ?",
+            (job["id"],))[0]
+        self.assertTrue(row["heavy"])
+        self.assertEqual(row["weight"], 2.5)
 
     def test_is_heavy_classification(self):
-        self.assertTrue(Scheduler._is_heavy({"heavy": True}))
-        self.assertTrue(Scheduler._is_heavy({"weight": HEAVY_WEIGHT_THRESHOLD}))
+        self.assertTrue(Scheduler._is_heavy({"heavy": 1}))
+        self.assertTrue(Scheduler._is_heavy(
+            {"weight": HEAVY_WEIGHT_THRESHOLD}))
         self.assertFalse(Scheduler._is_heavy({"weight": 0.5}))
         self.assertFalse(Scheduler._is_heavy({}))
-        self.assertFalse(Scheduler._is_heavy({"heavy": False, "weight": 0.0}))
-        self.assertFalse(Scheduler._is_heavy({"weight": "not-a-number"}))
-
-    def test_row_metadata_never_raises(self):
-        self.assertEqual(Scheduler._row_metadata({"metadata": None}), {})
-        self.assertEqual(Scheduler._row_metadata({"metadata": "garbage{"}), {})
-        self.assertEqual(Scheduler._row_metadata({}), {})
-        self.assertEqual(
-            Scheduler._row_metadata({"metadata": {"heavy": True}}), {"heavy": True}
-        )
+        self.assertFalse(Scheduler._is_heavy(
+            {"heavy": 0, "weight": 0.0}))
+        self.assertFalse(Scheduler._is_heavy(
+            {"weight": "not-a-number"}))
 
 
 if __name__ == "__main__":

@@ -1036,29 +1036,21 @@ class SyntheticTransport:
             "trailer": {"youtube_id": "synthetic"}}]
 
 
-class _MemoryDB:
-    """SQLite in-memory DB with the Database execute/query API."""
+def _MemoryDB() -> Any:
+    """Ephemeral favorites namespace DB (wave 16 convergence alias).
 
-    def __init__(self) -> None:
-        """Open an isolated in-memory database."""
-        import sqlite3
-
-        self._conn = sqlite3.connect(":memory:",
-                                     check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._lock = threading.Lock()
-
-    def execute(self, sql: str, params: tuple = ()) -> Any:
-        """Execute one statement (thread-safe)."""
-        with self._lock:
-            cur = self._conn.execute(sql, params)
-            self._conn.commit()
-            return cur
-
-    def query(self, sql: str, params: tuple = ()) -> list[Any]:
-        """Query rows as dict-like records (thread-safe)."""
-        with self._lock:
-            return self._conn.execute(sql, params).fetchall()
+    Was a private anonymous in-memory SQLite class — a shadow store
+    with no name or provenance. It is now the memory department's
+    canonical :class:`nomorals.memory.namespaces.NamespaceDB` under
+    the ``anime.favorites`` namespace: same Database execute/query
+    shape (rows as dicts, a superset of the old row shape), plus
+    provenance and registry visibility. Imported lazily so the
+    department's import graph stays light.
+    """
+    from ..core.namespaces import NamespaceDB
+    return NamespaceDB(
+        "anime.favorites", purpose="anime favorites synthetic proof",
+        created_by="nomorals.anime.department", parent="memory")
 
 
 def build_service(*, transport: Any = None,

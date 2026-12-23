@@ -22,14 +22,29 @@ model as an executor:
 * **Failure isolation** — a raising job lands in its own future;
   other lanes and keys keep moving.
 
+Wave 16 — department pools ride the farm: a
+:class:`PriorityLaneExecutor` is now an *adapter* over the shared
+:class:`VirtualCPUFarm` by default, so every existing department
+pool (132 construction sites) executes on its department virtual
+core instead of spawning private threads, with identical pool
+semantics (concurrency cap, interactive reserve, per-key FIFO,
+aging, per-lane backpressure) enforced by the adapter before
+dispatch.  Per-department opt-out (``farm=False`` constructor arg,
+``NM_DEPT_FARM=off``, ``NM_DEPT_FARM_ONLY=`` / ``NM_DEPT_FARM_EXCLUDE=``)
+and honest private-thread fallback when the farm cannot be built or
+dies keep every department sovereign — Devon is never caged by the
+farm, and a department that wants its own threads keeps them.
+
 Standalone: ``python -m nomorals.core.lanes`` runs a self-proof
 (concurrency, ordering, priority jump) and prints the result.
 """
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
+import weakref
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -38,6 +53,8 @@ __all__ = [
     "INTERACTIVE", "STANDARD", "BACKGROUND", "IDLE", "IDLE_CATEGORIES",
     "LaneFull", "PriorityLaneExecutor", "default_workers",
     "default_reserve", "VirtualCore", "VirtualCPUFarm",
+    "get_shared_farm", "peek_shared_farm", "shutdown_shared_farm",
+    "department_pool_stats", "department_farm_mode",
 ]
 
 #: Lane priorities; lower runs first.  Any int is accepted.
@@ -155,6 +172,11 @@ class _Job:
     kwargs: dict
     future: Future
     enqueued_at: float
+    label: str = ""
+    category: str = ""          # idle category when priority >= IDLE
+    slot: bool = True           # consumes a pool concurrency slot
+    started: bool = False
+    accounted: bool = True      # False for internal idle-slice jobs
 
 
 @dataclass
@@ -167,8 +189,107 @@ class _LaneStats:
     wait_max_s: float = 0.0
 
 
+_POOL_SEQ_LOCK = threading.Lock()
+_POOL_SEQ = 0
+
+
+def _next_pool_uid() -> int:
+    global _POOL_SEQ
+    with _POOL_SEQ_LOCK:
+        _POOL_SEQ += 1
+        return _POOL_SEQ
+
+
+def _env_list(name: str) -> set[str]:
+    return {part.strip().lower() for part in
+            os.environ.get(name, "").split(",") if part.strip()}
+
+
+def department_farm_mode(department: str = "") -> tuple[bool, str]:
+    """Auto-mode farm decision for one department (owner sovereignty).
+
+    Default: farm — departments feed the shared virtual cores
+    instead of spawning private threads.  The owner can flip the
+    whole system private (``NM_DEPT_FARM=off``), restrict migration
+    to an opt-in list (``NM_DEPT_FARM_ONLY=accounts,finance``), or
+    exempt named departments (``NM_DEPT_FARM_EXCLUDE=...``).  An
+    explicit ``farm=`` constructor argument beats all of these."""
+    dept = str(department or "").strip().lower()
+    mode = os.environ.get("NM_DEPT_FARM", "").strip().lower()
+    if mode in ("0", "off", "no", "false", "private", "none"):
+        return False, "NM_DEPT_FARM=off (owner kill switch)"
+    only = _env_list("NM_DEPT_FARM_ONLY")
+    if only and dept not in only:
+        return False, f"not in NM_DEPT_FARM_ONLY opt-in list"
+    if dept and dept in _env_list("NM_DEPT_FARM_EXCLUDE"):
+        return False, "in NM_DEPT_FARM_EXCLUDE opt-out list"
+    return True, "shared farm (default)"
+
+
+def _derive_department(explicit: str, thread_name_prefix: str) -> str:
+    """Department identity for the virtual core / opt-in lists.
+
+    Explicit ``department=`` wins; else the pool's thread-name
+    prefix (``nm-accounts-dept`` -> ``accounts``); else the calling
+    module (``nomorals.finance.department`` -> ``finance``), so all
+    132 existing construction sites get a stable identity with no
+    call-site edits."""
+    if explicit:
+        return str(explicit).strip().lower()
+    prefix = str(thread_name_prefix or "").strip().lower()
+    if prefix not in ("", "nm-lane", "lane", "nm"):
+        name = prefix[3:] if prefix.startswith("nm-") else prefix
+        for suffix in ("-department", "-dept", "-lane", "-owner",
+                       "-batch", "-qa"):
+            if name.endswith(suffix) and len(name) > len(suffix):
+                name = name[: -len(suffix)]
+                break
+        if name:
+            return name
+    frame = sys._getframe(1)
+    try:
+        while frame is not None:
+            module = str(frame.f_globals.get("__name__", ""))
+            if module != __name__ and not module.startswith(
+                    "nomorals.core.lanes"):
+                parts = module.split(".")
+                if parts[0] == "nomorals" and len(parts) > 1:
+                    return parts[1]
+                return parts[-1] or "default"
+            frame = frame.f_back
+    finally:
+        del frame
+    return "default"
+
+
 class PriorityLaneExecutor:
-    """Concurrent executor with priority lanes and per-key FIFO."""
+    """Concurrent executor with priority lanes and per-key FIFO.
+
+    Wave 16 adapter: by default this pool has **no private
+    threads** — it enforces its own semantics (``workers``
+    concurrency cap, interactive reserve, per-key FIFO, aging,
+    per-lane ``max_pending`` backpressure) in its queue, then
+    dispatches eligible jobs onto the shared
+    :class:`VirtualCPUFarm` department virtual core
+    (``dept:<department>``, stride-weighted by pool cap).  Owner
+    (INTERACTIVE) jobs dispatch to the farm's reserved owner lane
+    and bypass a full pool cap — the owner never waits behind
+    standard/background saturation — except in an explicitly
+    serial pool (``workers=1, interactive_reserve=0``), where
+    serial execution is the department's own correctness
+    invariant, and except behind an earlier same-key job, where
+    FIFO is the invariant.  Keys are namespaced per pool instance
+    on the farm, so two departments using ``key="chat-1"`` never
+    serialise against each other.
+
+    ``farm=False`` keeps private threads (per-department opt-out);
+    ``farm=True`` forces the shared farm; ``farm=<VirtualCPUFarm>``
+    injects a farm; ``farm_factory=`` is a construction seam.  If
+    the farm cannot be built, or dies under a live pool, the pool
+    falls back to private threads and says so in
+    :meth:`stats` (``backend="private-fallback"`` + reason) —
+    work is never lost and farm semantics are never faked.
+    ``shutdown()`` never shuts down the shared farm."""
 
     def __init__(
         self,
@@ -180,6 +301,9 @@ class PriorityLaneExecutor:
         thread_name_prefix: str = "nm-lane",
         tune: Any = None,
         settings: Any = None,
+        department: str = "",
+        farm: Any = None,
+        farm_factory: Callable[..., Any] | None = None,
     ) -> None:
         # Sizing precedence: explicit constructor args → env pins
         # (NM_LANES_WORKERS / NM_LANES_INTERACTIVE_RESERVE) → tune /
@@ -214,29 +338,140 @@ class PriorityLaneExecutor:
             sizing = _tune_sizing(tune, settings)
             aging_s = float(getattr(sizing, "aging_s", 5.0) or 5.0)
         self.aging_s = max(0.0, float(aging_s))
+        self.thread_name_prefix = thread_name_prefix
+        self.department = _derive_department(
+            department, thread_name_prefix)
+        self._uid = _next_pool_uid()
         self._cond = threading.Condition()
         self._pending: list[_Job] = []
         self._running_keys: set[str] = set()
-        self._running = 0
-        self._running_by_lane: dict[int, int] = {}
+        self._running = 0           # cap slots dispatched/running
+        self._owner_running = 0     # owner-lane bypass jobs
+        self._executing = 0
+        self._dispatched_by_lane: dict[int, int] = {}
         self._seq = 0
         self._shutdown = False
         self._stats: dict[int, _LaneStats] = {}
+        self._threads: list[threading.Thread] = []
+        # -- backend selection: farm adapter vs private threads ----
+        self._farm: Any = None
+        self._shared_lease = False
+        self.fallback_reason = ""
+        self.backend_reason = ""
+        if farm is False:
+            self.backend = "private"
+            self.backend_reason = "farm=False (department opt-out)"
+        elif farm is not None and farm is not True:
+            self._farm = farm
+            self.backend = "farm"
+            self.backend_reason = "injected VirtualCPUFarm"
+        elif farm_factory is not None:
+            try:
+                self._farm = farm_factory()
+                self.backend = "farm"
+                self.backend_reason = "farm_factory"
+            except Exception as exc:  # noqa: BLE001 - honest fallback
+                self.backend = "private-fallback"
+                self.fallback_reason = f"{type(exc).__name__}: {exc}"
+        else:
+            use_farm, reason = (True, "farm=True (forced)") \
+                if farm is True else department_farm_mode(self.department)
+            self.backend_reason = reason
+            if use_farm:
+                try:
+                    self._farm = get_shared_farm()
+                    self._shared_lease = True
+                    self.backend = "farm"
+                except Exception as exc:  # noqa: BLE001 - fallback
+                    self.backend = "private-fallback"
+                    self.fallback_reason = \
+                        f"{type(exc).__name__}: {exc}"
+            else:
+                self.backend = "private"
+        if self.backend == "farm":
+            # Department virtual core: unbounded pending here —
+            # backpressure is this adapter's per-lane bound, and
+            # dispatch is capped by `workers`, so the farm queue
+            # for one department stays shallow by construction.
+            try:
+                core = self._farm.core(f"dept:{self.department}",
+                                       max_pending=0)
+                core.max_pending = 0
+            except Exception as exc:  # noqa: BLE001 - honest fallback
+                self.backend = "private-fallback"
+                self.fallback_reason = f"{type(exc).__name__}: {exc}"
+                self._farm = None
+                if self._shared_lease:
+                    self._shared_lease = False
+                    release_shared_farm()
+        if self.backend != "farm":
+            self._start_private_threads()
+        _register_pool(self)
+
+    # -- backend helpers ----------------------------------------------
+    @property
+    def using_farm(self) -> bool:
+        return self.backend == "farm" and self._farm is not None
+
+    @property
+    def farm_vcore(self) -> str:
+        return f"dept:{self.department}"
+
+    def _start_private_threads(self) -> None:
         self._threads = [
             threading.Thread(target=self._worker, daemon=True,
-                             name=f"{thread_name_prefix}-{i}")
+                             name=f"{self.thread_name_prefix}-{i}")
             for i in range(self.workers)
         ]
         for t in self._threads:
             t.start()
 
+    def _convert_to_private(self, reason: str,
+                            requeue: list[_Job]) -> None:
+        """Farm died under a live pool: private threads take over.
+
+        ``requeue`` jobs were dispatched toward the farm but never
+        accepted by it; they return to the head of the queue in
+        submission order.  Jobs the farm already accepted finish
+        there; their completion notifies the private workers."""
+        with self._cond:
+            if self.backend == "farm":
+                self.backend = "private-fallback"
+                self.fallback_reason = reason
+                _cumulative("fallback_conversions", 1)
+                if self._shared_lease:
+                    self._shared_lease = False
+                    release_shared_farm()
+                self._farm = None
+                self._start_private_threads()
+            for job in sorted(requeue, key=lambda j: j.seq,
+                              reverse=True):
+                if job.slot:
+                    self._running -= 1
+                else:
+                    self._owner_running -= 1
+                self._dispatched_by_lane[job.priority] = max(
+                    0, self._dispatched_by_lane.get(job.priority, 0) - 1)
+                if job.key is not None:
+                    self._running_keys.discard(job.key)
+                self._pending.insert(0, job)
+            self._cond.notify_all()
+
     # -- submission --------------------------------------------------
     def submit(self, fn: Callable[..., Any], *args: Any,
                priority: int = STANDARD, key: str | None = None,
+               label: str = "", category: str = "",
                **kwargs: Any) -> Future:
         """Queue ``fn``; returns a Future.  Same ``key`` = FIFO serial,
         different keys = parallel.  ``priority`` is a lane constant
-        or any int (lower first)."""
+        or any int (lower first).  IDLE priority must carry a
+        useful-work ``category`` (see :data:`IDLE_CATEGORIES`) —
+        unlabelled idle work is refused, never busywork; prefer
+        :meth:`submit_idle` for cooperative preemptible idle work."""
+        if int(priority) >= IDLE and category not in IDLE_CATEGORIES:
+            raise ValueError(
+                f"idle work must be labelled with a category in "
+                f"{IDLE_CATEGORIES}, got {category!r}")
         with self._cond:
             if self._shutdown:
                 raise RuntimeError("PriorityLaneExecutor is shut down")
@@ -252,11 +487,112 @@ class PriorityLaneExecutor:
             job = _Job(seq=self._seq, priority=int(priority),
                        key=str(key) if key is not None else None,
                        fn=fn, args=args, kwargs=kwargs,
-                       future=Future(), enqueued_at=time.monotonic())
+                       future=Future(), enqueued_at=time.monotonic(),
+                       label=label or getattr(fn, "__name__", ""),
+                       category=category)
             self._pending.append(job)
             stats.submitted += 1
+            backend = self.backend
+            if backend != "farm":
+                self._cond.notify_all()
+        _cumulative(f"jobs_submitted_{'farm' if backend == 'farm' else 'private'}", 1)
+        if backend == "farm":
+            self._dispatch()
+        return job.future
+
+    def submit_idle(self, work: Any, *args: Any, category: str,
+                    label: str = "", key: str | None = None,
+                    **kwargs: Any) -> Future:
+        """Labelled, cooperative, preemptible idle work for this
+        department (prefetch/indexing/evals/learning/cache-warming/
+        speculative).  On the farm it fills otherwise-idle slices
+        and yields instantly to real work; it never consumes a
+        pool concurrency slot and never delays the owner.  On the
+        private fallback it runs in requeued IDLE-priority slices
+        — labelled and accounted either way."""
+        if category not in IDLE_CATEGORIES:
+            raise ValueError(
+                f"idle category {category!r} not in {IDLE_CATEGORIES}; "
+                "idle work must be labelled useful work")
+        gen = work(*args, **kwargs) if callable(work) else work
+        if not hasattr(gen, "__next__"):
+            raise TypeError("idle work must be cooperative (generator) "
+                            "so it can yield instantly to real work")
+        with self._cond:
+            if self._shutdown:
+                raise RuntimeError("PriorityLaneExecutor is shut down")
+            stats = self._stats.setdefault(IDLE, _LaneStats())
+            stats.submitted += 1
+            backend = self.backend
+        _cumulative(f"idle_submitted_{'farm' if backend == 'farm' else 'private'}", 1)
+        if backend == "farm" and self._farm is not None:
+            future = self._farm.submit_idle(
+                gen, category=category,
+                label=label or f"dept:{self.department}:{category}",
+                key=(f"pool{self._uid}:{key}" if key else None))
+
+            with self._cond:
+                self._dispatched_by_lane[IDLE] = \
+                    self._dispatched_by_lane.get(IDLE, 0) + 1
+
+            def _idle_done(f: Future) -> None:
+                with self._cond:
+                    self._dispatched_by_lane[IDLE] = max(
+                        0, self._dispatched_by_lane.get(IDLE, 0) - 1)
+                    s = self._stats.setdefault(IDLE, _LaneStats())
+                    if f.cancelled() or f.exception() is None:
+                        s.completed += 1
+                    else:
+                        s.failed += 1
+                    self._cond.notify_all()
+            future.add_done_callback(_idle_done)
+            return future
+        # Private fallback: slice + requeue at IDLE priority.
+        future = Future()
+
+        def _slice() -> None:
+            deadline = time.monotonic() + 0.005
+            try:
+                while True:
+                    try:
+                        next(gen)
+                    except StopIteration as done:
+                        if not future.done():
+                            future.set_result(done.value)
+                        with self._cond:
+                            self._stats[IDLE].completed += 1
+                            self._cond.notify_all()
+                        return
+                    if time.monotonic() >= deadline:
+                        break
+            except BaseException as exc:  # noqa: BLE001 - own future
+                if not future.done():
+                    future.set_exception(exc)
+                with self._cond:
+                    self._stats[IDLE].failed += 1
+                    self._cond.notify_all()
+                return
+            if not future.cancelled():
+                # Bypass submit(): pool may be shutting down, but
+                # accepted idle work still drains like queued work.
+                with self._cond:
+                    self._seq += 1
+                    self._pending.append(_Job(
+                        seq=self._seq, priority=IDLE, key=key,
+                        fn=_slice, args=(), kwargs={},
+                        future=Future(), enqueued_at=time.monotonic(),
+                        label=label or category, category=category, accounted=False))
+                    self._cond.notify_all()
+
+        with self._cond:
+            self._seq += 1
+            self._pending.append(_Job(
+                seq=self._seq, priority=IDLE, key=key, fn=_slice,
+                args=(), kwargs={}, future=Future(),
+                enqueued_at=time.monotonic(),
+                label=label or category, category=category, accounted=False))
             self._cond.notify_all()
-            return job.future
+        return future
 
     def map(self, fn: Callable[[Any], Any], items: Any, *,
             priority: int = STANDARD,
@@ -269,83 +605,220 @@ class PriorityLaneExecutor:
 
     # -- scheduling ----------------------------------------------------
     def _effective(self, job: _Job, now: float) -> float:
-        if not self.aging_s:
+        if not self.aging_s or job.priority <= INTERACTIVE:
             return float(job.priority)
         waited = max(0.0, now - job.enqueued_at)
-        # Aging lifts a job at most to just above interactive, so a
-        # starved background job eventually runs but never jumps the
-        # owner lane itself.
-        return max(float(INTERACTIVE) + 0.5,
-                   job.priority - waited / self.aging_s) \
-            if job.priority > INTERACTIVE else float(job.priority)
+        # Aging lifts background at most to just above interactive,
+        # and idle at most to background: starved work eventually
+        # runs, but never jumps the owner (or, for idle, real work).
+        cap = float(BACKGROUND) if job.priority >= IDLE \
+            else float(INTERACTIVE) + 0.5
+        return max(cap, job.priority - waited / self.aging_s)
 
-    def _pick(self) -> _Job | None:
+    def _purge_cancelled_locked(self) -> None:
+        kept = []
+        for job in self._pending:
+            if job.future.cancelled():
+                self._stats.setdefault(
+                    job.priority, _LaneStats()).completed += 1
+            else:
+                kept.append(job)
+        self._pending = kept
+
+    def _eligible_locked(self, job: _Job, *, for_dispatch: bool) -> bool:
+        if job.key is not None and job.key in self._running_keys:
+            return False
+        if for_dispatch:
+            if self._running >= self.workers:
+                # Owner bypass: INTERACTIVE never waits behind
+                # non-owner saturation — unless this pool is
+                # explicitly serial (workers=1, reserve=0), the
+                # department's own invariant.  Owner work already
+                # filling the cap still bounds owner concurrency
+                # (an owner batch keeps its width; it queues
+                # behind owner work, never behind background).
+                # Same-key FIFO is checked by the caller's
+                # first-for-key scan.
+                owner_dispatched = sum(
+                    n for prio, n in self._dispatched_by_lane.items()
+                    if prio <= INTERACTIVE)
+                if not (job.priority <= INTERACTIVE
+                        and owner_dispatched < self.workers
+                        and not (self.workers == 1
+                                 and self.interactive_reserve == 0)):
+                    return False
+            elif (job.priority >= BACKGROUND
+                    and self.interactive_reserve
+                    and self._running
+                    >= self.workers - self.interactive_reserve):
+                return False  # reserve slot stays free for owner
+        elif (job.priority >= BACKGROUND and self.interactive_reserve
+                and self._running
+                >= self.workers - self.interactive_reserve):
+            return False
+        return True
+
+    def _pick_locked(self, *, for_dispatch: bool) -> _Job | None:
+        self._purge_cancelled_locked()
         now = time.monotonic()
         first_for_key: set[str] = set()
         best: _Job | None = None
         best_rank: tuple | None = None
         for job in self._pending:  # submission order = FIFO per key
             if job.key is not None:
-                if job.key in self._running_keys:
-                    continue
                 if job.key in first_for_key:
                     continue  # an earlier same-key job goes first
                 first_for_key.add(job.key)
-            if job.future.cancelled():
+            if not self._eligible_locked(job, for_dispatch=for_dispatch):
                 continue
-            # Reserve: background never occupies the last workers.
-            if job.priority >= BACKGROUND and self.interactive_reserve:
-                if self._running >= self.workers - self.interactive_reserve:
-                    continue
             rank = (self._effective(job, now), job.seq)
             if best_rank is None or rank < best_rank:
                 best, best_rank = job, rank
         return best
 
+    def _dispatch(self) -> None:
+        """Move eligible queued jobs onto the farm (farm backend).
+
+        Triggered on submit and on every completion — no dispatcher
+        thread.  Fast path: a full cap with no owner work queued
+        costs O(1), so batch submission stays cheap."""
+        while True:
+            with self._cond:
+                if self.backend != "farm" or self._farm is None:
+                    self._cond.notify_all()
+                    return
+                if (self._running >= self.workers
+                        and not any(j.priority <= INTERACTIVE
+                                    for j in self._pending)):
+                    return
+                job = self._pick_locked(for_dispatch=True)
+                if job is None:
+                    return
+                self._pending.remove(job)
+                job.slot = self._running < self.workers
+                if job.slot:
+                    self._running += 1
+                else:
+                    self._owner_running += 1
+                self._dispatched_by_lane[job.priority] = \
+                    self._dispatched_by_lane.get(job.priority, 0) + 1
+                if job.key is not None:
+                    self._running_keys.add(job.key)
+                farm = self._farm
+            # Submit outside the pool lock: farm enqueue is quick,
+            # but a dying farm must not wedge pool accounting.
+            farm_key = (f"pool{self._uid}:{job.key}"
+                        if job.key is not None else None)
+            try:
+                if job.priority <= INTERACTIVE:
+                    farm.submit_owner(
+                        self._execute, job, key=farm_key,
+                        label=f"dept:{self.department}:{job.label}")
+                elif job.priority >= IDLE:
+                    farm.submit(
+                        self._execute, job, vcore=f"idle:{job.category}",
+                        priority=job.priority, key=farm_key,
+                        label=job.label or job.category,
+                        kind=f"idle:{job.category}", max_pending=0)
+                else:
+                    farm.submit(
+                        self._execute, job, vcore=self.farm_vcore,
+                        priority=job.priority, key=farm_key,
+                        label=job.label,
+                        kind=f"dept:{self.department}", max_pending=0)
+            except LaneFull:
+                # Farm-side backpressure (should not happen with an
+                # unbounded dept core): requeue and retry shortly —
+                # accepted work is never dropped.
+                with self._cond:
+                    if job.slot:
+                        self._running -= 1
+                    else:
+                        self._owner_running -= 1
+                    self._dispatched_by_lane[job.priority] = max(
+                        0, self._dispatched_by_lane.get(
+                            job.priority, 0) - 1)
+                    if job.key is not None:
+                        self._running_keys.discard(job.key)
+                    self._pending.insert(0, job)
+                timer = threading.Timer(0.05, self._dispatch)
+                timer.daemon = True
+                timer.start()
+                return
+            except Exception as exc:  # noqa: BLE001 - farm died
+                self._convert_to_private(
+                    f"farm dispatch failed: {type(exc).__name__}: {exc}",
+                    [job])
+                return
+
     def _worker(self) -> None:
+        """Private-thread backend worker (opt-out / fallback)."""
         while True:
             with self._cond:
                 while True:
                     if self._shutdown and not self._pending:
                         return
-                    job = self._pick()
+                    job = self._pick_locked(for_dispatch=False)
                     if job is not None:
                         break
                     self._cond.wait(timeout=0.25)
                 self._pending.remove(job)
+                job.slot = True
                 self._running += 1
-                self._running_by_lane[job.priority] = \
-                    self._running_by_lane.get(job.priority, 0) + 1
+                self._dispatched_by_lane[job.priority] = \
+                    self._dispatched_by_lane.get(job.priority, 0) + 1
                 if job.key is not None:
                     self._running_keys.add(job.key)
-                stats = self._stats.setdefault(job.priority, _LaneStats())
-                wait = time.monotonic() - job.enqueued_at
-                stats.wait_total_s += wait
-                stats.wait_max_s = max(stats.wait_max_s, wait)
-            if not job.future.set_running_or_notify_cancel():
-                self._finish(job, failed=False)
-                continue
-            try:
-                result = job.fn(*job.args, **job.kwargs)
-            except BaseException as exc:  # isolation: own future only
+            self._execute(job)
+
+    def _execute(self, job: _Job) -> None:
+        """Run one dispatched job (farm thread or private thread)."""
+        with self._cond:
+            job.started = True
+            self._executing += 1
+            stats = self._stats.setdefault(job.priority, _LaneStats())
+            wait = time.monotonic() - job.enqueued_at
+            stats.wait_total_s += wait
+            stats.wait_max_s = max(stats.wait_max_s, wait)
+        if not job.future.set_running_or_notify_cancel():
+            self._finish(job, failed=False)
+            return
+        try:
+            result = job.fn(*job.args, **job.kwargs)
+        except BaseException as exc:  # isolation: own future only
+            if not job.future.done():
                 job.future.set_exception(exc)
-                self._finish(job, failed=True)
-            else:
+            self._finish(job, failed=True)
+        else:
+            if not job.future.done():
                 job.future.set_result(result)
-                self._finish(job, failed=False)
+            self._finish(job, failed=False)
 
     def _finish(self, job: _Job, *, failed: bool) -> None:
         with self._cond:
-            self._running -= 1
-            self._running_by_lane[job.priority] -= 1
+            if job.started:
+                self._executing -= 1
+            if job.slot:
+                self._running -= 1
+            else:
+                self._owner_running -= 1
+            self._dispatched_by_lane[job.priority] = max(
+                0, self._dispatched_by_lane.get(job.priority, 0) - 1)
             if job.key is not None:
                 self._running_keys.discard(job.key)
-            stats = self._stats.setdefault(job.priority, _LaneStats())
-            if failed:
-                stats.failed += 1
-            else:
-                stats.completed += 1
+            if job.accounted:
+                stats = self._stats.setdefault(job.priority, _LaneStats())
+                if failed:
+                    stats.failed += 1
+                else:
+                    stats.completed += 1
+            backend = self.backend
             self._cond.notify_all()
+        if job.accounted:
+            _cumulative(
+                f"jobs_completed_{'farm' if backend == 'farm' else 'private'}", 1)
+        if backend == "farm":
+            self._dispatch()
 
     # -- introspection / lifecycle ------------------------------------
     def stats(self) -> dict[str, Any]:
@@ -357,23 +830,66 @@ class PriorityLaneExecutor:
                     "failed": s.failed, "rejected": s.rejected,
                     "pending": sum(1 for j in self._pending
                                    if j.priority == prio),
-                    "running": self._running_by_lane.get(prio, 0),
+                    "running": self._dispatched_by_lane.get(prio, 0),
                     "wait_avg_s": round(
                         s.wait_total_s / s.submitted, 4) if s.submitted else 0.0,
                     "wait_max_s": round(s.wait_max_s, 4),
                 }
+            farm = self._farm
             return {"workers": self.workers,
                     "interactive_reserve": self.interactive_reserve,
                     "sizing_source": self.sizing_source,
-                    "running": self._running,
+                    "backend": self.backend,
+                    "backend_reason": self.backend_reason,
+                    "fallback_reason": self.fallback_reason or None,
+                    "department": self.department,
+                    "farm_vcore": self.farm_vcore
+                    if self.backend == "farm" else None,
+                    "farm_physical_threads": getattr(
+                        farm, "physical_threads", None)
+                    if farm is not None else None,
+                    "private_threads": sum(
+                        1 for t in self._threads if t.is_alive()),
+                    "thread_name_prefix": self.thread_name_prefix,
+                    "running": self._running + self._owner_running,
+                    "cap_slots_used": self._running,
+                    "owner_running": self._owner_running,
+                    "executing": self._executing,
                     "pending": len(self._pending), "lanes": lanes}
 
     def shutdown(self, wait: bool = True) -> None:
         with self._cond:
+            already = self._shutdown
             self._shutdown = True
+            backend = self.backend
             self._cond.notify_all()
+        if not already:
+            _mark_pool_closed(self._uid)
+            if self._shared_lease:
+                self._shared_lease = False
+                release_shared_farm()
+        if backend == "farm":
+            # Queued work drains onto the farm; the shared farm
+            # itself is never shut down by one department.
+            self._dispatch()
+            if wait:
+                with self._cond:
+                    while True:
+                        self._purge_cancelled_locked()
+                        if not self._pending and not (
+                                self._running + self._owner_running):
+                            break
+                        self._cond.wait(timeout=0.25)
+                        # A completion may have converted us to
+                        # private; then private threads drain it.
+                        if self.backend != "farm":
+                            break
+                if self.backend != "farm" and wait:
+                    for t in list(self._threads):
+                        t.join()
+            return
         if wait:
-            for t in self._threads:
+            for t in list(self._threads):
                 t.join()
 
     def __enter__(self) -> "PriorityLaneExecutor":
@@ -383,10 +899,12 @@ class PriorityLaneExecutor:
         self.shutdown()
 
 
+
 def _self_proof() -> int:
     """Standalone run: concurrency, per-key order, priority jump."""
     import time as _t
-    with PriorityLaneExecutor(workers=4, interactive_reserve=1) as ex:
+    with PriorityLaneExecutor(workers=4, interactive_reserve=1,
+                              department="core") as ex:
         start = _t.monotonic()
         futs = [ex.submit(lambda: _t.sleep(0.3), priority=BACKGROUND)
                 for _ in range(3)]
@@ -407,10 +925,6 @@ def _self_proof() -> int:
               f"{elapsed:.2f}s (serial would be 0.9s+), per-key FIFO "
               f"preserved, stats={ex.stats()}")
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(_self_proof())
 
 
 # ── Virtual CPU farm ─────────────────────────────────────────────────
@@ -512,6 +1026,15 @@ class VirtualCPUFarm:
     physical width.  Aging promotes waiting work band by band (idle
     caps at BACKGROUND, background caps below INTERACTIVE) so nothing
     starves, and the owner is never jumped.
+
+    ``elastic=True`` (the shared department farm) grows physical
+    threads on real demand — a deep queue, or every worker busy
+    with work still pending (the nested-submit / cross-department
+    blocking shape that deadlocks a fixed shared pool) — up to
+    ``max_physical_threads``.  Parked elastic threads cost no CPU;
+    utilization accounting integrates capacity over time so growth
+    never flatters or hides the busy %.  Fixed-width farms (tiny
+    host simulation, proofs) stay exactly fixed.
     """
 
     def __init__(
@@ -523,8 +1046,25 @@ class VirtualCPUFarm:
         default_max_pending: int = 1000,
         owner_overflow: bool = True,
         thread_name_prefix: str = "nm-vfarm",
+        elastic: bool = False,
+        max_physical_threads: int | None = None,
+        shrink_idle_s: float = 30.0,
     ) -> None:
         self.physical_threads = max(1, int(physical_threads))
+        self.initial_physical_threads = self.physical_threads
+        self.elastic = bool(elastic)
+        self.max_physical_threads = max(
+            self.physical_threads,
+            int(max_physical_threads) if max_physical_threads
+            else self.physical_threads)
+        if not self.elastic:
+            self.max_physical_threads = self.physical_threads
+        self.thread_name_prefix = thread_name_prefix
+        # Elastic threads beyond the initial width exit after this
+        # long parked with nothing pending (0 = never shrink), so
+        # a burst does not permanently inflate capacity accounting
+        # or thread memory.  They regrow on demand.
+        self.shrink_idle_s = max(0.0, float(shrink_idle_s))
         self.quantum_s = max(0.0005, float(quantum_s))
         self.aging_s = max(0.0, float(aging_s))
         self.default_max_pending = max(0, int(default_max_pending))
@@ -550,6 +1090,14 @@ class VirtualCPUFarm:
         self._idle_slices = 0
         self._waits: list[float] = []
         self._owner_waits: list[float] = []
+        self._running_workers = 0   # non-owner workers executing
+        self._spawned_elastic = 0
+        self._last_grow_at = 0.0
+        self._grow_timer: threading.Timer | None = None
+        # Capacity integral (thread-seconds) for honest busy % when
+        # elastic growth changes width mid-window.
+        self._capacity_thread_s = 0.0
+        self._capacity_last = self._started_at
         self.core("owner", max_pending=0)
         self.core("default")
         self._threads = [
@@ -622,6 +1170,7 @@ class VirtualCPUFarm:
             "backpressure_per_vcore": True,
             "idle_categories": list(IDLE_CATEGORIES),
             "borrow_capacity": "process-pool / mesh peers via BorrowFarm",
+            "elastic_growth": self.elastic,
             "physical_threads": self.physical_threads,
         }
 
@@ -724,10 +1273,14 @@ class VirtualCPUFarm:
                 cost=max(0.01, float(cost)), generator=generator,
                 cooperative=generator is not None)
             core.submitted += 1
-            # Owner overflow: reserved lane busy + owner submits again
-            # -> ephemeral thread now, never a queue behind anything.
+            # Owner overflow: reserved lane busy (or an owner job
+            # already queued for it — the enqueue/pick race) + owner
+            # submits again -> ephemeral thread now, never a queue
+            # behind anything.
             if (priority <= INTERACTIVE and self.owner_overflow
-                    and self._owner_running > 0
+                    and (self._owner_running > 0
+                         or any(j.priority <= INTERACTIVE
+                                for j in self._pending))
                     and not self._key_blocked_locked(job)
                     and not any(j.priority <= INTERACTIVE
                                 and j.key == job.key and job.key
@@ -744,7 +1297,105 @@ class VirtualCPUFarm:
             self._pending.append(job)
             core.pending.append(job)
             self._cond.notify_all()
+            self._maybe_grow_locked()
             return job.future
+
+    # -- elastic growth (shared department farm) ----------------------
+    def _capacity_locked(self, now: float) -> float:
+        self._capacity_thread_s += \
+            (now - self._capacity_last) * self.physical_threads
+        self._capacity_last = now
+        return self._capacity_thread_s
+
+    def _spawn_workers_locked(self, count: int) -> None:
+        self._capacity_locked(time.monotonic())
+        for _ in range(count):
+            if self.physical_threads >= self.max_physical_threads:
+                break
+            index = self.physical_threads
+            self.physical_threads += 1
+            if index >= len(self._worker_busy_s):
+                self._worker_busy_s.append(0.0)
+                self._worker_jobs.append(0)
+            self._spawned_elastic += 1
+            thread = threading.Thread(
+                target=self._worker, args=(index,), daemon=True,
+                name=f"{self.thread_name_prefix}-{index}")
+            self._threads.append(thread)
+            thread.start()
+        self._last_grow_at = time.monotonic()
+        self._cond.notify_all()
+
+    def _runnable_pending_locked(self) -> int:
+        """Pending real work a new worker could actually run:
+        not owner-lane work, not idle, not key-blocked behind a
+        running/held key, first job per key only.  Growing for
+        key-blocked work would spawn threads that can only park."""
+        seen: set[str] = set()
+        count = 0
+        for job in self._pending:
+            if (job.priority <= INTERACTIVE or job.priority >= IDLE
+                    or job.future.cancelled()):
+                continue
+            if job.key is not None:
+                if job.key in seen:
+                    continue
+                seen.add(job.key)
+                if (job.key in self._running_keys
+                        or job.key in self._held_keys):
+                    continue
+            count += 1
+        return count
+
+    def _maybe_grow_locked(self) -> None:
+        """Grow on real demand only: deep queue now, or every
+        worker busy with real work still pending (checked again
+        after a short timer, so a burst of short jobs does not
+        spawn threads it does not need, while blocked/nested work
+        — where no completion will ever trigger growth — still
+        gets a thread)."""
+        if (not self.elastic or self._shutdown
+                or self.physical_threads >= self.max_physical_threads):
+            return
+        pending_real = self._runnable_pending_locked()
+        if not pending_real:
+            return
+        now = time.monotonic()
+        if (pending_real >= max(4, self.physical_threads * 2)
+                and now - self._last_grow_at >= 0.005):
+            self._spawn_workers_locked(min(
+                8, max(1, pending_real // 2),
+                self.max_physical_threads - self.physical_threads))
+            return
+        if (self._running_workers >= self.physical_threads
+                and self._grow_timer is None):
+            timer = threading.Timer(0.01, self._grow_tick)
+            timer.daemon = True
+            self._grow_timer = timer
+            timer.start()
+
+    def _grow_tick(self) -> None:
+        with self._cond:
+            self._grow_timer = None
+            if (self._shutdown or not self.elastic
+                    or self.physical_threads
+                    >= self.max_physical_threads):
+                return
+            pending_real = self._runnable_pending_locked()
+            if not pending_real:
+                return
+            if self._running_workers >= self.physical_threads:
+                self._spawn_workers_locked(1)
+            # Still queued behind busy workers: keep checking —
+            # each tick adds at most one thread, so growth tracks
+            # sustained demand, not a momentary burst.
+            if (self._grow_timer is None
+                    and self.physical_threads
+                    < self.max_physical_threads):
+                timer = threading.Timer(0.01, self._grow_tick)
+                timer.daemon = True
+                self._grow_timer = timer
+                timer.start()
 
     def _key_blocked_locked(self, job: _FarmJob) -> bool:
         if job.key is None:
@@ -822,6 +1473,7 @@ class VirtualCPUFarm:
         return best
 
     def _worker(self, worker: int) -> None:
+        idle_since = time.monotonic()
         while True:
             with self._cond:
                 while True:
@@ -829,10 +1481,26 @@ class VirtualCPUFarm:
                         return
                     job = self._pick_locked(worker)
                     if job is not None:
+                        idle_since = time.monotonic()
                         break
                     if self._shutdown and worker == -1 and not any(
                             j.priority <= INTERACTIVE
                             for j in self._pending):
+                        return
+                    if (self.elastic and self.shrink_idle_s
+                            and worker >= self.initial_physical_threads
+                            and worker == self.physical_threads - 1
+                            and self.physical_threads
+                            > self.initial_physical_threads
+                            and not self._pending
+                            and time.monotonic() - idle_since
+                            >= self.shrink_idle_s):
+                        self._capacity_locked(time.monotonic())
+                        self.physical_threads -= 1
+                        current = threading.current_thread()
+                        self._threads = [th for th in self._threads
+                                         if th is not current]
+                        self._cond.notify_all()
                         return
                     self._cond.wait(timeout=0.25)
                 self._pending.remove(job)
@@ -846,6 +1514,8 @@ class VirtualCPUFarm:
                     self._held_keys.discard(job.key)
                 if worker == -1:
                     self._owner_running += 1
+                else:
+                    self._running_workers += 1
             self._run_job(job, worker)
 
     def _real_work_waiting_locked(self) -> bool:
@@ -912,6 +1582,8 @@ class VirtualCPUFarm:
                             self._idle_slices += 1
                         if worker == -1:
                             self._owner_running -= 1
+                        else:
+                            self._running_workers -= 1
                         if job.key is not None:
                             self._running_keys.discard(job.key)
                             self._held_keys.add(job.key)
@@ -958,10 +1630,50 @@ class VirtualCPUFarm:
                 self._owner_jobs += 1
             elif 0 <= worker < self.physical_threads:
                 self._worker_jobs[worker] += 1
+                self._running_workers -= 1
             if job.key is not None:
                 self._running_keys.discard(job.key)
                 self._held_keys.discard(job.key)
+            self._spawn_owner_overflow_locked()
             self._cond.notify_all()
+
+    def _spawn_owner_overflow_locked(self) -> None:
+        """Pending owner work + busy reserved lane -> overflow now.
+
+        Enqueue-time overflow cannot cover jobs dispatched from a
+        completion callback while the finishing job's key is still
+        held farm-side (department adapter dispatch): those queue
+        as pending owner jobs, and without this hook they would
+        wait for the reserved thread even though their key just
+        freed and overflow capacity exists — serialising owner
+        work that should run in parallel."""
+        if not self.owner_overflow or self._shutdown:
+            return
+        if self._owner_running <= 0:
+            return  # reserved lane free; its worker picks next
+        seen: set[str] = set()
+        for job in list(self._pending):
+            if job.priority > INTERACTIVE or job.future.cancelled():
+                continue
+            if job.key is not None:
+                if job.key in seen:
+                    continue
+                seen.add(job.key)
+                if (job.key in self._running_keys
+                        or job.key in self._held_keys):
+                    continue
+            self._pending.remove(job)
+            core = self._cores[job.vcore]
+            if job in core.pending:
+                core.pending.remove(job)
+            core.running += 1
+            self._owner_running += 1
+            self._owner_overflow_threads += 1
+            if job.key is not None:
+                self._running_keys.add(job.key)
+            threading.Thread(target=self._run_job, args=(job, -1),
+                             daemon=True,
+                             name="nm-vfarm-owner-overflow").start()
 
     # -- introspection -----------------------------------------------------
     def pending_count(self, *, include_idle: bool = True) -> int:
@@ -980,7 +1692,7 @@ class VirtualCPUFarm:
             now = time.monotonic()
             window = max(0.001, now - self._window_start)
             farm_busy = sum(self._worker_busy_s)
-            capacity = window * self.physical_threads
+            capacity = max(0.001, self._capacity_locked(now))
             busy_pct = min(100.0, 100.0 * farm_busy / capacity)
             idle_work = sum(v for k, v in self._busy_by_kind.items()
                             if k.startswith("idle:"))
@@ -999,9 +1711,11 @@ class VirtualCPUFarm:
                     100.0 * idle_work / farm_busy, 2) if farm_busy else 0.0,
                 "busy_by_kind_s": {k: round(v, 4) for k, v in
                                    sorted(self._busy_by_kind.items())},
-                "worker_busy_s": [round(v, 4)
-                                  for v in self._worker_busy_s],
-                "worker_jobs": list(self._worker_jobs),
+                "worker_busy_s": [round(v, 4) for v in
+                                  self._worker_busy_s[
+                                      :self.physical_threads]],
+                "worker_jobs": list(
+                    self._worker_jobs[:self.physical_threads]),
                 "owner_jobs": self._owner_jobs,
                 "pending": len(self._pending),
                 "pending_real": sum(1 for j in self._pending
@@ -1011,14 +1725,25 @@ class VirtualCPUFarm:
                 "steals": self._steals,
                 "preemptions": self._preemptions,
                 "idle_slices": self._idle_slices,
+                "elastic": self.elastic,
+                "initial_physical_threads":
+                    self.initial_physical_threads,
+                "max_physical_threads": self.max_physical_threads,
+                "spawned_elastic_threads": self._spawned_elastic,
+                "running_workers": self._running_workers,
+                "capacity_thread_s": round(capacity, 4),
             }
 
     def mark_utilization_window(self) -> dict[str, Any]:
         """Return utilization so far and reset the window (before/after)."""
         snap = self.utilization()
         with self._cond:
-            self._window_start = time.monotonic()
-            self._worker_busy_s = [0.0] * self.physical_threads
+            now = time.monotonic()
+            self._window_start = now
+            self._capacity_thread_s = 0.0
+            self._capacity_last = now
+            self._worker_busy_s = [0.0] * max(
+                self.physical_threads, len(self._worker_busy_s))
             self._owner_busy_s = 0.0
             self._busy_by_kind = {}
         return snap
@@ -1057,7 +1782,10 @@ class VirtualCPUFarm:
     def shutdown(self, wait: bool = True) -> None:
         with self._cond:
             self._shutdown = True
+            timer, self._grow_timer = self._grow_timer, None
             self._cond.notify_all()
+        if timer is not None:
+            timer.cancel()
         if wait:
             for t in [*self._threads, self._owner_thread]:
                 t.join(timeout=10)
@@ -1067,3 +1795,256 @@ class VirtualCPUFarm:
 
     def __exit__(self, *exc: Any) -> None:
         self.shutdown()
+
+
+# ── Shared department farm + pool registry (wave 16) ─────────────────
+# One process-wide VirtualCPUFarm that every department pool rides
+# by default.  Before wave 16 each of the 132 PriorityLaneExecutor
+# sites spawned its own private threads and the farm sat idle
+# between chat turns; now department work itself feeds the virtual
+# cores, idle slices fill with labelled idle work, and the
+# dashboard (department_pool_stats) shows migrated vs private vs
+# fallback pools with honest thread accounting.  The shared farm
+# is elastic: initial width from the runtime sizing envelope,
+# growing on sustained real demand up to NM_FARM_MAX_THREADS so
+# migrating departments never designs concurrency down — a small
+# host gets the same departments, lanes and ordering, scheduled
+# onto fewer threads, with borrowing as the CPU escape hatch.
+
+_SHARED_FARM: VirtualCPUFarm | None = None
+_SHARED_LOCK = threading.Lock()
+_SHARED_LEASES = 0
+_REGISTRY_LOCK = threading.Lock()
+_POOL_REGISTRY: dict[int, dict[str, Any]] = {}
+_CUMULATIVE: dict[str, int] = {}
+
+
+def _cumulative(key: str, delta: int) -> None:
+    with _REGISTRY_LOCK:
+        _CUMULATIVE[key] = _CUMULATIVE.get(key, 0) + delta
+
+
+def get_shared_farm(physical_threads: int | None = None,
+                    max_physical_threads: int | None = None,
+                    ) -> VirtualCPUFarm:
+    """The process-wide department farm, created on first use.
+
+    Width: ``NM_FARM_THREADS`` pin, else the larger of the
+    caller's hint and the runtime sizing envelope's lane width
+    (capped at 64 initial threads).  Elastic ceiling:
+    ``NM_FARM_MAX_THREADS``, else ``max_physical_threads``, else
+    ``min(256, max(64, cpu*32))`` — IO concurrency departments
+    had from private pools is preserved by growth, not capped
+    by the initial width.  Each call takes a lease; the farm
+    stays warm at zero leases (parked threads cost no CPU) until
+    :func:`shutdown_shared_farm`."""
+    global _SHARED_FARM, _SHARED_LEASES
+    with _SHARED_LOCK:
+        farm = _SHARED_FARM
+        if farm is not None and not farm._shutdown:
+            _SHARED_LEASES += 1
+            return farm
+        env_width = os.environ.get("NM_FARM_THREADS", "").strip()
+        if env_width:
+            try:
+                width = max(1, int(env_width))
+            except ValueError:
+                width = 0
+        else:
+            width = 0
+        if not width:
+            # Initial width is a starting point, not a cap: elastic
+            # growth + shrink track real demand, so start near CPU
+            # width instead of the per-pool lane width (which would
+            # park a dozen threads and dilute utilization).
+            width = max(2, min(default_workers(), 32,
+                               max(4, (os.cpu_count() or 4) * 2),
+                               int(physical_threads or 32)))
+        env_max = os.environ.get("NM_FARM_MAX_THREADS", "").strip()
+        if env_max:
+            try:
+                ceiling = max(width, int(env_max))
+            except ValueError:
+                ceiling = width
+        elif max_physical_threads:
+            ceiling = max(width, int(max_physical_threads))
+        else:
+            ceiling = max(width, min(256, max(
+                64, (os.cpu_count() or 4) * 32)))
+        farm = VirtualCPUFarm(
+            physical_threads=width, elastic=ceiling > width,
+            max_physical_threads=ceiling,
+            thread_name_prefix="nm-farm")
+        _SHARED_FARM = farm
+        _SHARED_LEASES += 1
+        return farm
+
+
+def peek_shared_farm() -> VirtualCPUFarm | None:
+    """Existing shared farm or None — never creates one (dashboard)."""
+    with _SHARED_LOCK:
+        farm = _SHARED_FARM
+        return farm if farm is not None and not farm._shutdown else None
+
+
+def release_shared_farm() -> None:
+    """Drop one lease.  The farm stays warm for the next pool."""
+    global _SHARED_LEASES
+    with _SHARED_LOCK:
+        _SHARED_LEASES = max(0, _SHARED_LEASES - 1)
+
+
+def shutdown_shared_farm(wait: bool = True) -> bool:
+    """Shut the shared farm down (tests, process teardown).
+
+    Live farm-backed pools fall back to private threads on their
+    next dispatch — accepted work is never lost.  Returns True
+    when a farm was actually shut down."""
+    global _SHARED_FARM, _SHARED_LEASES
+    with _SHARED_LOCK:
+        farm, _SHARED_FARM = _SHARED_FARM, None
+        _SHARED_LEASES = 0
+    if farm is None:
+        return False
+    farm.shutdown(wait=wait)
+    return True
+
+
+def _recompute_dept_weight(department: str) -> None:
+    """Stride weight for a department core = summed concurrency
+    cap of its active farm pools (clamped), preserving the
+    relative throughput private pools had when the farm is
+    saturated.  Fairness is per department, not per pool."""
+    farm = peek_shared_farm()
+    if farm is None:
+        return
+    with _REGISTRY_LOCK:
+        cap = sum(rec["workers"] for rec in _POOL_REGISTRY.values()
+                  if rec["department"] == department
+                  and not rec["closed"] and rec["backend"] == "farm")
+    try:
+        core = farm.core(f"dept:{department}", max_pending=0)
+        core.weight = float(max(1, min(cap, 64)))
+    except Exception:  # noqa: BLE001 - weighting never breaks pools
+        pass
+
+
+def _register_pool(pool: PriorityLaneExecutor) -> None:
+    record = {
+        "uid": pool._uid, "department": pool.department,
+        "backend": pool.backend, "workers": pool.workers,
+        "interactive_reserve": pool.interactive_reserve,
+        "thread_name_prefix": pool.thread_name_prefix,
+        "created_at": time.time(), "closed": False,
+        "ref": weakref.ref(pool, lambda _r, uid=pool._uid:
+                           _mark_pool_closed(uid)),
+    }
+    with _REGISTRY_LOCK:
+        _POOL_REGISTRY[pool._uid] = record
+        # Prune old closed records; cumulative counters keep totals.
+        closed = [uid for uid, rec in _POOL_REGISTRY.items()
+                  if rec["closed"]]
+        for uid in closed[:-1024] if len(closed) > 1024 else []:
+            del _POOL_REGISTRY[uid]
+        key = {"farm": "pools_created_farm",
+               "private": "pools_created_private"}.get(
+                   pool.backend, "pools_created_fallback")
+        _CUMULATIVE[key] = _CUMULATIVE.get(key, 0) + 1
+        if pool.backend == "farm":
+            _CUMULATIVE["private_threads_avoided_cumulative"] = \
+                _CUMULATIVE.get("private_threads_avoided_cumulative", 0) \
+                + pool.workers
+    if pool.backend == "farm":
+        _recompute_dept_weight(pool.department)
+
+
+def _mark_pool_closed(uid: int) -> None:
+    with _REGISTRY_LOCK:
+        record = _POOL_REGISTRY.get(uid)
+        if record is None or record["closed"]:
+            return
+        record["closed"] = True
+        department = record["department"]
+    _recompute_dept_weight(department)
+
+
+def department_pool_stats() -> dict[str, Any]:
+    """Utilization-dashboard data for department pool migration.
+
+    Active pools by backend, per-department caps/queues, honest
+    thread accounting (private threads avoided by active farm
+    pools minus the shared farm's actual threads), cumulative
+    migration counters, and the shared farm's utilization when it
+    exists.  Never creates the farm just to report on it."""
+    with _REGISTRY_LOCK:
+        records = [dict(rec) for rec in _POOL_REGISTRY.values()]
+        cumulative = dict(_CUMULATIVE)
+    active = [rec for rec in records if not rec["closed"]]
+    departments: dict[str, dict[str, Any]] = {}
+    for rec in active:
+        dept = departments.setdefault(rec["department"], {
+            "active_pools": 0, "farm_pools": 0, "private_pools": 0,
+            "fallback_pools": 0, "workers_cap": 0, "pending": 0,
+            "running": 0, "submitted": 0, "completed": 0,
+            "failed": 0})
+        dept["active_pools"] += 1
+        dept[{"farm": "farm_pools", "private": "private_pools"}.get(
+            rec["backend"], "fallback_pools")] += 1
+        dept["workers_cap"] += rec["workers"]
+        pool = rec["ref"]()
+        if pool is not None:
+            try:
+                st = pool.stats()
+            except Exception:  # noqa: BLE001 - dashboard never breaks
+                continue
+            # Backend can convert farm -> fallback mid-life.
+            if st["backend"] != rec["backend"]:
+                dept[{"farm": "farm_pools",
+                      "private": "private_pools"}.get(
+                          rec["backend"], "fallback_pools")] -= 1
+                dept[{"farm": "farm_pools",
+                      "private": "private_pools"}.get(
+                          st["backend"], "fallback_pools")] += 1
+            dept["pending"] += st["pending"]
+            dept["running"] += st["running"]
+            for lane in st["lanes"].values():
+                dept["submitted"] += lane["submitted"]
+                dept["completed"] += lane["completed"]
+                dept["failed"] += lane["failed"]
+    farm_pools = sum(d["farm_pools"] for d in departments.values())
+    private_pools = sum(d["private_pools"]
+                        for d in departments.values())
+    fallback_pools = sum(d["fallback_pools"]
+                         for d in departments.values())
+    avoided = sum(rec["workers"] for rec in active
+                  if rec["backend"] == "farm")
+    farm = peek_shared_farm()
+    farm_threads = 0
+    utilization = None
+    if farm is not None:
+        util = farm.utilization()
+        utilization = util
+        farm_threads = (util["physical_threads"]
+                        + util["owner_reserved_threads"]
+                        + util["owner_overflow_threads"])
+    with _SHARED_LOCK:
+        leases = _SHARED_LEASES
+    return {
+        "active_pools": len(active),
+        "active_farm_pools": farm_pools,
+        "active_private_pools": private_pools,
+        "active_fallback_pools": fallback_pools,
+        "active_departments": len(departments),
+        "departments": dict(sorted(departments.items())),
+        "private_threads_avoided_active": avoided,
+        "shared_farm_threads": farm_threads,
+        "net_threads_saved_active": avoided - farm_threads,
+        "shared_farm_leases": leases,
+        "shared_farm_utilization": utilization,
+        "env_mode": os.environ.get("NM_DEPT_FARM", "") or "default-farm",
+        "cumulative": cumulative,
+    }
+
+
+if __name__ == "__main__":
+    raise SystemExit(_self_proof())

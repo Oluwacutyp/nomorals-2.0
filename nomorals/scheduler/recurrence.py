@@ -52,9 +52,9 @@ parser.  The canonical engine (``nomorals.agents.scheduler``) has no
 cron/RRULE parser of its own — it imports :class:`CronSpec`,
 :func:`next_cron` and :func:`parse_rrule` from here (its
 ``parse_schedule_spec`` only splits the spec prefix and delegates the
-recurrence body).  The legacy ``CronParser``
-(``nomorals.scheduler.scheduler``), the unified view store, the
-facade and ``storage.queue`` likewise delegate here.  Delegation
+recurrence body).  ``CronParser`` (the classic component-dict surface, wave 16:
+relocated here from the retired legacy scheduler), the unified
+view store, the facade and ``storage.queue`` likewise delegate here.  Delegation
 therefore runs INTO this module, never out of it: importing the
 agents layer from here would be a cycle and would break the L2 pin.
 Semantic identity is :meth:`CronSpec.semantic_key` /
@@ -73,6 +73,7 @@ from __future__ import annotations
 import calendar as _calendar
 import logging
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -82,6 +83,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "CronParser",
     "CronSpec",
     "CronNeverMatchesError",
     "CronTimezoneError",
@@ -895,6 +897,140 @@ def validate_cron(expr: str, timezone: str = "") -> CronSpec:
 _FREQS = ("MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 _RRULE_PART = re.compile(r"^([A-Z]+)=([^;]+)$")
 
+
+def _is_plain_cron_field(field: str) -> bool:
+    """True when a cron field uses only classic syntax (set-expressible)."""
+    return not re.search(r"[LW#?]", field.upper())
+
+
+class CronParser:
+    """Parse cron expressions — calendar-grade component dicts.
+
+    Classic 5-field cron (minute hour day_of_month month day_of_week)
+    plus the extended fields from this module: ``L`` / ``LW`` / ``nW``
+    in day-of-month, ``n#k`` / ``nL`` in day-of-week, ``?``, day names
+    (``MON-FRI``) and month names (``JAN-MAR``, full names too).
+
+    Wave 16: relocated verbatim from the retired legacy scheduler
+    (``nomorals.scheduler.scheduler``) so the surface survives that
+    module's deletion; parsing/validation/next-fire were already
+    delegated to :class:`CronSpec` / :func:`next_cron` here, so this
+    is a shim move, not a second parser.
+
+    Examples:
+        "0 9 * * *"        - 9am every day
+        "0 9 * * MON-FRI"  - 9am weekdays
+        "0 9 * JAN *"      - 9am every day in January
+        "*/15 * * * *"     - Every 15 minutes
+        "0 9 L * *"        - 9am on the last day of each month
+        "0 9 * * 5#3"      - 9am on the 3rd Friday of each month
+    """
+
+    DAY_NAMES = {
+        "SUN": 0, "MON": 1, "TUE": 2, "WED": 3,
+        "THU": 4, "FRI": 5, "SAT": 6,
+    }
+
+    #: Month names → month number (abbreviations + full names).
+    MONTH_NAMES = {
+        "JAN": 1, "JANUARY": 1, "FEB": 2, "FEBRUARY": 2, "MAR": 3,
+        "MARCH": 3, "APR": 4, "APRIL": 4, "MAY": 5, "JUN": 6, "JUNE": 6,
+        "JUL": 7, "JULY": 7, "AUG": 8, "AUGUST": 8, "SEP": 9, "SEPT": 9,
+        "SEPTEMBER": 9, "OCT": 10, "OCTOBER": 10, "NOV": 11,
+        "NOVEMBER": 11, "DEC": 12, "DECEMBER": 12,
+    }
+
+    @classmethod
+    def parse(cls, expr: str) -> dict[str, Any]:
+        """Parse (and validate) a cron expression.
+
+        Returns the classic component dict (``minute``/``hour``/
+        ``day_of_month``/``month``/``day_of_week``); extended day fields
+        that can't be expressed as sets come back as their original
+        string, and ``spec`` always holds the parsed
+        :class:`CronSpec`.  Raises ValueError on garbage.
+        """
+        spec = CronSpec(expr)  # validates eagerly
+        out: dict[str, Any] = {"spec": spec}
+        minute_s, hour_s, dom_s, month_s, dow_s = (
+            p.strip() for p in spec.expression.split())
+        out["minute"] = cls._parse_field(minute_s, 0, 59)
+        out["hour"] = cls._parse_field(hour_s, 0, 23)
+        out["month"] = cls._parse_field(
+            cls._resolve_month_names(month_s), 1, 12)
+        out["day_of_month"] = (cls._parse_field(dom_s, 1, 31)
+                               if _is_plain_cron_field(dom_s) else dom_s)
+        out["day_of_week"] = (cls._parse_day_field(dow_s)
+                              if _is_plain_cron_field(dow_s) else dow_s)
+        return out
+
+    @classmethod
+    def _parse_field(cls, field: str, min_val: int, max_val: int) -> set[int]:
+        """Parse a classic cron field, including wrap ranges
+        (``FRI-SUN``, ``NOV-FEB``), stepped ranges and lists."""
+        out: set[int] = set()
+        for part in str(field).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            step = 1
+            if "/" in part:
+                part, step_s = part.split("/", 1)
+                step = max(1, int(step_s))
+            if part in ("*", "?"):
+                seq = list(range(min_val, max_val + 1))
+            elif "-" in part:
+                a, b = part.split("-", 1)
+                lo = int(cls._resolve_day_name(a.strip()))
+                hi = int(cls._resolve_day_name(b.strip()))
+                if lo <= hi:
+                    seq = list(range(lo, hi + 1))
+                else:  # wrap: FRI-SUN, NOV-FEB
+                    seq = (list(range(lo, max_val + 1))
+                           + list(range(min_val, hi + 1)))
+            else:
+                seq = [int(cls._resolve_day_name(part))]
+            out.update(seq[::step])
+        return out
+
+    @classmethod
+    def _resolve_day_name(cls, token: str) -> str:
+        token = token.upper()
+        return str(cls.DAY_NAMES[token]) if token in cls.DAY_NAMES else token
+
+    @classmethod
+    def _resolve_month_names(cls, field: str) -> str:
+        """Rewrite month names (JAN, JANUARY, …) to numbers.
+
+        Longest names first: ``JANUARY`` must be rewritten before
+        ``JAN`` (and ``SEPT`` before ``SEP``) or the abbreviation's
+        word boundary never matches inside the longer name.
+        """
+        field = field.upper()
+        for name in sorted(cls.MONTH_NAMES, key=len, reverse=True):
+            field = re.sub(rf"\b{name}\b", str(cls.MONTH_NAMES[name]),
+                           field)
+        return field
+
+    @classmethod
+    def _parse_day_field(cls, field: str) -> set[int]:
+        """Parse day of week field (supports names)."""
+        if field == "*":
+            return set(range(7))
+        for name, num in cls.DAY_NAMES.items():
+            field = field.replace(name, str(num))
+        return cls._parse_field(field, 0, 6)
+
+    @classmethod
+    def next_run(cls, expr: str, after: float | None = None,
+                 tz: str | None = None) -> float:
+        """Next run time for a cron expression, strictly after ``after``.
+
+        ``tz`` is an optional IANA timezone name — the wall-clock math
+        runs in that zone (DST-safe).  Without it, server-local time.
+        """
+        after = after if after is not None else time.time()
+        return next_cron(expr, datetime.fromtimestamp(after), tz or "")
 
 @dataclass
 class RRule:

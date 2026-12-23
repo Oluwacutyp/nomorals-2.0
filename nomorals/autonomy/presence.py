@@ -1144,9 +1144,6 @@ def _heartbeat_fire(scheduler: Any, job: Any) -> None:
 def ensure_heartbeat_job(scheduler: Any) -> None:
     """Register the durable 30-min presence heartbeat (idempotent)."""
     try:
-        if hasattr(scheduler, "register_action"):
-            scheduler.register_action(
-                "__presence_heartbeat__", _heartbeat_fire)
         job = ensure_job(
             scheduler,
             name="presence-heartbeat",

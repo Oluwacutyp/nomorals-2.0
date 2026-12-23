@@ -35,10 +35,8 @@ Entry points:
 * the ``shorts_publish`` agent tool + :func:`ensure_shorts_publisher_job`
   — the durable path: every 30 minutes the runtime's scheduler
   fires the tool, exactly like the day derivation's evening job.
-* :func:`install_shorts_publisher_job` — the unified-scheduler
-  installer (register_action + cron), mirroring
-  ``content_pipeline.install_weekly_content_job``, for the stacks
-  that run that scheduler.
+* :func:`install_shorts_publisher_job` — canonical installer
+  delegating to the durable registrar (wave 16).
 """
 
 from __future__ import annotations
@@ -504,7 +502,7 @@ def ensure_shorts_publisher_job(scheduler: Any) -> list[dict[str, Any]]:
     return out
 
 
-# ── unified-scheduler installer (the other scheduler's stacks) ───────
+# ── installer (canonical delegation) ───────────────────────────────
 
 def install_shorts_publisher_job(
     scheduler: Any,
@@ -513,42 +511,23 @@ def install_shorts_publisher_job(
     task_id: str = "social.shorts_publisher",
     sweep_kwargs: dict[str, Any] | None = None,
 ) -> Any:
-    """Register the sweep on a ``register_action`` scheduler —
-    the ``install_weekly_content_job`` pattern, for the stacks
-    that run the unified scheduler instead of the durable one."""
-    kwargs = dict(sweep_kwargs or {})
+    """Register the sweep on the canonical scheduler.
+
+    Wave 16: canonical only (the register_action/schedule_cron
+    seam is retired) — delegates to
+    :func:`ensure_shorts_publisher_job`; a non-canonical scheduler
+    is refused honestly (empty status list).  ``cron``/``task_id``/
+    ``sweep_kwargs`` are accepted for caller compatibility; the
+    canonical job's cadence/payload are the registrar's truth.
+    """
     from ..scheduler.ensure import is_canonical_scheduler
 
-    if is_canonical_scheduler(scheduler):
-        return ensure_shorts_publisher_job(scheduler)
-
-    def _fire(**params: Any) -> Any:
-        outcomes = publish_due_shorts(**kwargs)
-        _log.info("shorts publisher: %d due post(s), %d posted",
-                  len(outcomes),
-                  sum(1 for o in outcomes if o["status"] == "posted"))
-        return outcomes
-
-    async def _fire_async(**params: Any) -> Any:
-        return _fire(**params)
-
-    if hasattr(scheduler, "register_action"):
-        try:
-            scheduler.register_action(task_id, _fire_async)
-        except Exception:  # noqa: BLE001
-            _log.debug("register_action failed", exc_info=True)
-    import asyncio
-
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None:
-        return loop.create_task(
-            scheduler.schedule_cron(task_id, cron, task_id))
-    _log.info("shorts publisher job registered (cron %s); schedule"
-              " when a loop runs", cron)
-    return None
+    if not is_canonical_scheduler(scheduler):
+        _log.warning(
+            "shorts publisher: non-canonical scheduler refused — "
+            "the job lives on the canonical agent scheduler")
+        return []
+    return ensure_shorts_publisher_job(scheduler)
 
 
 # ── the agent tool ────────────────────────────────────────────────────

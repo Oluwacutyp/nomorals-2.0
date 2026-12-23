@@ -74,6 +74,7 @@ class RuntimeVCPUAdapter:
         physical_threads: int | None = None,
         borrow_peers: list[Any] | None = None,
         always_borrow: bool = False,
+        shared_farm: bool | None = None,
     ) -> None:
         """Build the adapter.
 
@@ -120,14 +121,27 @@ class RuntimeVCPUAdapter:
         # Virtual CPU farm: many virtual cores (per group/department/
         # command) time-sliced onto few physical threads, owner lane
         # reserved, idle work filling otherwise-idle slices, peer /
-        # process capacity borrowed when saturated.  Physical width
-        # stays inside the profile envelope; virtual cores and
-        # capability never design down on a tiny host.
-        from ..core.lanes import VirtualCPUFarm
+        # process capacity borrowed when saturated.  Wave 16: this
+        # is the *shared* department farm by default — the same
+        # virtual cores department pools ride — so groups,
+        # departments, commands and labelled idle work feed one
+        # farm and one utilization dashboard instead of fragmenting
+        # across private farms that each sit idle.  An explicit
+        # ``physical_threads`` (tiny-host simulation / pinned
+        # width) or ``shared_farm=False`` builds a private farm
+        # inside the profile envelope instead.
+        from ..core.lanes import VirtualCPUFarm, get_shared_farm
         from ..workspace.remote_vcpu import BorrowFarm
         physical = (max(1, min(int(physical_threads), envelope_max))
                     if physical_threads else max(1, min(effective, 4)))
-        self.virtual_farm = VirtualCPUFarm(physical_threads=physical)
+        self.shared_farm = (physical_threads is None
+                            if shared_farm is None else bool(shared_farm))
+        if self.shared_farm:
+            self.virtual_farm = get_shared_farm(
+                physical_threads=physical)
+        else:
+            self.virtual_farm = VirtualCPUFarm(
+                physical_threads=physical)
         self.borrow_farm = BorrowFarm(
             self.virtual_farm, peers=list(borrow_peers or []),
             always_borrow=always_borrow)
@@ -315,6 +329,46 @@ class RuntimeVCPUAdapter:
         return self.virtual_farm.submit_idle(
             work, *args, category=category, label=label, **kwargs)
 
+    def department_pool(self, department: str, **kwargs: Any) -> Any:
+        """A department lane pool riding this farm.
+
+        Returns a ``PriorityLaneExecutor`` adapter (cap / reserve /
+        per-key FIFO / aging / backpressure preserved, no private
+        threads) bound to this adapter's virtual farm — the
+        on-ramp departments use instead of spawning their own
+        pool threads.  ``farm=False`` in kwargs opts the
+        department back out to private threads."""
+        from ..core.lanes import PriorityLaneExecutor
+        kwargs.setdefault("farm", self.virtual_farm)
+        return PriorityLaneExecutor(department=department, **kwargs)
+
+    def register_default_idle_jobs(
+            self, *, root: str = "",
+            modules: list[str] | None = None,
+            interval_s: float = 300.0) -> list[str]:
+        """Register labelled useful idle work and start filling
+        idle slices: periodic file indexing of ``root`` (change
+        detection / search warm-up) and module cache-warming so
+        first commands don't pay import latency.  Explicit opt-in
+        — idle work is real work with a product, never busywork
+        started behind the owner's back.  Returns job names."""
+        names = []
+        if root:
+            self.idle_registry.register(
+                "file-index", category="indexing",
+                factory=lambda: file_index_idle(root),
+                interval_s=interval_s, label=f"index:{root}")
+            names.append("file-index")
+        if modules:
+            self.idle_registry.register(
+                "module-warm", category="cache_warming",
+                factory=lambda: module_warm_idle(list(modules)),
+                interval_s=interval_s, label="warm:departments")
+            names.append("module-warm")
+        if names:
+            self.idle_registry.start()
+        return names
+
     def utilization(self) -> dict[str, Any]:
         return self.virtual_farm.utilization()
 
@@ -399,6 +453,8 @@ class RuntimeVCPUAdapter:
                        if k != "local"},
             "idle_work": self.idle_registry.status(),
             "utilization": self.virtual_farm.utilization(),
+            "shared_farm": self.shared_farm,
+            "department_pools": _department_pool_stats(),
         }
 
     def shutdown(self, *, wait: bool = True) -> None:
@@ -417,7 +473,13 @@ class RuntimeVCPUAdapter:
             self._fallback.shutdown(wait=wait)
         try:
             self.idle_registry.stop()
-            self.virtual_farm.shutdown(wait=wait)
+            if self.shared_farm:
+                # Department pools may still ride the shared farm;
+                # drop our lease, never shut it under them.
+                from ..core.lanes import release_shared_farm
+                release_shared_farm()
+            else:
+                self.virtual_farm.shutdown(wait=wait)
         except Exception:  # noqa: BLE001 - shutdown never raises
             _log.debug("virtual farm shutdown error", exc_info=True)
 
@@ -428,6 +490,14 @@ class RuntimeVCPUAdapter:
         self.shutdown()
 
 
+def _department_pool_stats() -> dict[str, Any]:
+    try:
+        from ..core.lanes import department_pool_stats
+        return department_pool_stats()
+    except Exception:  # noqa: BLE001 - status never raises
+        return {"error": "department pool stats unavailable"}
+
+
 register_promotion()
 
 
@@ -436,11 +506,13 @@ register_promotion()
 # Workspace VCPU farm was chat turns via ConversationRouter
 # (workspace/spawn.py Workspace.submit, default-on NM_VCPU_ROUTER) —
 # bursty work with idle gaps between messages.  RuntimeVCPUAdapter
-# and RemoteFarm had no production submitters; departments run 132
+# and RemoteFarm had no production submitters; departments ran 132
 # private PriorityLaneExecutor pools and the tree constructs ~190
 # ThreadPoolExecutors, all bypassing the farm.  So cores sat idle
 # not because capacity is useless but because nothing fed them
-# between turns.  The registry below is the feeding mechanism:
+# between turns.  Wave 16: department pools ride the shared farm
+# by default (core.lanes adapter), so real department work feeds
+# the cores; the registry below fills the remaining idle slices:
 # departments register labelled, cooperative, preemptible idle jobs
 # (prefetch / indexing / evals / learning / cache warming /
 # speculative department work).  They run only in otherwise-idle

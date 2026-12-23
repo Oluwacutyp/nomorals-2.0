@@ -1209,51 +1209,20 @@ def compact(db: Any, *, older_than_s: float | None = None
 
 
 # ── QA + standalone proof ─────────────────────────────────────────────
-class _MemoryDB:
-    """In-memory sqlite db with the Database query/execute shape.
+def _MemoryDB() -> Any:
+    """Ephemeral QA namespace DB (wave 16 convergence alias).
 
-    Lets QA/self-proof run the real sqlite paths standalone with no
-    files, no credentials, and no touching the owner's database.
+    Was a private anonymous in-memory SQLite class — a shadow store
+    with no name or provenance. It is now the memory department's
+    canonical :class:`nomorals.memory.namespaces.NamespaceDB` under
+    the ``organs.qa`` namespace: same Database query/execute shape,
+    plus provenance and registry visibility. Imported lazily so this
+    module's import stays stdlib-light; QA/proof paths pay it once.
     """
-
-    path = None
-
-    def __init__(self) -> None:
-        self._conn = sqlite3.connect(":memory:",
-                                     check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._lock = threading.Lock()
-
-    def execute(self, sql: str,
-                params: Sequence[Any] = ()) -> sqlite3.Cursor:
-        """Execute one statement and commit (Database semantics)."""
-        with self._lock:
-            cur = self._conn.execute(sql, tuple(params))
-            self._conn.commit()
-            return cur
-
-    def executemany(self, sql: str,
-                    rows: Iterable[Sequence[Any]]) -> sqlite3.Cursor:
-        """Execute a batch and commit."""
-        with self._lock:
-            cur = self._conn.executemany(sql, [tuple(r) for r in rows])
-            self._conn.commit()
-            return cur
-
-    def query(self, sql: str,
-              params: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        """Return every row as a dict."""
-        with self._lock:
-            cur = self._conn.execute(sql, tuple(params))
-            rows = [dict(row) for row in cur.fetchall()]
-            self._conn.commit()
-            return rows
-
-    def query_one(self, sql: str,
-                  params: Sequence[Any] = ()) -> dict[str, Any] | None:
-        """Return the first row as a dict, or None."""
-        rows = self.query(sql, params)
-        return rows[0] if rows else None
+    from .core.namespaces import NamespaceDB
+    return NamespaceDB(
+        "organs.qa", purpose="organ bus QA + standalone proof",
+        created_by="nomorals.organs", parent="memory")
 
 
 def qa_self_check() -> dict[str, Any]:

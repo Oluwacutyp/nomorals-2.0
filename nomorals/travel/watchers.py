@@ -1051,11 +1051,9 @@ def ensure_schedule(scheduler: Any, *, context: Any = None,
     payload naming the ``__price_watch_tick__`` tool (registered
     in ``tools/autonomy.py`` beside ``__flight_track_tick__``),
     a stale spec replaced, a matching job returned untouched.
-    A scheduler that only speaks the DB shape
-    (``schedule_cron`` + ``register_action``) gets the cron row
-    AND its action handler — the old code registered the row
-    with no handler, so the job fired into the void.  Returns
-    True when a job was (or is already) registered.
+    Wave 16: canonical only; a non-canonical scheduler is refused
+    honestly.  Returns True when a job was (or is already)
+    registered.
     """
     if scheduler is None:
         return False
@@ -1073,7 +1071,13 @@ def ensure_schedule(scheduler: Any, *, context: Any = None,
             # uses; a genuinely different spec is still replaced.
             from ..scheduler.ensure import specs_equivalent
 
-            for job in scheduler.list_jobs() or []:
+            try:
+                existing_jobs = scheduler.list_jobs() or []
+            except Exception:  # noqa: BLE001 - still register
+                _log.debug("ensure_schedule list_jobs failed; "
+                           "registering anyway", exc_info=True)
+                existing_jobs = []
+            for job in existing_jobs:
                 if isinstance(job, dict):
                     name, job_spec, job_id = (job.get("name"),
                                               job.get("spec"),
@@ -1096,65 +1100,8 @@ def ensure_schedule(scheduler: Any, *, context: Any = None,
         except Exception:  # noqa: BLE001 - best-effort registration
             _log.debug("ensure_schedule failed", exc_info=True)
             return False
-    # DB-scheduler shape: cron row + action handler, both halves.
-    try:
-        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
-
-        if is_canonical_scheduler(scheduler):
-            ensure_job(scheduler, PRICE_WATCH_JOB,
-                       f"cron {WATCH_CRON}", "tool",
-                       {"tool": PRICE_WATCH_TICK_TOOL, "args": {}},
-                       routine=True)
-            return True
-        import asyncio
-
-        register = getattr(scheduler, "register_action", None)
-        if callable(register):
-            def _handler(**parameters: Any) -> dict[str, Any]:
-                from ..agents.notifier import Notifier
-
-                note = None
-                if context is not None:
-                    try:
-                        note = Notifier(context)
-                    except Exception:  # noqa: BLE001 - publish is best-effort
-                        note = None
-                return run_price_watch_tick_once(context=context,
-                                                 notifier=note)
-
-            try:
-                register(PRICE_WATCH_ACTION, _handler)
-            except Exception:  # noqa: BLE001 - a scheduler without actions
-                _log.debug("price watch action not registered",
-                           exc_info=True)
-
-        async def _ensure() -> bool:
-            jobs = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                pass
-            for j in jobs or []:
-                params = getattr(j, "parameters", {}) or {}
-                if getattr(j, "action", "") == PRICE_WATCH_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="price-watch-daily",
-                cron_expr=WATCH_CRON,
-                action=PRICE_WATCH_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            # called from async context — schedule as a task and assume ok
-            loop.create_task(_ensure())
-            return True
-        return asyncio.run(_ensure())
-    except Exception:  # noqa: BLE001
-        _log.debug("ensure_schedule failed", exc_info=True)
-        return False
+    # Wave 16: canonical only — a scheduler without add() is not
+    # the canonical engine; refuse honestly instead of registering
+    # on a retired store.
+    _log.debug("ensure_schedule: non-canonical scheduler refused")
+    return False

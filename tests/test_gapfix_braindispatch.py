@@ -133,7 +133,9 @@ class DerivationTests(unittest.TestCase):
 
     def test_declared_flag_wins(self):
         registry = ToolRegistry()
-        registry.register("probe_declared", needs_brain=True)(lambda: None)
+        # CR-7: declare a real/public capability; empty is refused.
+        registry.register("probe_declared", needs_brain=True,
+                          capability="none", read_only=True)(lambda: None)
         spec = registry._tools["probe_declared"]
         flag, evidence, deferred = derive_tool_needs_brain(spec, registry)
         self.assertTrue(flag)

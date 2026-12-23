@@ -10,7 +10,7 @@ are fixed, by running the code — not by reading it:
   restarts instead of dying silently, under the crash budget;
 * adapter liveness is activity-based, not thread-alive;
 * profile-photo downloads are bounded;
-* a wedged user-scheduler tick is reported with the stuck job + stack;
+* a wedged canonical-scheduler tick is reported with the stuck job + stack;
 * the gateway / incidents / error-intelligence slow leaks are bounded.
 """
 
@@ -36,7 +36,7 @@ from nomorals.agents.partner_runtime import PartnerBrain, PartnerRuntime
 from nomorals.core import incidents as incidents_mod
 from nomorals.core.error_intelligence import ErrorIntelligence
 from nomorals.core.http import HttpClient
-from nomorals.scheduler.scheduler import Scheduler as UserScheduler
+from nomorals.agents.scheduler import Scheduler as UserScheduler
 from nomorals.social.chat.base import (
     ChatAdapter,
     ChatKind,
@@ -394,7 +394,7 @@ class PhotoDownloadTest(unittest.TestCase):
             _SlowHandler.delay = 5.0
 
 
-# ── 5. user-scheduler tick-stall watchdog ────────────────────────────────
+# ── 5. canonical-scheduler tick-stall watchdog ───────────────────────────
 class TickStallWatchdogTest(unittest.TestCase):
     def _bare_sched(self):
         sched = UserScheduler.__new__(UserScheduler)
@@ -410,7 +410,7 @@ class TickStallWatchdogTest(unittest.TestCase):
         sched._tick_started_at = time.time() - 10.0
         sched._tick_job = "cron:stuck-job"
         seen: list[str] = []
-        with patch("nomorals.scheduler.scheduler.record_failure",
+        with patch("nomorals.agents.scheduler.record_failure",
                    side_effect=lambda site, exc: seen.append(
                        f"{site}:{exc}")):
             sched._tick_watchdog_once()
@@ -424,14 +424,20 @@ class TickStallWatchdogTest(unittest.TestCase):
         sched._tick_started_at = time.time()
         sched._tick_job = "cron:fine"
         seen: list[str] = []
-        with patch("nomorals.scheduler.scheduler.record_failure",
+        with patch("nomorals.agents.scheduler.record_failure",
                    side_effect=lambda site, exc: seen.append(site)):
             sched._tick_watchdog_once()
         self.assertEqual(seen, [])
 
     def test_watchdog_thread_starts_and_stops(self):
+        from types import SimpleNamespace
+
         db = Database(":memory:")
-        sched = UserScheduler(db)
+        db.migrate()
+        ctx = SimpleNamespace(
+            db=db, settings=SimpleNamespace(), extras={},
+            tools=SimpleNamespace(call=lambda *a, **k: None))
+        sched = UserScheduler(ctx)
         sched._tick_stall_s = 60.0
         try:
             sched.start(catch_up=False)

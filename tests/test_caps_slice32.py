@@ -175,33 +175,12 @@ SLICE32_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 #: Specs bound to a module constant (the fresh-interpreter probes).
 BOUND_SPECS = tuple(s for s in SLICE32_SPECS if s[1] is not None)
 
-EXPECTED_AREAS = {
-    "media": 152, "agents": 137, "social": 61, "core": 42,
-    "tools": 44, "books": 33, "craftlibs": 32, "browser": 30,
-    "games": 36, "trigger": 26, "security": 16, "connectors": 16,
-    "voice": 16, "finance": 15, "studio": 15, "research": 14,
-    "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
-    "maps": 11, "context": 11, "documents": 11, "codews": 10,
-    "audio": 10, "memory": 10, "health": 9, "skill": 9,
-    "scheduler": 8, "marketing": 8, "property": 7, "arena": 7,
-    "search": 7, "workspace": 8, "train": 6, "community": 7,
-    "travel": 7, "shows": 5, "immune": 5, "api": 5,
-    "llm": 4, "hub": 4, "novel": 4, "legal": 4,
-    "prompt": 4, "missions": 3, "partner": 3, "scam": 3,
-    "characters": 5, "museum": 3, "decoder": 2, "cmdline": 2,
-    "accounts": 3, "archive": 2, "retrieval": 2, "adaptive": 2,
-    "music": 3, "anime": 2, "archives": 2, "stream": 2,
-    "goals": 2, "cognition": 2, "tui": 2, "music_sources": 2,
-    "training": 2, "impossible": 2, "learn": 2, "wisdom": 1,
-    "power": 1, "resource": 1, "failure": 1, "heal": 1,
-    "specialist": 1, "vision": 1, "wiki": 1, "computer": 1,
-    "execbox": 1, "native": 1, "triage": 1, "console": 1,
-    "relay": 4, "mesh": 1, "plugins": 2, "ta": 2,
-    "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
-    "decisions": 1, "focus": 1, "planning": 4, "people": 2,
-    "identity": 1, "life": 1, "family": 2, "household": 2,
-    "chat-jobs": 1,
-}
+from tests.caps_census import (  # noqa: E402
+    CAPS_PROTECTIVE,
+    CAPS_TOTAL,
+    CAPS_UNLIMITED,
+    EXPECTED_AREAS,
+)
 
 
 # ── registry completeness ────────────────────────────────────────────
@@ -232,9 +211,9 @@ def test_registry_totals_after_slice32():
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1015
-    assert data["unlimited_count"] == 265
-    assert data["protective_count"] == 284
+    assert data["count"] == CAPS_TOTAL
+    assert data["unlimited_count"] == CAPS_UNLIMITED
+    assert data["protective_count"] == CAPS_PROTECTIVE
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

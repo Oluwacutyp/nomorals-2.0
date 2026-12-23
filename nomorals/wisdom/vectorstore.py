@@ -103,16 +103,66 @@ def _try_load_vec0(con: sqlite3.Connection) -> bool:
 
 
 class VectorIndex:
-    """One corpus-wide vector index, persisted in SQLite."""
+    """One corpus-wide vector index, persisted in SQLite.
+
+    Wave 16 convergence: this index is a *backend* under the memory
+    department's vector contract
+    (:class:`nomorals.memory.vector_backends.WisdomVectorBackend`),
+    pinned to one embedder space (:attr:`space`, canonical
+    ``wisdom:<key>:<model>:<dim>`` format from
+    :mod:`nomorals.memory.spaces`). The pinned embedder identity
+    (:attr:`identity`) is ``"<key>:<model>"`` — model included, because two models
+    of one backend at the same dimension live in different spaces and
+    the old key-only pin silently served one model's vectors to
+    another. Legacy key-only stores migrate forward on open (dim must
+    match; provenance recorded in meta), and legacy key-only callers
+    still open migrated stores — compat in both directions, silent
+    mixing in neither.
+    """
 
     def __init__(self, path: str, *, backend_name: str,
                  dim: int) -> None:
         self.path = path
-        self.backend_name = backend_name
+        self._identity = backend_name
         self.dim = dim
         self._con = sqlite3.connect(path)
         self._use_vec0 = _try_load_vec0(self._con)
         self._init_schema()
+
+    @property
+    def space(self) -> str:
+        """The one embedder space this index serves."""
+        return f"wisdom:{self._identity}:{self.dim}"
+
+    @property
+    def identity(self) -> str:
+        """Pinned embedder identity ``"<key>:<model>"`` (legacy
+        key-only stores report the key until migrated)."""
+        return self._identity
+
+    @property
+    def backend_name(self) -> str:
+        """Backend key (``"hashing"``) — the historical surface;
+        model-level identity lives in :attr:`identity`/:attr:`space`."""
+        return self._identity.split(":", 1)[0]
+
+    def _assert_space(self, space: str) -> None:
+        """Refuse a cross-space write fast (canonical contract).
+
+        Untagged (``""``/``"default"``) writes adopt the pinned space;
+        a known different space is an embedder swap and must surface.
+        Mirrors ``nomorals.memory.spaces.assert_space_compatible``
+        without importing the memory package into wisdom's graph;
+        the convergence tests pin the two to identical behaviour.
+        """
+        tag = (space or "").strip()
+        if tag and tag not in ("", "default") and tag != self.space:
+            raise VectorStoreError(
+                f"wisdom vector index is pinned to embedder space "
+                f"{self.space!r}; refusing vector tagged {tag!r} — "
+                f"vectors from different embedder spaces are not "
+                f"comparable. Re-embed under {self.space!r} or open "
+                f"an index for {tag!r}.")
 
     # ── schema ────────────────────────────────────────────────────
     def _init_schema(self) -> None:
@@ -126,20 +176,57 @@ class VectorIndex:
                 self._con.execute(
                     f"CREATE VIRTUAL TABLE vec_items USING "
                     f"vec0(embedding float[{self.dim}], text_key TEXT)")
+            # meta["backend"] stays the bare key (status readers
+            # surface it verbatim); model identity + space are
+            # their own keys (wave 16).
             self._set_meta("backend", self.backend_name)
+            self._set_meta("identity", self._identity)
             self._set_meta("dim", str(self.dim))
+            self._set_meta("space", self.space)
             self._set_meta("engine", "vec0" if self._use_vec0 else "python")
             self._con.commit()
         else:
-            stored_backend = self._get_meta("backend", "")
+            # Stored identity: meta["identity"] when present, else
+            # the legacy meta["backend"] (key-only, or key:model in
+            # stores written by the first convergence cut).
+            stored_backend = self._get_meta("identity", "") or \
+                self._get_meta("backend", "")
             stored_dim = self._get_meta("dim", "")
-            if stored_backend != self.backend_name or \
+            if stored_dim == str(self.dim) and stored_backend \
+                    and stored_backend != self._identity:
+                # Identity migration, both directions (wave 16):
+                # legacy stores pinned key only ("hashing"); the
+                # converged identity is "key:model". Same key + same
+                # dim upgrades forward with provenance; a legacy
+                # key-only caller opening a migrated store adopts the
+                # stored identity instead of downgrading it. A
+                # different model under the same key matches neither
+                # shape and still refuses below — that was the silent
+                # cross-space serving this pin exists to prevent.
+                if self._identity.startswith(stored_backend + ":"):
+                    self._set_meta("migrated_from", stored_backend)
+                    self._set_meta("backend", self.backend_name)
+                    self._set_meta("identity", self._identity)
+                    self._con.commit()
+                    stored_backend = self._identity
+                elif stored_backend.startswith(self._identity + ":"):
+                    self._identity = stored_backend
+            if stored_backend != self._identity or \
                     stored_dim != str(self.dim):
                 raise VectorStoreError(
                     f"vector store at {self.path} was built with "
                     f"backend={stored_backend!r} dim={stored_dim!r}, "
-                    f"but this index wants backend={self.backend_name!r} "
+                    f"but this index wants backend={self._identity!r} "
                     f"dim={self.dim}; delete or rebuild the index")
+            # Backfill/refresh the pinned space tag (pre-convergence
+            # stores have no space meta; their identity is now named).
+            if self._get_meta("space", "") != self.space or \
+                    self._get_meta("identity", "") != self._identity or \
+                    self._get_meta("backend", "") != self.backend_name:
+                self._set_meta("space", self.space)
+                self._set_meta("identity", self._identity)
+                self._set_meta("backend", self.backend_name)
+                self._con.commit()
             self._con.execute(_CACHE_SCHEMA)
             self._migrate_filter_columns()
             engine = self._get_meta("engine", "")
@@ -199,7 +286,9 @@ class VectorIndex:
             (sqlite_vec.serialize_float32(vec), key))
 
     def upsert(self, key: str, vector: list[float], *,
-               tradition: str = "", work: str = "") -> None:
+               tradition: str = "", work: str = "",
+               space: str = "") -> None:
+        self._assert_space(space)
         if len(vector) != self.dim:
             raise VectorStoreError(
                 f"vector for {key!r} has dim {len(vector)}, "
@@ -309,6 +398,22 @@ class VectorIndex:
         self._con.commit()
         return {"vectors": n, "embedded": embedded, "cached": cached}
 
+    def delete(self, key: str) -> int:
+        """Remove one vector by key; returns rows removed (0 or 1).
+
+        The backend contract's delete — pre-convergence the index
+        could only drop everything, so a single passage could never
+        be forgotten without a rebuild.
+        """
+        cur = self._con.execute(
+            "DELETE FROM vectors WHERE key = ?", (key,))
+        removed = int(cur.rowcount or 0)
+        if self._use_vec0:
+            self._con.execute(
+                "DELETE FROM vec_items WHERE text_key = ?", (key,))
+        self._con.commit()
+        return removed
+
     def drop(self) -> None:
         self._con.execute("DELETE FROM vectors")
         if self._use_vec0:
@@ -328,7 +433,8 @@ class VectorIndex:
         return int(row[0]) if row else 0
 
     def search(self, query_vector: list[float], top: int = 8, *,
-               tradition: str = "", min_score: float = 0.0
+               tradition: str = "", min_score: float = 0.0,
+               space: str = ""
                ) -> list[tuple[str, float]]:
         """KNN over the index → [(passage_key, cosine_similarity)].
 
@@ -338,7 +444,14 @@ class VectorIndex:
         filtering; on the python tier it is a SQL WHERE. ``min_score``
         is the evidence gate: similarities below it are dropped so the
         vector half never returns "top K of anything".
+
+        ``space`` is the canonical embedder-space tag: a search from
+        a different space has no comparable vectors here and returns
+        ``[]`` — never cross-space cosine garbage.
         """
+        tag = (space or "").strip()
+        if tag and tag not in ("", "default") and tag != self.space:
+            return []
         if len(query_vector) != self.dim:
             raise VectorStoreError(
                 f"query dim {len(query_vector)} != index dim {self.dim}")
@@ -388,6 +501,7 @@ class VectorIndex:
         info = {
             "path": self.path,
             "backend": self.backend_name,
+            "space": self.space,
             "dim": self.dim,
             "engine": self.engine,
             "vectors": self.count(),
@@ -414,10 +528,18 @@ class VectorIndex:
 
 
 def open_index(path: str, backend: EmbeddingBackend) -> VectorIndex:
-    """Open (creating if needed) the vector index for ``backend``."""
+    """Open (creating if needed) the vector index for ``backend``.
+
+    The pinned identity is ``"<key>:<model>"`` (wave 16): model is
+    part of the embedder space, so swapping models under one backend
+    at the same dimension now refuses instead of silently serving
+    the old model's vectors. Legacy key-only stores migrate forward.
+    """
     dim = backend.dim
     if dim is None:
         # Some backends only know their dim after the first embed.
         probe = backend.embed_one("")
         dim = len(probe)
-    return VectorIndex(path, backend_name=backend.key, dim=int(dim))
+    identity = f"{backend.key}:{backend.model}" if backend.model \
+        else backend.key
+    return VectorIndex(path, backend_name=identity, dim=int(dim))
