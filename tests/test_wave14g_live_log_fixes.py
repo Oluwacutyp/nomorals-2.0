@@ -340,7 +340,9 @@ def test_scheduler_tool_labelled_skip_is_silent_not_failure():
     sched, ctx = make_sched(value)
     sched.context = ctx
     sched.routine_authority = lambda *a, **kw: {}
-    sched.grant_for_tool = lambda tool: None
+    # grant_for_tool(tool, args) — capability grants are args-aware
+    # now (scheduler.py); the double mirrors the real signature.
+    sched.grant_for_tool = lambda tool, args=None: None
     sched._job_call_context = lambda job_context: None
     text, doc, silent = sched._run_tool_report(
         {"tool": "__sync_tick__", "args": {}})
@@ -351,7 +353,7 @@ def test_scheduler_tool_labelled_skip_is_silent_not_failure():
     sched2, ctx2 = make_sched({"ok": False, "error": "boom"})
     sched2.context = ctx2
     sched2.routine_authority = lambda *a, **kw: {}
-    sched2.grant_for_tool = lambda tool: None
+    sched2.grant_for_tool = lambda tool, args=None: None
     sched2._job_call_context = lambda job_context: None
     with pytest.raises(_DeclaredFailure):
         sched2._run_tool_report({"tool": "x", "args": {}})

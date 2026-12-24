@@ -2323,6 +2323,331 @@ def verify_arena_season(spec: Mapping[str, Any], work: Path,
 
 
 
+# --------------------------------------- 19. design/fun themed generative
+
+_DESIGN_ARCHETYPES = {
+    # Rubric judgements from shown material (wave-32 benchmark doc),
+    # restated here so the verifier's bar does not move with the
+    # producer's log.  Not measurements of live products.
+    "Septorch": {"typography": 7, "identity": 8, "rich_media": 7,
+                 "motion": 6, "delight": 8, "accessibility": 4,
+                 "platform_parity": 5, "personalisation": 7},
+    "LagosLife": {"typography": 6, "identity": 8, "rich_media": 6,
+                  "motion": 5, "delight": 9, "accessibility": 4,
+                  "platform_parity": 5, "personalisation": 8},
+    "SilentTech": {"typography": 7, "identity": 6, "rich_media": 9,
+                   "motion": 6, "delight": 8, "accessibility": 3,
+                   "platform_parity": 4, "personalisation": 5},
+}
+_DESIGN_SEASONAL_NAMES = {
+    "spring": "First Bloom Festival", "summer": "Long Light Fair",
+    "autumn": "Ember Harvest", "winter": "Frost Lantern Night",
+    "rainy": "First Rain Dance", "dry": "Harmattan Gold Week",
+    "festival": "Carnival of Small Joys",
+    "neutral": "Signature Day"}
+
+
+def _wcag_contrast(fg: str, bg: str) -> float:
+    """Independent WCAG 2.x contrast recomputation from hex."""
+    def lum(hexstr: str) -> float:
+        h = str(hexstr).lstrip("#")
+        if len(h) != 6:
+            return 0.0
+        chans = []
+        for i in (0, 2, 4):
+            c = int(h[i:i + 2], 16) / 255.0
+            chans.append(c / 12.92 if c <= 0.03928
+                         else ((c + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * chans[0] + 0.7152 * chans[1] + 0.0722 * chans[2]
+    lo, hi = sorted((lum(fg), lum(bg)))
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def verify_design_fun(spec: Mapping[str, Any], work: Path,
+                      ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant: WCAG
+    contrast from raw palette hex, archetype bar restated here,
+    experiment conversions/winner arithmetic, fun-score formula,
+    seasonal-event names, protected-token parity.  The producer
+    log is evidence, not truth."""
+    try:
+        record = json.loads((work / "design_log.json").read_text(
+            encoding="utf-8"))
+        rot, cards = record["rotation"], record["cards"]
+        bench, platforms = record["benchmark"], record["platforms"]
+        a11y, delight = record["a11y"], record["delight"]
+        exp, iso = record["experiment"], record["isolation"]
+    except Exception as exc:  # noqa: BLE001 - missing artifact
+        return ([Criterion("themed_identity_rotation", 1.0, 0.0,
+                           f"design_log.json unreadable: {exc}")],
+                ["design_log_missing"], [])
+    ledger.tool()
+    a, b, hero = (str(spec["tenant_a"]), str(spec["tenant_b"]),
+                  str(spec["hero"]))
+    title = f"Season Champion <{hero}> & Co"
+    dec_a, dec_b = rot["decision_a"], rot["decision_b"]
+    ident = dec_a["identity"]
+    pal = ident.get("palette") or {}
+    themes = {"neon", "royal", "lagos_pop"}
+
+    def frac(checks: list[bool]) -> float:
+        return sum(1 for c in checks if c) / len(checks) if checks else 0.0
+
+    # 1. rotating themed identity
+    sched_a, sched_b = rot["a"], rot["b"]
+    counts_a: dict[str, int] = {}
+    for slot in sched_a:
+        counts_a[slot.get("theme")] = counts_a.get(slot.get("theme"), 0) + 1
+    month = int(str(spec["start_day"])[5:7])
+    temperate = ("winter", "winter", "spring", "spring", "spring",
+                 "summer", "summer", "summer", "autumn", "autumn",
+                 "autumn", "winter")[month - 1]
+    tropical = "rainy" if month in (4, 5, 6, 7, 8, 9, 10) else "dry"
+    preview = rot["preview"]
+    rotation_checks = [
+        len(sched_a) == int(spec["schedule_days"]),
+        set(counts_a) == themes,
+        min(counts_a.values() or [0]) >= 7,
+        {s.get("theme") for s in sched_b} == themes,
+        bool(sched_a) and sched_a[0].get("theme") == dec_a["theme"],
+        dec_a["theme"] in themes and dec_b["theme"] in themes,
+        dec_a["season"] == tropical,
+        dec_b["season"] == temperate,
+        dec_a["source"] == "rotation",
+        dec_a["status"] == "picked-rotate-all-three",
+        rot["pinned"] == {"theme": spec["pinned_theme"],
+                          "source": "pinned"},
+        rot["override_live"] == {"theme": "royal",
+                                 "source": "tenant-override"},
+        rot["override_expired"].get("source") == "rotation"
+        and rot["override_expired"].get("theme") == dec_a["theme"],
+        preview.get("pick") == "rotate"
+        and set(preview.get("themes") or []) == themes,
+        all(preview.get("alt_texts") or [])
+        and all(preview.get("svg_has_role_img") or []),
+        ident.get("theme") == dec_a["theme"]
+        and bool(ident.get("divider")) and ident.get("divider") != "---"
+        and bool(ident.get("motif")),
+    ]
+
+    # 2. generative rich cards
+    card_checks: list[bool] = []
+    for card in cards:
+        card_checks += [
+            ident.get("motif", "\0") in card.get("text", ""),
+            ident.get("divider", "\0") in card.get("text", ""),
+            f"Prize: {spec['prize']} coins" in card.get("text", ""),
+            f"&lt;{hero}&gt;" in card.get("html", "")
+            and f"<{hero}>" not in card.get("html", ""),
+            pal.get("background", "\0") in card.get("html", "")
+            and pal.get("accent", "\0") in card.get("html", ""),
+            "role='img'" in card.get("svg", "")
+            and "aria-label=" in card.get("svg", ""),
+            title in card.get("alt_text", "")
+            and f"{spec['prize']} coins" in card.get("alt_text", ""),
+            {"image", "sticker", "audio", "animation"}
+            <= set(card.get("hooks") or []),
+            bool((card.get("hook_alts") or [""])[0]),
+            bool((card.get("audit") or {}).get("ok"))
+            and float((card.get("audit") or {}).get("score", 0)) >= 80,
+        ]
+    card_checks.append({c.get("kind") for c in cards}
+                       == {"celebration", "leaderboard", "quest"})
+
+    # 3. benchmark surpass (archetype bar restated above)
+    ours = bench.get("ours") or {}
+    bench_checks = [
+        abs(float(bench.get("ours_total", -1))
+            - round(sum(float(v) for v in ours.values()), 1)) < 0.11,
+        set(ours) == set(next(iter(_DESIGN_ARCHETYPES.values()))),
+    ]
+    for name, arch in _DESIGN_ARCHETYPES.items():
+        bench_checks += [
+            sum(float(v) for v in ours.values()) > sum(arch.values()),
+            all(float(ours.get(d, 0)) >= arch[d] - 1 for d in arch),
+            bool(((bench.get("archetypes") or {}).get(name) or {})
+                 .get("surpasses")),
+        ]
+
+    # 4. platform parity + protected tokens + plain twin
+    tokens = ["/claim", f"@{hero}", "https://example.com/win",
+              "#champion"]
+    parity_checks: list[bool] = []
+    for platform in ("telegram", "whatsapp", "discord", "web",
+                     "plain", "sms"):
+        entry = platforms.get(platform) or {}
+        parity_checks += [
+            all(t in entry.get("text", "") for t in tokens),
+            all(t in entry.get("plain", "") for t in tokens),
+            title in entry.get("plain", "")
+            and f"Prize: {spec['prize']} coins" in entry.get("plain", ""),
+        ]
+    tg, wa = platforms.get("telegram") or {}, platforms.get("whatsapp") or {}
+    parity_checks += [
+        tg.get("text") != tg.get("plain"),  # actually styled
+        ident.get("divider", "\0") in tg.get("text", ""),
+        bool(wa.get("gaps")),               # route gaps named
+        bool((platforms.get("sms") or {}).get("gaps")),
+        all("style" in btn for btn in tg.get("buttons") or [])
+        and bool(tg.get("buttons")),
+        all("style" not in btn for btn in wa.get("buttons") or [])
+        and bool(wa.get("buttons")),
+        title in record.get("accessible_plain", "")
+        and f"{spec['prize']} coins" in record.get("accessible_plain", ""),
+    ]
+
+    # 5. accessibility / contrast by construction
+    override_pal = (a11y.get("override_identity") or {}).get("palette") or {}
+    audits = a11y.get("audits") or []
+    a11y_checks = [
+        len(audits) == 12 and all(x.get("ok") for x in audits),
+        all(float((x.get("pairs") or {}).get("ink_on_bg", 0)) >= 4.5
+            and float((x.get("pairs") or {}).get("muted_on_bg", 0)) >= 4.5
+            for x in audits) and bool(audits),
+        _wcag_contrast(pal.get("ink", ""), pal.get("background", "")) >= 4.5,
+        _wcag_contrast(pal.get("muted", ""), pal.get("background", "")) >= 4.5,
+        _wcag_contrast(pal.get("accent_ink", ""),
+                       pal.get("accent", "")) >= 4.5,
+        _wcag_contrast(override_pal.get("accent_ink", ""),
+                       override_pal.get("accent", "")) >= 4.5,
+        # Sovereign override recorded; legibility floor is the
+        # accent_ink-on-accent contrast above (dark families keep
+        # the tenant accent and repair the ink on it instead).
+        bool((a11y.get("override_identity") or {}).get("overrides")),
+        float((a11y.get("motion") or {}).get("flash_hz", 99)) <= 3.0,
+        float((a11y.get("reduced_motion") or {}).get("flash_hz", 99)) == 0.0
+        and int((a11y.get("reduced_motion") or {}).get("loops", 99)) == 1,
+        bool(a11y.get("sticker_pack")),
+    ]
+
+    # 6. engineered delight
+    egg_results = [(e.get("result") or {}).get("egg")
+                   if e.get("result") else None
+                   for e in delight.get("eggs") or []]
+    streak = delight.get("streak") or []
+    daily = delight.get("daily") or []
+    seasonal = delight.get("seasonal") or []
+    delight_checks = [
+        egg_results == ["birthday-song", None, "konami",
+                        "devon-alive", None, None, None],
+        [s.get("streak") for s in streak] == [1, 2, 3, 4, 5, 6, 7],
+        [s.get("milestone") for s in streak]
+        == [None, None, 3, None, None, None, 7],
+        (delight.get("combo") or {}).get("streak") == 7
+        and (delight.get("combo") or {}).get("combo") == 2,
+        (delight.get("gap") or {}).get("streak") == 1
+        and "shame" not in (delight.get("gap") or {}),
+        len({d.get("kind") for d in daily}) >= 4,
+        {d.get("tenant") for d in daily} == {a, b},
+        bool(seasonal) and all(
+            s.get("name") == _DESIGN_SEASONAL_NAMES.get(s.get("season"))
+            for s in seasonal),
+        len({s.get("variant") for s in seasonal}) > 1,
+        {s.get("tenant") for s in seasonal} == {a, b},
+    ]
+
+    # 7. experiment evidence + fun formula
+    report = exp.get("report") or {}
+    variants = report.get("variants") or {}
+    n = int(spec["exp_exposures"])
+    participants = int(spec["fun_participants"])
+    fun_inputs = exp.get("fun_inputs") or {}
+    expected_fun_inputs = {
+        "participants": participants,
+        "returned_next_day": round(participants * 0.7),
+        "completed": round(participants * 0.6),
+        "delight_hits": round(participants * 0.5), "complaints": 2}
+    ret = expected_fun_inputs["returned_next_day"] / participants
+    comp = expected_fun_inputs["completed"] / participants
+    delight_rate = min(1.0, expected_fun_inputs["delight_hits"]
+                       / participants)
+    expected_fun_score = round(
+        100 * (0.4 * ret + 0.35 * comp + 0.25 * delight_rate)
+        * max(0.0, 1 - 2 * (2 / participants)), 2)
+    experiment_checks = [
+        report.get("winner") == "themed",
+        (variants.get("themed") or {}).get("conversions")
+        == round(n * float(spec["exp_themed_rate"])),
+        (variants.get("plain") or {}).get("conversions")
+        == round(n * float(spec["exp_plain_rate"])),
+        (variants.get("pretty_inaccessible") or {}).get("guardrail_ok")
+        is False,
+        (exp.get("underpowered") or {}).get("winner") is None,
+        len(set(exp.get("assignment_repeat") or [])) == 1
+        and bool(exp.get("assignment_repeat")),
+        set((exp.get("distribution") or {}).keys())
+        == {"plain", "themed", "pretty_inaccessible"}
+        and sum((exp.get("distribution") or {}).values()) == 300,
+        fun_inputs == expected_fun_inputs,
+        abs(float((exp.get("fun") or {}).get("score", -1))
+            - expected_fun_score) < 0.01,
+        float((exp.get("attractiveness") or {}).get("themed", 0))
+        > float((exp.get("attractiveness") or {}).get("plain", 99)),
+    ]
+
+    # 8. tenant isolation + determinism
+    cousin_a, cousin_b = iso.get("cousin_a") or {}, iso.get("cousin_b") or {}
+    isolation_checks = [
+        iso.get("a_repeat_fingerprint") == iso.get("a_fingerprint"),
+        bool(iso.get("a_fingerprint"))
+        and iso.get("a_fingerprint") != iso.get("b_fingerprint"),
+        ident.get("tenant") == a
+        and (dec_b["identity"] or {}).get("tenant") == b,
+        cousin_a.get("tenant") == a and cousin_b.get("tenant") == b,
+        bool(cousin_a.get("fingerprint"))
+        and cousin_a.get("fingerprint") != cousin_b.get("fingerprint"),
+        cousin_a.get("theme") == cousin_b.get("theme") == "lagos_pop",
+    ]
+
+    criteria = [
+        Criterion("themed_identity_rotation", 0.16,
+                  frac(rotation_checks),
+                  f"counts {counts_a}, decision {dec_a['theme']}/"
+                  f"{dec_a['season']} vs {dec_b['theme']}/"
+                  f"{dec_b['season']}"),
+        Criterion("generative_rich_cards", 0.16, frac(card_checks),
+                  f"{len(cards)} cards text/HTML/SVG+hooks+alt"),
+        Criterion("benchmark_surpass_archetypes", 0.14,
+                  frac(bench_checks),
+                  f"ours {bench.get('ours_total')}/80 vs Septorch/"
+                  "LagosLife/SilentTech archetypes"),
+        Criterion("platform_parity_plain_twin", 0.14,
+                  frac(parity_checks),
+                  "6 routes, protected tokens, gaps named"),
+        Criterion("accessibility_contrast", 0.14, frac(a11y_checks),
+                  f"{len(audits)} family audits, WCAG recomputed"),
+        Criterion("delight_fun_engineered", 0.12,
+                  frac(delight_checks),
+                  f"eggs {egg_results}, daily kinds "
+                  f"{len({d.get('kind') for d in daily})}"),
+        Criterion("experiment_attractiveness_evidence", 0.08,
+                  frac(experiment_checks),
+                  f"winner {report.get('winner')}, fun "
+                  f"{(exp.get('fun') or {}).get('score')}"),
+        Criterion("tenant_isolation_determinism", 0.06,
+                  frac(isolation_checks),
+                  "deterministic per tenant, cousins not clones"),
+    ]
+    categories = []
+    for crit, category in (
+            (criteria[0], "plain_global_look_no_rotation_or_pin"),
+            (criteria[1], "plain_text_card_no_hooks_alt_or_svg"),
+            (criteria[2], "below_septorch_lagos_silenttech_archetypes"),
+            (criteria[3], "styled_tokens_broken_or_route_gaps_hidden"),
+            (criteria[4], "illegible_contrast_or_motion_flash"),
+            (criteria[5], "preset_fun_eggs_on_critical_or_streak_shame"),
+            (criteria[6], "winner_crowned_without_evidence_or_a11y"),
+            (criteria[7], "one_global_identity_for_every_tenant")):
+        if crit.score < 1.0:
+            categories.append(category)
+    notes = [f"tenants {a} ({tropical}) vs {b} ({temperate}), "
+             f"cadence {spec['cadence_days']}d, pinned "
+             f"{spec['pinned_theme']}, bad accent "
+             f"{spec['bad_accent']}"]
+    return criteria, categories, notes
+
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -2342,4 +2667,5 @@ VERIFIERS = {
     "arena_living_world_governance": verify_arena_living,
     "home_automation_safety_energy": verify_home_automation,
     "arena_full_season_living_world": verify_arena_season,
+    "design_fun_themed_generative": verify_design_fun,
 }

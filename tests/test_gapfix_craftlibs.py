@@ -879,9 +879,21 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(log.entries[0].reported_cost(), (40_000, "USD"))
 
     def test_prompts_are_clipped_on_a_character_boundary(self):
+        # Default is UNLIMITED (no artificial cap; history.py):
+        # the clip only bites when the owner opts in via
+        # NM_CRAFTLIBS_MAX_PROMPT_CHARS. Pin both halves.
+        import os
+        from unittest import mock
+
         from nomorals.craftlibs.ai.history import clip_prompt
         long = "é" * 2050
-        self.assertEqual(len(clip_prompt(long)), 2000)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NM_CRAFTLIBS_MAX_PROMPT_CHARS", None)
+            self.assertEqual(clip_prompt(long), long)
+        with mock.patch.dict(
+                os.environ, {"NM_CRAFTLIBS_MAX_PROMPT_CHARS": "2000"}):
+            self.assertEqual(len(clip_prompt(long)), 2000)
+            self.assertEqual(clip_prompt(long), "é" * 2000)
         self.assertEqual(clip_prompt("short"), "short")
 
 
@@ -1740,9 +1752,33 @@ class ParityRunnerTest(unittest.TestCase):
 
 class AttributionTest(unittest.TestCase):
     def test_craftlibs_attribution_verifies(self):
+        # Hermetic truth: every asset is accounted for — verified
+        # when the upstream clone is on disk (build box), honestly
+        # skipped (named, with reason) when it is not (isolated
+        # suite snapshot). Never silently passed, never a false
+        # failure for an absent clone; devon lineage files must
+        # exist either way (they ride in `failed`).
+        import tomllib
+        from pathlib import Path as _P
+
+        import nomorals.craftlibs.attribution as _attr
         result = verify_attribution()
         self.assertEqual(result["failed"], [])
-        self.assertGreater(result["verified"], 0)
+        data = tomllib.loads(
+            _attr._DEFAULT_PATH.read_text(encoding="utf-8"))
+        assets = data.get("assets", [])
+        self.assertGreater(len(assets), 0)
+        self.assertEqual(
+            result["verified"] + len(result["skipped"]),
+            len(assets))
+        for entry in result["skipped"]:
+            self.assertIn("upstream clone lacks", entry["reason"])
+        if (_attr._CLONES / "craft-libs").exists():
+            self.assertGreater(result["verified"], 0)
+        for entry in data.get("devon", []):
+            self.assertTrue(
+                (_P(_attr.__file__).resolve().parents[2]
+                 / entry["path"]).exists(), entry)
 
     def test_missing_toml_reports(self):
         result = verify_attribution(_FIXTURES / "no-such.toml")

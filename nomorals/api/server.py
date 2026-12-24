@@ -1297,6 +1297,8 @@ class APIServer:
                 sparks_runner=_probe_runners.sparks,
                 buttons_runner=_probe_runners.buttons,
                 start_bot_runner=_probe_runners.start_bot)
+            from .theme_probe_routes import register_theme_probe_routes
+            register_theme_probe_routes(self, context)
         except Exception:  # noqa: BLE001 - probe routes additive
             _log.warning("probe routes not registered", exc_info=True)
 

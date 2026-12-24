@@ -355,16 +355,31 @@ def test_partner_runtime_idle_wiring(tmp_path, monkeypatch):
     runtime.settings = type("S", (), {"home_path": str(tmp_path)})()
     runtime.context = type("C", (), {"extras": {}})()
     names = runtime._start_idle_ticker()
-    assert names == ["file-index", "module-warm"]
+    # Wave 19 labelled idle work rides the same ticker: anticipation
+    # + tech-radar schedules register alongside index/warm. Exact
+    # list — a silently dropped (or unlabelled added) job fails.
+    assert names == [
+        "file-index", "module-warm",
+        "anticipation_simulate", "anticipation_foresight_eval",
+        "anticipation_curriculum_refresh",
+        "anticipation_premortem_cache",
+        "tech_radar_producers", "tech_radar_assumption_audit"]
     assert runtime.context.extras["idle_registry"] is runtime._idle_registry
     deadline = time.monotonic() + 10
+    jobs = {}
     while time.monotonic() < deadline:
         jobs = {j["name"]: j
                 for j in runtime._idle_registry.status()["jobs"]}
-        if all(j["completed"] >= 1 for j in jobs.values()):
+        # The two local jobs complete promptly; the wave-19 jobs
+        # are long-interval (900s+) and only registration is pinned
+        # here — waiting on them would pin wall-clock, not wiring.
+        if all(jobs[n]["completed"] >= 1
+               for n in ("file-index", "module-warm")):
             break
         time.sleep(0.05)
     assert jobs["file-index"]["completed"] >= 1, jobs
+    assert jobs["module-warm"]["completed"] >= 1, jobs
+    assert set(jobs) == set(names), jobs
     runtime._stop_idle_ticker()
     assert runtime._idle_registry is None
 

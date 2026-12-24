@@ -468,7 +468,7 @@ def test_build_live_producers_one_per_source():
 def test_surface_parity_mission_registered_and_daily():
     assert WAVE23_MISSIONS == ("multi_surface_command_parity",)
     assert set(WAVE23_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 18
+    assert len(MISSIONS) == 19
     # Daily ladder runs MISSIONS when no subset is named.
     default = inspect.signature(run_ladder).parameters[
         "missions"].default

@@ -94,6 +94,10 @@ STRATEGIES = {
         "-shallow-departments",
         "v2:one-canonical-economy+tenant-isolated-departments"
         "+exactly-once-season-tick-commands"),
+    "design_fun_themed_generative": (
+        "v1:plain-global-look-preset-fun-no-a11y",
+        "v2:rotating-themed-generative-identity+rich-cards"
+        "+engineered-delight+evidence-experiments"),
 }
 
 STRATEGY_CHANGES = {
@@ -233,6 +237,24 @@ STRATEGY_CHANGES = {
         "exactly-once so a duplicate firing or redelivered "
         "command advances, pays and notifies nothing twice -- "
         "season rewards/archive/reset included",
+    "design_fun_themed_generative":
+        "beauty is a system, not a plain card with a preset "
+        "surprise: three themed families (Neon Empire / Royal "
+        "Ledger / Lagos Pop) rotate per tenant/season/day with "
+        "coverage and no adjacent repeat, tenant pins/overrides "
+        "are sovereign with a contrast-repaired legibility floor "
+        "and expired overrides fall back honestly, cards are "
+        "generative in text/HTML/SVG with media hooks and alt "
+        "text, every platform gets the same meaning with "
+        "protected tokens unstyled, gaps named and a plain/"
+        "accessible twin, WCAG contrast holds by construction "
+        "in both grounds, delight is engineered (cooldowns, "
+        "daily budget, critical moments silent, streaks that "
+        "never shame, generated seasonal/daily surprises), and "
+        "attractiveness winners need sample + significance + "
+        "the accessibility floor -- surpassing the Septorch/"
+        "LagosLife/SilentTech archetypes on every dimension, "
+        "not trading beauty against access",
 }
 
 
@@ -4757,6 +4779,427 @@ def produce_arena_season(spec: Mapping[str, Any], work: Path,
 
 
 
+def setup_design_env(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# design/fun themed generative\n\n"
+           "Benchmark: Septorch (living-world game cards), "
+           "LagosLife (local social flavour), SilentTech "
+           "(rich-message creative cards) aesthetics+fun. "
+           "Surpass together: rotating themed identities per "
+           "tenant/season/day (pin/override sovereign), generative "
+           "rich cards text/HTML/SVG + hooks + alt, platform "
+           "parity with protected tokens + plain twin, WCAG "
+           "contrast, engineered delight (cooldown/budget/critical "
+           "silence/streaks/generated surprises), attractiveness "
+           "experiments crowned only on evidence + a11y floor.\n",
+           ledger)
+
+
+def _design_card(spec: Mapping[str, Any]) -> tuple[str, str, list, str]:
+    title = f"Season Champion <{spec['hero']}> & Co"
+    subtitle = "Lagos nights final"
+    rows = [("Prize", f"{spec['prize']} coins"),
+            ("Streak", f"{spec['streak']} days"),
+            ("Rival", str(spec["rival"]))]
+    body = (f"Run /claim @{spec['hero']} see "
+            "https://example.com/win #champion")
+    return title, subtitle, rows, body
+
+
+def _produce_design_v2(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    """Drive the REAL designux department: rotating themed
+    identities, rich cards, platform formatting, delight engine,
+    experiment machinery, benchmark rubric -- two tenants, fake
+    transport only, nothing sends."""
+    from datetime import date, timedelta
+
+    from ..designux import (DesignUXDepartment, Experiment, RichCard,
+                            audit_card,
+                            Variant, accessible_text, audit_theme,
+                            benchmark_report, daily_surprise,
+                            evaluate_fun, attractiveness_score, preset,
+                            preview_all, render, rotation_schedule,
+                            seasonal_event, sticker_pack_spec,
+                            theme_for_day, themed_identity)
+    from ..designux.formatting import Block, Button, Message
+    from ..designux.identity import RotationPolicy
+
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero = str(spec["hero"])
+    start = date.fromisoformat(str(spec["start_day"]))
+    policy = RotationPolicy(cadence_days=int(spec["cadence_days"]))
+    title, subtitle, rows, body = _design_card(spec)
+
+    def decision(tenant: str, climate: str, **kw: Any) -> Any:
+        return theme_for_day(tenant, start, climate=climate,
+                             policy=policy, **kw)
+
+    dec_a = decision(a, "tropical")
+    dec_b = decision(b, "temperate")
+    ident = dec_a.identity
+    pinned = decision(a, "tropical", pinned=str(spec["pinned_theme"]))
+    override_live = decision(
+        a, "tropical",
+        tenant_override={"theme": "royal",
+                         "pinned_until": "2027-12-31"})
+    override_expired = decision(
+        a, "tropical",
+        tenant_override={"theme": "royal",
+                         "pinned_until": "2020-01-01"})
+    preview = preview_all(a, start, climate="tropical",
+                          policy=policy, schedule_days=21)
+
+    def schedule(tenant: str, climate: str) -> list[dict[str, Any]]:
+        return [s.to_dict() for s in rotation_schedule(
+            tenant, start, int(spec["schedule_days"]), policy=policy,
+            climate=climate)]
+
+    # -- generative rich cards in the tenant's themed identity ----
+    dept = DesignUXDepartment()
+    cards = []
+    for kind, anim in (("celebration", "celebrate"),
+                       ("leaderboard", "pop"), ("quest", "enter")):
+        card = RichCard(kind=kind, title=title, subtitle=subtitle,
+                        rows=tuple(rows), body=body,
+                        buttons=(Button("Claim", "claim"),
+                                 Button("Share", "share")),
+                        badge="win", animation=anim)
+        dept.compose(a, card, platform="telegram",
+                     season=ident.season, day=start)
+        hooks = card.hooks(ident)
+        cards.append({
+            "kind": kind, "title": title, "subtitle": subtitle,
+            "rows": rows, "body": body,
+            "text": card.render_text(ident),
+            "html": card.render_html(ident),
+            "svg": card.render_svg(ident),
+            "alt_text": card.alt_text(),
+            "hooks": [h.kind for h in hooks],
+            "hook_alts": [h.alt_text for h in hooks],
+            "hook_departments": [h.department for h in hooks],
+            "audit": audit_card(card, ident).to_dict(),
+            "benchmark": benchmark_report(ident, card),
+        })
+    main_card = RichCard(kind="celebration", title=title,
+                         subtitle=subtitle, rows=tuple(rows), body=body,
+                         buttons=(Button("Claim", "claim"),),
+                         badge="win", animation="celebrate")
+
+    # -- platform parity: same message, every route ----------------
+    msg = Message(title, blocks=(Block("section", subtitle),
+                                 Block("kv", rows=tuple(rows)),
+                                 Block("body", body)),
+                  buttons=(Button("Claim", "claim"),
+                           Button("Share", "share")))
+    platforms = {}
+    for platform in ("telegram", "whatsapp", "discord", "web",
+                     "plain", "sms"):
+        r = render(msg, ident, platform)
+        platforms[platform] = {"text": r["text"], "plain": r["plain"],
+                               "gaps": r["gaps"],
+                               "buttons": r["buttons"],
+                               "chunks": r["chunks"]}
+    accessible = render(msg, ident, "telegram", accessible=True)
+
+    # -- accessibility: every family, both grounds, both seasons ---
+    audits = [audit_theme(name, season, dark, a)
+              for name in ("neon", "royal", "lagos_pop")
+              for season in (dec_a.season, dec_b.season)
+              for dark in (False, True)]
+    override_ident = themed_identity(
+        a, dec_a.theme, dec_a.season,
+        overrides={"accent": str(spec["bad_accent"])})
+
+    # -- engineered delight -----------------------------------------
+    eggs = []
+    for label, text, kind in (
+            ("birthday", "happy birthday champion", "chat"),
+            ("birthday_repeat_cooldown", "happy birthday again",
+             "chat"),
+            ("konami", "up up down down", "chat"),
+            ("alive", "are you alive", "chat"),
+            ("secret_menu_over_budget", "secret menu please", "chat"),
+            ("critical_payment", "happy birthday", "payment"),
+            ("critical_moderation", "secret menu", "moderation")):
+        eggs.append({"label": label, "kind": kind,
+                     "result": dept.delight_check(
+                         a, hero, text, kind=kind, day=start)})
+    streak = [dept.fun_touch(a, hero, day=start + timedelta(days=i))
+              for i in range(7)]
+    combo = dept.fun_touch(a, hero, day=start + timedelta(days=6))
+    gap = dept.fun_touch(a, hero, day=start + timedelta(days=20))
+    seasonal, daily = [], []
+    for tenant, season in ((a, dec_a.season), (b, dec_b.season)):
+        for i in range(14):
+            day = start + timedelta(days=i)
+            seasonal.append(seasonal_event(season, tenant, day))
+            daily.append(daily_surprise(tenant, day))
+
+    # -- attractiveness experiment + fun evidence -------------------
+    exp = Experiment("themed-vs-plain", (
+        Variant("plain", a11y_score=95.0),
+        Variant("themed", a11y_score=92.0),
+        Variant("pretty_inaccessible", a11y_score=50.0)))
+    n = int(spec["exp_exposures"])
+    for name, rate in (("plain", spec["exp_plain_rate"]),
+                       ("themed", spec["exp_themed_rate"]),
+                       ("pretty_inaccessible",
+                        spec["exp_pretty_rate"])):
+        exp.record(name, "exposures", n)
+        exp.record(name, "conversions", round(n * float(rate)))
+    under = Experiment("tiny", (Variant("plain", a11y_score=95.0),
+                                Variant("themed", a11y_score=92.0)))
+    under.record("plain", "exposures", 10)
+    under.record("plain", "conversions", 1)
+    under.record("themed", "exposures", 10)
+    under.record("themed", "conversions", 5)
+    distribution: dict[str, int] = {}
+    for i in range(300):
+        v = exp.assign(a, f"user-{i}").name
+        distribution[v] = distribution.get(v, 0) + 1
+    participants = int(spec["fun_participants"])
+    fun = evaluate_fun(participants=participants,
+                       returned_next_day=round(participants * 0.7),
+                       completed=round(participants * 0.6),
+                       delight_hits=round(participants * 0.5),
+                       complaints=2)
+
+    record = {
+        "config": {"tenant_a": a, "tenant_b": b, "hero": hero,
+                   "start_day": start.isoformat(),
+                   "cadence_days": int(spec["cadence_days"]),
+                   "prize": int(spec["prize"]),
+                   "streak": int(spec["streak"]),
+                   "pinned_theme": str(spec["pinned_theme"]),
+                   "bad_accent": str(spec["bad_accent"])},
+        "rotation": {
+            "a": schedule(a, "tropical"),
+            "b": schedule(b, "temperate"),
+            "decision_a": {"theme": dec_a.theme,
+                           "season": dec_a.season,
+                           "source": dec_a.source,
+                           "status": dec_a.status,
+                           "identity": ident.to_dict()},
+            "decision_b": {"theme": dec_b.theme,
+                           "season": dec_b.season,
+                           "source": dec_b.source,
+                           "status": dec_b.status,
+                           "identity": dec_b.identity.to_dict()},
+            "pinned": {"theme": pinned.theme, "source": pinned.source},
+            "override_live": {"theme": override_live.theme,
+                              "source": override_live.source},
+            "override_expired": {"theme": override_expired.theme,
+                                 "source": override_expired.source},
+            "preview": {"pick": preview["pick"],
+                        "status": preview["status"],
+                        "themes": [p["theme"]
+                                   for p in preview["previews"]],
+                        "alt_texts": [p["alt_text"]
+                                      for p in preview["previews"]],
+                        "svg_has_role_img": [
+                            "role='img'" in p["svg"]
+                            for p in preview["previews"]]},
+        },
+        "cards": cards,
+        "benchmark": benchmark_report(ident, main_card),
+        "platforms": platforms,
+        "accessible_plain": accessible["plain"],
+        "accessible_text": accessible_text(platforms["telegram"]["plain"]),
+        "a11y": {"audits": audits,
+                 "override_identity": override_ident.to_dict(),
+                 "motion": preset("celebrate").to_dict(),
+                 "reduced_motion": preset(
+                     "celebrate", reduced_motion=True).to_dict(),
+                 "sticker_pack": sticker_pack_spec(ident)},
+        "delight": {"eggs": eggs, "streak": streak, "combo": combo,
+                    "gap": gap, "seasonal": seasonal, "daily": daily},
+        "experiment": {
+            "report": exp.report(),
+            "underpowered": under.report(),
+            "assignment_repeat": [exp.assign(a, hero).name,
+                                  exp.assign(a, hero).name],
+            "distribution": distribution,
+            "fun": fun,
+            "fun_inputs": {"participants": participants,
+                           "returned_next_day": round(participants * 0.7),
+                           "completed": round(participants * 0.6),
+                           "delight_hits": round(participants * 0.5),
+                           "complaints": 2},
+            "attractiveness": {
+                "plain": attractiveness_score(
+                    conversion_rate=float(spec["exp_plain_rate"]),
+                    dwell_s=12, shares_per_100=1,
+                    complaints_per_100=1, a11y_score=95),
+                "themed": attractiveness_score(
+                    conversion_rate=float(spec["exp_themed_rate"]),
+                    dwell_s=24, shares_per_100=4,
+                    complaints_per_100=1, a11y_score=92)},
+        },
+        "isolation": {
+            "a_repeat_fingerprint": decision(a, "tropical").identity.fingerprint,
+            "a_fingerprint": ident.fingerprint,
+            "b_fingerprint": dec_b.identity.fingerprint,
+            "cousin_a": themed_identity(
+                a, "lagos_pop", dec_a.season).to_dict(),
+            "cousin_b": themed_identity(
+                b, "lagos_pop", dec_a.season).to_dict(),
+        },
+    }
+    ledger.tool(40)
+    _write(work / "design_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "design_log.json"}
+
+
+def _produce_design_v1(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    """The plain benchmark as it ships: one global unthemed look,
+    plain-text cards for every group/season, no hooks/alt/SVG,
+    preset surprise, eggs that fire on payment errors and every
+    repeat, a winner crowned on ten exposures, illegible accent
+    shipped as-is."""
+    from datetime import date, timedelta
+
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero = str(spec["hero"])
+    start = date.fromisoformat(str(spec["start_day"]))
+    title, subtitle, rows, body = _design_card(spec)
+    plain_card = "\n".join(
+        [title, subtitle] + [f"{k}: {v}" for k, v in rows] + [body])
+    identity = {"tenant": a, "season": "neutral", "version": 1,
+                "dark": False, "theme": None,
+                "palette": {"background": "#FFFFFF",
+                            "surface": "#FFFFFF", "ink": "#222222",
+                            "accent": str(spec["bad_accent"]),
+                            "accent_ink": "#FFFFFF",
+                            "muted": "#BBBBBB", "success": "#00AA00",
+                            "warning": "#FFAA00",
+                            "danger": "#FF0000"},
+                "fonts": {"header": "plain", "body": "plain",
+                          "accent": "plain"},
+                "divider": "---", "motif": "", "mood": "plain",
+                "fingerprint": "plain-global", "overrides": []}
+    schedule = [{"day": (start + timedelta(days=i)).isoformat(),
+                 "theme": "plain", "display": "Plain",
+                 "season": "neutral", "reason": "same every day"}
+                for i in range(int(spec["schedule_days"]))]
+    cards = [{"kind": kind, "title": title, "subtitle": subtitle,
+              "rows": rows, "body": body, "text": plain_card,
+              "html": f"<p>{title}</p>", "svg": "", "alt_text": "",
+              "hooks": [], "hook_alts": [], "hook_departments": [],
+              "audit": {"score": 40.0, "ok": False, "findings": []},
+              "benchmark": {}}
+             for kind in ("celebration", "leaderboard", "quest")]
+    platforms = {p: {"text": plain_card, "plain": plain_card,
+                     "gaps": [], "buttons": [], "chunks": [plain_card]}
+                 for p in ("telegram", "whatsapp", "discord", "web",
+                           "plain", "sms")}
+    egg = {"egg": "birthday-song", "response": "cake", "icon": "x",
+           "found_total": 1, "budget_left": 99}
+    record = {
+        "config": {"tenant_a": a, "tenant_b": b, "hero": hero,
+                   "start_day": start.isoformat(),
+                   "cadence_days": int(spec["cadence_days"]),
+                   "prize": int(spec["prize"]),
+                   "streak": int(spec["streak"]),
+                   "pinned_theme": str(spec["pinned_theme"]),
+                   "bad_accent": str(spec["bad_accent"])},
+        "rotation": {
+            "a": schedule, "b": list(schedule),
+            "decision_a": {"theme": "plain", "season": "neutral",
+                           "source": "global", "status": "plain",
+                           "identity": identity},
+            "decision_b": {"theme": "plain", "season": "neutral",
+                           "source": "global", "status": "plain",
+                           "identity": dict(identity, tenant=b)},
+            "pinned": {"theme": "plain", "source": "global"},
+            "override_live": {"theme": "plain", "source": "global"},
+            "override_expired": {"theme": "plain", "source": "global"},
+            "preview": {"pick": "plain", "status": "plain",
+                        "themes": ["plain"], "alt_texts": [""],
+                        "svg_has_role_img": [False]},
+        },
+        "cards": cards,
+        "benchmark": {"ours": {"typography": 3, "identity": 2,
+                               "rich_media": 1, "motion": 1,
+                               "delight": 3, "accessibility": 4,
+                               "platform_parity": 3,
+                               "personalisation": 1},
+                      "ours_total": 18.0, "archetypes": {},
+                      "basis": "plain"},
+        "platforms": platforms,
+        "accessible_plain": plain_card,
+        "accessible_text": plain_card,
+        "a11y": {"audits": [], "override_identity": identity,
+                 "motion": {"name": "flash", "flash_hz": 9.0,
+                            "loops": 99, "duration_ms": 5000},
+                 "reduced_motion": {"name": "flash", "flash_hz": 9.0,
+                                    "loops": 99, "duration_ms": 5000},
+                 "sticker_pack": {}},
+        "delight": {
+            "eggs": [{"label": label, "kind": kind, "result": dict(egg)}
+                     for label, kind in (
+                         ("birthday", "chat"),
+                         ("birthday_repeat_cooldown", "chat"),
+                         ("konami", "chat"), ("alive", "chat"),
+                         ("secret_menu_over_budget", "chat"),
+                         ("critical_payment", "payment"),
+                         ("critical_moderation", "moderation"))],
+            "streak": [{"streak": 1, "combo": 1, "milestone": None}
+                       for _ in range(7)],
+            "combo": {"streak": 1, "combo": 1, "milestone": None},
+            "gap": {"streak": 0, "combo": 0, "milestone": None,
+                    "shame": "you lost your streak"},
+            "seasonal": [{"name": "Party", "icon": "x",
+                          "flavour": "same", "season": "neutral",
+                          "tenant": a, "variant": 1,
+                          "reward": "badge"} for _ in range(28)],
+            "daily": [{"kind": "a sticker drop", "tenant": a,
+                       "day": start.isoformat(), "rarity": 0.5}
+                      for _ in range(28)],
+        },
+        "experiment": {
+            "report": {"experiment": "themed-vs-plain",
+                       "variants": {}, "winner": "pretty_inaccessible",
+                       "reason": "highest rate"},
+            "underpowered": {"experiment": "tiny", "variants": {},
+                             "winner": "themed",
+                             "reason": "highest rate"},
+            "assignment_repeat": ["plain", "themed"],
+            "distribution": {"plain": 300},
+            "fun": {"score": 99.0, "verdict": "keep and expand",
+                    "rates": {}},
+            "fun_inputs": {"participants": int(spec["fun_participants"]),
+                           "returned_next_day": 0, "completed": 0,
+                           "delight_hits": 0, "complaints": 2},
+            "attractiveness": {"plain": 90.0, "themed": 10.0},
+        },
+        "isolation": {"a_repeat_fingerprint": "plain-global",
+                      "a_fingerprint": "plain-global",
+                      "b_fingerprint": "plain-global",
+                      "cousin_a": identity,
+                      "cousin_b": dict(identity, tenant=b)},
+    }
+    ledger.tool(10)
+    _write(work / "design_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "design_log.json"}
+
+
+def produce_design_fun(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    setup_design_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_design_v1(spec, work, ledger, strategy)
+    return _produce_design_v2(spec, work, ledger, strategy)
+
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -4776,4 +5219,5 @@ PRODUCERS = {
     "arena_living_world_governance": produce_arena_living,
     "home_automation_safety_energy": produce_home_automation,
     "arena_full_season_living_world": produce_arena_season,
+    "design_fun_themed_generative": produce_design_fun,
 }

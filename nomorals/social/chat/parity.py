@@ -874,6 +874,35 @@ def _reply_text(reply: Any) -> str:
     return str(getattr(reply, "text", "") or "").strip()
 
 
+_SILENT_SUCCESS_KINDS: frozenset[str] | None = None
+
+
+def _silent_success_kinds() -> frozenset[str]:
+    """Kinds whose success is silent by contract (wave 34 root fix).
+
+    ``expression.MEDIA_DELIVERED_KINDS`` + ``REACTION_GIF_COMMANDS``
+    handlers answer by SENDING the media/reaction itself; ``""`` is
+    the only shape their success takes and every failure returns
+    text. The runtime #32 guard already exempts them, but this
+    funnel did not — so a landed /react was converted into a false
+    "ran but produced no reply — that's a bug" posted in the room.
+    One registry, read lazily (this module stays pure at import;
+    expression is heavy and must not load for matrix-only callers).
+    """
+    global _SILENT_SUCCESS_KINDS
+    if _SILENT_SUCCESS_KINDS is None:
+        try:
+            from .expression import (
+                MEDIA_DELIVERED_KINDS,
+                REACTION_GIF_COMMANDS,
+            )
+            _SILENT_SUCCESS_KINDS = frozenset(
+                MEDIA_DELIVERED_KINDS | REACTION_GIF_COMMANDS)
+        except Exception:  # noqa: BLE001 - detector must never die
+            _SILENT_SUCCESS_KINDS = frozenset({"react"})
+    return _SILENT_SUCCESS_KINDS
+
+
 def assess_reply(
     command: str,
     surface: str,
@@ -901,6 +930,11 @@ def assess_reply(
         return SilenceVerdict(False, "media was the reply (attested)")
     if ack_sent:
         return SilenceVerdict(False, "explicit ack already sent")
+    if command in _silent_success_kinds():
+        return SilenceVerdict(
+            False,
+            "silent-by-contract kind: the sent media/reaction "
+            "was the reply (expression.MEDIA_DELIVERED_KINDS)")
     return SilenceVerdict(
         True,
         f"/{command} on {surface} returned "

@@ -17,6 +17,14 @@
   "note": "Slice 14 triage (distinct): browser/agent.py (-; fields: kind,label,payload,target) vs computer/loop.py (-; fields: args,expect,kind,note) vs games/player (-; fields: kind,label,payload,target) vs social/chat (-; fields: data,emoji,fallback_label,icon_custom_emoji_id,id,intent,label,operation_id,revision,style\u2026). Different shapes/jobs across 4 homes; 58 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Actor": {
+  "files": [
+   "nomorals/stickers/models.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct, unification candidate): stickers/models.py (-; fields: id,is_system_owner,role) vs themes/models.py (-; fields: id,is_system_owner,role) \u2014 identical shape, parallel department models. social/chat/wave26_commands.py imports each in a SEPARATE function scope (stickers handler vs themes handler); no same-scope collision. Unify into one shared Actor when stickers/themes are next touched.",
+  "verdict": "distinct"
+ },
  "Adapter": {
   "files": [
    "nomorals/preferences/adapters.py",
@@ -49,6 +57,14 @@
    "nomorals/console/alerts.py"
   ],
   "note": "Slice 14 triage (distinct): agents/alert_policy.py (-; fields: RELEASE_RECORDS_MAX,recurrence_threshold,recurrence_window_s) vs console/alerts.py (-; fields: clock,rules). Different shapes/jobs across 2 homes; 16 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Annotation": {
+  "files": [
+   "nomorals/platform_gaps/whatsapp_more.py",
+   "nomorals/visuals/annotations.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): platform_gaps/whatsapp_more.py (-; fields: color,content,kind,rotation_deg,scale,x,y) vs visuals/annotations.py (-; fields: created_at,h,id,kind,points,screen,shape,state,text,timeout_ms,w,x). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Answer": {
@@ -85,6 +101,14 @@
   "note": "Slice 14 triage (distinct): books/fiction.py (-; fields: beats,chapters_planned,goal,name,status,threads_to_close) vs media/cad (-; fields: __slots__,center,end,radius,start) vs media/cad (-; fields: center,color,end,extra,id,layer,radius,start). Different shapes/jobs across 3 homes; 12 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Arena": {
+  "files": [
+   "nomorals/agents/arena/core.py",
+   "nomorals/arena/engine.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/arena/core.py (-; fields: context,home) vs arena/engine.py (-; fields: economy). Per-domain types across 2 homes; 8 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Assessment": {
   "files": [
    "nomorals/media/director/coverage.py",
@@ -102,6 +126,14 @@
   "note": "Slice 14 triage (distinct): assets/maintenance.py (-; fields: currency,id,interval_days,interval_km,kind,last_service_date,last_service_km,name,notes,odometer_km\u2026) vs media/upgrade (-; fields: caption,id,kind,path,tags) vs security/recon.py (-; fields: cname_chain,host,records,sources,takeover). Different shapes/jobs across 3 homes; 11 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Attempt": {
+  "files": [
+   "nomorals/capability_ladder/core.py",
+   "nomorals/social/chat/route_router.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): capability_ladder/core.py (-; fields: artifacts,criteria,failure_categories,ledger,mission,notes,strategy,variant_seed) vs social/chat/route_router.py (-; fields: latency_ms,outcome,route_id). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "AttemptRecord": {
   "files": [
    "nomorals/browser/challenge.py",
@@ -116,6 +148,14 @@
    "nomorals/media/motion_studio/visualizer.py"
   ],
   "note": "Slice 14 triage (distinct): audio/fingerprint.py (-; fields: chord,chord_confidence,clipped_ratio,engine,key,key_confidence,music_score,ok,path,peak_db\u2026) vs media/motion_studio (-; fields: backend,bands,beats,bpm,duration,energy,flux,fps,n_frames,sr\u2026). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "AuditLog": {
+  "files": [
+   "nomorals/social/chat/wa_lifecycle.py",
+   "nomorals/stickers/store.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/wa_lifecycle.py (-; fields: clock) vs stickers/store.py (-; fields: conn,lock). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "AuthError": {
@@ -142,6 +182,22 @@
   "note": "Slice 14 triage (distinct): agents/power.py (-; fields: enabled) vs core/config.py (-; fields: adaptive_cadence,autonomy_min_interval_minutes,budget_daily_cost_ceiling,budget_daily_seconds_ceiling,budget_daily_token_ceiling,coordinator_cycle_budget_s,coordinator_max_organ_share,coordinator_min_organ_slice_s,daily_model_calls,enabled\u2026). Different shapes/jobs across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Backend": {
+  "files": [
+   "nomorals/builders_proxy/traffic/balancing.py",
+   "nomorals/media/playback.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): builders_proxy/traffic/balancing.py (-; fields: active,draining,healthy,host,last_change_s,last_error,port,total_completed,total_failed,total_selected,weight) vs media/playback.py (-; fields: binary,controls,ipc,name,urls). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "BackendUnavailable": {
+  "files": [
+   "nomorals/core/endpoint_backends.py",
+   "nomorals/llm/specialists.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/endpoint_backends.py (Exception; fields: message) vs llm/specialists.py (Exception; fields: backend,reason). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "BackoffPolicy": {
   "files": [
    "nomorals/core/retry.py",
@@ -164,6 +220,22 @@
    "nomorals/llm/benchmark.py"
   ],
   "note": "Slice 14 triage (distinct): agents/benchmark.py (-; fields: deadline_dimension,deadline_exceeded,measurable,overall,provider,scores,seconds) vs llm/benchmark.py (-; fields: models,results,started_at). Different shapes/jobs across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "BirthdayStore": {
+  "files": [
+   "nomorals/birthdays/store.py",
+   "nomorals/community/group_extras.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): birthdays/store.py (-; fields: path) vs community/group_extras.py (-; fields: root). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Block": {
+  "files": [
+   "nomorals/designux/formatting.py",
+   "nomorals/media/cad/model.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): designux/formatting.py (-; fields: items,kind,rows,text) vs media/cad/model.py (-; fields: entities,name). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "BooksAdapter": {
@@ -207,6 +279,14 @@
   "note": "Slice 14 triage (distinct): hardware/kinect (ctypes.Structure; fields: _fields_) vs hardware/kinect (-; fields: accel,color,color_resolution,depth,depth_mode,gyro) vs media/imggen (-; fields: _RANGES,blue_hue,blue_sat,green_hue,green_sat,red_hue,red_sat,shadows_tint). Different shapes/jobs across 3 homes; 21 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Call": {
+  "files": [
+   "nomorals/craftlibs/ai/spec/types.py",
+   "nomorals/platform_gaps/common.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): craftlibs/ai/spec/types.py (-; fields: body,method,path,query) vs platform_gaps/common.py (-; fields: method,payload). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Camera": {
   "files": [
    "nomorals/media/artist/scene.py",
@@ -243,6 +323,14 @@
   "note": "Slice 14 triage (distinct): core/policy.py (-; fields: AGENT_SPAWN,ALL,BIOMETRIC,CONFIRMABLE,DB_ADMIN,DB_READ,DB_WRITE,EXEC_CODE,EXEC_INSTALL,EXEC_SHELL\u2026) vs llm/capabilities.py (str, enum.Enum; fields: CHAT,CODE,EMBED,JUDGE,OCR,SPEECH,VISION). Different shapes/jobs across 2 homes; 409 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "CapabilityCell": {
+  "files": [
+   "nomorals/social/chat/wa_routes.py",
+   "nomorals/social/chat/wave26_adapters.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/wa_routes.py (-; fields: evidence,feature,remedy,route_id,support) vs social/chat/wave26_adapters.py (-; fields: evidence,intent,remedy,route_id,support). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "CaptureError": {
   "files": [
    "nomorals/hardware/kinect/errors.py",
@@ -266,6 +354,14 @@
    "nomorals/social/chat/typography.py"
   ],
   "note": "Slice 14 triage (distinct): security/cards.py (-; fields: bin,bin_data,brand,cvv,month,number,reason,verdict,year) vs social/chat (-; fields: actions,body,card_id,chat_id,chat_key,created_at,delivered,family,message_id,owner_key\u2026) vs social/chat (-; fields: icon,surface_class,title,tone). Different shapes/jobs across 3 homes; 55 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Cart": {
+  "files": [
+   "nomorals/commerce/cart_recovery.py",
+   "nomorals/platform_gaps/whatsapp.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): commerce/cart_recovery.py (-; fields: cart_id,checkout_link,coupon_code,created_at,customer_name,discount_pct,items,opt_in_source,opted_in,phone,status,store) vs platform_gaps/whatsapp.py (-; fields: chat_id,currency,items). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Catalog": {
@@ -331,6 +427,22 @@
   "note": "Slice 14 triage (distinct): audio/characters.py (-; fields: db_path,store) vs characters/store.py (-; fields: data_dir). Different shapes/jobs across 2 homes; 41 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "ChatKind": {
+  "files": [
+   "nomorals/social/chat/base.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/base.py (-; fields: -) vs themes/models.py (str,Enum; fields: -). Per-domain types across 2 homes; 39 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ChatRef": {
+  "files": [
+   "nomorals/social/chat/base.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/base.py (-; fields: chat_id,kind,peer,platform,thread_id,title) vs themes/models.py (-; fields: chat_id,kind,participants,tenant_id). Per-domain types across 2 homes; 58 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "CheckpointStore": {
   "files": [
    "nomorals/accounts/creator.py",
@@ -389,6 +501,14 @@
   "note": "Slice 14 triage (distinct): community/audio.py (-; fields: created_by_id,created_by_name,created_ts,end_s,id,recording_id,start_s,title) vs media/edit_engine (-; fields: at,duration,effects,end,gain,id,path,speed,start) vs media/film (-; fields: at,duration,effects,gain,grade,id,kenburns,kind,name,source\u2026) vs media/sound (-; fields: duration,gain_db,id,name,notes,offset,source_id,start,track_id) vs social/chat (-; fields: label,render,seconds). Different shapes/jobs across 5 homes; 60 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Clock": {
+  "files": [
+   "nomorals/core/clock.py",
+   "nomorals/stickers/sequence.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/clock.py (Protocol; fields: -) vs stickers/sequence.py (Protocol; fields: -). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "CodeAdapter": {
   "files": [
    "nomorals/agents/orchestration/tools.py",
@@ -405,6 +525,23 @@
   "note": "Slice 14 triage (distinct): documents/indd (-; fields: direction,gutter,own,positions) vs media/layout (-; fields: MAX_COLUMNS,POSITION_TOLERANCE,count,gutter,positions). Different shapes/jobs across 2 homes; 12 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "CommandResult": {
+  "files": [
+   "nomorals/stickers/commands.py",
+   "nomorals/themes/commands.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): stickers/commands.py (-; fields: intent,ok,reply) vs themes/commands.py (-; fields: intent,ok,reply). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "CommandSpec": {
+  "files": [
+   "nomorals/birthdays/intents.py",
+   "nomorals/media/cad/commands.py",
+   "nomorals/social/chat/parity.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): birthdays/intents.py (-; fields: aliases,args,description,intent,name,subcommands) vs media/cad/commands.py (-; fields: description,id,machine,steps) vs social/chat/parity.py (-; fields: arity,kind,scope,tags,usage). Per-domain types across 3 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Comp": {
   "files": [
    "nomorals/media/cad/solver.py",
@@ -419,6 +556,14 @@
    "nomorals/skills/compiler.py"
   ],
   "note": "Slice 14 triage (distinct): llm/prompt_compiler (CompiledPrompt + CompileReport) vs skills/compiler (CompiledSkill + SkillCompileReport) \u2014 prompt-compile vs skill-compile outcomes. Same status field, different payloads. No same-scope collision.",
+  "verdict": "distinct"
+ },
+ "Component": {
+  "files": [
+   "nomorals/os/launcher/catalog.py",
+   "nomorals/social/chat/wa_lifecycle.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): os/launcher/catalog.py (-; fields: community,id,name,restart_required,source) vs social/chat/wa_lifecycle.py (Enum; fields: -). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Conflict": {
@@ -446,6 +591,22 @@
   "note": "Slice 14 triage (distinct): connectors/base.py (ABC; fields: CATEGORY,PROVISIONABLE,PUBLIC_ACTIONS,auth_methods,description,http,id,name,vault) vs tools/connectors.py (-; fields: description,fn,name,needs_network,params). Different shapes/jobs across 2 homes; 57 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Consent": {
+  "files": [
+   "nomorals/agents/craftanything/consent.py",
+   "nomorals/social/chat/wa_lifecycle.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/craftanything/consent.py (StrEnum; fields: -) vs social/chat/wa_lifecycle.py (-; fields: expires_at,granted,granted_by,scope). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ConsentError": {
+  "files": [
+   "nomorals/community/companion_sync.py",
+   "nomorals/location/privacy.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): community/companion_sync.py (ValueError; fields: -) vs location/privacy.py (PermissionError; fields: -). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "ConsentLedger": {
   "files": [
    "nomorals/core/consent.py",
@@ -469,6 +630,14 @@
    "nomorals/voice/session.py"
   ],
   "note": "Slice 14 triage (distinct): location/privacy.py (-; fields: root) vs voice/session.py (-; fields: data_dir). Different shapes/jobs across 2 homes; 15 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ContractError": {
+  "files": [
+   "nomorals/agents/braineval/runner.py",
+   "nomorals/polyglot/contract.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/braineval/runner.py (RuntimeError; fields: -) vs polyglot/contract.py (ValueError; fields: -). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ControlError": {
@@ -591,6 +760,15 @@
    "nomorals/storage/delivery_records.py"
   ],
   "note": "Slice 14 triage (distinct): media/mix_surface.py (-; fields: audio_path,chat,fingerprint,kind,mix_id,sender_result,sent_at) vs storage/delivery_records.py (-; fields: artifact_id,created_at,detail,id,outcome,platform,send_ref,transfer_id). Different shapes/jobs across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "DepartmentStateStore": {
+  "files": [
+   "nomorals/accounts/department.py",
+   "nomorals/characters/department.py",
+   "nomorals/partner/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): accounts/department.py (-; fields: path) vs characters/department.py (-; fields: path) vs partner/department.py (-; fields: path). Per-domain types across 3 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "DependencyError": {
@@ -735,6 +913,14 @@
   "note": "Slice 14 triage (distinct): diverged vendored forks of the upstream VITS voice model \u2014 voice/vits/* (standalone VITS) vs voice/rvc_runtime/infer_module/* (RVC's fork). Same block names, but the modules have drifted apart (different line counts, imports and surrounding code); each class is used only inside its own tree. Merging the forks is a separate, risky refactor, not a rename. No same-scope collision.",
   "verdict": "distinct"
  },
+ "EnergyLedger": {
+  "files": [
+   "nomorals/integrations/home/energy.py",
+   "nomorals/power/energy.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): integrations/home/energy.py (-; fields: -) vs power/energy.py (-; fields: -). Per-domain types across 2 homes; 5 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Engagement": {
   "files": [
    "nomorals/marketing/competitor.py",
@@ -769,6 +955,14 @@
   "note": "Slice 14 triage (distinct): documents/indd (-; fields: length,page,segment,uid) vs i18n/catalog.py (-; fields: app,context,forms,key,text) vs meta/expose_dormant.py (-; fields: evidence,invoke,module,name,path,status,symbols,what). Different shapes/jobs across 3 homes; 35 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Envelope": {
+  "files": [
+   "nomorals/mesh/shard.py",
+   "nomorals/social/chat/wave26_adapters.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): mesh/shard.py (-; fields: epoch,force_owner,hops,key,msg_id,origin,owner_priority,payload,shard) vs social/chat/wave26_adapters.py (-; fields: bridge_cmd,chat_id,chat_kind,client_message_id,dedupe_key,degraded_from,department,evidence,fallback,intent,platform,route_id). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Episode": {
   "files": [
    "nomorals/media/contentops/studio.py",
@@ -783,6 +977,14 @@
    "nomorals/planning/estimates.py"
   ],
   "note": "Slice 14 triage (distinct): media_edit/generate.py (-; fields: basis,credits,money,seconds,unknowns) vs planning/estimates.py (-; fields: confidence,deadline,high,low,miss_count,point,segments,source,std_minutes,task_type). Different shapes/jobs across 2 homes; 13 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Evaluation": {
+  "files": [
+   "nomorals/social/chat/group_acceptance.py",
+   "nomorals/tech_radar/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/group_acceptance.py (-; fields: action,missing,reasons,unknown,verdict) vs tech_radar/models.py (-; fields: best_department,department_scores,evaluated_at,novelty,opportunity,reasons,relevance,risk,signal_id,verdict). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "EventStore": {
@@ -832,6 +1034,14 @@
    "nomorals/learn/tutor.py"
   ],
   "note": "Slice 14 triage (distinct): computer/loop.py (Protocol; fields: -) vs learn/tutor.py (-; fields: keywords,text). Different shapes/jobs across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Experiment": {
+  "files": [
+   "nomorals/designux/experiment.py",
+   "nomorals/self_improvement/experiments/registry.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): designux/experiment.py (-; fields: _events,a11y_floor,min_sample_per_variant,name,variants) vs self_improvement/experiments/registry.py (-; fields: champion_forced,champion_run_id,created_at_s,description,maximize,metric,name). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ExportError": {
@@ -930,6 +1140,27 @@
   "note": "Slice 7 verdict stands: 58 per-domain failure ledgers, one namespace each, unified at the read surface by nomorals.core.failure_registry. Not the same class and not a collision \u2014 each is module-local to its ledger.",
   "verdict": "distinct"
  },
+ "FakeTransport": {
+  "files": [
+   "nomorals/birthdays/transport.py",
+   "nomorals/platform_gaps/common.py",
+   "nomorals/richmsg/studio.py",
+   "nomorals/social/chat/interactive.py",
+   "nomorals/social/chat/wa_routes.py",
+   "nomorals/social/chat/wave26_adapters.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): birthdays/transport.py (-; fields: -) vs platform_gaps/common.py (-; fields: -) vs richmsg/studio.py (-; fields: -) vs social/chat/interactive.py (-; fields: registry,route) vs social/chat/wa_routes.py (-; fields: script) vs social/chat/wave26_adapters.py (-; fields: script). Per-domain types across 6 homes; 11 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Feature": {
+  "files": [
+   "nomorals/compat/__init__.py",
+   "nomorals/social/chat/wa_routes.py",
+   "nomorals/tech_radar/platform_parity.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): compat/__init__.py (-; fields: dist_name,fallback,install,min_version,module,name,purpose) vs social/chat/wa_routes.py (-; fields: description,fallback,id,label) vs tech_radar/platform_parity.py (-; fields: benchmark,evidence,feature,id,platform,probe,probe_files,remedy,routes,status). Per-domain types across 3 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "FetchResult": {
   "files": [
    "nomorals/agency/sourcehealth.py",
@@ -1025,6 +1256,14 @@
   "note": "Slice 14 triage (distinct): craftlibs/ai (-; fields: matched,name,score) vs studio/store.py (-; fields: dir,installed). Different shapes/jobs across 2 homes; 47 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "GateResult": {
+  "files": [
+   "nomorals/social/chat/parity.py",
+   "nomorals/tech_radar/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/parity.py (-; fields: failures,passed,summary,top_gaps) vs tech_radar/models.py (-; fields: baseline,detail,higher_is_better,metric,name,observed,passed,phase,threshold). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Generator": {
   "files": [
    "nomorals/voice/rvc_runtime/infer_module/models.py",
@@ -1039,6 +1278,14 @@
    "nomorals/media/imggen/develop.py"
   ],
   "note": "Slice 14 triage (distinct): hardware/robot (-; fields: max_wheel_speed,wheelbase) vs media/imggen (-; fields: _RANGES,_UPRIGHT,aspect,crop,horizontal,offset_x,offset_y,rotate,scale,upright\u2026). Different shapes/jobs across 2 homes; 12 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "GoldenCase": {
+  "files": [
+   "nomorals/self_improvement/experiments/regression.py",
+   "nomorals/training/evaluate.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): self_improvement/experiments/regression.py (-; fields: baseline,category,maximize,name,tolerance,weight) vs training/evaluate.py (-; fields: category,description,follow_up_must_contain,follow_up_must_not_contain,follow_ups,min_chars,must_contain,must_not_contain,prompt). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Gradient": {
@@ -1089,6 +1336,14 @@
   "note": "Slice 14 triage (distinct): music_sources/health.py (-; fields: checked_ts,detail,next_due_hours,source_id,status) vs os/health.py (-; fields: detail,name,ok,role,stale,ts). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "HistoryEntry": {
+  "files": [
+   "nomorals/craftlibs/ai/history.py",
+   "nomorals/themes/store.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): craftlibs/ai/history.py (-; fields: end,start) vs themes/store.py (-; fields: action,actor_id,created_ms,id,receipt,setting). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Hit": {
   "files": [
    "nomorals/memory/hybrid.py",
@@ -1106,6 +1361,14 @@
   "note": "Slice 14 triage (distinct): family/members.py (-; fields: root) vs household/household.py (-; fields: COMMITMENT_STATUSES,port,registry,root). Different shapes/jobs across 2 homes; 18 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "HttpClient": {
+  "files": [
+   "nomorals/core/http.py",
+   "nomorals/tech_radar/fetchers.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/http.py (-; fields: -) vs tech_radar/fetchers.py (-; fields: transport). Per-domain types across 2 homes; 92 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Hypothesis": {
   "files": [
    "nomorals/agents/diagnose.py",
@@ -1120,6 +1383,14 @@
    "nomorals/studio/ids.py"
   ],
   "note": "Slice 14 triage (distinct): craftlibs/ai (ValueError; fields: -) vs studio/ids.py (ValueError; fields: kind). Different shapes/jobs across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "IdleScheduleSpec": {
+  "files": [
+   "nomorals/anticipation/idle.py",
+   "nomorals/tech_radar/idle.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): anticipation/idle.py (-; fields: category,cooperative,description,interval_s,label,make_work,name,preemptible) vs tech_radar/idle.py (-; fields: category,cooperative,description,interval_s,label,make_work,name,preemptible). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ImprovementSettings": {
@@ -1144,6 +1415,16 @@
    "nomorals/agents/modes.py"
   ],
   "note": "Slice 14 triage (distinct): agency/initiatives.py (-; fields: benefit,blocker,cost,created_at,deadline,dedupe_key,dependencies,effort,evidence,id\u2026) vs agents/modes.py (-; fields: created_at,error,id,job_id,label,priority,proposal_id,result,source,status\u2026). Different shapes/jobs across 2 homes; 17 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Intent": {
+  "files": [
+   "nomorals/agents/coremind.py",
+   "nomorals/birthdays/intents.py",
+   "nomorals/stickers/commands.py",
+   "nomorals/themes/commands.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/coremind.py (-; fields: action,confidence,kind,meta,route,target,why) vs birthdays/intents.py (-; fields: args,intent,raw) vs stickers/commands.py (-; fields: action,lang,params) vs themes/commands.py (-; fields: action,params). Per-domain types across 4 homes; 7 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Item": {
@@ -1195,6 +1476,14 @@
    "nomorals/computer/loop.py"
   ],
   "note": "Slice 14 triage (distinct): browser/llm_decider.py (-; fields: brain,goal,max_elements,max_history,timeout_s) vs computer/loop.py (-; fields: complete_fn,last_call_used_vision,vision_fn). Different shapes/jobs across 2 homes; 6 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "LaneFull": {
+  "files": [
+   "nomorals/core/lanes.py",
+   "nomorals/organs_bus/lanes.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/lanes.py (RuntimeError; fields: -) vs organs_bus/lanes.py (RuntimeError; fields: -). Per-domain types across 2 homes; 6 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Language": {
@@ -1320,6 +1609,14 @@
   "note": "Slice 14 triage (distinct): documents/indd (-; fields: bottom,left,own,right,top) vs media/layout (-; fields: bottom,inside,outside,top). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "MarketError": {
+  "files": [
+   "nomorals/arena/markets.py",
+   "nomorals/games/extra_content.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): arena/markets.py (RuntimeError; fields: -) vs games/extra_content.py (ValueError; fields: -). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "MatchResult": {
   "files": [
    "nomorals/characters/match.py",
@@ -1442,6 +1739,14 @@
   "note": "Slice 14 triage (distinct): media_edit/generate.py (GenerativeBackend; fields: name,supported_ops) vs training/backends (-; fields: name). Different shapes/jobs across 2 homes; 7 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "NativeUnavailable": {
+  "files": [
+   "nomorals/core/endpoint_backends.py",
+   "nomorals/vision/native.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/endpoint_backends.py (Exception; fields: -) vs vision/native.py (ToolError; fields: -). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Node": {
   "files": [
    "nomorals/documents/indd/idml_values.py",
@@ -1451,6 +1756,14 @@
   "note": "Slice 14 triage (distinct): documents/indd (-; fields: __slots__,attrs,children,tag,text) vs media/material (-; fields: base,bindings,def_,disabled,id,label,params,pos) vs tools/browser.py (-; fields: __slots__,attrs,parent,tag,text). Different shapes/jobs across 3 homes; 88 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "NotFoundError": {
+  "files": [
+   "nomorals/stickers/models.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): stickers/models.py (StickerError; fields: -) vs themes/models.py (ThemeError; fields: -). Per-domain types across 2 homes; 5 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Note": {
   "files": [
    "nomorals/documents/indd/model.py",
@@ -1458,6 +1771,14 @@
    "nomorals/voice/singing.py"
   ],
   "note": "Slice 14 triage (distinct): documents/indd (-; fields: created,modified,runs,uid,user) vs media/sound (-; fields: duration,pitch,start,velocity) vs voice/singing.py (-; fields: breathiness,duration_s,dynamics,lyric,midi,tension,vibrato). Different shapes/jobs across 3 homes; 76 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "NotificationLedger": {
+  "files": [
+   "nomorals/social/chat/notification_ledger.py",
+   "nomorals/social/chat/wa_lifecycle.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/notification_ledger.py (-; fields: db) vs social/chat/wa_lifecycle.py (-; fields: -). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Offer": {
@@ -1475,6 +1796,14 @@
    "nomorals/media/download_orchestrator.py"
   ],
   "note": "Slice 14 triage (distinct): agents/orchestrator.py (-; fields: answer,goal,lessons,plan,reevaluations,report,score,seconds) vs media/download_orchestrator.py (-; fields: acceptance,attempts,candidate,kind,ok,path). Different shapes/jobs across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Order": {
+  "files": [
+   "nomorals/connectors/duffel.py",
+   "nomorals/platform_gaps/whatsapp.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): connectors/duffel.py (-; fields: booking_reference,created_at,destination,id,identity_id,identity_label,origin,raw,total_amount,total_currency) vs platform_gaps/whatsapp.py (-; fields: chat_id,currency,items,note,order_id,status,total_minor). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Outbox": {
@@ -1511,6 +1840,14 @@
    "nomorals/wiki/pages.py"
   ],
   "note": "Slice 14 triage (distinct): browser/agent.py (-; fields: elements,html,status,title,tree_nodes,tree_pruned,tree_text,tree_truncated,url) vs documents/indd (-; fields: bounds,columns,grid,margins,master,master_transform,settings,transform,uid) vs games/player (-; fields: html,status,url) vs media/layout (-; fields: bleed,columns,extra,guides,height,id,items,margins,name,width) vs wiki/pages.py (-; fields: body,category,cover,created_at,next,order,parent,prev,revisions,slug\u2026). Different shapes/jobs across 5 homes; 109 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Palette": {
+  "files": [
+   "nomorals/designux/identity.py",
+   "nomorals/studio/palette.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): designux/identity.py (-; fields: accent,accent_ink,background,danger,ink,muted,success,surface,warning) vs studio/palette.py (-; fields: accent,background,bad,dark,good,line,muted_text,surface,text,warn). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Panel": {
@@ -1569,6 +1906,22 @@
    "nomorals/documents/pdfcraft/model.py"
   ],
   "note": "Slice 14 triage (distinct): core/pdf.py (-; fields: lines) vs documents/pdfcraft (-; fields: annot_refs,annots,contents,mediabox,number,ref,resources,rotate). Different shapes/jobs across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "PermissionDeniedError": {
+  "files": [
+   "nomorals/stickers/models.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): stickers/models.py (StickerError; fields: -) vs themes/models.py (ThemeError; fields: -). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Person": {
+  "files": [
+   "nomorals/integrations/home/presence.py",
+   "nomorals/social/identity.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): integrations/home/presence.py (-; fields: last_change,last_home_signal,last_source,name,state,weak_away_votes) vs social/identity.py (-; fields: created_at,display_name,identities,is_owner,links,notes,person_id). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "PersonRecord": {
@@ -1636,6 +1989,14 @@
    "nomorals/agents/plan_mode.py"
   ],
   "note": "Slice 14 triage (distinct): agents/plan (-; fields: path,plans_dir) vs agents/plan_mode.py (-; fields: _KEEP,_loaded,_plans). Different shapes/jobs across 2 homes; 15 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Platform": {
+  "files": [
+   "nomorals/core/platform.py",
+   "nomorals/designux/formatting.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/platform.py (-; fields: capabilities,detail,name) vs designux/formatting.py (-; fields: button_colours,buttons,live_edit,markup,max_chars,name,rich_cards). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Player": {
@@ -1710,6 +2071,25 @@
    "nomorals/travel/watchers.py"
   ],
   "note": "Slice 14 triage (distinct): commerce/price_history.py (-; fields: active,alerted_minor,cooldown_h,created_at,currency,id,last_checked,last_currency,last_in_stock,last_minor\u2026) vs travel/watchers.py (-; fields: active,alerted_kobo,cooldown_h,created_at,departure_date,destination,id,last_checked,last_currency,last_kobo\u2026). Different shapes/jobs across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Principal": {
+  "files": [
+   "nomorals/api/server.py",
+   "nomorals/audiosticker/session.py",
+   "nomorals/community/tenancy.py",
+   "nomorals/integrations/home/safety.py",
+   "nomorals/stickers/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): api/server.py (-; fields: grant,name,tenant_id) vs audiosticker/session.py (-; fields: chat_id,tenant_id,user_id) vs community/tenancy.py (-; fields: role,source,tenant_id,user_id,verified) vs integrations/home/safety.py (-; fields: name,role,scopes) vs stickers/models.py (-; fields: id,kind). Per-domain types across 5 homes; 15 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Probe": {
+  "files": [
+   "nomorals/core/error_intelligence.py",
+   "nomorals/security/checkers.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/error_intelligence.py (-; fields: cost,discriminates,expected,kind,name,question) vs security/checkers.py (-; fields: detail,evidence,subscription,verdict). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ProbeReport": {
@@ -1801,6 +2181,14 @@
    "nomorals/media/motion_studio/project.py"
   ],
   "note": "Slice 14 triage (distinct): media/effects (-; fields: fps,name) vs media/motion_studio (-; fields: keys,path). Different shapes/jobs across 2 homes; 10 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Proposal": {
+  "files": [
+   "nomorals/agents/autonomy.py",
+   "nomorals/tech_radar/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/autonomy.py (-; fields: chat,draft_instruction,kind,reason,score,strategy) vs tech_radar/models.py (-; fields: action,created_at,department,id,opportunity,prototype_id,receipt,risk,rollback,signal_id,status,summary). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Provenance": {
@@ -1939,6 +2327,14 @@
   "note": "Slice 14 triage (distinct): agents/subagents.py (-; fields: path,purpose) vs llm/download.py (-; fields: lfs,path,sha256,size). Different shapes/jobs across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Request": {
+  "files": [
+   "nomorals/api/devon_endpoints.py",
+   "nomorals/craftlibs/ai/request.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): api/devon_endpoints.py (-; fields: handler) vs craftlibs/ai/request.py (-; fields: capability,inputs,outputs,params,stream). Per-domain types across 2 homes; 8 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "ResBlock1": {
   "files": [
    "nomorals/voice/rvc_runtime/infer_module/modules.py",
@@ -1961,6 +2357,14 @@
    "nomorals/agents/roles/__init__.py"
   ],
   "note": "Slice 14 triage (distinct): agents/researcher.py (-; fields: context,notifier) vs agents/roles (RoleAgent; fields: required_capabilities,role). Different shapes/jobs across 2 homes; 12 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ResearchPipeline": {
+  "files": [
+   "nomorals/agents/research_digest.py",
+   "nomorals/research/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/research_digest.py (-; fields: -) vs research/department.py (-; fields: workers). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ResidualCouplingBlock": {
@@ -1986,6 +2390,14 @@
    "nomorals/social/chat/member_resolution.py"
   ],
   "note": "Slice 14 triage (distinct): browser/takeover.py (-; fields: cleared,resume_state,via,waited_s) vs llm/ladder.py (-; fields: job,local_available,local_model,model_rung,reason,rung,suggest,timeout_s) vs social/chat (-; fields: channel_label,channel_post,member,named_token,rest,tried,via_reply). Different shapes/jobs across 3 homes; 53 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "RetentionPolicy": {
+  "files": [
+   "nomorals/organs_bus/specialists/retention.py",
+   "nomorals/storage/backup.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): organs_bus/specialists/retention.py (-; fields: keep_all,min_ratio,min_removed) vs storage/backup.py (-; fields: keep_daily,keep_last,keep_monthly,keep_weekly,keep_within). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "RetryBudget": {
@@ -2031,6 +2443,14 @@
   "note": "Slice 14 triage (distinct): community/audio_rooms.py (-; fields: agenda,announced,blocked,caption_log,captions,cohosts,community_id,created_at,ended_at,hand_raise_expiry\u2026) vs games/games (-; fields: _rng_instance,chat_key,game,guard,id,kind,last_activity,messages,platform,players\u2026) vs voice/ambience.py (-; fields: PRESETS,preset) vs workspace/rooms.py (-; fields: created_at,id,kind,last_entered_at,linked_id,slug,state,status,title,updated_at). Different shapes/jobs across 4 homes; 64 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "RoomContext": {
+  "files": [
+   "nomorals/memory/timing.py",
+   "nomorals/workspace/rooms.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): memory/timing.py (-; fields: chat_kind,direct_question,is_owner) vs workspace/rooms.py (-; fields: manager,room). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Route": {
   "files": [
    "nomorals/agents/jev.py",
@@ -2040,12 +2460,28 @@
   "note": "Three different routes (jev request routing, health triage route, media-edit backend routing). No shared import scope. Left as-is.",
   "verdict": "distinct"
  },
+ "RouteCapability": {
+  "files": [
+   "nomorals/social/chat/live_edit.py",
+   "nomorals/themes/routes.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/live_edit.py (-; fields: buttons_final,draft_private_only,edit_window_s,evidence,fallback,min_interval_s,mode,notes,own_only,route,seam) vs themes/routes.py (-; fields: evidence,plan,route,support). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "RouteResult": {
   "files": [
    "nomorals/maps/routing.py",
    "nomorals/planning/route.py"
   ],
   "note": "Slice 14 triage (distinct): maps/routing.py (-; fields: corridor_pad_deg,detail,detour_class,distance_m,duration_s,from_label,from_point,from_snap_m,geometry,ladder_steps\u2026) vs planning/route.py (-; fields: arrivals,backend,learned_legs,legs,order,total_cost_kobo,total_minutes,window_violations). Different shapes/jobs across 2 homes; 6 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "RouteTable": {
+  "files": [
+   "nomorals/builders_proxy/department.py",
+   "nomorals/media/upgrade/routing.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): builders_proxy/department.py (-; fields: routes) vs media/upgrade/routing.py (-; fields: routes). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Router": {
@@ -2062,6 +2498,22 @@
    "nomorals/memory/persona.py"
   ],
   "note": "Slice 14 triage (distinct): integrations/routines.py (-; fields: actions,conditions,ha_automation_id,id,mode,name,starter) vs memory/persona.py (-; fields: description,evidence,last_seen,status,supporting_episodes,time_hint). Different shapes/jobs across 2 homes; 25 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "RoutingDecision": {
+  "files": [
+   "nomorals/community/orchestration.py",
+   "nomorals/core/endpoint_backends.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): community/orchestration.py (-; fields: at,chosen_device,preferred_device,reason,task) vs core/endpoint_backends.py (-; fields: capability,external_key_missing,missing,mode,path,profile_kind,provider,reason). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Row": {
+  "files": [
+   "nomorals/documents/indd/model.py",
+   "nomorals/verification/records.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): documents/indd/model.py (-; fields: attrs,height,min_height) vs verification/records.py (-; fields: age_days,domain,evidence,extra,how_to_verify,last_verified,name,origin,risk,source,stale,status). Per-domain types across 2 homes; 8 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Rule": {
@@ -2081,12 +2533,29 @@
   "note": "Slice 14 triage (distinct): builders/run.py (-; fields: command,entrypoint,env,health_path,kind,probe,project_dir) vs webgames/runner.py (-; fields: amount,daily_cap,delay,headless,max_slots,slots,target). Different shapes/jobs across 2 homes; 5 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "RunResult": {
+  "files": [
+   "nomorals/audiosticker/media.py",
+   "nomorals/media/contentops/pipeline.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): audiosticker/media.py (-; fields: returncode,stderr,stdout) vs media/contentops/pipeline.py (-; fields: artifacts,decision_trail,error,final_path,job_id,ok,review,run_id,stages). Per-domain types across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "STTEngine": {
   "files": [
    "nomorals/integrations/stt.py",
    "nomorals/integrations/voice_integration.py"
   ],
   "note": "Slice 14 triage (distinct): integrations/stt.py (-; fields: ASSEMBLYAI,FASTER_WHISPER,GOOGLE,WHISPER,WHISPER_API) vs integrations/voice_integration.py (-; fields: engine). Different shapes/jobs across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ScanResult": {
+  "files": [
+   "nomorals/meta/dormant_inventory.py",
+   "nomorals/polyglot/hotpath.py",
+   "nomorals/system_profile/apps.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): meta/dormant_inventory.py (-; fields: dormant,duplicate_modules,dynamic_loaders,elapsed_s,entry_roots,referenced_count,root,scanned,truncated,unparsable,workers_used) vs polyglot/hotpath.py (-; fields: checksum,impl,lines,max_token_len,nbytes,tokens,unique_tokens) vs system_profile/apps.py (-; fields: apps,errors,platform,scanned_at,sources). Per-domain types across 3 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Scene": {
@@ -2136,6 +2605,14 @@
   "note": "Slice 14 triage (distinct): music/search.py (-; fields: errors,per_source,query,tracks) vs search/model.py (-; fields: provenance,query,raw_score,score,snippet,source,source_id,timestamp,title,type). Different shapes/jobs across 2 homes; 27 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "SecretRef": {
+  "files": [
+   "nomorals/craftlibs/ai/ids.py",
+   "nomorals/social/chat/transport_seams.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): craftlibs/ai/ids.py (_Validated; fields: -) vs social/chat/transport_seams.py (-; fields: ref). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Section": {
   "files": [
    "nomorals/context/sections.py",
@@ -2175,6 +2652,22 @@
   "note": "Slice 14 triage (distinct): os/services.py (-; fields: db_path) vs voice/services.py (-; fields: services_dir). Different shapes/jobs across 2 homes; 13 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Session": {
+  "files": [
+   "nomorals/accounts/sessions.py",
+   "nomorals/audiosticker/session.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): accounts/sessions.py (-; fields: cookies,created_at,headers,last_used,metadata,oauth_token,service,username) vs audiosticker/session.py (-; fields: audio_ref,created_at,deadline,error,id,image_ref,pack_author,pack_name,principal,result_ref,state,video_ref). Per-domain types across 2 homes; 6 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "SessionError": {
+  "files": [
+   "nomorals/audiosticker/session.py",
+   "nomorals/computer/sessions.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): audiosticker/session.py (RuntimeError; fields: -) vs computer/sessions.py (Exception; fields: -). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "SessionRecord": {
   "files": [
    "nomorals/computer/sessions.py",
@@ -2189,6 +2682,14 @@
    "nomorals/voice/session.py"
   ],
   "note": "Slice 14 triage (distinct): games/player (-; fields: dry_run,ended_at,game,moves,start_url,started_at,stop_reason) vs voice/session.py (-; fields: barge_ins,end_reason,error,latencies_ms,session_id,spoken,turns). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "SessionStore": {
+  "files": [
+   "nomorals/audiosticker/session.py",
+   "nomorals/os/session.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): audiosticker/session.py (-; fields: clock,db_path) vs os/session.py (-; fields: db). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Shot": {
@@ -2307,6 +2808,45 @@
   "note": "Slice 14 triage (distinct): core/observability.py (-; fields: attributes,children,end,error,events,kind,name,parent_id,sampled,span_id\u2026) vs documents/requirements.py (-; fields: end,page,section,start,text) vs tools/trace_view.py (-; fields: detail,duration_ms,id,input,join,kind,missing,output,status,title\u2026). Different shapes/jobs across 3 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Specialist": {
+  "files": [
+   "nomorals/agency/department.py",
+   "nomorals/agents/partner/department.py",
+   "nomorals/anime/department.py",
+   "nomorals/autonomy/department.py",
+   "nomorals/bench.py",
+   "nomorals/builders/department.py",
+   "nomorals/codews/department.py",
+   "nomorals/commerce/department.py",
+   "nomorals/community/department.py",
+   "nomorals/context/department.py",
+   "nomorals/craftlibs/department.py",
+   "nomorals/hardware/department.py",
+   "nomorals/impossible/department.py",
+   "nomorals/learn/department.py",
+   "nomorals/learning/department.py",
+   "nomorals/marketing/department.py",
+   "nomorals/missions/department.py",
+   "nomorals/music_sources/department.py",
+   "nomorals/plugins/department.py",
+   "nomorals/power/department.py",
+   "nomorals/preferences/department.py",
+   "nomorals/property/department.py",
+   "nomorals/research/department.py",
+   "nomorals/scheduler/department.py",
+   "nomorals/skills/department.py",
+   "nomorals/storage/department.py",
+   "nomorals/stream/department.py",
+   "nomorals/ta/department.py",
+   "nomorals/training/department.py",
+   "nomorals/travel/department.py",
+   "nomorals/triage/department.py",
+   "nomorals/vision/department.py",
+   "nomorals/webgames/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agency/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs agents/partner/department.py (-; fields: capabilities,description,entrypoint,name,units) vs anime/department.py (-; fields: backends,capabilities,description,entrypoint,modules,name,unit) vs autonomy/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs bench.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs builders/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs codews/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs commerce/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs community/department.py (-; fields: backends,capabilities,description,entrypoint,modules,name) vs context/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs craftlibs/department.py (-; fields: backends,capabilities,description,entrypoint,modules,name,unit) vs hardware/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs impossible/department.py (-; fields: backends,capabilities,entry,name,summary,unit) vs learn/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs learning/department.py (-; fields: backends,capabilities,description,entrypoint,module,name,unit) vs marketing/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs missions/department.py (-; fields: capabilities,description,entrypoint,name,units) vs music_sources/department.py (-; fields: backends,capabilities,entry,name,summary,unit) vs plugins/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs power/department.py (-; fields: backends,capabilities,description,entrypoint,module,name,unit) vs preferences/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs property/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs research/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs scheduler/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs skills/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs storage/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs stream/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs ta/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs training/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs travel/department.py (-; fields: capabilities,description,entrypoint,name,unit) vs triage/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs vision/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit) vs webgames/department.py (-; fields: backends,capabilities,description,entrypoint,name,unit). Per-domain types across 33 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Spread": {
   "files": [
    "nomorals/documents/indd/model.py",
@@ -2404,6 +2944,14 @@
   "note": "Slice 14 triage (distinct): media/music.py (-; fields: bass_boost,bass_pattern,drum_pattern,energy,extensions,instrumentation,label,mode,modulate,name\u2026) vs social/chat (-; fields: aliases,base,fallbacks,kind,lookalike,name,note,overlays,reverse,slug\u2026). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Subscription": {
+  "files": [
+   "nomorals/commerce/payments.py",
+   "nomorals/platform_gaps/whatsapp_more.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): commerce/payments.py (-; fields: amount_minor,cancelled_at,created_at,currency,customer,failed_attempts,id,interval,next_retry_at,provider,status) vs platform_gaps/whatsapp_more.py (-; fields: channel_id,expires_at,member_id,native_subscription,payment_evidence_ref,revoked,started_at,tier_name). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Surface": {
   "files": [
    "nomorals/media/photo_editor/document.py",
@@ -2434,6 +2982,14 @@
    "nomorals/sync/engine.py"
   ],
   "note": "Slice 14 triage (distinct): offline/sync.py (-; fields: applied,conflicts,failed) vs sync/engine.py (-; fields: conflicts_resolved,direction,dry_run,duration_s,error,ok,peer_id,pulled,pushed). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "SystemClock": {
+  "files": [
+   "nomorals/core/clock.py",
+   "nomorals/stickers/sequence.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/clock.py (-; fields: -) vs stickers/sequence.py (-; fields: -). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Table": {
@@ -2508,6 +3064,14 @@
   "note": "Seven per-package output themes with different fields and render methods (builders, cmdline, core, finance, media, tools, training). No shared import scope. Left as-is.",
   "verdict": "distinct"
  },
+ "ThemeError": {
+  "files": [
+   "nomorals/studio/palette.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): studio/palette.py (ValueError; fields: -) vs themes/models.py (Exception; fields: -). Per-domain types across 2 homes; 6 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Thread": {
   "files": [
    "nomorals/books/continuity.py",
@@ -2548,6 +3112,14 @@
    "nomorals/media/sentence.py"
   ],
   "note": "Slice 14 triage (distinct): documents/sheets (-; fields: kind,text) vs media/sentence.py (-; fields: end,kind,punct,start,text). Different shapes/jobs across 2 homes; 66 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "TokenBucket": {
+  "files": [
+   "nomorals/core/ratelimit.py",
+   "nomorals/social/chat/wa_lifecycle.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/ratelimit.py (-; fields: _lock,_tokens,_updated,capacity,rate) vs social/chat/wa_lifecycle.py (-; fields: capacity,clock,refill_per_s). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "ToneVerdict": {
@@ -2657,6 +3229,14 @@
   "note": "Slice 14 triage (distinct): anime/transport.py (Exception; fields: -) vs mesh/errors.py (MeshError; fields: code,retryable). Different shapes/jobs across 2 homes; 11 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "Trigger": {
+  "files": [
+   "nomorals/integrations/home/scenes.py",
+   "nomorals/triggers/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): integrations/home/scenes.py (-; fields: at,days,equals,event,key,kind,offset_min,target) vs triggers/models.py (-; fields: action,action_params,condition,conditions,cooldown_s,created_at,enabled,fire_count,id,last_fired,last_outcome,mode). Per-domain types across 2 homes; 10 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Turn": {
   "files": [
    "nomorals/tools/trace_view.py",
@@ -2667,20 +3247,36 @@
   "note": "Slice 14 triage (distinct): tools/trace_view.py (-; fields: end_ts,index,span_ids,start_ts,user_text) vs training/dataset.py (-; fields: content,role) vs voice/dialogue.py (-; fields: speaker_id,speaker_name,text) vs wisdom/oral.py (-; fields: end_s,speaker,start_s,text). Different shapes/jobs across 4 homes; 85 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
- "UnifiedScheduler": {
-  "files": [
-   "nomorals/autonomy/unified.py",
-   "nomorals/scheduler/unified_scheduler.py"
-  ],
-  "note": "Slice 14 triage (distinct): autonomy/unified.py (-; fields: budget,clock,preemption,queue_path,rhythm,why_store) vs scheduler/unified_scheduler.py (-; fields: backfill_cap,jobs,on_duplicate,persist_due_decisions,store_path). Different shapes/jobs across 2 homes; 18 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
-  "verdict": "distinct"
- },
  "Usage": {
   "files": [
    "nomorals/craftlibs/ai/history.py",
    "nomorals/llm/base.py"
   ],
   "note": "Slice 14 triage (distinct): craftlibs/ai (-; fields: cost_micros,currency) vs llm/base.py (-; fields: cached_tokens,completion_tokens,prompt_tokens,reasoning_tokens,total_tokens). Different shapes/jobs across 2 homes; 123 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ValidationError": {
+  "files": [
+   "nomorals/core/errors.py",
+   "nomorals/themes/models.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/errors.py (NoMoralsError; fields: message) vs themes/models.py (ThemeError; fields: -). Per-domain types across 2 homes; 44 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "ValidationResult": {
+  "files": [
+   "nomorals/accounts/provisioning.py",
+   "nomorals/finance/feed_validation.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): accounts/provisioning.py (-; fields: detail,status) vs finance/feed_validation.py (-; fields: age_s,bad_rows,mid,ok,plain,reason,rows,spread_bps,symbol). Per-domain types across 2 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "Variant": {
+  "files": [
+   "nomorals/designux/experiment.py",
+   "nomorals/music/variants.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): designux/experiment.py (-; fields: a11y_score,name,params,weight) vs music/variants.py (-; fields: chain,description,key,kind,label,params,search,slug,stereo_fn). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Verdict": {
@@ -2690,6 +3286,14 @@
    "nomorals/sources/watchtower.py"
   ],
   "note": "Slice 14 triage (distinct): os/verifiers.py (-; fields: artifacts,details,passed) vs security/checkers.py (str, Enum; fields: CAPTCHA,ERROR,INVALID,LOCKED,NEEDS_EMAIL,RATE_LIMITED,TWO_FA,UNKNOWN,VALID,VALID_FREE\u2026) vs sources/watchtower.py (-; fields: at,evidence,reason,samples,state,target,vantage). Different shapes/jobs across 3 homes; 110 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "VerdictStore": {
+  "files": [
+   "nomorals/scam/intel/store.py",
+   "nomorals/security/verdict.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): scam/intel/store.py (-; fields: directory) vs security/verdict.py (-; fields: home). Per-domain types across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "Verification": {
@@ -2751,12 +3355,29 @@
   "note": "Slice 14 triage (distinct): focus/sessions.py (dict; fields: -) vs reviews/review.py (-; fields: blocked,broken,calibration_sentence,focus_review,focus_totals,happened,kept,next_week,reliability,slipped\u2026). Different shapes/jobs across 2 homes; 3 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "WireError": {
+  "files": [
+   "nomorals/audiosticker/protocol.py",
+   "nomorals/media/mocap/wire.py",
+   "nomorals/themes/wire.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): audiosticker/protocol.py (ValueError; fields: -) vs media/mocap/wire.py (ValueError; fields: -) vs themes/wire.py (ThemeError; fields: -). Per-domain types across 3 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "Word": {
   "files": [
    "nomorals/media/motion_studio/typography.py",
    "nomorals/media_edit/captions.py"
   ],
   "note": "Slice 14 triage (distinct): media/motion_studio/typography (text, start, end, timing_source) vs media_edit/captions (start, end, text + to_dict/from_dict) \u2014 same three fields in OPPOSITE positional order; each domain's callers construct positionally, so unifying would silently swap text and start for one side. No same-scope collision.",
+  "verdict": "distinct"
+ },
+ "WorldModel": {
+  "files": [
+   "nomorals/agents/worldmodel.py",
+   "nomorals/anticipation/world.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): agents/worldmodel.py (-; fields: board) vs anticipation/world.py (-; fields: -). Per-domain types across 2 homes; 4 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "WrapMode": {
@@ -2809,12 +3430,90 @@
   "note": "Slice 14 triage (distinct): per-backend training defaults \u2014 training/backends/{axolotl,llama_factory,mlx,unsloth} each carry their own _Defaults with backend-specific fields (mlx: lora_layers; unsloth: base_model). Same name, per-backend values. No same-scope collision.",
   "verdict": "distinct"
  },
+ "_DemoContext": {
+  "files": [
+   "nomorals/archives/department.py",
+   "nomorals/files/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): archives/department.py (-; fields: workspace) vs files/department.py (-; fields: home). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_DemoSettings": {
+  "files": [
+   "nomorals/archives/department.py",
+   "nomorals/files/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): archives/department.py (-; fields: workspace) vs files/department.py (-; fields: home). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "_Entry": {
   "files": [
    "nomorals/console/costmeter.py",
    "nomorals/storage/kv.py"
   ],
   "note": "Slice 14 triage (distinct): console/costmeter.py (-; fields: ngn,organ,tokens,ts) vs storage/kv.py (NamedTuple; fields: expires_at,kind,raw,updated_at). Different shapes/jobs across 2 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_FakeServer": {
+  "files": [
+   "nomorals/api/department_routes.py",
+   "nomorals/api/surface.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): api/department_routes.py (-; fields: -) vs api/surface.py (-; fields: -). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_Gate": {
+  "files": [
+   "nomorals/core/department_learning.py",
+   "nomorals/social/chat/live_reader.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/department_learning.py (-; fields: -) vs social/chat/live_reader.py (-; fields: expired_note,foreign_note,prefix). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_Job": {
+  "files": [
+   "nomorals/core/lanes.py",
+   "nomorals/organs_bus/lanes.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): core/lanes.py (-; fields: accounted,args,category,enqueued_at,fn,future,key,kwargs,label,priority,seq,slot) vs organs_bus/lanes.py (-; fields: args,fn,key,kwargs,owner,priority,seq). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_Metrics": {
+  "files": [
+   "nomorals/accounts/department.py",
+   "nomorals/agency/department.py",
+   "nomorals/anime/department.py",
+   "nomorals/autonomy/department.py",
+   "nomorals/builders/department.py",
+   "nomorals/characters/department.py",
+   "nomorals/codews/department.py",
+   "nomorals/commerce/department.py",
+   "nomorals/community/department.py",
+   "nomorals/context/department.py",
+   "nomorals/craftlibs/department.py",
+   "nomorals/hardware/department.py",
+   "nomorals/impossible/department.py",
+   "nomorals/learn/department.py",
+   "nomorals/learning/department.py",
+   "nomorals/marketing/department.py",
+   "nomorals/music_sources/department.py",
+   "nomorals/partner/department.py",
+   "nomorals/plugins/department.py",
+   "nomorals/power/department.py",
+   "nomorals/preferences/department.py",
+   "nomorals/property/department.py",
+   "nomorals/research/department.py",
+   "nomorals/scheduler/department.py",
+   "nomorals/skills/department.py",
+   "nomorals/storage/department.py",
+   "nomorals/stream/department.py",
+   "nomorals/ta/department.py",
+   "nomorals/training/department.py",
+   "nomorals/travel/department.py",
+   "nomorals/triage/department.py",
+   "nomorals/webgames/department.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): accounts/department.py (-; fields: -) vs agency/department.py (-; fields: -) vs anime/department.py (-; fields: -) vs autonomy/department.py (-; fields: -) vs builders/department.py (-; fields: -) vs characters/department.py (-; fields: -) vs codews/department.py (-; fields: -) vs commerce/department.py (-; fields: -) vs community/department.py (-; fields: -) vs context/department.py (-; fields: -) vs craftlibs/department.py (-; fields: -) vs hardware/department.py (-; fields: -) vs impossible/department.py (-; fields: -) vs learn/department.py (-; fields: -) vs learning/department.py (-; fields: -) vs marketing/department.py (-; fields: -) vs music_sources/department.py (-; fields: -) vs partner/department.py (-; fields: -) vs plugins/department.py (-; fields: -) vs power/department.py (-; fields: -) vs preferences/department.py (-; fields: -) vs property/department.py (-; fields: -) vs research/department.py (-; fields: -) vs scheduler/department.py (-; fields: -) vs skills/department.py (-; fields: -) vs storage/department.py (-; fields: -) vs stream/department.py (-; fields: -) vs ta/department.py (-; fields: -) vs training/department.py (-; fields: -) vs travel/department.py (-; fields: -) vs triage/department.py (-; fields: -) vs webgames/department.py (-; fields: -). Per-domain types across 32 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
  "_Page": {
@@ -2852,6 +3551,18 @@
   "note": "Slice 14 triage (distinct): agents/pumpdesk (-; fields: data) vs media/photo_editor (-; fields: data,pos) vs media/photo_editor (-; fields: data,what). Different shapes/jobs across 3 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "_Refuse": {
+  "files": [
+   "nomorals/arena/casino.py",
+   "nomorals/arena/engine.py",
+   "nomorals/arena/justice.py",
+   "nomorals/arena/land.py",
+   "nomorals/arena/markets.py",
+   "nomorals/arena/world.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): arena/casino.py (Exception; fields: reason) vs arena/engine.py (Exception; fields: reason) vs arena/justice.py (Exception; fields: reason) vs arena/land.py (Exception; fields: reason) vs arena/markets.py (Exception; fields: reason) vs arena/world.py (Exception; fields: reason). Per-domain types across 6 homes; 2 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "_Renderer": {
   "files": [
    "nomorals/documents/decks/render.py",
@@ -2861,12 +3572,28 @@
   "note": "Slice 14 triage (distinct): documents/decks (-; fields: doc,width) vs media/design (-; fields: doc,layout) vs media/vector (-; fields: background,doc,scale). Different shapes/jobs across 3 homes; 1 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  },
+ "_RouteState": {
+  "files": [
+   "nomorals/social/chat/route_router.py",
+   "nomorals/social/chat/transport_seams.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): social/chat/route_router.py (-; fields: consecutive_failures,cooldown_until,ewma_latency_ms,failures,health,last_error,successes) vs social/chat/transport_seams.py (-; fields: circuit_open_until,consecutive_failures,ewma_latency_ms,failures,last_error,last_probe,successes). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
  "_Segment": {
   "files": [
    "nomorals/media/download_swarm.py",
    "nomorals/tools/context_pack.py"
   ],
   "note": "Slice 14 triage (distinct): media/download_swarm.py (-; fields: complete,end,index,sha256,start) vs tools/context_pack.py (-; fields: __slots__,end,kind,name,node,start). Different shapes/jobs across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
+  "verdict": "distinct"
+ },
+ "_Subscription": {
+  "files": [
+   "nomorals/api/mcp_server.py",
+   "nomorals/integrations/smarthome_integration.py"
+  ],
+  "note": "Wave 34 suite triage (distinct): api/mcp_server.py (-; fields: filter_,sub_id) vs integrations/smarthome_integration.py (-; fields: callback,domain,entity_id,id). Per-domain types across 2 homes; 0 external reference file(s), each to one home only; NO same-scope collision (no file imports this name from 2+ homes).",
   "verdict": "distinct"
  }
 }

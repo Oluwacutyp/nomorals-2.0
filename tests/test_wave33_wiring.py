@@ -285,9 +285,17 @@ class LifeDispatchTests(_ArenaCase):
         hub = resolve_departments(arena=self.arena)
         self.assertEqual(
             hub.life.balance(TENANT, MEMBER)["savings"], 250)
+        # wave 34: money lives in the canonical ledger, not the
+        # snapshot — the persisted state carries no purse, and a
+        # fresh department bound to the same economy restores
+        # the balance from the ledger itself.
+        self.assertNotIn("accounts", data[TENANT])
+        self.assertNotIn("minted", data[TENANT])
+        self.assertEqual(
+            self.arena.economy.bank_balance(TENANT, MEMBER), 250)
         from nomorals.arena.lagos_life import LagosLife
         from nomorals.arena.tick_hooks import load_life_snapshot
-        fresh = LagosLife()
+        fresh = LagosLife(economy=self.arena.economy)
         self.assertTrue(
             load_life_snapshot(fresh, self.arena.data_dir))
         self.assertEqual(

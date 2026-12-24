@@ -133,7 +133,11 @@ class AliasMapTests(unittest.TestCase):
                       "scene": ["list", "--scene", "x"],
                       "sceneproject": ["status"], "vtuber": ["status"],
                       "smarthome": ["status"], "camwall": ["status"],
-                      "robot": ["status"]}
+                      "robot": ["status"],
+                      # wave 34: installed requires a subaction;
+                      # bare `nm inst` exits 2 (correct argparse),
+                      # same dummy class as above.
+                      "installed": ["list"]}
         for canonical, aliases in CLI_ALIASES.items():
             for alias in aliases:
                 argv = [alias] + dummy_args.get(canonical, [])

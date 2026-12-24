@@ -179,8 +179,12 @@ class DuelParityTests(unittest.TestCase):
         f = room.state["fighters"][ADA.key]
         # Canonical multipliers (stats.py + test_dual_cast_stats):
         # stamina +6 max HP/pt, mana base 30 + 4/pt, strength +1 atk/pt.
-        # stamina 8 -> +48 max HP ; mana 20 -> +80 ; strength 10 -> +10 atk
-        self.assertEqual(f["max_hp"], 50 + 8 + 48)
+        # The kit's level-3 award auto-spends its 6 level points
+        # balanced (stats.py default mode "auto", alloc "balanced":
+        # +3 strength / +3 stamina) BEFORE the kit adds stamina 8,
+        # so stamina totals 11 -> +66 max HP; mana 20 -> +80.
+        self.assertEqual(f["stat_stamina"], 8 + 3)
+        self.assertEqual(f["max_hp"], 50 + 8 + 11 * 6)
         self.assertIn("max_mana", f)
         self.assertEqual(f["max_mana"], 30 + 20 * 4)
         self.assertEqual(f["intelligence"], 12)

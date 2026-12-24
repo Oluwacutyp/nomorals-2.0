@@ -30,7 +30,7 @@ single model vendor.
 
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
-Diagram regenerated 2026-12-23 (wave-25 integrator) from
+Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
 `tests/test_layering.py` (`LAYERS`: 133 packages, 175 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
@@ -47,21 +47,22 @@ commands (358 public, all 805 listed) in
 │ L6  CONTROL      os · system_profile · tui                                  │
 │                  (control plane; terminal UI)                               │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ L5  AGENTS       agency · agents · anticipation · autonomy · backup · books ·│
-│                  capability_ladder · codews · connectors · console ·        │
+│ L5  AGENTS       agency · agents · anticipation · autonomy · backup · books │
+│                  · capability_ladder · codews · connectors · console ·      │
 │                  context · craft · files · games · health · hub · immune ·  │
 │                  impossible · integrations · learning · mesh · missions ·   │
 │                  museum · partner · polyglot · power · profiles · relay ·   │
 │                  search · self_improvement · stream · sync · tech_radar ·   │
 │                  travel · triage · triggers · visuals · wisdom · workspace  │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ L4  CAPABILITIES anime · archives · audio · audiosticker · birthdays ·      │
-│                  browser · builders_proxy · careers · characters · commerce ·│
-│                  community · computer · craftlibs · datasci · documents ·   │
-│                  execbox · exporter · finance · goals · hardware · learn ·  │
-│                  legal · maps · marketing · media · media_edit · music ·    │
-│                  music_sources · offline · plugins · property · recruitment ·│
-│                  research · richmsg · scheduler · skills · social · sources ·│
+│ L4  CAPABILITIES anime · archives · arena · audio · audiosticker · birthdays│
+│                  · browser · builders_proxy · careers · characters ·        │
+│                  commerce · community · computer · craftlibs · datasci ·    │
+│                  designux · documents · execbox · exporter · finance · goals│
+│                  · hardware · learn · legal · maps · marketing · media ·    │
+│                  media_edit · music · music_sources · offline ·             │
+│                  platform_gaps · plugins · property · recruitment · research│
+│                  · richmsg · scheduler · skills · social · sources ·        │
 │                  stickers · studio · themes · tools · vision · voice · web ·│
 │                  webgames · wiki                                            │
 ├─────────────────────────────────────────────────────────────────────────────┤

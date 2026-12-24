@@ -848,6 +848,48 @@ def arena_full_season_variant(seed: int) -> dict[str, Any]:
     }
 
 
+def design_fun_variant(seed: int) -> dict[str, Any]:
+    """Wave 34: design/fun -- Septorch/LagosLife/SilentTech
+    aesthetics+fun benchmark, surpassed together: rotating themed
+    identities (Neon Empire / Royal Ledger / Lagos Pop) per tenant/
+    season/day with pin/override sovereignty, generative rich cards
+    in text/HTML/SVG with media hooks + alt text, platform parity
+    with protected tokens and a plain twin, WCAG contrast by
+    construction, engineered delight (eggs with cooldown/budget,
+    critical silence, streaks without shame, generated seasonal/
+    daily surprises), and attractiveness experiments that only
+    crown a winner on sample + significance + accessibility."""
+    rng = random.Random(seed ^ 0x34D)
+    names = rng.sample(_CODENAMES, 4)
+    month = rng.choice([1, 3, 6, 9, 12])
+    return {
+        "mission": "design_fun_themed_generative",
+        "seed": seed,
+        "tenant_a": f"whatsapp:design-{names[0]}-{rng.randint(100, 999)}",
+        "tenant_b": f"telegram:design-{names[1]}-{rng.randint(100, 999)}",
+        "climate_a": "tropical", "hemisphere_a": "north",
+        "climate_b": "temperate", "hemisphere_b": "north",
+        "hero": f"hero-{names[2]}",
+        "rival": f"rival-{names[3]}",
+        "start_day": f"2026-{month:02d}-{rng.randint(1, 20):02d}",
+        "cadence_days": rng.choice([1, 7]),
+        "schedule_days": 42,
+        "prize": rng.choice([2500, 5000, 7500, 10000]),
+        "streak": rng.choice([5, 7, 9, 14]),
+        "pinned_theme": rng.choice(["neon", "royal", "lagos_pop"]),
+        # A deliberately illegible tenant accent override: sovereign
+        # intent, contrast-repaired floor.
+        "bad_accent": rng.choice(["#FFFF00", "#EEEEEE", "#00FF00"]),
+        # Experiment evidence: themed truly converts better than
+        # plain; the prettiest variant breaches the a11y floor.
+        "exp_exposures": rng.choice([300, 400, 500]),
+        "exp_plain_rate": rng.choice([0.10, 0.12]),
+        "exp_themed_rate": rng.choice([0.20, 0.24]),
+        "exp_pretty_rate": rng.choice([0.30, 0.34]),
+        "fun_participants": rng.choice([80, 100, 120]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -867,6 +909,7 @@ VARIANT_BUILDERS = {
     "arena_living_world_governance": arena_living_world_variant,
     "home_automation_safety_energy": home_automation_variant,
     "arena_full_season_living_world": arena_full_season_variant,
+    "design_fun_themed_generative": design_fun_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -901,3 +944,8 @@ WAVE28_MISSIONS = ("arena_living_world_governance",
 #: Wave-31 missions (full living-world season: quests, land,
 #: combat, justice, markets, governance, events, season close).
 WAVE31_MISSIONS = ("arena_full_season_living_world",)
+
+#: Wave-34 missions (design/fun: rotating themed generative
+#: identities + rich cards + engineered delight vs the
+#: Septorch/LagosLife/SilentTech aesthetics benchmark).
+WAVE34_MISSIONS = ("design_fun_themed_generative",)

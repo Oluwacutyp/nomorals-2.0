@@ -40,10 +40,10 @@ def report(tmp_path_factory):
 
 def test_thirteen_missions_wave21_three_included(report):
     assert [m["mission"] for m in report["missions"]] == list(MISSIONS)
-    assert len(MISSIONS) == 18
+    assert len(MISSIONS) == 19
     assert set(WAVE21_MISSIONS) <= set(MISSIONS)
-    assert report["baseline"]["missions_passed_heldout"] == 18
-    assert report["baseline"]["missions_total"] == 18
+    assert report["baseline"]["missions_passed_heldout"] == 19
+    assert report["baseline"]["missions_total"] == 19
     assert report["baseline"]["claim_level"] == "local_slice_only"
     assert report["baseline"]["after_heldout_mean_score"] == 1.0
     assert report["baseline"]["before_mean_score"] < 0.5

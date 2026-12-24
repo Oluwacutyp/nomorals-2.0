@@ -27,23 +27,44 @@ Devon surpasses it on the standing terms:
   cost, and the resulting mood/performance multiplier bends wages,
   gig pay, study and business service — a wrecked citizen earns
   like one until they sleep/shower/eat/train.
-* **One conserved money supply.**  Every spark lives in a named
-  account (member cash/savings, business/transport tills,
-  treasury, central bank, market float, employer, landlord,
-  university, NPC customers).  Wages, rent, tuition, fares, till
-  revenue, bond interest and gem sales are *transfers*; the only
-  mint is the seeded world float, recorded as such, and
-  :meth:`LagosLife.conservation` proves accounts == mint after
-  any sequence.  (Integrator seam: bind the account transfers to
-  the canonical group-economy ledger the way tick_hooks binds the
-  other departments; standalone, the department is provable by
-  running it, exactly like quests/careers' internal mirror.)
+* **One conserved money supply, on the canonical ledger
+  (wave 34).**  Bound to the arena's ``GroupEconomy`` — the only
+  production construction (tick_hooks + department hub) — Lagos
+  Life keeps NO standalone purse: tenant state carries no
+  ``accounts``/``minted`` balances at all.  Member cash *is* the
+  canonical wallet, savings *is* the canonical bank vault
+  (``bank:<member>``), and every system/till/escrow account is a
+  named ``lagos:*`` account in the same ledger.  Every wage,
+  rent, tuition, fare, till, bond and gem movement is a paired
+  debit/credit leg pair in that ledger, so a Lagos operation
+  never changes the group's total supply.  The only issuance is
+  the world float, seeded exactly once per tenant into the
+  ``lagos:*`` system accounts under deterministic seed op ids
+  (or, for a pre-binding snapshot, the legacy purse migrated
+  account-by-account under deterministic migration op ids — the
+  purse is then dropped, never double-counted).
+  :meth:`LagosLife.conservation` proves it from the canonical
+  ledger itself: seed total, every transfer op paired net-zero,
+  no negative ``lagos:*`` account, no purse in state.  Unbound
+  construction keeps the internal conserved mirror purely so
+  the department stands alone in tests, exactly like
+  quests/careers; no arena surface constructs it unbound.
 * **Exactly-once everything.**  Every mutation is receipt-
   idempotent under ``op_id`` (replay returns the original result,
   ``duplicate=True``; reuse for another member/action/args is an
   ``op_id_conflict``), refusals roll back wholesale, and the
   daily tick is day-bucketed in the tenant's timezone so a
   duplicate scheduler firing re-pays no rent/interest/wages.
+  Bound money legs are staged during the operation and committed
+  only on success (a refusal commits nothing), each under a
+  deterministic ledger op id derived from the caller's ``op_id``
+  — or, for tick settlement, from the settled tenant-local day,
+  so a retry under a new tick slot still cannot re-pay a day.
+  A leg already in the ledger is never re-applied, so a crash
+  between ledger commit and snapshot persist replays safely:
+  money moves exactly once even when the receipt was lost.
+  Bound money movement without an ``op_id`` is refused
+  (``op_id_required``), the tick_hooks binding discipline.
 * **Politics with teeth.**  Governor and central-bank governor
   are elected offices with terms; the governor enacts minimum-
   wage law inside a band (citizens can referendum it down, and
@@ -66,6 +87,7 @@ import copy
 import hashlib
 import math
 import random
+import threading
 import time
 from typing import Any
 
@@ -82,7 +104,36 @@ __all__ = [
     "CAREER_TRACKS", "HOME_LADDER", "FURNITURE", "BUSINESS_TYPES",
     "VEHICLE_TYPES", "GEM_RARITIES",
     "generate_life_world", "skill_level", "LagosLife",
+    "SYSTEM_ACCOUNTS", "lagos_canonical_account",
 ]
+
+#: Named system accounts of the life world.  Bound, each lives in
+#: the canonical ledger as ``lagos:<name>``; the world float is
+#: seeded across them exactly once per tenant.
+SYSTEM_ACCOUNTS = ("treasury", "central_bank", "employer",
+                   "market_float", "npc_customers", "landlord",
+                   "university")
+_FLOAT_SPLIT = {"treasury": 25, "central_bank": 20, "employer": 20,
+                "market_float": 10, "npc_customers": 15,
+                "landlord": 5, "university": 5}
+
+
+def lagos_canonical_account(account: str) -> str:
+    """Map a Lagos logical account onto its canonical-ledger
+    member: cash -> the member's wallet, savings -> their bank
+    vault, everything else (system, tills, escrows) -> a named
+    ``lagos:*`` account in the same ledger."""
+    account = str(account)
+    if account.startswith("member:") and account.endswith(":cash"):
+        return account[len("member:"):-len(":cash")]
+    if account.startswith("member:") and \
+            account.endswith(":savings"):
+        return "bank:" + account[len("member:"):-len(":savings")]
+    return f"lagos:{account}"
+
+
+def _tenant_hash(tenant: str) -> str:
+    return hashlib.sha256(str(tenant).encode()).hexdigest()[:12]
 
 DEFAULT_LIFE_POLICY: dict[str, Any] = {
     "starting_grant": 2000,
@@ -388,20 +439,50 @@ def generate_life_world(tenant: str, cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 class LagosLife:
-    """Standalone multi-tenant life-sim department.
+    """Multi-tenant life-sim department, canonical-ledger bound.
 
     One state slice per tenant; ``configs`` maps tenant -> arena
     config patch (preset/regions/timezone/theme/policy).  Every
     mutating method takes ``now`` (injected clock) and ``op_id``
     (exactly-once receipt) and returns a plain dict; refusals are
     ``{"ok": False, "reason": ...}``, never exceptions.
+
+    ``economy`` is the arena's ``GroupEconomy``: bound, all money
+    lives in its canonical ledger and tenant state holds no
+    balances (see module docstring).  Unbound (``economy=None``)
+    is the standalone test mirror only.
     """
 
-    def __init__(self, configs: dict[str, Any] | None = None):
+    def __init__(self, configs: dict[str, Any] | None = None,
+                 economy: Any = None):
+        self.economy = economy
         self._configs: dict[str, dict[str, Any]] = {}
         self._states: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
+        self._stage: dict[str, Any] | None = None
         for tenant, cfg in (configs or {}).items():
             self.set_config(tenant, cfg)
+
+    @property
+    def bound(self) -> bool:
+        return self.economy is not None
+
+    def bind_economy(self, economy: Any) -> "LagosLife":
+        """Bind to the canonical ledger after construction
+        (hub override seam).  A legacy standalone purse in any
+        restored state is migrated into the ledger exactly once
+        and dropped.  Rebinding to a different economy is refused:
+        silently re-pointing money is how purses fork."""
+        with self._lock:
+            if self.economy is economy:
+                return self
+            if self.economy is not None:
+                raise ValueError(
+                    "LagosLife already bound to another economy")
+            self.economy = economy
+            for tenant, st in list(self._states.items()):
+                self._migrate_legacy(tenant, st, time.time())
+            return self
 
     # ── config / state ──────────────────────────────────────────
     def set_config(self, tenant: str, cfg: dict[str, Any] | None):
@@ -419,37 +500,47 @@ class LagosLife:
 
     def state(self, tenant: str) -> dict[str, Any]:
         tenant = tenant_id_of(tenant)
-        if tenant not in self._states:
-            cfg, pol = self._cfg(tenant), self._policy(tenant)
-            world = generate_life_world(tenant, cfg)
-            float_total = int(pol["world_float"])
-            accounts = {
-                "treasury": float_total * 25 // 100,
-                "central_bank": float_total * 20 // 100,
-                "employer": float_total * 20 // 100,
-                "market_float": float_total * 10 // 100,
-                "npc_customers": float_total * 15 // 100,
-                "landlord": float_total * 5 // 100,
-                "university": float_total * 5 // 100,
-            }
-            accounts["treasury"] += float_total - sum(accounts.values())
-            self._states[tenant] = {
-                "tenant": tenant, "world": world, "members": {},
-                "accounts": accounts, "minted": float_total,
-                "receipts": {}, "ledger": [], "audit": [],
-                "audit_head": "genesis", "businesses": {},
-                "companies": {c["id"]: c
-                              for c in world["npc_companies"]},
-                "posted_gigs": {}, "seq": 0,
-                "politics": {
-                    "governor": None, "central_governor": None,
-                    "min_wage": int(pol["min_wage_default"]),
-                    "policy_rate_pct": float(
-                        pol["policy_rate_default_pct"]),
-                    "elections": {}, "laws": {}, "law_history": []},
-                "processed_days": [], "last_tick_at": 0.0,
-            }
-        return self._states[tenant]
+        with self._lock:
+            if tenant not in self._states:
+                cfg, pol = self._cfg(tenant), self._policy(tenant)
+                world = generate_life_world(tenant, cfg)
+                st: dict[str, Any] = {
+                    "tenant": tenant, "world": world, "members": {},
+                    "receipts": {}, "ledger": [], "audit": [],
+                    "audit_head": "genesis", "businesses": {},
+                    "companies": {c["id"]: c
+                                  for c in world["npc_companies"]},
+                    "posted_gigs": {}, "seq": 0,
+                    "politics": {
+                        "governor": None, "central_governor": None,
+                        "min_wage": int(pol["min_wage_default"]),
+                        "policy_rate_pct": float(
+                            pol["policy_rate_default_pct"]),
+                        "elections": {}, "laws": {},
+                        "law_history": []},
+                    "processed_days": [], "last_tick_at": 0.0,
+                }
+                if self.bound:
+                    # No purse: balances live in the canonical
+                    # ledger; the float seeds lazily on first
+                    # citizen so an unused room mints nothing.
+                    st["money"] = {"bound": True, "seeded": False,
+                                   "seed_total": 0,
+                                   "migrated": False}
+                else:
+                    float_total = int(pol["world_float"])
+                    accounts = {
+                        name: float_total * pct // 100
+                        for name, pct in _FLOAT_SPLIT.items()}
+                    accounts["treasury"] += float_total - sum(
+                        accounts.values())
+                    st["accounts"] = accounts
+                    st["minted"] = float_total
+                self._states[tenant] = st
+            st = self._states[tenant]
+            if self.bound and "accounts" in st:
+                self._migrate_legacy(tenant, st, time.time())
+            return st
 
     def has_tenant(self, tenant: str) -> bool:
         """True when this tenant ever entered the life world
@@ -461,25 +552,220 @@ class LagosLife:
         return sorted(self._states)
 
     def snapshot(self) -> dict[str, Any]:
-        return copy.deepcopy(self._states)
+        with self._lock:
+            return copy.deepcopy(self._states)
 
     def restore(self, snapshot: dict[str, Any]) -> None:
-        self._states = copy.deepcopy(snapshot or {})
+        with self._lock:
+            self._states = copy.deepcopy(snapshot or {})
+            if self.bound:
+                for tenant, st in list(self._states.items()):
+                    if isinstance(st, dict):
+                        self._migrate_legacy(
+                            tenant_id_of(tenant), st, time.time())
+
+    # ── canonical ledger: seed / migrate / balances ─────────────
+    def _ledger_view(self, tenant: str):
+        """(balances by canonical member, lagos op ids present)
+        from ONE canonical-ledger read."""
+        balances: dict[str, int] = {}
+        op_ids: set[str] = set()
+        for entry in self.economy.ledger_entries(tenant):
+            key = canonical_member_key(entry.member)
+            balances[key] = balances.get(key, 0) + int(entry.amount)
+            if entry.op_id:
+                op_ids.add(entry.op_id)
+        return balances, op_ids
+
+    def _issue_once(self, tenant, account, amount, reason, ref,
+                    op_id, now, known_op_ids=None) -> bool:
+        """One-time issuance leg (seed / legacy migration) into a
+        canonical account, exactly once under ``op_id``: a leg
+        already in the ledger is never re-issued, whatever shape
+        a retry recomputes.  Returns True when this call issued."""
+        amount = int(amount)
+        if amount <= 0:
+            return False
+        if known_op_ids is None:
+            _, known_op_ids = self._ledger_view(tenant)
+        if op_id in known_op_ids:
+            return False
+        entry = self.economy.wager_credit(
+            tenant, lagos_canonical_account(account), amount,
+            reason, ref=ref, now=float(now), op_id=op_id)
+        if entry is None:
+            raise Refuse("ledger_issue_failed", account=account)
+        known_op_ids.add(op_id)
+        return True
+
+    def _ensure_float(self, st, tenant, now) -> None:
+        """Seed the world float into the ``lagos:*`` system
+        accounts exactly once per tenant (bound mode).  Idempotent
+        across crashes: seed legs already in the ledger stand."""
+        if not self.bound:
+            return
+        money = st.setdefault("money", {"bound": True,
+                                        "seeded": False,
+                                        "seed_total": 0,
+                                        "migrated": False})
+        if money.get("seeded"):
+            return
+        float_total = int(self._policy(tenant)["world_float"])
+        split = {name: float_total * pct // 100
+                 for name, pct in _FLOAT_SPLIT.items()}
+        split["treasury"] += float_total - sum(split.values())
+        _, known = self._ledger_view(tenant)
+        th = _tenant_hash(tenant)
+        for name in SYSTEM_ACCOUNTS:
+            issued = self._issue_once(
+                tenant, name, split[name],
+                "lagos world float seed", "arena:lagos:seed",
+                f"arena:lagos:{th}:seed:{name}", now,
+                known_op_ids=known)
+            stage = self._stage
+            if issued and stage is not None \
+                    and stage["tenant"] == tenant:
+                # The stage's balance view predates the seed;
+                # fold newly issued float into it so this very
+                # operation can spend from it.
+                canon = lagos_canonical_account(name)
+                stage["balances"][canon] = stage["balances"].get(
+                    canon, 0) + split[name]
+                stage["known_op_ids"].add(
+                    f"arena:lagos:{th}:seed:{name}")
+        money.update({"seeded": True, "seed_total": float_total,
+                      "seeded_at": float(now)})
+        self._audit(st, "float_seed", "system",
+                    f"world_float={float_total}", now)
+
+    def _migrate_legacy(self, tenant, st, now) -> None:
+        """Move a pre-binding standalone purse into the canonical
+        ledger account-by-account, exactly once, then drop it.
+        Member cash lands in wallets, savings in bank vaults,
+        tills/escrows/system accounts in ``lagos:*``.  A crash
+        before the migrated snapshot persists re-runs safely:
+        migration legs already in the ledger are skipped."""
+        if not self.bound or "accounts" not in st:
+            return
+        accounts = st.pop("accounts") or {}
+        minted = int(st.pop("minted", 0) or 0)
+        _, known = self._ledger_view(tenant)
+        th = _tenant_hash(tenant)
+        migrated, member_total, shortfall = 0, 0, {}
+        for account in sorted(accounts):
+            amount = int(accounts[account] or 0)
+            if amount > 0:
+                if account.startswith("member:"):
+                    member_total += amount
+                self._issue_once(
+                    tenant, account, amount,
+                    "lagos legacy purse migration",
+                    "arena:lagos:migrate",
+                    f"arena:lagos:{th}:migrate:{account}", now,
+                    known_op_ids=known)
+                migrated += amount
+            elif amount < 0:
+                # A negative legacy account cannot be debited into
+                # existence; name it, never invent the money.
+                shortfall[account] = amount
+        st["money"] = {"bound": True, "seeded": True,
+                       "seed_total": migrated, "migrated": True,
+                       "migrated_member_total": member_total,
+                       "legacy_minted": minted,
+                       "migration_shortfall": shortfall,
+                       "seeded_at": float(now)}
+        self._audit(st, "purse_migrated", "system",
+                    f"accounts={len(accounts)} total={migrated}",
+                    now)
+
+    def _acct_balance(self, st, account: str) -> int:
+        """Balance of one logical account: canonical ledger (plus
+        this operation's staged legs) bound, mirror unbound."""
+        if not self.bound:
+            return int((st.get("accounts") or {}).get(account, 0))
+        canon = lagos_canonical_account(account)
+        stage = self._stage
+        if stage is not None and stage["tenant"] == st["tenant"]:
+            return int(stage["balances"].get(canon, 0)
+                       + stage["deltas"].get(canon, 0))
+        return int(self.economy.balance(st["tenant"], canon))
 
     def conservation(self, tenant: str) -> dict[str, Any]:
         st = self.state(tenant)
-        total = sum(st["accounts"].values())
-        return {"ok": total == st["minted"], "accounts_total": total,
-                "minted": st["minted"],
-                "negative": [a for a, v in st["accounts"].items()
-                             if v < 0]}
+        tenant = st["tenant"]
+        if not self.bound:
+            if "accounts" not in st:
+                return {"ok": False, "reason": "economy_not_bound",
+                        "accounts_total": 0, "minted": 0,
+                        "negative": [], "bound": True}
+            total = sum(st["accounts"].values())
+            return {"ok": total == st["minted"],
+                    "accounts_total": total, "minted": st["minted"],
+                    "negative": [a for a, v in
+                                 st["accounts"].items() if v < 0],
+                    "bound": False}
+        # Bound proof, from the canonical ledger itself: the seed
+        # (or migration) issued exactly the recorded total, every
+        # Lagos transfer op is paired legs netting zero, no
+        # lagos:* account is negative, and state holds no purse.
+        balances, _ = self._ledger_view(tenant)
+        th = _tenant_hash(tenant)
+        seed_prefixes = (f"arena:lagos:{th}:seed:",
+                         f"arena:lagos:{th}:migrate:")
+        issued = 0
+        by_op: dict[str, list[Any]] = {}
+        member_net = 0
+        for entry in self.economy.ledger_entries(tenant):
+            op = entry.op_id or ""
+            if not op.startswith("arena:lagos:"):
+                continue
+            if op.startswith(seed_prefixes):
+                issued += int(entry.amount)
+                continue
+            by_op.setdefault(op, []).append(entry)
+            if not str(entry.member).startswith("lagos:"):
+                member_net += int(entry.amount)
+        unpaired = [op for op, legs in by_op.items()
+                    if len(legs) != 2
+                    or sum(int(e.amount) for e in legs) != 0]
+        system_total = sum(v for k, v in balances.items()
+                           if k.startswith("lagos:"))
+        negative = sorted(k for k, v in balances.items()
+                          if k.startswith("lagos:") and v < 0)
+        money = st.get("money") or {}
+        seed_expected = int(money.get("seed_total") or 0)
+        seeded = bool(money.get("seeded"))
+        ok = (not unpaired and not negative
+              and "accounts" not in st and "minted" not in st
+              and (issued == seed_expected if seeded
+                   else issued == 0))
+        return {"ok": ok, "bound": True, "seeded": seeded,
+                "minted": issued,
+                "accounts_total": system_total + member_net
+                + int(money.get("migrated_member_total") or 0),
+                "system_total": system_total,
+                "member_net": member_net,
+                "transfer_ops": len(by_op),
+                "unpaired_ops": unpaired[:10],
+                "negative": negative,
+                "standalone_purse": "accounts" in st}
 
     # ── op plumbing ─────────────────────────────────────────────
     def _op(self, tenant, member, op_id, now, action, fn, fp=""):
+        with self._lock:
+            return self._op_locked(tenant, member, op_id, now,
+                                   action, fn, fp)
+
+    def _op_locked(self, tenant, member, op_id, now, action, fn,
+                   fp=""):
         tenant = tenant_id_of(tenant)
         st = self.state(tenant)
         key = canonical_member_key(member)
-        if not key:
+        if not key or (action != "advance" and (
+                key.startswith(("lagos:", "bank:", "jackpot:"))
+                or key == "system")):
+            # A citizen key must never alias a ledger system
+            # account (cash would land in the vault/pot itself).
             return {"ok": False, "reason": "bad_member"}
         moment = float(now if now is not None else time.time())
         fingerprint = f"{action}:{key}:{fp}"
@@ -494,25 +780,105 @@ class LagosLife:
             replay["duplicate"] = True
             return replay
         snapshot = copy.deepcopy(st)
+        stage = None
+        if self.bound:
+            balances, known = self._ledger_view(tenant)
+            stage = {"tenant": tenant, "action": action,
+                     "op_id": base, "day": None, "legs": [],
+                     "deltas": {}, "balances": balances,
+                     "known_op_ids": known, "counter": 0,
+                     "day_counts": {}}
+            self._stage = stage
+        commit_failed = None
         try:
-            result = fn(st, key, moment)
-        except Refuse as refuse:
-            st.clear(); st.update(snapshot)
-            result = {"ok": False, "reason": refuse.reason,
-                      **refuse.extra}
-        except Exception as exc:  # never half-apply
-            st.clear(); st.update(snapshot)
-            result = {"ok": False, "reason": "life_error",
-                      "detail": f"{type(exc).__name__}: {exc}"[:200]}
-        result.setdefault("ok", True)
+            try:
+                result = fn(st, key, moment)
+            except Refuse as refuse:
+                st.clear(); st.update(snapshot)
+                result = {"ok": False, "reason": refuse.reason,
+                          **refuse.extra}
+            except Exception as exc:  # never half-apply
+                st.clear(); st.update(snapshot)
+                result = {"ok": False, "reason": "life_error",
+                          "detail": f"{type(exc).__name__}: {exc}"
+                          [:200]}
+            result.setdefault("ok", True)
+            if stage is not None and result.get("ok") \
+                    and stage["legs"]:
+                # Staged legs commit only on success: a refusal
+                # above committed nothing, so state rollback and
+                # ledger can never disagree about a refusal.
+                ok, reason, extra = self._commit_legs(
+                    tenant, stage["legs"], moment)
+                if not ok:
+                    st.clear(); st.update(snapshot)
+                    result = {"ok": False, "reason": reason,
+                              "retryable": True, **extra}
+                    commit_failed = result
+                elif "conservation" in result:
+                    result["conservation"] = self.conservation(
+                        tenant)
+        finally:
+            if stage is not None:
+                self._stage = None
         result.setdefault("tenant", tenant)
         result.setdefault("member", key)
-        if base:
+        if base and commit_failed is None:
+            # A commit failure stores NO receipt: the same op_id
+            # retry must re-run and finish the remaining legs
+            # (applied legs dedupe in the ledger), never replay
+            # a failure as if it were the operation's outcome.
             st["receipts"][base] = {**copy.deepcopy(result),
                                     "_fp": fingerprint}
             while len(st["receipts"]) > 4000:
                 st["receipts"].pop(next(iter(st["receipts"])))
         return result
+
+    def _commit_legs(self, tenant, legs, now):
+        """Commit staged paired legs to the canonical ledger.
+        Preflight (fresh balances + bank-vault blacklist) refuses
+        the whole operation before any leg lands; a leg already
+        in the ledger is skipped, so a retry after a partial
+        commit finishes exactly the remaining legs."""
+        balances, known = self._ledger_view(tenant)
+        pending = [leg for leg in legs
+                   if leg["op_id"] not in known]
+        for leg in pending:
+            dst = leg["dst_canon"]
+            if dst.startswith("bank:"):
+                owner = dst[len("bank:"):]
+                check = getattr(self.economy, "bank_blacklist",
+                                None)
+                if check is not None and check(
+                        tenant, owner, now=float(now)) is not None:
+                    return False, "bank_blacklisted", {
+                        "member": owner}
+        sim = dict(balances)
+        for leg in pending:
+            src = leg["src_canon"]
+            if sim.get(src, 0) < leg["amount"]:
+                return False, "insufficient_funds", {
+                    "account": leg["src"],
+                    "needed": leg["amount"],
+                    "balance": sim.get(src, 0)}
+            sim[src] = sim.get(src, 0) - leg["amount"]
+            sim[leg["dst_canon"]] = sim.get(
+                leg["dst_canon"], 0) + leg["amount"]
+        for leg in pending:
+            try:
+                moved = self.economy._move(
+                    tenant, leg["src_canon"], leg["dst_canon"],
+                    leg["amount"], "lagos",
+                    f"lagos: {leg['reason']}", now=float(now),
+                    op_id=leg["op_id"])
+            except Exception as exc:  # partial commit: retryable
+                return False, "ledger_commit_failed", {
+                    "detail": f"{type(exc).__name__}: {exc}"[:200],
+                    "leg": leg["op_id"]}
+            if not moved:
+                return False, "ledger_commit_failed", {
+                    "leg": leg["op_id"]}
+        return True, "", {}
 
     def _audit(self, st, kind, actor, detail, now):
         head = hashlib.sha256(
@@ -524,21 +890,119 @@ class LagosLife:
         st["audit"] = st["audit"][-1000:]
         st["audit_head"] = head
 
-    def _transfer(self, st, src, dst, amount, reason, now):
+    def _leg_id(self, st, src, dst, reason, leg_key):
+        tenant = st["tenant"]
+        th = _tenant_hash(tenant)
+        if leg_key:
+            return f"arena:lagos:{th}:{leg_key}"
+        stage = self._stage
+        if stage is None or stage["tenant"] != tenant:
+            raise Refuse("op_id_required",
+                         detail="bound Lagos money movement "
+                                "needs an op_id")
+        if stage["day"]:
+            # Tick settlement legs are keyed by the settled day,
+            # not the firing: a retry under a new tick slot (or
+            # after a lost snapshot) re-derives the same ids and
+            # the ledger dedupes them.
+            base = (f"arena:lagos:{th}:tick:{stage['day']}:"
+                    f"{src}>{dst}:{reason}")
+            occ = stage["day_counts"].get(base, 0)
+            stage["day_counts"][base] = occ + 1
+            return f"{base}:{occ}"
+        if not stage["op_id"]:
+            raise Refuse("op_id_required",
+                         detail="bound Lagos money movement "
+                                "needs an op_id")
+        op_hash = hashlib.sha256(
+            stage["op_id"].encode()).hexdigest()[:16]
+        idx = stage["counter"]
+        stage["counter"] += 1
+        return (f"arena:lagos:{th}:op:{stage['action']}:"
+                f"{op_hash}:{idx}:{src}>{dst}:{reason}")
+
+    def _transfer(self, st, src, dst, amount, reason, now,
+                  leg_key=None):
+        """Move ``amount`` src -> dst.  Bound: a paired leg pair
+        in the canonical ledger (staged until the operation
+        succeeds; immediate for deterministic read-path legs like
+        the starting grant).  Unbound: the standalone mirror."""
         amount = int(amount)
         if amount <= 0:
             return 0
-        if st["accounts"].get(src, 0) < amount:
+        if not self.bound:
+            if st["accounts"].get(src, 0) < amount:
+                raise Refuse(
+                    "insufficient_funds", account=src,
+                    needed=amount,
+                    balance=st["accounts"].get(src, 0))
+            st["accounts"][src] = st["accounts"].get(src, 0) - amount
+            st["accounts"][dst] = st["accounts"].get(dst, 0) + amount
+            st["ledger"].append({"src": src, "dst": dst,
+                                 "amount": amount,
+                                 "reason": reason, "at": now})
+            st["ledger"] = st["ledger"][-5000:]
+            return amount
+        tenant = st["tenant"]
+        if src in SYSTEM_ACCOUNTS:
+            self._ensure_float(st, tenant, now)
+        op_id = self._leg_id(st, src, dst, reason, leg_key)
+        stage = self._stage
+        in_stage = stage is not None and stage["tenant"] == tenant
+        known = stage["known_op_ids"] if in_stage else \
+            self._ledger_view(tenant)[1]
+        if op_id in known:
+            # Already in the canonical ledger (crash/redelivery
+            # replay): the money moved exactly once; staging a
+            # delta again would double-count it in this result.
+            return amount
+        balance = self._acct_balance(st, src)
+        if balance < amount:
             raise Refuse("insufficient_funds", account=src,
-                         needed=amount,
-                         balance=st["accounts"].get(src, 0))
-        st["accounts"][src] = st["accounts"].get(src, 0) - amount
-        st["accounts"][dst] = st["accounts"].get(dst, 0) + amount
+                         needed=amount, balance=balance)
+        leg = {"src": src, "dst": dst, "amount": amount,
+               "reason": reason, "op_id": op_id,
+               "src_canon": lagos_canonical_account(src),
+               "dst_canon": lagos_canonical_account(dst)}
+        if in_stage:
+            stage["legs"].append(leg)
+            stage["known_op_ids"].add(op_id)
+            for canon, delta in ((leg["src_canon"], -amount),
+                                 (leg["dst_canon"], amount)):
+                stage["deltas"][canon] = stage["deltas"].get(
+                    canon, 0) + delta
+        else:
+            ok, fail_reason, extra = self._commit_legs(
+                tenant, [leg], now)
+            if not ok:
+                raise Refuse(fail_reason, **extra)
         st["ledger"].append({"src": src, "dst": dst,
                              "amount": amount, "reason": reason,
-                             "at": now})
+                             "at": now, "op_id": op_id})
         st["ledger"] = st["ledger"][-5000:]
         return amount
+
+    def _applied_leg_amount(self, st, src, dst, reason) -> int:
+        """Amount this operation already moved src->dst in the
+        canonical ledger (crash/redelivery replay), else 0.
+        Lets balance-derived operations (till collect) report
+        and settle state from the leg that already landed
+        instead of re-deriving from the drained account."""
+        stage = self._stage
+        if not self.bound or stage is None or not stage["op_id"]:
+            return 0
+        op_hash = hashlib.sha256(
+            stage["op_id"].encode()).hexdigest()[:16]
+        prefix = (f"arena:lagos:{_tenant_hash(st['tenant'])}:op:"
+                  f"{stage['action']}:{op_hash}:")
+        total = 0
+        for entry in self.economy.ledger_entries(st["tenant"]):
+            op = entry.op_id or ""
+            if op.startswith(prefix) and op.endswith(
+                    f":{src}>{dst}:{reason}") \
+                    and int(entry.amount) > 0:
+                total += int(entry.amount)
+        return total
 
     @staticmethod
     def _cash(key): return f"member:{key}:cash"
@@ -548,11 +1012,17 @@ class LagosLife:
     def balance(self, tenant, member):
         st = self.state(tenant)
         key = canonical_member_key(member)
-        return {"cash": st["accounts"].get(self._cash(key), 0),
-                "savings": st["accounts"].get(self._savings(key), 0)}
+        return {"cash": self._acct_balance(st, self._cash(key)),
+                "savings": self._acct_balance(
+                    st, self._savings(key))}
 
     # ── member lifecycle / needs ────────────────────────────────
     def _member(self, st, tenant, key, now):
+        with self._lock:
+            return self._member_locked(st, tenant, key, now)
+
+    def _member_locked(self, st, tenant, key, now):
+        tenant = st["tenant"]
         rec = st["members"].get(key)
         if rec is None:
             pol = self._policy(tenant)
@@ -571,17 +1041,43 @@ class LagosLife:
                          "furniture": {}},
                 "businesses": [], "companies": [], "bonds": [],
                 "missions": {"date": "", "items": [], "streak": 0,
-                             "last_streak_date": "", "best_streak": 0},
+                             "last_streak_date": "",
+                             "best_streak": 0},
                 "daily": {"date": "", "gigs": [], "digs": []},
                 "grant_claimed": False,
             }
             st["members"][key] = rec
-            if not rec["grant_claimed"]:
-                self._transfer(st, "treasury", self._cash(key),
-                               int(pol["starting_grant"]),
-                               "starting grant", now)
-                rec["grant_claimed"] = True
             self._audit(st, "join", key, district["name"], now)
+        if key.startswith(("lagos:", "bank:", "jackpot:")) \
+                or key == "system":
+            # Read paths reach _member without the _op guard; a
+            # pseudo key must never collect a grant into a vault,
+            # pot or system account.
+            return rec
+        if self.bound and not rec.get("ledger_verified"):
+            if not self.economy.is_verified(tenant, key):
+                self.economy.verify_member(tenant, key)
+            rec["ledger_verified"] = True
+        if not rec["grant_claimed"]:
+            grant = int(self._policy(tenant)["starting_grant"])
+            if self.bound:
+                self._ensure_float(st, tenant, now)
+            if grant <= 0:
+                rec["grant_claimed"] = True
+            elif self._acct_balance(st, "treasury") >= grant:
+                # Deterministic leg: rejoining after a lost
+                # snapshot can never re-pay the grant.
+                self._transfer(
+                    st, "treasury", self._cash(key), grant,
+                    "starting grant", now,
+                    leg_key=f"grant:{key}")
+                rec["grant_claimed"] = True
+            else:
+                # Treasury drained: join honestly without the
+                # grant; it stays claimable on a later visit
+                # rather than refusing the citizen at the door.
+                self._audit(st, "grant_deferred", key,
+                            f"grant={grant}", now)
         return rec
 
     def _decay(self, st, rec, now):
@@ -1112,11 +1608,11 @@ class LagosLife:
             # Old deposit returns, new deposit + first rent due.
             due = target["deposit"] + target["rent"]
             refund = current["deposit"]
-            if st["accounts"].get(self._cash(key), 0) + refund < due:
+            if self._acct_balance(st, self._cash(key)) + refund < due:
                 raise Refuse("insufficient_funds", needed=due,
                              refund=refund,
-                             balance=st["accounts"].get(
-                                 self._cash(key), 0))
+                             balance=self._acct_balance(
+                                 st, self._cash(key)))
             if refund:
                 self._transfer(st, "landlord", self._cash(key), refund,
                                "deposit refund", moment)
@@ -1243,7 +1739,7 @@ class LagosLife:
 
     def _biz_view(self, st, biz):
         return {**copy.deepcopy(biz),
-                "till": st["accounts"].get(biz["till_account"], 0),
+                "till": self._acct_balance(st, biz["till_account"]),
                 "unit_price": int(BUSINESS_TYPES[biz["type"]]
                                   ["unit_price"]
                                   * biz["price_level"])}
@@ -1322,7 +1818,12 @@ class LagosLife:
                   * rng.uniform(0.8, 1.25))
         customers = max(0, min(biz["stock"], int(round(demand))))
         unit = max(1, int(spec["unit_price"] * biz["price_level"]))
-        revenue = customers * unit
+        revenue_due = customers * unit
+        # NPC customers pay what their account actually holds: a
+        # drained float caps revenue, it never refuses the whole
+        # trading day (or mints the difference).
+        revenue = min(revenue_due,
+                      self._acct_balance(st, "npc_customers"))
         if revenue:
             self._transfer(st, "npc_customers", biz["till_account"],
                            revenue, "business sales", moment)
@@ -1331,7 +1832,8 @@ class LagosLife:
         biz["revenue"] += revenue
         biz["condition"] = max(0, biz["condition"] - 2)
         return {"customers": customers, "unit_price": unit,
-                "revenue": revenue, "stock_left": biz["stock"]}
+                "revenue": revenue, "revenue_due": revenue_due,
+                "stock_left": biz["stock"]}
 
     def serve_business(self, tenant, member, business_id=None, *,
                        now=None, op_id=""):
@@ -1359,8 +1861,24 @@ class LagosLife:
             biz = self._business(st, key, business_id)
             if biz["owner"] != key:
                 raise Refuse("not_owner")
-            amount = st["accounts"].get(biz["till_account"], 0)
+            amount = self._acct_balance(st, biz["till_account"])
             if amount <= 0:
+                # Crash replay: the collect legs already landed
+                # and drained the till; heal state/result from
+                # them instead of refusing a paid operation.
+                collected = self._applied_leg_amount(
+                    st, biz["till_account"], self._cash(key),
+                    "till collect")
+                wages = self._applied_leg_amount(
+                    st, biz["till_account"], "npc_customers",
+                    "staff wages")
+                if collected or wages:
+                    biz["wage_debt"] = max(
+                        0, biz["wage_debt"] - wages)
+                    return {"collected": collected,
+                            "wages_paid": wages,
+                            "business": self._biz_view(st, biz),
+                            "balance": self.balance(tenant, key)}
                 raise Refuse("till_empty")
             # Staff wage debt is settled from the till first.
             debt_paid = min(amount, biz["wage_debt"])
@@ -1386,8 +1904,8 @@ class LagosLife:
         return {"ok": True,
                 "districts": copy.deepcopy(st["world"]["districts"]),
                 "companies": [{**copy.deepcopy(c),
-                               "till": st["accounts"].get(
-                                   c["till_account"], 0)}
+                               "till": self._acct_balance(
+                                   st, c["till_account"])}
                               for c in st["companies"].values()],
                 "vehicles": copy.deepcopy(VEHICLE_TYPES)}
 
@@ -1544,8 +2062,20 @@ class LagosLife:
             co = self._company(st, key, company_id)
             if co["owner"] != key:
                 raise Refuse("not_owner")
-            amount = st["accounts"].get(co["till_account"], 0)
+            amount = self._acct_balance(st, co["till_account"])
             if amount <= 0:
+                collected = self._applied_leg_amount(
+                    st, co["till_account"], self._cash(key),
+                    "transport till")
+                wages = self._applied_leg_amount(
+                    st, co["till_account"], "npc_customers",
+                    "driver wages")
+                if collected or wages:
+                    co["wage_debt"] = max(
+                        0, co["wage_debt"] - wages)
+                    return {"collected": collected,
+                            "wages_paid": wages,
+                            "company": copy.deepcopy(co)}
                 raise Refuse("till_empty")
             debt = min(amount, co["wage_debt"])
             if debt:
@@ -2072,6 +2602,8 @@ class LagosLife:
         def fn(st, key, moment):
             cfg = self._cfg(tenant)
             pol = self._policy(tenant)
+            if st["members"]:
+                self._ensure_float(st, tenant, moment)
             today = local_date(cfg["timezone"], moment)
             for rec in st["members"].values():
                 self._decay(st, rec, moment)
@@ -2115,6 +2647,10 @@ class LagosLife:
 
     def _settle_day(self, st, tenant, day, moment, summary):
         pol = self._policy(tenant)
+        if self._stage is not None:
+            # Day-keyed ledger leg ids for everything this
+            # settlement moves (see _leg_id).
+            self._stage["day"] = day
         # Market drift (mean-reverting, seeded) + demand reset.
         for good in st["world"]["goods"]:
             rng = _rng("drift", tenant, day, good["id"])
@@ -2131,7 +2667,7 @@ class LagosLife:
             home = next(h for h in st["world"]["homes"]
                         if h["id"] == rec["home"]["tier"])
             if home["rent"] > 0:
-                cash = st["accounts"].get(self._cash(key), 0)
+                cash = self._acct_balance(st, self._cash(key))
                 if cash >= home["rent"] and rec["home"]["arrears"] == 0:
                     self._transfer(st, self._cash(key), "landlord",
                                    home["rent"], "daily rent", moment)
@@ -2154,14 +2690,29 @@ class LagosLife:
                 0, rec["home"]["condition"] - 1)
             for furn in rec["home"]["furniture"].values():
                 furn["condition"] = max(0, furn["condition"] - 1)
-            # Savings interest from the central bank.
-            savings = st["accounts"].get(self._savings(key), 0)
+            # Savings interest from the central bank, capped at
+            # what it holds.  A bank-blacklisted vault cannot
+            # receive deposits (canonical law), so interest lands
+            # in the wallet instead of refusing the whole tick.
+            savings = self._acct_balance(st, self._savings(key))
             if savings > 0 and savings_apr > 0:
-                interest = int(savings * savings_apr / 100 / 365)
+                interest = min(
+                    int(savings * savings_apr / 100 / 365),
+                    self._acct_balance(st, "central_bank"))
                 if interest > 0:
-                    self._transfer(st, "central_bank",
-                                   self._savings(key), interest,
-                                   "savings interest", moment)
+                    dst, reason = self._savings(key), \
+                        "savings interest"
+                    if self.bound:
+                        check = getattr(self.economy,
+                                        "bank_blacklist", None)
+                        if check is not None and check(
+                                tenant, key,
+                                now=moment) is not None:
+                            dst, reason = self._cash(key), \
+                                "savings interest (vault " \
+                                "blacklisted)"
+                    self._transfer(st, "central_bank", dst,
+                                   interest, reason, moment)
                     summary["interest"] += interest
             # Perishable spoilage.
             for good in st["world"]["goods"]:
@@ -2186,7 +2737,7 @@ class LagosLife:
             biz["staff_wage"] = wage // biz["staff"] \
                 if biz["staff"] else biz["staff_wage"]
             if wage:
-                till = st["accounts"].get(biz["till_account"], 0)
+                till = self._acct_balance(st, biz["till_account"])
                 paid = min(till, wage + biz["wage_debt"])
                 if paid:
                     self._transfer(st, biz["till_account"],
@@ -2210,7 +2761,9 @@ class LagosLife:
                                                  len(fleet)) * 3,
                                  capacity * demand_factor
                                  * rng.uniform(0.7, 1.2)))
-                revenue = riders * co["fare"]
+                revenue = min(
+                    riders * co["fare"],
+                    self._acct_balance(st, "npc_customers"))
                 if revenue:
                     self._transfer(st, "npc_customers",
                                    co["till_account"], revenue,
@@ -2225,7 +2778,7 @@ class LagosLife:
                 * co["drivers"]
             due = upkeep + driver_wage
             if due and co["owner"] is not None:
-                till = st["accounts"].get(co["till_account"], 0)
+                till = self._acct_balance(st, co["till_account"])
                 paid = min(till, due + co["wage_debt"])
                 if paid:
                     self._transfer(st, co["till_account"],
@@ -2234,7 +2787,7 @@ class LagosLife:
                     summary["wages"] += paid
                 co["wage_debt"] = due + co["wage_debt"] - paid
             elif due:  # NPC companies settle from their own till
-                till = st["accounts"].get(co["till_account"], 0)
+                till = self._acct_balance(st, co["till_account"])
                 paid = min(till, due)
                 if paid:
                     self._transfer(st, co["till_account"],

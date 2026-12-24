@@ -892,11 +892,18 @@ class DepartmentHub:
     def _standalone_life(self, ov):
         """LagosLife for the standalone/override hub path, with
         the same snapshot file the tick binding uses — one state
-        whichever construction path a store takes."""
-        life = ov.get("life") or LagosLife()
-        if not ov.get("life"):
+        whichever construction path a store takes.  Bound to the
+        arena's canonical GroupEconomy ledger (wave 34): this
+        path must not resurrect a standalone purse, so a fresh
+        department is constructed bound and an unbound override
+        is bound (migrating any legacy purse) before use."""
+        life = ov.get("life")
+        if life is None:
+            life = LagosLife(economy=self.arena.economy)
             from .tick_hooks import load_life_snapshot
             load_life_snapshot(life, self.data_dir)
+        elif getattr(life, "economy", None) is None:
+            life.bind_economy(self.arena.economy)
         return life
 
     def persist_life(self) -> None:
@@ -1597,8 +1604,14 @@ class DepartmentHub:
         cfg = self._tenant_cfg(tenant)
         if cfg:
             self.life.set_config(tenant, cfg)
+        # Bound Lagos money refuses an empty op_id (exactly-once
+        # discipline).  A surface with no message id still gets
+        # honest service: each such dispatch is a distinct
+        # operation under a fresh id — never false-deduped, and
+        # redelivery dedupe rests on the platform id when present.
+        life_op = op_id or f"life:anon:{secrets.token_hex(12)}"
         result = dict(self.life.dispatch(
-            tenant, member, name, argv, now=now, op_id=op_id))
+            tenant, member, name, argv, now=now, op_id=life_op))
         if name == "arena_life" and result.get("ok"):
             # the department menu payload is replaced by the hub
             # session menu (same action ids, bound session)

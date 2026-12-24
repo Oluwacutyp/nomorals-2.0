@@ -1,4 +1,5 @@
-"""Arena tick hooks + canonical economy binding (wave 30, B).
+"""Arena tick hooks + canonical economy binding (wave 30, B;
+Lagos Life bound wave 34).
 
 Wave 29 built the Septorch departments (combat, justice, vaults,
 careers/quests, land, markets, casino, world) as standalone
@@ -209,9 +210,10 @@ class ArenaDepartments:
     casino: Any
     quests: Any
     careers: Any
-    # wave 33: Lagos Life department (snapshot-persisted; its
-    # conserved internal accounts are the provable mirror until
-    # the canonical-ledger binding lands — see WAVE33_WIRING.md)
+    # wave 33/34: Lagos Life department, bound to the arena's
+    # canonical GroupEconomy ledger (wave 34): cash = wallet,
+    # savings = bank vault, system/till/escrow = lagos:* ledger
+    # accounts, no standalone purse in its snapshot state.
     life: Any = None
 
     def binding_report(self) -> dict[str, Any]:
@@ -243,6 +245,17 @@ class ArenaDepartments:
                 and self.world._credit is not None
                 and self.world._balance is not None,
             "life_bound": self.life is not None,
+            # wave 34 canonical-ledger binding proof: the same
+            # GroupEconomy instance, and no tenant state carries
+            # a standalone accounts/minted purse.
+            "life_economy_shared":
+                self.life is not None
+                and getattr(self.life, "economy", None) is economy,
+            "life_no_standalone_purse":
+                self.life is not None
+                and all("accounts" not in st and "minted" not in st
+                        for st in self.life.snapshot().values()
+                        if isinstance(st, dict)),
             # snapshot seam wired (path/recovery detail rides
             # life_snapshot_path / life.snapshot_recovery)
             "life_snapshot_seam": self.life is not None,
@@ -304,11 +317,14 @@ _DEPARTMENTS_LOCK = threading.Lock()
 
 
 def _build_life(arena: Any) -> Any:
-    """LagosLife over the arena store: snapshot restored, tenant
-    config applied per dispatch/tick (preset/regions/timezone/
-    theme/lagos_life policy from the tenant's own arena config)."""
+    """LagosLife over the arena store, bound to the arena's
+    canonical GroupEconomy ledger (wave 34 — no standalone
+    purse; a legacy purse in the snapshot migrates into the
+    ledger on restore, exactly once).  Tenant config applied
+    per dispatch/tick (preset/regions/timezone/theme/lagos_life
+    policy from the tenant's own arena config)."""
     from .lagos_life import LagosLife
-    life = LagosLife()
+    life = LagosLife(economy=arena.economy)
     load_life_snapshot(life, arena.data_dir)
     return life
 

@@ -166,12 +166,22 @@ class FakeTelegramAdapter:
 @pytest.fixture(scope="module")
 def rig(tmp_path_factory):
     from nomorals.agents.context import build_context
+    from nomorals.social.chat import baileys_guard
     from nomorals.agents.partner_runtime import PartnerRuntime
     from nomorals.core.config import load_settings
     from nomorals.social.chat.gateway import ChatGateway
     from nomorals.social.chat.local import LocalAdapter
     from nomorals.social.pairing import AccountRecord
 
+    # Wave 34: the composed chain (progress + react/forward verb +
+    # private-lane confirmation) legitimately exceeds the Baileys
+    # burst cap (5 sends/60s) against the FAKE bridge; the held
+    # private-lane send read as "private lane refused". Pacing a
+    # fake account proves nothing here — the guard is pinned in
+    # test_gapfix_baileys_guard/cap — so lift it for this rig
+    # (parity9/10 pattern) and restore after.
+    _burst_max = baileys_guard.BURST_MAX
+    baileys_guard.BURST_MAX = 0
     tmp = tmp_path_factory.mktemp("parityg1")
     bridge = FakeBridge()
     settings = load_settings(overrides={
@@ -225,6 +235,7 @@ def rig(tmp_path_factory):
     runtime.stop()
     runtime.gateway.stop()
     bridge.close()
+    baileys_guard.BURST_MAX = _burst_max
 
 
 def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
@@ -332,12 +343,30 @@ def test_react_owner_stop_halts(rig):
 
 
 # ── /forward on WhatsApp ───────────────────────────────────────
+# /forward is personal-scope and a this-chat verb (it forwards the
+# replied message FROM the room it is typed in), so the composed
+# contract (wave 33 parity pattern) is: the verb fires on the wire
+# from that room, the personal confirmation/refusal is delivered
+# to the owner's private lane, and the room sees only the pointer
+# — the personal text never lands in the contact DM / group.
+
+def _assert_private_lane(rig, reply, needle, sends_before):
+    bridge = rig["bridge"]
+    assert reply == ("/forward answered in your private lane — "
+                     "check your DM / self-chat."), reply
+    assert needle not in reply
+    sends = [c for c in bridge.cmds("send")[sends_before:]
+             if needle in str(c.get("text") or "")]
+    assert sends, bridge.cmds("send")[sends_before:]
+    assert sends[-1]["chat"].startswith(OWNER), sends[-1]
+
 
 def test_forward_fires_to_number_dest(rig):
     bridge = rig["bridge"]
     before = len(bridge.cmds("forward"))
+    sends_before = len(bridge.cmds("send"))
     reply = _op(rig, "/forward 2348012345678", reply_to="DM-2")
-    assert reply.startswith("forwarded to ")
+    _assert_private_lane(rig, reply, "forwarded to ", sends_before)
     assert wait_for(lambda: len(bridge.cmds("forward")) > before)
     cmd = bridge.cmds("forward")[-1]
     assert cmd["chat"] == PN_POSTER
@@ -350,9 +379,12 @@ def test_forward_fires_to_number_dest(rig):
 def test_forward_from_group_fires(rig):
     bridge = rig["bridge"]
     before = len(bridge.cmds("forward"))
-    reply = _op(rig, "/forward 2348012345678", chat_id=GROUP,
+    sends_before = len(bridge.cmds("send"))
+    # destination varied: identical confirmation text would be a
+    # private-lane dedupe replay, not a fresh delivery
+    reply = _op(rig, "/forward 2348012345679", chat_id=GROUP,
                 kind=ChatKind.GROUP, reply_to="GRP-9")
-    assert reply.startswith("forwarded to ")
+    _assert_private_lane(rig, reply, "forwarded to ", sends_before)
     assert wait_for(lambda: len(bridge.cmds("forward")) > before)
     cmd = bridge.cmds("forward")[-1]
     assert cmd["chat"] == GROUP
@@ -362,8 +394,10 @@ def test_forward_from_group_fires(rig):
 def test_forward_needs_reply_and_destination(rig):
     bridge = rig["bridge"]
     before = len(bridge.cmds("forward"))
+    sends_before = len(bridge.cmds("send"))
     reply = _op(rig, "/forward 2348012345678")
-    assert "reply to the message" in reply
+    _assert_private_lane(
+        rig, reply, "reply to the message", sends_before)
     reply = _op(rig, "/forward", reply_to="DM-2")
     assert "needs 1 argument" in reply  # the catalog arity gate
     assert len(bridge.cmds("forward")) == before
@@ -372,17 +406,20 @@ def test_forward_needs_reply_and_destination(rig):
 def test_forward_unresolvable_destination_answers(rig):
     bridge = rig["bridge"]
     before = len(bridge.cmds("forward"))
+    sends_before = len(bridge.cmds("send"))
     reply = _op(rig, "/forward Zqx Nonexistent Chat",
                 reply_to="DM-2")
-    assert "no chat matches" in reply
+    _assert_private_lane(rig, reply, "no chat matches", sends_before)
     assert len(bridge.cmds("forward")) == before
 
 
 def test_forward_cross_platform_refused(rig):
     bridge = rig["bridge"]
     before = len(bridge.cmds("forward"))
+    sends_before = len(bridge.cmds("send"))
     reply = _op(rig, "/forward telegram:777", reply_to="DM-2")
-    assert "stays on its own platform" in reply
+    _assert_private_lane(
+        rig, reply, "stays on its own platform", sends_before)
     assert len(bridge.cmds("forward")) == before
 
 
@@ -391,9 +428,11 @@ def test_forward_owner_stop_halts(rig):
     rig["sup"].registry.set_owner_stopped("whatsapp", True)
     try:
         before = len(bridge.cmds("forward"))
+        sends_before = len(bridge.cmds("send"))
         reply = _op(rig, "/forward 2348012345678",
                     reply_to="DM-2")
-        assert "standing stop" in reply
+        _assert_private_lane(
+            rig, reply, "standing stop", sends_before)
         assert len(bridge.cmds("forward")) == before
     finally:
         rig["sup"].registry.set_owner_stopped("whatsapp", False)
@@ -445,3 +484,19 @@ def test_catalog_registration():
     assert "react" in COMMAND_DETAILS
     assert "react" in LIST_ONELINERS
     assert "react" in listed
+
+
+def test_silent_success_kinds_are_not_silent_failures():
+    # Wave 34 root: the parity funnel converted a landed /react
+    # (silent by contract — the reaction WAS the reply) into a
+    # false "ran but produced no reply" bug line. The funnel now
+    # reads the same MEDIA_DELIVERED_KINDS registry as the
+    # runtime #32 guard; genuinely silent kinds still fail.
+    from nomorals.social.chat.parity import assess_reply, guard_reply
+
+    assert not assess_reply("react", "whatsapp-dm", "").is_silent
+    assert not assess_reply("gif", "whatsapp-dm", "").is_silent
+    assert guard_reply("react", "whatsapp-dm", "") == ""
+    assert assess_reply("help", "whatsapp-dm", "").is_silent
+    assert "produced no reply" in guard_reply(
+        "help", "whatsapp-dm", "")
