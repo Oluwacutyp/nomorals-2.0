@@ -1043,7 +1043,11 @@ licence = "CC BY 4.0"
 id = "skills-offensive-osint-scripts-dashboard-py"
 file = "skills/offensive-osint/scripts/dashboard.py"
 vendored = "nomorals/skills/library/bughunter/skills/offensive-osint/scripts/dashboard.py"
-sha256 = "1263b26a4b2a577581ca41d27808c79a7c00426b33bf39a5c490cd88112116d8"
+# ADAPTED (caps slice 32): findings cap became the live
+# NM_SKILLS_DASHBOARD_MAX_FINDINGS knob; upstream bytes pinned in
+# upstream_sha256, vendored bytes in sha256.
+sha256 = "0a3e5b7a2e52b0126f5483d90bea743cfd86b5de9c4b70256784063dbdf33aa8"
+upstream_sha256 = "1263b26a4b2a577581ca41d27808c79a7c00426b33bf39a5c490cd88112116d8"
 licence = "MIT"
 
 [[upstream]]

@@ -42,6 +42,23 @@ from .card_atelier import (CARD_KINDS, CardArtError, CardArtSpec,
                             land_card_art, pillow_status, render_png,
                             render_svg, rich_list_card_art,
                             scrub_name, tournament_card_art)
+from .motion_cards import (ARENA_MOMENTS, COMPOSITION_KINDS,
+                           FakeMotionTransport, FunExperiment,
+                           MotionCardError, Scene, Storyboard,
+                           analyse_flash, arena_card,
+                           audit_storyboard, build_preview_packet,
+                           critique_storyboard,
+                           deliver_motion_packet, festival_card,
+                           generate_choreography,
+                           generation_diversity, kinetic_type_plan,
+                           luminance_series,
+                           motion_integrator_bundle, motion_variants,
+                           plan_fun_experiment, reading_time_ms,
+                           required_sample_size, scene_dwell_ms,
+                           vestibular_load)
+# The declared command name for the arena composition (wave 53
+# bundle / wave 54 wiring): same builder, command-shaped alias.
+from .motion_cards import arena_card as arena_moment_card
 from .wave46_design import (ARENA_EVENTS, PURPOSES,
                             AnimatedCardSpec, ArenaDelightEngine,
                             DelightMoment, EvolvedIdentity,
@@ -95,4 +112,18 @@ __all__ = [
     "build_card_packet", "FakeCardArtTransport", "deliver_card_art",
     "audit_card_art", "cache_stats", "clear_cache",
     "atelier_integrator_bundle",
+    # Motion Cards (generated storyboards; wave 54 wiring in
+    # arena.motion_card_delivery — photo + TG live-edit lanes)
+    "MotionCardError", "COMPOSITION_KINDS", "ARENA_MOMENTS",
+    "Scene", "Storyboard", "festival_card", "arena_card",
+    "arena_moment_card",
+    "generate_choreography", "generation_diversity",
+    "kinetic_type_plan", "reading_time_ms", "scene_dwell_ms",
+    "analyse_flash", "luminance_series", "vestibular_load",
+    "audit_storyboard", "critique_storyboard",
+    "build_preview_packet", "FakeMotionTransport",
+    "deliver_motion_packet",
+    "motion_variants", "required_sample_size",
+    "plan_fun_experiment", "FunExperiment",
+    "motion_integrator_bundle",
 ]

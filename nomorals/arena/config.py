@@ -179,6 +179,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # wiring): validated/clamped by
     # tournament.resolve_tournament_policy at use.
     "tournament": {},
+    # Carnival department policy overrides (wave 54 wiring):
+    # validated/clamped by carnival.resolve_carnival_policy
+    # at use.
+    "carnival": {},
+    # Guilds department policy overrides (wave 54 wiring):
+    # validated/clamped by guilds.resolve_guild_policy at
+    # use.
+    "guilds": {},
 }
 
 _EMPIRE_CAPS = {"work": 600, "hustle": 500, "heist": 3000,

@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-53 working tree
-- **Test files:** 2,914 (`tests/test_*.py`)
-- **Test functions:** 59,283 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-54 working tree
+- **Test files:** 2,916 (`tests/test_*.py`)
+- **Test functions:** 59,325 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,755,956 non-blank, non-comment lines across 6,972 files (1,850,343 lines in `nomorals/` across 4,015 files)
+- **Python in repo :** 2,759,484 non-blank, non-comment lines across 6,975 files (1,852,824 lines in `nomorals/` across 4,016 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 962 chat commands (514 public) — pinned in
+  commands / 131 aliases; 993 chat commands (545 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -1055,3 +1055,16 @@ wave32 catalog counts (integrator); recorded 386-failure +
 28-error totals include pre-fix classes until chunks re-run;
 next campaign must include post-plan test files; full-suite
 green.
+
+## Wave-54 — carnival/guild/motion wiring parity + queue 18 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-53 queue 18
+(gapfix_bughunter 5, github_public_read 3, wave5_cli_boot 3,
+source_retry_bound 2, member_lookup 1, pvp 1, wisdom_corpus 1,
+learn_tutor 1, mcp_server 1) root-fixed; wave32 catalog already
+169/8 at wave-53 HEAD. Queue proof isolated: 253 passed,
+2 skipped. Census 59,325 test functions / 2,916 test files;
+993 registered commands (545 public); arena 182 primaries
+(+8 carnival +9 guilds +2 motion cards), parity missing 0,
+WA/TG cells degraded until live tap/photo proof with Stephanie.
+Full-suite green still owed, not claimed.

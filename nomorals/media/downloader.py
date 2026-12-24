@@ -1807,6 +1807,36 @@ class MediaDownloader:
             report.failure = FailureKind.SITE_ERROR
             report.likely_cause = "no URL to download"
             return report
+        # Source-exhaustion precedence: when THIS operation's
+        # tracker already burned the source's attempts, that
+        # refusal is the truthful one — it must win over the
+        # dead-link memory below (the first download records the
+        # URL there, so without this order a same-operation retry
+        # was misreported as a stale-link refusal and the attempt
+        # bound never visibly fired).
+        _early_tracker = self._tracker()
+        if _early_tracker is not None \
+                and _early_tracker.source_index > 0:
+            from ..core.progress_events import max_attempts_per_source
+
+            _max_attempts = max_attempts_per_source()
+            if _max_attempts > 0 \
+                    and _early_tracker.attempt >= _max_attempts:
+                report.failure = FailureKind.SITE_ERROR
+                report.likely_cause = (
+                    f"this source already used its "
+                    f"{_max_attempts} attempts on this "
+                    f"operation — moving on to the next source")
+                report.hint = ("the next source is tried instead; "
+                               "no more attempts are spent here")
+                report.stages.append(StageLog(
+                    stage="guard", url=url,
+                    error_class=FailureKind.SITE_ERROR.value,
+                    error=report.likely_cause))
+                _early_tracker.note(
+                    "source exhausted after "
+                    f"{_max_attempts} attempts")
+                return self._finish(report, started)
         # Dead-link memory (owner report 2026-11-17 — /play kept
         # hammering the same dead SoundCloud link, minutes apart):
         # a URL that failed to download recently is refused fast,

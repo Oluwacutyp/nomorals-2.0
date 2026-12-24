@@ -112,6 +112,10 @@ __all__ = [
     "CARD_KINDS", "CARD_MENU_KINDS",
     # Dice table primary
     "DICE_KINDS", "DICE_MENU_KINDS",
+    # wave 54: Carnival + Guilds primaries
+    "CARNIVAL_KINDS", "CARNIVAL_MENU_KINDS",
+    "GUILD_KINDS", "GUILD_MENU_KINDS",
+    "MOTION_KINDS", "MOTION_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -218,6 +222,32 @@ DICE_KINDS: tuple[str, ...] = (
     'arena_dice',
 )
 DICE_MENU_KINDS: frozenset[str] = frozenset(DICE_KINDS)
+#: Wave-54 Carnival primaries (8), pinned against
+#: departments.CARNIVAL_KINDS / carnival intents by tests.
+#: Literal here so binding stays import-light.  Every primary
+#: opens the dynamic carnival menu (buttons + numbered).
+CARNIVAL_KINDS: tuple[str, ...] = (
+    'arena_carnival', 'arena_carnival_pass',
+    'arena_carnival_stalls', 'arena_carnival_games',
+    'arena_carnival_shows', 'arena_carnival_quest',
+    'arena_carnival_board', 'arena_carnival_advance',
+)
+CARNIVAL_MENU_KINDS: frozenset[str] = frozenset(
+    CARNIVAL_KINDS)
+#: Wave-54 Guild primaries (9), pinned against
+#: departments.GUILD_KINDS / guild intents by tests.
+#: Literal here so binding stays import-light.  Every primary
+#: opens the dynamic guild menu (buttons + numbered).
+GUILD_KINDS: tuple[str, ...] = (
+    'arena_guild', 'arena_guild_found', 'arena_guild_join',
+    'arena_guild_leave', 'arena_guild_treasury',
+    'arena_guild_quests', 'arena_guild_war',
+    'arena_guild_diplomacy', 'arena_guild_board',
+)
+GUILD_MENU_KINDS: frozenset[str] = frozenset(GUILD_KINDS)
+#: Wave-54 Motion Card primaries (2).
+MOTION_KINDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
+MOTION_MENU_KINDS: frozenset[str] = frozenset(MOTION_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -231,12 +261,14 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 
 ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
-    + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS
+    + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS \
+    + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
 }) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS \
     | EMPIRE_MENU_KINDS | TOURNAMENT_MENU_KINDS \
-    | CARD_MENU_KINDS | DICE_MENU_KINDS
+    | CARD_MENU_KINDS | DICE_MENU_KINDS \
+    | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -404,6 +436,50 @@ _DICE_VERBS: dict[str, str] = {
     'dice': 'arena_dice',
     'dice_table': 'arena_dice',
 }
+#: /arena <verb> -> Carnival primary (wave 54; bare
+#: carnival/fair aliases live only in the /arena namespace).
+_CARNIVAL_VERBS: dict[str, str] = {
+    'carnival': 'arena_carnival',
+    'fair': 'arena_carnival',
+    'carnival_pass': 'arena_carnival_pass',
+    'fair_pass': 'arena_carnival_pass',
+    'carnival_stalls': 'arena_carnival_stalls',
+    'fair_stalls': 'arena_carnival_stalls',
+    'carnival_games': 'arena_carnival_games',
+    'fair_games': 'arena_carnival_games',
+    'carnival_shows': 'arena_carnival_shows',
+    'fair_shows': 'arena_carnival_shows',
+    'carnival_quest': 'arena_carnival_quest',
+    'fair_quest': 'arena_carnival_quest',
+    'carnival_board': 'arena_carnival_board',
+    'fair_board': 'arena_carnival_board',
+    'carnival_advance': 'arena_carnival_advance',
+    'fair_advance': 'arena_carnival_advance',
+}
+#: /arena <verb> -> Guild primary (wave 54; bare guild
+#: aliases live only in the /arena namespace).
+_GUILD_VERBS: dict[str, str] = {
+    'guild': 'arena_guild',
+    'guilds': 'arena_guild',
+    'guild_found': 'arena_guild_found',
+    'guild_join': 'arena_guild_join',
+    'guild_leave': 'arena_guild_leave',
+    'guild_treasury': 'arena_guild_treasury',
+    'guild_contribute': 'arena_guild_treasury',
+    'guild_quests': 'arena_guild_quests',
+    'guild_war': 'arena_guild_war',
+    'guild_diplomacy': 'arena_guild_diplomacy',
+    'guild_pacts': 'arena_guild_diplomacy',
+    'guild_board': 'arena_guild_board',
+}
+_MOTION_VERBS: dict[str, str] = {
+    'festival_card': 'festival_card',
+    'festivalcard': 'festival_card',
+    'motion_festival': 'festival_card',
+    'arena_moment_card': 'arena_moment_card',
+    'moment_card': 'arena_moment_card',
+    'arena_moment': 'arena_moment_card',
+}
 # Pre-rename /arena verbs: hidden aliases to the same primaries,
 # never catalogued (docs/WAVE49_NAMING.md).
 _EMPIRE_VERBS.update({
@@ -497,6 +573,18 @@ assert not (set(DICE_KINDS) & set(TOURNAMENT_KINDS)), \
     "dice primary collides with a tournament primary"
 assert not (set(DICE_KINDS) & set(CARD_KINDS)), \
     "dice primary collides with a card primary"
+assert not (set(_CARNIVAL_VERBS) & PRESERVED_ARENA_VERBS), \
+    "carnival verb collides with a preserved /arena verb"
+assert not (set(CARNIVAL_KINDS) & set(ALL_ARENA_KINDS)
+            - set(CARNIVAL_KINDS)), \
+    "carnival primary collides with a prior primary"
+assert not (set(_GUILD_VERBS) & PRESERVED_ARENA_VERBS), \
+    "guild verb collides with a preserved /arena verb"
+assert not (set(GUILD_KINDS) & set(ALL_ARENA_KINDS)
+            - set(GUILD_KINDS)), \
+    "guild primary collides with a prior primary"
+assert not (set(_CARNIVAL_VERBS) & set(_GUILD_VERBS)), \
+    "carnival/guild verbs collide"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -529,6 +617,9 @@ def classify_arena_verb(verb: str) -> str | None:
             or _TOURNAMENT_VERBS.get(token)
             or _CARD_VERBS.get(token)
             or _DICE_VERBS.get(token)
+            or _CARNIVAL_VERBS.get(token)
+            or _GUILD_VERBS.get(token)
+            or _MOTION_VERBS.get(token)
             or _LEGACY_VERBS.get(token))
 
 
@@ -884,9 +975,15 @@ def feed_core_quest_events(out, ctx, *, context, engine,
             material.encode()).hexdigest()[:24]
     else:
         base_op = op_id
+    guild_summary = None
     try:
         hub = _resolve_hub(context, engine, departments)
         summary = hub.feed_quest_events(
+            ctx.tenant, ctx.member, events, base_op=base_op,
+            now=now)
+        # wave 54: the same proven core events feed a claimed
+        # guild quest exactly once (work/checkin/deposit/…)
+        guild_summary = hub.feed_guild_events(
             ctx.tenant, ctx.member, events, base_op=base_op,
             now=now)
     except Exception as exc:  # noqa: BLE001 - named, verb stands
@@ -897,6 +994,18 @@ def feed_core_quest_events(out, ctx, *, context, engine,
     out = dict(out)
     result = dict(result)
     result["quest_feed"] = summary
+    if guild_summary and (guild_summary.get("fed")
+                          or guild_summary.get("errors")):
+        result["guild_quest_feed"] = guild_summary
+        if guild_summary.get("notify") and not duplicate:
+            out["notify"] = list(out.get("notify") or []) \
+                + guild_summary["notify"]
+        if not duplicate:
+            for done in guild_summary.get("completed") or []:
+                if done.get("reply"):
+                    out["reply"] = (str(out.get("reply") or "")
+                                    + "\n\n⚜ "
+                                    + str(done["reply"]))
     out["result"] = result
     if duplicate:
         return out
@@ -1018,7 +1127,10 @@ def handle_arena_command(
             or command in EMPIRE_KINDS \
             or command in TOURNAMENT_KINDS \
             or command in CARD_KINDS \
-            or command in DICE_KINDS:
+            or command in DICE_KINDS \
+            or command in CARNIVAL_KINDS \
+            or command in GUILD_KINDS \
+            or command in MOTION_KINDS:
         hub = _resolve_hub(context, engine, departments)
         out = hub.dispatch(command, ctx.tenant, ctx.member,
                            args, role=ctx.role,
@@ -1040,8 +1152,10 @@ def handle_arena_command(
 #: Native department button payload prefixes (wave 29 menus).
 _DEPARTMENT_PAYLOAD_PREFIXES = (
     "mkt:", "casino:", "world:", "justice:", "vault:", "land:",
-    "life:", "empire:", "septorch:", "cup:")
-# septorch: pre-rename payloads; cup: championship native
+    "life:", "empire:", "septorch:", "cup:", "carnival:",
+    "guild:")
+# septorch: pre-rename payloads; cup: championship native;
+# carnival:/guild: wave-54 native payloads
 
 
 def _hub_session_claims(session, raw: str) -> bool:

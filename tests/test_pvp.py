@@ -105,7 +105,12 @@ class CombatTests(unittest.TestCase):
         notes = tick_fighter(f, {"dragon_punch": 2})
         self.assertEqual(f["fury_cd"], 1)
         self.assertEqual(f["atk"], 10)  # war cry wore off (-3)
-        self.assertTrue(any("war cry" in n for n in notes))
+        # tick notes wear the design system (italic-serif story);
+        # assert on the human-readable fold, not the styled bytes.
+        import unicodedata
+
+        folded = [unicodedata.normalize("NFKC", n) for n in notes]
+        self.assertTrue(any("war cry" in n for n in folded))
 
 
 # ── duel ──────────────────────────────────────────────────────────────

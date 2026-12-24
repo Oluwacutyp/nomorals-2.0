@@ -77,6 +77,11 @@ __all__ = [
     "tournament_snapshot_path", "load_tournament_snapshot",
     "save_tournament_snapshot", "publish_tournament_hooks",
     "saga_brief_for",
+    # wave 54: Carnival + Guilds snapshot/hooks seams
+    "carnival_snapshot_path", "load_carnival_snapshot",
+    "save_carnival_snapshot", "publish_carnival_hooks",
+    "guild_snapshot_path", "load_guild_snapshot",
+    "save_guild_snapshot", "publish_guild_hooks",
 ]
 
 
@@ -323,6 +328,14 @@ class ArenaDepartments:
     # ledger moves member<->cup:escrow<->treasury; sponsor seed
     # treasury-funded only, no fake mint into the real supply).
     tournament: Any = None
+    # wave 54: Carnival grounds + Guild hall, both bound to
+    # the arena's canonical GroupEconomy ledger (pass/stakes/
+    # prizes member<->carnival:escrow<->treasury; guild money
+    # member<->guild:<id>:treasury/guild:escrow<->treasury;
+    # sponsor/NPC seeding treasury-funded only, no fake mint
+    # into the real supply).
+    carnival: Any = None
+    guilds: Any = None
 
     def binding_report(self) -> dict[str, Any]:
         """Proof every department shares the one ledger/store and
@@ -375,6 +388,20 @@ class ArenaDepartments:
                 is economy,
             "tournament_snapshot_seam":
                 self.tournament is not None,
+            # wave 54 canonical-ledger binding proof
+            "carnival_bound": self.carnival is not None,
+            "carnival_economy_shared":
+                self.carnival is not None
+                and getattr(self.carnival, "economy", None)
+                is economy,
+            "carnival_snapshot_seam":
+                self.carnival is not None,
+            "guilds_bound": self.guilds is not None,
+            "guilds_economy_shared":
+                self.guilds is not None
+                and getattr(self.guilds, "economy", None)
+                is economy,
+            "guilds_snapshot_seam": self.guilds is not None,
         }
 
 
@@ -508,6 +535,124 @@ def _build_tournament(arena: Any) -> Any:
     return hall
 
 
+# ── Carnival / Guilds snapshot persist seams (wave 54) ───────
+# One CarnivalGrounds + one GuildHall per arena store,
+# persisted beside the other department state
+# (``_departments/carnival.json`` / ``guilds.json``), atomic
+# tmp+replace, written after every carnival/guild dispatch
+# (hub) and every tick advance (here) so command and tick
+# surfaces share ONE state + receipts.  Receipt menu renders
+# and pending-hook queues are stripped (the hub re-renders
+# on replay; hooks already published).  A corrupt snapshot
+# is moved aside, never silently overwritten, and the
+# recovery is named on the instance.
+
+def _department_snapshot_path(data_dir: Any,
+                              name: str) -> Path:
+    return Path(data_dir) / "_departments" / f"{name}.json"
+
+
+def _load_department_snapshot(dept: Any, data_dir: Any,
+                              name: str) -> bool:
+    path = _department_snapshot_path(data_dir, name)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        data = json.loads(raw)
+        state = data.get("state") if isinstance(data, dict) \
+            else None
+        if not isinstance(state, dict):
+            raise ValueError("snapshot has no state object")
+    except ValueError as exc:
+        aside = path.with_name(
+            f"{path.stem}.corrupt-{int(time.time())}.json")
+        try:
+            os.replace(path, aside)
+        except OSError:
+            aside = path
+        dept.snapshot_recovery = {
+            "reason": f"{type(exc).__name__}: {exc}"[:200],
+            "moved_to": str(aside)}
+        return False
+    dept.state = state
+    dept.state.setdefault("version", 1)
+    dept.state.setdefault("tenants", {})
+    dept.state.setdefault("minted", 0)
+    dept.state.setdefault("burned", 0)
+    return True
+
+
+def _save_department_snapshot(dept: Any, data_dir: Any,
+                              name: str) -> Path:
+    import copy as _copy
+    state = _copy.deepcopy(dept.state)
+    for tenant in (state.get("tenants") or {}).values():
+        if isinstance(tenant, dict):
+            tenant.pop("_pending_legs", None)
+            tenant.pop("_pending_hooks", None)
+        for receipt in (tenant.get("receipts")
+                        or {}).values():
+            if isinstance(receipt, dict):
+                for key in ("whatsapp", "telegram",
+                            "numbered", "actions", "menu"):
+                    receipt.pop(key, None)
+    path = _department_snapshot_path(data_dir, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"state": state}),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def carnival_snapshot_path(data_dir: Any) -> Path:
+    return _department_snapshot_path(data_dir, "carnival")
+
+
+def load_carnival_snapshot(grounds: Any,
+                           data_dir: Any) -> bool:
+    return _load_department_snapshot(
+        grounds, data_dir, "carnival")
+
+
+def save_carnival_snapshot(grounds: Any,
+                           data_dir: Any) -> Path:
+    return _save_department_snapshot(
+        grounds, data_dir, "carnival")
+
+
+def _build_carnival(arena: Any) -> Any:
+    """CarnivalGrounds over the arena store, bound to the
+    arena's canonical GroupEconomy ledger (wave 54)."""
+    from .carnival import CarnivalGrounds
+    grounds = CarnivalGrounds(economy=arena.economy)
+    load_carnival_snapshot(grounds, arena.data_dir)
+    return grounds
+
+
+def guild_snapshot_path(data_dir: Any) -> Path:
+    return _department_snapshot_path(data_dir, "guilds")
+
+
+def load_guild_snapshot(hall: Any, data_dir: Any) -> bool:
+    return _load_department_snapshot(hall, data_dir, "guilds")
+
+
+def save_guild_snapshot(hall: Any, data_dir: Any) -> Path:
+    return _save_department_snapshot(hall, data_dir, "guilds")
+
+
+def _build_guilds(arena: Any) -> Any:
+    """GuildHall over the arena store, bound to the arena's
+    canonical GroupEconomy ledger (wave 54)."""
+    from .guilds import GuildHall
+    hall = GuildHall(economy=arena.economy)
+    load_guild_snapshot(hall, arena.data_dir)
+    return hall
+
+
 _SAGA_DEPARTMENTS = ("quests", "markets", "governance",
                      "news", "nightlife", "justice", "land",
                      "careers")
@@ -539,16 +684,18 @@ _TOURNAMENT_NOTIFY_KINDS = frozenset({
     "tournament_champion", "tournament_cancelled"})
 
 
-def publish_tournament_hooks(arena: Any, tenant: str,
-                             hooks: list[dict[str, Any]], *,
-                             now: float,
-                             base_op: str) -> dict[str, Any]:
-    """Publish championship hooks into the living news feed
+def _publish_department_hooks(
+        arena: Any, tenant: str,
+        hooks: list[dict[str, Any]], *, now: float,
+        base_op: str, source: str, prefix: str,
+        notify_kinds: frozenset, icon: str,
+        default_kind: str) -> dict[str, Any]:
+    """Publish department hooks into the living news feed
     (exactly once per hook id, inside the arena's receipt-
     idempotent ``_run``) and return group notify intents for
     the major transitions (ledger-deduped by event_key at
-    delivery).  Saga pressure rides the news item + the
-    department brief seam; nothing here sends."""
+    delivery).  Saga pressure rides the news item; nothing
+    here sends."""
     rows = [h for h in (hooks or []) if isinstance(h, dict)
             and h.get("headline")]
     if not rows:
@@ -567,19 +714,20 @@ def publish_tournament_hooks(arena: Any, tenant: str,
                     for n in living["news"]
                     if isinstance(n, dict)}
             for hook in rows:
-                fp = "cup:" + str(hook.get("id") or "")
+                fp = prefix + str(hook.get("id") or "")
                 if fp in seen:
                     continue
                 seen.add(fp)
                 living["news"].append({
-                    "id": "news-" + fp[4:][:16], "day": day,
+                    "id": "news-" + fp[len(prefix):][:16],
+                    "day": day,
                     "headline": str(hook["headline"])[:120],
                     "body": str(hook["headline"])[:500],
                     "kind": str(hook.get("kind")
-                                or "tournament"),
+                                or default_kind),
                     "actors": [], "faction": None,
                     "region": "",
-                    "source": "tournament",
+                    "source": source,
                     "department": str(
                         hook.get("department") or ""),
                     "saga_pressure": str(
@@ -594,18 +742,92 @@ def publish_tournament_hooks(arena: Any, tenant: str,
         return {"ok": True, "published": published}
 
     result = arena._run(  # noqa: SLF001 - receipt seam
-        tenant, f"{base_op}:tournament-news", now, fn)
+        tenant, f"{base_op}:{source}-news", now, fn)
     notify = [{
         "member": "group", "kind": str(h.get("kind")),
-        "text": "🏆 " + str(h["headline"]),
-        "event_key": f"arena:cup:{h.get('id')}"}
+        "text": icon + " " + str(h["headline"]),
+        "event_key": f"arena:{prefix}{h.get('id')}"}
         for h in rows
-        if h.get("kind") in _TOURNAMENT_NOTIFY_KINDS]
+        if h.get("kind") in notify_kinds]
     return {"published": int(result.get("published") or 0)
             if not result.get("duplicate") else 0,
             "duplicate": bool(result.get("duplicate")),
             "notify": [] if result.get("duplicate")
             else notify}
+
+
+def publish_tournament_hooks(arena: Any, tenant: str,
+                             hooks: list[dict[str, Any]], *,
+                             now: float,
+                             base_op: str) -> dict[str, Any]:
+    """Championship hooks -> living news + major notify
+    (wave 51; generic publisher, cup fingerprints kept)."""
+    return _publish_department_hooks(
+        arena, tenant, hooks, now=now, base_op=base_op,
+        source="tournament", prefix="cup:",
+        notify_kinds=_TOURNAMENT_NOTIFY_KINDS, icon="🏆",
+        default_kind="tournament")
+
+
+#: Carnival hook kinds that also notify the room; slot
+#: detail stays news-only so the room is never spammed.
+_CARNIVAL_NOTIFY_KINDS = frozenset({
+    "carnival_open", "carnival_finale", "carnival_cancel"})
+
+
+def publish_carnival_hooks(arena: Any, tenant: str,
+                           hooks: list[dict[str, Any]], *,
+                           now: float,
+                           base_op: str) -> dict[str, Any]:
+    """Carnival hooks -> living news + major notify
+    (wave 54)."""
+    return _publish_department_hooks(
+        arena, tenant, hooks, now=now, base_op=base_op,
+        source="carnival", prefix="carnival:",
+        notify_kinds=_CARNIVAL_NOTIFY_KINDS, icon="🎪",
+        default_kind="carnival")
+
+
+#: Guild hook kinds that also notify the room; joins and
+#: pact detail stay news-only.
+_GUILD_NOTIFY_KINDS = frozenset({
+    "guild_founded", "guild_disbanded", "war_declared",
+    "war_settled", "quest_done"})
+
+
+def publish_guild_hooks(arena: Any, tenant: str,
+                        hooks: list[dict[str, Any]], *,
+                        now: float,
+                        base_op: str) -> dict[str, Any]:
+    """Guild hooks -> living news + major notify (wave 54)."""
+    return _publish_department_hooks(
+        arena, tenant, hooks, now=now, base_op=base_op,
+        source="guilds", prefix="guild:",
+        notify_kinds=_GUILD_NOTIFY_KINDS, icon="⚜",
+        default_kind="guilds")
+
+
+def _new_hooks(dept: Any, tenant: str,
+               before_ids: set) -> list[dict[str, Any]]:
+    """Hooks a department minted since ``before_ids`` was
+    captured (diff by hook id; the department's own capped
+    hook log is the record, results may or may not carry
+    them)."""
+    tenant_state = (getattr(dept, "state", {})
+                    .get("tenants") or {}).get(str(tenant)) \
+        or {}
+    return [h for h in tenant_state.get("hooks") or []
+            if isinstance(h, dict)
+            and h.get("id") not in before_ids]
+
+
+def _hook_ids(dept: Any, tenant: str) -> set:
+    tenant_state = (getattr(dept, "state", {})
+                    .get("tenants") or {}).get(str(tenant)) \
+        or {}
+    return {h.get("id")
+            for h in tenant_state.get("hooks") or []
+            if isinstance(h, dict)}
 
 
 _DEPARTMENTS: dict[tuple[str, int], ArenaDepartments] = {}
@@ -674,6 +896,8 @@ def build_departments(arena: Any) -> ArenaDepartments:
             careers=CareerBook(credit=binding.credit_earn),
             life=_build_life(arena),
             tournament=_build_tournament(arena),
+            carnival=_build_carnival(arena),
+            guilds=_build_guilds(arena),
         )
         _DEPARTMENTS[key] = departments
         return departments
@@ -896,6 +1120,85 @@ def run_department_ticks(arena: Any, tenant: str, *,
             result["notify"] = published["notify"]
             return result
         run("tournament", tournament_tick)
+    # Carnival (wave 54): resolve due stage slots, settle
+    # the finale, rest, open the next generated edition on
+    # schedule, persist the grounds, publish hooks into
+    # living news + group notify.  Receipt-idempotent under
+    # <base_op>:carnival (state-guarded in the grounds too);
+    # news publish receipt-idempotent under
+    # <base_op>:carnival-news.  Only for tenants that ever
+    # entered the fairground: the tick mints no edition (and
+    # no sponsor leg) for a room that never played.
+    grounds = getattr(departments, "carnival", None)
+    if grounds is None or not grounds.has_tenant(tenant):
+        hooks["carnival"] = {"ok": True,
+                             "skipped": "no_state",
+                             "events": 0, "notify": 0}
+    else:
+        def carnival_tick() -> dict[str, Any]:
+            cfg = (arena.config(tenant).get("config")
+                   if hasattr(arena, "config") else None)
+            before = _hook_ids(grounds, tenant)
+            result = dict(grounds.advance(
+                tenant, now=now,
+                op_id=f"{base_op}:carnival",
+                cfg=cfg if isinstance(cfg, dict) else None,
+                saga_brief=saga_brief_for(arena, tenant)
+                or None))
+            save_carnival_snapshot(grounds, arena.data_dir)
+            fresh = ([] if result.get("duplicate")
+                     else _new_hooks(grounds, tenant, before))
+            published = publish_carnival_hooks(
+                arena, tenant, fresh, now=now,
+                base_op=base_op)
+            result["events"] = [{
+                "kind": "carnival_advance",
+                "transitions": result.get("events") or [],
+                "hooks": len(fresh),
+                "news_published": published["published"],
+            }] if (result.get("events") or fresh) \
+                and not result.get("duplicate") else []
+            result["notify"] = published["notify"]
+            return result
+        run("carnival", carnival_tick)
+    # Guilds (wave 54): dues, expiry, war settlement and the
+    # NPC living world on schedule, persist the hall, publish
+    # hooks.  Receipt-idempotent under <base_op>:guilds
+    # (status-guarded in the hall too).  Only for tenants
+    # that ever entered the hall: the tick seeds no NPC
+    # guilds (and no treasury seed) for a room that never
+    # played.
+    guild_hall = getattr(departments, "guilds", None)
+    if guild_hall is None or not guild_hall.has_tenant(tenant):
+        hooks["guilds"] = {"ok": True,
+                           "skipped": "no_state",
+                           "events": 0, "notify": 0}
+    else:
+        def guild_tick() -> dict[str, Any]:
+            cfg = (arena.config(tenant).get("config")
+                   if hasattr(arena, "config") else None)
+            before = _hook_ids(guild_hall, tenant)
+            result = dict(guild_hall.tick(
+                tenant, now=now,
+                cfg=cfg if isinstance(cfg, dict) else None,
+                op_id=f"{base_op}:guilds"))
+            save_guild_snapshot(guild_hall, arena.data_dir)
+            fresh = ([] if result.get("duplicate")
+                     else _new_hooks(guild_hall, tenant,
+                                     before))
+            published = publish_guild_hooks(
+                arena, tenant, fresh, now=now,
+                base_op=base_op)
+            result["events"] = [{
+                "kind": "guild_tick",
+                "transitions": result.get("events") or [],
+                "hooks": len(fresh),
+                "news_published": published["published"],
+            }] if (result.get("events") or fresh) \
+                and not result.get("duplicate") else []
+            result["notify"] = published["notify"]
+            return result
+        run("guilds", guild_tick)
     # saga (wave 46): generated seasonal story arc — genesis,
     # chapter unlock/close, finale, pending-payout retry, NPC
     # warmth decay, inside the arena's receipt-idempotent _run

@@ -82,6 +82,9 @@ from .menus import Menu, MenuAction, render_numbered, \
 from .clock import local_date
 from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
     QuestBook
+from .carnival import CARNIVAL_COMMAND_INTENTS
+from .guilds import GUILD_COMMAND_INTENTS
+from .motion_card_delivery import MOTION_COMMAND_INTENTS
 from .tournament import TOURNAMENT_COMMAND_INTENTS
 from .vaults import Vaults
 from .world import WORLD_COMMANDS, World, economy_hooks
@@ -114,6 +117,15 @@ __all__ = [
     # stay pinned as their own)
     "DICE_INTENTS", "DICE_KINDS", "DICE_VERBS",
     "DICE_MENU_KINDS", "dice_catalog_entries",
+    # wave 54: Carnival + Guilds primaries (separate tuples;
+    # prior surfaces stay pinned as their own)
+    "CARNIVAL_INTENTS", "CARNIVAL_KINDS", "CARNIVAL_VERBS",
+    "CARNIVAL_MENU_KINDS", "carnival_catalog_entries",
+    "GUILD_INTENTS", "GUILD_KINDS", "GUILD_VERBS",
+    "GUILD_MENU_KINDS", "guild_catalog_entries",
+    # wave 54: Motion Card primaries
+    "MOTION_INTENTS", "MOTION_KINDS", "MOTION_VERBS",
+    "MOTION_MENU_KINDS", "motion_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -523,6 +535,85 @@ assert not (set(DICE_KINDS) & set(CARD_KINDS)), \
     "dice primary collides with a card primary"
 
 
+# ── Carnival catalog (wave 54) ───────────────────────────────
+# The 8 wave-53 carnival primaries, wired the wave-51 way: a
+# separate tuple imported from the department declaration
+# (CARNIVAL_COMMAND_INTENTS) so the catalog cannot drift,
+# dispatched by DepartmentHub._carnival into ONE persisted
+# CarnivalGrounds per arena store (tenant-isolated inside
+# the grounds, bound to the canonical ledger).  Bare aliases
+# (carnival/fair/fair_*) resolve only in the /arena namespace
+# (binding._CARNIVAL_VERBS); every primary opens the
+# carnival menu (dynamic pass/stall/game/cheer/tip buttons +
+# numbered), so every reply is tappable and never silent.
+CARNIVAL_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _from_declared(
+        CARNIVAL_COMMAND_INTENTS, "arena-carnival",
+        menu_opening={c["name"]
+                      for c in CARNIVAL_COMMAND_INTENTS},
+        read_only={"arena_carnival",
+                   "arena_carnival_board"}))
+CARNIVAL_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in CARNIVAL_INTENTS)
+CARNIVAL_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in CARNIVAL_INTENTS)
+CARNIVAL_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in CARNIVAL_INTENTS
+    if e["menu_opening"])
+assert len(CARNIVAL_KINDS) == 8
+assert len(set(CARNIVAL_KINDS)) == 8
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS):
+    assert not (set(CARNIVAL_KINDS) & set(_prior)), \
+        "carnival primary collides with a prior primary"
+
+
+# ── Guilds catalog (wave 54) ─────────────────────────────────
+# The 9 wave-53 guild primaries, same discipline: imported
+# from GUILD_COMMAND_INTENTS, dispatched by
+# DepartmentHub._guild into ONE persisted GuildHall per
+# arena store (tenant-isolated inside the hall, bound to
+# the canonical ledger wave 54).  Bare aliases
+# (guild/guilds/guild_*) resolve only in the /arena
+# namespace (binding._GUILD_VERBS); every primary opens the
+# guild menu (dynamic found/join/contribute/claim/rally
+# buttons + numbered).
+GUILD_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _from_declared(
+        GUILD_COMMAND_INTENTS, "arena-guilds",
+        menu_opening={c["name"]
+                      for c in GUILD_COMMAND_INTENTS},
+        read_only={"arena_guild", "arena_guild_board"}))
+GUILD_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in GUILD_INTENTS)
+GUILD_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in GUILD_INTENTS)
+GUILD_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in GUILD_INTENTS if e["menu_opening"])
+assert len(GUILD_KINDS) == 9
+assert len(set(GUILD_KINDS)) == 9
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
+               CARNIVAL_KINDS):
+    assert not (set(GUILD_KINDS) & set(_prior)), \
+        "guild primary collides with a prior primary"
+
+# ── Motion Cards catalog (wave 54) ───────────────────────────
+MOTION_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _intent(e["name"], e["aliases"], e["args"], e["blurb"],
+            "designux-motion-cards", phase=e["phase"],
+            menu=e["menu"], mutating=False, menu_opening=True)
+    for e in MOTION_COMMAND_INTENTS)
+MOTION_KINDS: tuple[str, ...] = tuple(e["name"] for e in MOTION_INTENTS)
+MOTION_VERBS: tuple[str, ...] = tuple(e["verb"] for e in MOTION_INTENTS)
+MOTION_MENU_KINDS: frozenset[str] = frozenset(MOTION_KINDS)
+assert len(MOTION_KINDS) == 2
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
+               CARNIVAL_KINDS, GUILD_KINDS):
+    assert not (set(MOTION_KINDS) & set(_prior))
+
+
 def department_catalog_entries() -> list[dict[str, Any]]:
     """Wave-29 department intents as integrator catalog data,
     same shape as ``commands.catalog_entries``."""
@@ -627,17 +718,60 @@ def dice_catalog_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def carnival_catalog_entries() -> list[dict[str, Any]]:
+    """Carnival intents as integrator catalog data, same
+    shape as ``department_catalog_entries``."""
+    entries = []
+    for e in CARNIVAL_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
+def guild_catalog_entries() -> list[dict[str, Any]]:
+    """Guild intents as integrator catalog data, same shape
+    as ``department_catalog_entries``."""
+    entries = []
+    for e in GUILD_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
+
+def motion_catalog_entries() -> list[dict[str, Any]]:
+    from .motion_card_delivery import catalog_entries
+    return catalog_entries()
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
-    Championship 8 + Card Atelier 3 + Dice table 1, one
-    catalog."""
+    Championship 8 + Card Atelier 3 + Dice table 1 +
+    Carnival 8 + Guilds 9 + Motion Cards 2, one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
             + empire_catalog_entries()
             + tournament_catalog_entries()
             + card_catalog_entries()
-            + dice_catalog_entries())
+            + dice_catalog_entries()
+            + carnival_catalog_entries()
+            + guild_catalog_entries()
+            + motion_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -669,6 +803,21 @@ for _e in DICE_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in CARNIVAL_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in GUILD_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in MOTION_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (docs/WAVE49_NAMING.md).
@@ -685,7 +834,8 @@ _BY_TOKEN.setdefault("forbes", "arena_rich_list")
 _BY_NAME = {e["name"]: e
             for e in DEPARTMENT_INTENTS + LIFE_INTENTS
             + EMPIRE_INTENTS + TOURNAMENT_INTENTS
-            + CARD_INTENTS + DICE_INTENTS}
+            + CARD_INTENTS + DICE_INTENTS
+            + CARNIVAL_INTENTS + GUILD_INTENTS + MOTION_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -827,6 +977,46 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("cup_home", "🏆 Championship", "arena_tournament", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
+    # wave 54: Carnival home — static fallback ids; live
+    # replies carry the grounds' dynamic actions (named
+    # stalls/games/acts) with the same carnival_* ids.
+    "carnival_home": ("🎪 Carnival", (
+        ("carnival_pass", "🎟 Pass", "arena_carnival_pass", ""),
+        ("carnival_stalls", "🛍 Stalls",
+         "arena_carnival_stalls", ""),
+        ("carnival_games", "🎯 Games",
+         "arena_carnival_games", ""),
+        ("carnival_shows", "🎭 Stage acts",
+         "arena_carnival_shows", ""),
+        ("carnival_quest", "🗺 Fair quest",
+         "arena_carnival_quest", ""),
+        ("carnival_board", "🏅 Scoreboard",
+         "arena_carnival_board", ""),
+        ("carnival_advance", "▶ Run due slots",
+         "arena_carnival_advance", ""),
+        ("carnival_home", "🎪 Carnival", "arena_carnival", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
+    # wave 54: Guild hall home — static fallback ids; live
+    # replies carry the hall's dynamic actions (join a named
+    # guild, contribute, claim, rally) with the same guild_*
+    # ids.  Treasury/war/diplomacy status ids are read-only
+    # leaves (never a surprise money tap after expiry).
+    "guild_home": ("⚜ Guild hall", (
+        ("guild_found", "⚜ Found a guild",
+         "arena_guild_found", ""),
+        ("guild_treasury_status", "🪙 Treasury",
+         "arena_guild_treasury", "status"),
+        ("guild_quests", "📜 Quest board",
+         "arena_guild_quests", ""),
+        ("guild_war_status", "⚔ Wars", "arena_guild_war", ""),
+        ("guild_diplomacy_status", "🕊 Diplomacy",
+         "arena_guild_diplomacy", ""),
+        ("guild_board", "🏆 Guild leaderboard",
+         "arena_guild_board", ""),
+        ("guild_home", "⚜ Guild hall", "arena_guild", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -853,6 +1043,8 @@ _MENU_FOR = {
     **{kind: "tournament_home" for kind in TOURNAMENT_KINDS},
     **{kind: "markets_home" for kind in CARD_KINDS},
     **{kind: "dice_home" for kind in DICE_KINDS},
+    **{kind: "carnival_home" for kind in CARNIVAL_KINDS},
+    **{kind: "guild_home" for kind in GUILD_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -1082,6 +1274,15 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     # audit reads explore-only.
     "arena_dice": (("casino", "casino", True),
                    ("explore", "casino", True)),
+    # wave 54 Carnival/Guilds: visiting banks explore (non-
+    # mutating, so the dynamic menu session is never
+    # clobbered by a quest menu); the grounds'/hall's own
+    # economy and quests live inside their departments, and
+    # proven events feed guild quests in the hub feed below.
+    **{kind: (("explore", "carnival", False),)
+       for kind in CARNIVAL_KINDS},
+    **{kind: (("explore", "guilds", False),)
+       for kind in GUILD_KINDS},
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -1197,6 +1398,27 @@ def _quest_brief(quest):
                 quest.get("bonus_claimable"))}
 
 
+def _redact_legs(legs: Any) -> list[dict[str, Any]]:
+    """Ledger legs safe to surface: roles, amounts, reasons
+    and fake labels only — member keys (phone-shaped on
+    WhatsApp) never leave the hub in a result."""
+    out = []
+    for leg in legs or []:
+        if not isinstance(leg, dict):
+            continue
+        def role(account: Any) -> str:
+            text = str(account or "")
+            return text.split(":", 1)[0] if text else "treasury"
+        out.append({
+            "op_id": str(leg.get("op_id") or ""),
+            "src": role(leg.get("src")),
+            "dst": role(leg.get("dst")),
+            "amount": int(leg.get("amount") or 0),
+            "reason": str(leg.get("reason") or ""),
+            "fake": bool(leg.get("fake"))})
+    return out
+
+
 class DepartmentHub:
     """All wave-29 departments beside one arena engine."""
 
@@ -1239,6 +1461,10 @@ class DepartmentHub:
             self.tournament = getattr(shared, "tournament",
                                       None) \
                 or self._standalone_tournament(ov)
+            self.carnival = getattr(shared, "carnival", None) \
+                or self._standalone_carnival(ov)
+            self.guilds = getattr(shared, "guilds", None) \
+                or self._standalone_guilds(ov)
             # land read-only hooks the tick binding leaves unset
             if getattr(self.land, "config_provider", None) is None:
                 self.land.config_provider = \
@@ -1302,6 +1528,8 @@ class DepartmentHub:
                 credit=hooks["credit"],
                 balance=hooks["balance"])
             self.tournament = self._standalone_tournament(ov)
+            self.carnival = self._standalone_carnival(ov)
+            self.guilds = self._standalone_guilds(ov)
         self.empire = self._standalone_empire(ov)
         # Dice table composes the one casino (house, limits,
         # RNG epoch, receipts) whichever path built it.
@@ -1411,6 +1639,51 @@ class DepartmentHub:
         from .tick_hooks import save_tournament_snapshot
         save_tournament_snapshot(self.tournament,
                                  self.data_dir)
+
+    def _standalone_carnival(self, ov):
+        """The one CarnivalGrounds for this arena store
+        (wave 54): explicit override (tests) or the persisted
+        snapshot beside the department books, bound to the
+        arena's canonical GroupEconomy ledger — this path
+        must not resurrect a standalone purse, so a fresh
+        grounds is constructed bound and an unbound override
+        is bound before use.  Same snapshot file the tick
+        binding uses: one state whichever construction path
+        a store takes."""
+        grounds = ov.get("carnival")
+        if grounds is None:
+            from .tick_hooks import _build_carnival
+            return _build_carnival(self.arena)
+        if getattr(grounds, "economy", None) is None:
+            grounds.bind_economy(self.arena.economy)
+        return grounds
+
+    def persist_carnival(self) -> None:
+        """Snapshot-persist CarnivalGrounds beside arena
+        state (tick_hooks seam; called after every carnival
+        dispatch)."""
+        from .tick_hooks import save_carnival_snapshot
+        save_carnival_snapshot(self.carnival, self.data_dir)
+
+    def _standalone_guilds(self, ov):
+        """The one GuildHall for this arena store (wave 54):
+        explicit override (tests) or the persisted snapshot,
+        bound to the canonical ledger, same discipline as
+        the carnival grounds."""
+        hall = ov.get("guilds") or ov.get("guild_hall")
+        if hall is None:
+            from .tick_hooks import _build_guilds
+            return _build_guilds(self.arena)
+        if getattr(hall, "economy", None) is None:
+            hall.bind_economy(self.arena.economy)
+        return hall
+
+    def persist_guilds(self) -> None:
+        """Snapshot-persist GuildHall beside arena state
+        (tick_hooks seam; called after every guild dispatch
+        and guild quest feed)."""
+        from .tick_hooks import save_guild_snapshot
+        save_guild_snapshot(self.guilds, self.data_dir)
 
     def persist_life(self) -> None:
         """Snapshot-persist Life Sim beside arena state
@@ -1891,6 +2164,126 @@ class DepartmentHub:
             summary["ok"] = False
         return summary
 
+    def feed_guild_events(self, tenant, member, events, *,
+                          base_op="", now=None):
+        """Feed proven arena events into the member's claimed
+        guild quest (wave 54), exactly once per feed op id.
+
+        Only claimed-quest events feed: a member with no
+        guild, or no claimed quest for the event, mints no
+        guild state and hears nothing.  Explore dedupes per
+        source per tenant-local day (quest-book discipline),
+        so refreshing a menu cannot farm a guild quest.
+        Completion pays contributors on the canonical ledger
+        inside the hall; hooks publish into living news.
+        Never raises: failures come back named."""
+        summary: dict[str, Any] = {
+            "ok": True, "fed": [], "completed": [],
+            "skipped": [], "errors": [], "notify": []}
+        hall = getattr(self, "guilds", None)
+        if hall is None or not hall.has_tenant(tenant):
+            summary["skipped"].append(
+                {"reason": "no_guild_state"})
+            return summary
+        moment = float(now if now is not None else time.time())
+        cfg = self._tenant_cfg(tenant)
+        day = local_date((cfg or {}).get("timezone") or "UTC",
+                         moment)
+        from .guilds import QUEST_EVENTS
+        alias = {"markets": "market_trade"}
+        with self._lock:
+            for row in events or []:
+                if not isinstance(row, dict):
+                    continue
+                event = alias.get(
+                    str(row.get("event") or "").lower(),
+                    str(row.get("event") or "").lower())
+                if event not in QUEST_EVENTS:
+                    continue
+                who = str(row.get("member") or member)
+                # peek only: no guild / no claimed quest for
+                # this event = no state minted, no noise
+                tenant_state = hall.state["tenants"].get(
+                    str(tenant)) or {}
+                record = (tenant_state.get("members") or {}) \
+                    .get(canonical_member_key(who)) or {}
+                guild_id = record.get("guild_id") or ""
+                claim = next(
+                    (q for q in (tenant_state.get("quests")
+                                 or {}).values()
+                     if q.get("status") == "claimed"
+                     and q.get("guild_id") == guild_id
+                     and q.get("event") == event), None)
+                if not guild_id or claim is None:
+                    summary["skipped"].append({
+                        "member": who, "event": event,
+                        "reason": "no_claimed_guild_quest"})
+                    continue
+                source = str(row.get("source") or event)
+                feed_op = (f"{base_op}:guild-quest:{who}:"
+                           f"{event}:{source}" if base_op
+                           else "guild-feed:"
+                           + secrets.token_hex(12))
+                seen_key = (f"guild|{tenant}|{who}|{day}|"
+                            f"{source}")
+                if event == "explore":
+                    seen_op = self._quest_feed_seen.get(seen_key)
+                    if seen_op and seen_op != feed_op:
+                        summary["skipped"].append({
+                            "member": who, "event": event,
+                            "source": source,
+                            "reason":
+                                "already_explored_today"})
+                        continue
+                try:
+                    from .tick_hooks import (
+                        _hook_ids, _new_hooks,
+                        publish_guild_hooks)
+                    before = _hook_ids(hall, tenant)
+                    result = hall.record_event(
+                        tenant, who, event,
+                        amount=max(1, int(
+                            row.get("amount") or 1)),
+                        op_id=feed_op, now=moment, cfg=cfg)
+                    self.persist_guilds()
+                    if event == "explore" and result.get("ok"):
+                        self._quest_feed_seen[seen_key] = feed_op
+                    summary["fed"].append({
+                        "member": who, "event": event,
+                        "source": source,
+                        "progress": result.get("progress"),
+                        "duplicate": bool(
+                            result.get("duplicate")),
+                        "legs": _redact_legs(
+                            result.get("legs"))})
+                    if result.get("completed") and not \
+                            result.get("duplicate"):
+                        summary["completed"].append({
+                            "member": who, "event": event,
+                            "quest": result.get("quest"),
+                            "reply": result.get("reply")})
+                        fresh = _new_hooks(hall, tenant, before)
+                        published = publish_guild_hooks(
+                            self.arena, tenant, fresh,
+                            now=moment, base_op=feed_op)
+                        summary["notify"].extend(
+                            published["notify"])
+                except Exception as exc:  # noqa: BLE001 - named
+                    summary["errors"].append({
+                        "member": who, "event": event,
+                        "reason": "guild_feed_error",
+                        "detail": f"{type(exc).__name__}: {exc}"
+                                  [:200]})
+            try:
+                self._save_books(tenant)
+            except Exception as exc:  # noqa: BLE001 - named
+                summary["errors"].append({
+                    "reason": "guild_feed_persist_error",
+                    "detail": f"{type(exc).__name__}: {exc}"
+                              [:200]})
+        summary["ok"] = not summary["errors"]
+        return summary
+
     def _feed_department_result(self, name, tenant, member, argv,
                                 out, *, op_id, now):
         """Feed a department dispatch result into quests and
@@ -1914,8 +2307,33 @@ class DepartmentHub:
             summary = {"ok": False, "errors": [{
                 "reason": "quest_feed_error",
                 "detail": f"{type(exc).__name__}: {exc}"[:200]}]}
+        # wave 54: the same proven events feed a claimed
+        # guild quest (guild primaries feed nothing into
+        # themselves beyond explore, deduped per day)
+        guild_summary = None
+        try:
+            guild_summary = self.feed_guild_events(
+                tenant, member, events, base_op=op_id, now=now)
+        except Exception as exc:  # noqa: BLE001 - named
+            guild_summary = {"ok": False, "errors": [{
+                "reason": "guild_feed_error",
+                "detail": f"{type(exc).__name__}: {exc}"[:200]}],
+                "fed": [], "completed": [], "notify": []}
         result = dict(result)
         result["quest_feed"] = summary
+        if guild_summary and (guild_summary.get("fed")
+                              or guild_summary.get("errors")):
+            result["guild_quest_feed"] = guild_summary
+            if guild_summary.get("notify"):
+                out = dict(out)
+                out["notify"] = list(out.get("notify") or []) \
+                    + guild_summary["notify"]
+            for done in guild_summary.get("completed") or []:
+                if done.get("reply"):
+                    out = dict(out)
+                    out["reply"] = (
+                        str(out.get("reply") or "")
+                        + "\n\n⚜ " + str(done["reply"]))
         out = dict(out)
         out["result"] = result
         if result.get("menu") == "quest_menu" and (
@@ -2029,6 +2447,10 @@ class DepartmentHub:
                         or name == "arena_tournament_card":
                     # card view opens/advances the season clock
                     self.persist_tournament()
+                if name in CARNIVAL_KINDS:
+                    self.persist_carnival()
+                if name in GUILD_KINDS:
+                    self.persist_guilds()
             except Exception as exc:  # noqa: BLE001 - named
                 out = dict(out)
                 out["persist_error"] = \
@@ -2091,6 +2513,9 @@ class DepartmentHub:
     def _dispatch_inner(self, name, tenant, member, argv, *,
                         role, op_id, now, display_name=""):
         dept = _BY_NAME[name]["department"]
+        if dept == "designux-motion-cards":
+            return self._motion(name, tenant, member, argv,
+                                role=role, op_id=op_id, now=now)
         if dept == "arena-card-atelier":
             return self._card(name, tenant, member, argv,
                                 role=role, op_id=op_id, now=now)
@@ -2099,6 +2524,15 @@ class DepartmentHub:
                                     role=role, op_id=op_id,
                                     now=now,
                                     display_name=display_name)
+        if dept == "arena-carnival":
+            return self._carnival(name, tenant, member, argv,
+                                  role=role, op_id=op_id,
+                                  now=now,
+                                  display_name=display_name)
+        if dept == "arena-guilds":
+            return self._guild(name, tenant, member, argv,
+                               role=role, op_id=op_id, now=now,
+                               display_name=display_name)
         if dept == "arena-empire":
             return self._empire(name, tenant, member, argv,
                                   role=role, op_id=op_id,
@@ -2168,6 +2602,42 @@ class DepartmentHub:
 
 
     # ── Card Atelier (wave 51) ───────────────────────────────
+    def _motion(self, name, tenant, member, argv, *,
+                role, op_id, now):
+        """Motion card primary: generated storyboard packet +
+        poster photo lane result + buttons/numbered. Fake legs
+        labelled; live tap/photo proof owed."""
+        from .motion_card_delivery import (
+            build_motion_card_packet, motion_card_result,
+            parse_motion_args)
+        parsed = parse_motion_args(
+            argv, allow_moment=name == "arena_moment_card")
+        if parsed.get("unknown"):
+            return self._usage(name)
+        data = {"moment": parsed.get("moment") or "result",
+                "tenant": tenant}
+        packet = build_motion_card_packet(
+            name, data, tenant=tenant,
+            theme=parsed.get("theme"),
+            reduced_motion=bool(parsed.get("reduced")),
+            accessible=bool(parsed.get("accessible")))
+        result = motion_card_result(packet)
+        actions = [
+            {"id": "motion_festival", "label": "🎪 Festival card",
+             "command": "festival_card", "args": "",
+             "handler": "command"},
+            {"id": "motion_moment", "label": "🏟 Moment card",
+             "command": "arena_moment_card", "args": "",
+             "handler": "command"},
+            {"id": "card_land", "label": "🏞 Land card",
+             "command": "arena_land_card", "args": "",
+             "handler": "command"}]
+        return self._card_reply(
+            name, tenant, member, now,
+            title="🎬 Motion card",
+            body=result.get("caption") or result.get("plain_text") or "Motion card ready.",
+            actions=actions, result=result)
+
     def _card_reply(self, name, tenant, member, now, *,
                     title, body, actions, result):
         """One card reply: caption/body + dynamic button menu
@@ -2560,6 +3030,515 @@ class DepartmentHub:
                 "reply": (body + "\n\n"
                           + opened["numbered"]).strip(),
                 "notify": notify}
+
+    # ── Carnival + Guilds (wave 54) ──────────────────────────
+    def _department_reply(self, name, tenant, member, now, *,
+                          dept, result, before_hooks, base_op,
+                          menu_id, title, handler,
+                          action_id=""):
+        """One carnival/guild reply: publish fresh hooks into
+        living news (+ major notify), redact legs to roles,
+        open the department's dynamic menu as a tenant+
+        member-bound hub session (WA buttons/list + TG
+        keyboard + numbered fallback).  Usage/refusal
+        results still carry the live dynamic menu."""
+        from .tick_hooks import (_new_hooks,
+                                 publish_carnival_hooks,
+                                 publish_guild_hooks)
+        publish = (publish_carnival_hooks
+                   if handler == "carnival_action"
+                   else publish_guild_hooks)
+        notify = []
+        if not result.get("duplicate"):
+            fresh = _new_hooks(dept, tenant, before_hooks)
+            if fresh:
+                try:
+                    published = publish(
+                        self.arena, tenant, fresh, now=now,
+                        base_op=base_op)
+                    result["news_published"] = \
+                        published["published"]
+                    notify = published["notify"]
+                except Exception as exc:  # noqa: BLE001
+                    result["hook_publish_error"] = \
+                        f"{type(exc).__name__}: {exc}"[:200]
+        body = str(result.pop("reply", "") or "").strip()
+        dynamic = result.pop("actions", None) or []
+        for key in ("whatsapp", "telegram", "numbered",
+                    "menu", "plain"):
+            result.pop(key, None)
+        if not dynamic:
+            # usage/refusal: live dynamic menu from a view;
+            # any legs that view moved (edition sponsor seed,
+            # NPC guild seeding) surface on this result too,
+            # exactly once, never hidden
+            try:
+                fallback = dept.view(tenant, member, now=now)
+                dynamic = fallback.get("actions") or []
+                if fallback.get("legs"):
+                    result["legs"] = list(
+                        result.get("legs") or []) \
+                        + list(fallback["legs"])
+            except Exception:  # noqa: BLE001 - static fallback
+                dynamic = []
+        if "legs" in result:
+            result["legs"] = _redact_legs(result.get("legs"))
+        result["bound"] = bool(getattr(dept, "bound", False))
+        result["fake_legs"] = not result["bound"]
+        if not body:
+            body = _humanize(
+                f"{title} {_BY_NAME[name]['blurb']}", result)
+        actions = [{
+            "id": str(a.get("id") or ""),
+            "label": str(a.get("label") or a.get("id") or ""),
+            "command": str(a.get("command") or name),
+            "args": str(a.get("id") or ""),
+            "handler": handler}
+            for a in dynamic if a.get("id")][:10]
+        opened = self._open_menu(
+            tenant, member, menu_id, "", now,
+            actions=actions or None, title=title)
+        result.update(opened)
+        command = name
+        if action_id:
+            static = DEPARTMENT_ACTIONS.get(action_id)
+            if static is not None:
+                command = static[0]
+            else:
+                for action in actions:
+                    if action["id"] == action_id:
+                        command = action["command"]
+                        break
+                else:
+                    prefix = ("carnival_"
+                              if handler == "carnival_action"
+                              else "guild_")
+                    if action_id.startswith(prefix):
+                        command = name
+        return {"ok": bool(result.get("ok", True)),
+                "command": command,
+                "result": result,
+                "reply": (body + "\n\n"
+                          + opened["numbered"]).strip(),
+                "notify": notify}
+
+    def _carnival(self, name, tenant, member, argv, *,
+                  role, op_id, now, action_id="",
+                  display_name=""):
+        """Route a carnival primary (or a dynamic
+        ``arena:carnival_*`` tap) to the one persisted
+        CarnivalGrounds with tenant/member/role and the
+        message-id op_id (exactly-once at hub AND grounds
+        AND canonical ledger).  Every reply opens the
+        grounds' dynamic menu (pass, named stalls, game ->
+        approach, cheer/tip named acts — WA buttons/list +
+        TG keyboard + numbered, tenant+member-bound hub
+        session), refusals answer in words, hooks publish
+        into living news, and the saga brief bends a fresh
+        edition's genesis.  Authority is tenant law: any
+        stranger may view/buy a pass/play; only this room's
+        owner/admin may force/cancel."""
+        from .tick_hooks import _hook_ids, saga_brief_for
+        grounds = self.carnival
+        args = [str(a) for a in argv]
+        sub = args[0].lower() if args else ""
+        op = op_id or f"carnival:anon:{secrets.token_hex(12)}"
+        cfg = self._tenant_cfg(tenant)
+        brief = saga_brief_for(self.arena, tenant) or None
+        entry = _BY_NAME[name]
+        before = _hook_ids(grounds, tenant)
+
+        def usage(extra=""):
+            body = (f"Usage: /arena {entry['verb']} "
+                    f"{entry['args']}".strip()
+                    + f"\n{entry['blurb']}")
+            if extra:
+                body = extra + "\n" + body
+            return {"ok": False, "reason": "usage",
+                    "reply": body}
+
+        verb = name[len("arena_carnival"):]
+        verb = verb[1:] if verb.startswith("_") else "home"
+        try:
+            if action_id:
+                result = dict(grounds.dispatch(
+                    tenant, member, action_id, {},
+                    op_id=op, now=now, name=display_name,
+                    role=role, cfg=cfg, saga_brief=brief))
+            elif verb == "home":
+                result = dict(grounds.view(
+                    tenant, member, now=now, cfg=cfg,
+                    saga_brief=brief))
+            elif verb == "pass":
+                result = dict(grounds.buy_pass(
+                    tenant, member, name=display_name,
+                    op_id=op, now=now, cfg=cfg,
+                    saga_brief=brief))
+            elif verb == "stalls":
+                if args:
+                    result = dict(grounds.buy_stall(
+                        tenant, member, " ".join(args),
+                        name=display_name, op_id=op, now=now))
+                else:
+                    result = dict(grounds.stalls(
+                        tenant, member, now=now))
+            elif verb == "games":
+                if not args:
+                    result = dict(grounds.games(
+                        tenant, member, now=now))
+                elif len(args) >= 2 and args[-1].lower() in (
+                        "bold", "steady", "clever"):
+                    result = dict(grounds.play_game(
+                        tenant, member, " ".join(args[:-1]),
+                        args[-1].lower(), name=display_name,
+                        op_id=op, now=now))
+                elif len(args) == 1:
+                    # pick a game, then the approach menu
+                    result = dict(grounds.dispatch(
+                        tenant, member, f"game_{args[0]}", {},
+                        op_id="", now=now, name=display_name,
+                        role=role, cfg=cfg, saga_brief=brief))
+                else:
+                    result = usage(
+                        "Play it bold, steady or clever: "
+                        "/arena carnival_games <game> "
+                        "<approach>.")
+            elif verb == "shows":
+                if not args:
+                    result = dict(grounds.shows(
+                        tenant, member, now=now))
+                elif sub == "tip" and len(args) >= 2:
+                    amount = (_amount(args[-1])
+                              if len(args) >= 3 else None)
+                    act = " ".join(
+                        args[1:-1] if amount else args[1:])
+                    result = dict(grounds.tip(
+                        tenant, member, act, amount or 0,
+                        name=display_name, op_id=op, now=now))
+                elif sub == "cheer" and len(args) >= 2:
+                    result = dict(grounds.cheer(
+                        tenant, member, " ".join(args[1:]),
+                        name=display_name, op_id=op, now=now))
+                else:
+                    result = dict(grounds.cheer(
+                        tenant, member, " ".join(args),
+                        name=display_name, op_id=op, now=now))
+            elif verb == "quest":
+                result = dict(grounds.quest(
+                    tenant, member, name=display_name,
+                    op_id=op, now=now, claim=True))
+            elif verb == "board":
+                result = dict(grounds.board(
+                    tenant, member, now=now))
+            elif verb == "advance":
+                if sub == "cancel":
+                    result = dict(grounds.cancel(
+                        tenant, role=role, member=member,
+                        op_id=op, now=now))
+                elif sub in ("", "force"):
+                    result = dict(grounds.advance(
+                        tenant, now=now,
+                        force=sub == "force", role=role,
+                        member=member, op_id=op, cfg=cfg,
+                        saga_brief=brief))
+                else:
+                    result = usage(
+                        "Advance runs due slots; force and "
+                        "cancel are room owner/admin only.")
+            else:  # catalog/handler drift: loud, never silent
+                result = usage(
+                    f"Unknown carnival verb {verb!r}.")
+        except Exception as exc:  # noqa: BLE001 - named reply
+            result = {"ok": False, "reason": "carnival_error",
+                      "reply": f"⚠️ Carnival error "
+                               f"({type(exc).__name__}: {exc}). "
+                               "Nothing was silently dropped."}
+        fair = result.get("carnival") or {}
+        title = (f"🎪 {fair['name']}" if fair.get("name")
+                 else "🎪 Carnival")
+        return self._department_reply(
+            name, tenant, member, now, dept=grounds,
+            result=result, before_hooks=before, base_op=op,
+            menu_id="carnival_home", title=title,
+            handler="carnival_action", action_id=action_id)
+
+    def _guild(self, name, tenant, member, argv, *,
+               role, op_id, now, action_id="",
+               display_name=""):
+        """Route a guild primary (or a dynamic
+        ``arena:guild_*`` tap) to the one persisted GuildHall
+        with tenant/member/role and the message-id op_id
+        (exactly-once at hub AND hall AND canonical ledger).
+        Every reply opens the hall's dynamic menu (found,
+        join a named guild, contribute, claim a named quest,
+        rally — WA buttons/list + TG keyboard + numbered,
+        tenant+member-bound hub session), refusals answer in
+        words, hooks publish into living news, and legs are
+        redacted to roles before they leave the hub.
+        Authority is guild law inside the hall (officer
+        permissions, no self-promotion, dual approval);
+        founding/joining/viewing are public-first."""
+        from .tick_hooks import _hook_ids
+        hall = self.guilds
+        args = [str(a) for a in argv]
+        sub = args[0].lower() if args else ""
+        op = op_id or f"guild:anon:{secrets.token_hex(12)}"
+        cfg = self._tenant_cfg(tenant)
+        entry = _BY_NAME[name]
+        before = _hook_ids(hall, tenant)
+        kw = dict(name=display_name, op_id=op, now=now, cfg=cfg)
+
+        def usage(extra=""):
+            body = (f"Usage: /arena {entry['verb']} "
+                    f"{entry['args']}".strip()
+                    + f"\n{entry['blurb']}")
+            if extra:
+                body = extra + "\n" + body
+            return {"ok": False, "reason": "usage",
+                    "reply": body}
+
+        verb = name[len("arena_guild"):]
+        verb = verb[1:] if verb.startswith("_") else "home"
+        try:
+            if action_id in ("guild_treasury_status",
+                             "guild_war_status",
+                             "guild_diplomacy_status"):
+                result = dict(hall.view(
+                    tenant, member, name=display_name,
+                    now=now, cfg=cfg))
+            elif action_id:
+                result = dict(hall.dispatch(
+                    tenant, member, action_id, {},
+                    op_id=op, now=now, name=display_name,
+                    role=role, cfg=cfg))
+            elif verb == "home":
+                if sub == "invite":
+                    result = dict(hall.invite(
+                        tenant, member, **kw))
+                elif sub == "redeem" and len(args) >= 2:
+                    result = dict(hall.redeem_invite(
+                        tenant, member, args[1], **kw))
+                elif sub == "kick" and len(args) >= 2:
+                    result = dict(hall.kick(
+                        tenant, member, _member(args[1]),
+                        **kw))
+                elif sub == "role" and len(args) >= 3:
+                    result = dict(hall.set_role(
+                        tenant, member, _member(args[1]),
+                        args[2], **kw))
+                elif sub == "transfer" and len(args) >= 2:
+                    result = dict(hall.transfer_leadership(
+                        tenant, member, _member(args[1]),
+                        **kw))
+                elif sub == "disband":
+                    result = dict(hall.disband(
+                        tenant, member, **kw))
+                elif sub == "amend":
+                    admission = ""
+                    dues = None
+                    motto_words = []
+                    rest = args[1:]
+                    i = 0
+                    while i < len(rest):
+                        token = rest[i].lower()
+                        if token in ("open", "application",
+                                     "invite"):
+                            admission = token
+                        elif token == "dues" and \
+                                i + 1 < len(rest) and \
+                                _amount(rest[i + 1]):
+                            dues = _amount(rest[i + 1])
+                            i += 1
+                        else:
+                            motto_words.append(rest[i])
+                        i += 1
+                    result = dict(hall.amend_charter(
+                        tenant, member, admission=admission,
+                        dues=dues,
+                        motto=" ".join(motto_words), **kw))
+                elif sub == "approve" and len(args) >= 2:
+                    result = dict(hall.approve_application(
+                        tenant, member, args[1], **kw))
+                elif sub in ("", "status"):
+                    result = dict(hall.view(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+                else:
+                    result = usage(
+                        "Guild hall: invite · redeem <token> "
+                        "· kick <member> · role <member> "
+                        "<role> · transfer <member> · amend "
+                        "[open|application|invite] [dues N] "
+                        "[motto] · disband.")
+            elif verb == "found":
+                result = dict(hall.found(
+                    tenant, member,
+                    guild_name=" ".join(args), **kw))
+            elif verb == "join":
+                if not args:
+                    result = usage(
+                        "Name the guild to join, or tap one "
+                        "below.")
+                else:
+                    result = dict(hall.join(
+                        tenant, member, " ".join(args), **kw))
+            elif verb == "leave":
+                result = dict(hall.leave(
+                    tenant, member, **kw))
+            elif verb == "treasury":
+                if sub in ("", "status"):
+                    result = dict(hall.view(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+                elif sub == "contribute":
+                    amount = (_amount(args[1])
+                              if len(args) >= 2 else None)
+                    if len(args) >= 2 and amount is None:
+                        result = usage(
+                            "Contribute needs an amount.")
+                    else:
+                        result = dict(hall.dispatch(
+                            tenant, member, "treasury",
+                            {"verb": "contribute",
+                             **({"amount": amount}
+                                if amount else {})},
+                            op_id=op, now=now,
+                            name=display_name, role=role,
+                            cfg=cfg))
+                elif sub == "withdraw":
+                    amount = (_amount(args[1])
+                              if len(args) >= 2 else None)
+                    if amount is None:
+                        result = usage(
+                            "Withdraw needs an amount "
+                            "(officers, daily cap, dual "
+                            "approval above threshold).")
+                    else:
+                        result = dict(hall.withdraw(
+                            tenant, member, amount, **kw))
+                elif sub == "approve" and len(args) >= 2:
+                    result = dict(hall.approve_payout(
+                        tenant, member, args[1],
+                        approve=not (len(args) >= 3 and
+                                     args[2].lower()
+                                     in ("reject", "no")),
+                        **kw))
+                elif sub == "dues":
+                    result = dict(hall.pay_dues(
+                        tenant, member, **kw))
+                elif sub == "upgrade":
+                    result = dict(hall.upgrade(
+                        tenant, member,
+                        args[1] if len(args) >= 2 else "hall",
+                        **kw))
+                elif _amount(sub):
+                    result = dict(hall.contribute(
+                        tenant, member, _amount(sub), **kw))
+                else:
+                    result = usage(
+                        "Treasury: contribute [amount] · "
+                        "withdraw <amount> · approve "
+                        "<payout> · dues · upgrade "
+                        "[hall|banner|vault].")
+            elif verb == "quests":
+                if sub == "claim" and len(args) >= 2:
+                    result = dict(hall.claim_quest(
+                        tenant, member, args[1], **kw))
+                elif sub in ("", "board", "status"):
+                    result = dict(hall.quest_board(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+                else:
+                    # bare quest id claims it
+                    result = dict(hall.claim_quest(
+                        tenant, member, args[0], **kw))
+            elif verb == "war":
+                if sub in ("", "status"):
+                    result = dict(hall.view(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+                elif sub == "declare" and len(args) >= 3 and \
+                        _amount(args[-1]):
+                    result = dict(hall.declare_war(
+                        tenant, member,
+                        " ".join(args[1:-1]),
+                        _amount(args[-1]), **kw))
+                elif sub == "rally":
+                    amount = (_amount(args[1])
+                              if len(args) >= 2 else None)
+                    if len(args) >= 2 and amount is None:
+                        result = usage(
+                            "Rally needs an amount.")
+                    else:
+                        result = dict(hall.dispatch(
+                            tenant, member, "war",
+                            {"verb": "rally",
+                             **({"amount": amount}
+                                if amount else {})},
+                            op_id=op, now=now,
+                            name=display_name, role=role,
+                            cfg=cfg))
+                elif sub == "surrender":
+                    result = dict(hall.surrender(
+                        tenant, member, **kw))
+                elif sub in ("accept", "decline") and \
+                        len(args) >= 2:
+                    result = dict(hall.respond_war(
+                        tenant, member, args[1],
+                        accept=sub == "accept", **kw))
+                else:
+                    result = usage(
+                        "Wars: declare <guild> <stake> · "
+                        "rally [amount] · accept/decline "
+                        "<war> · surrender.")
+            elif verb == "diplomacy":
+                if sub in ("", "status", "pacts"):
+                    result = dict(hall.view(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+                elif sub == "propose" and len(args) >= 3:
+                    result = dict(hall.propose_pact(
+                        tenant, member, args[1],
+                        " ".join(args[2:]), **kw))
+                elif sub in ("accept", "decline") and \
+                        len(args) >= 2:
+                    result = dict(hall.respond_pact(
+                        tenant, member, args[1],
+                        accept=sub == "accept", **kw))
+                elif sub == "break" and len(args) >= 2:
+                    result = dict(hall.break_pact(
+                        tenant, member, args[1], **kw))
+                elif sub == "gift" and len(args) >= 3 and \
+                        _amount(args[-1]):
+                    result = dict(hall.gift(
+                        tenant, member,
+                        " ".join(args[1:-1]),
+                        _amount(args[-1]), **kw))
+                else:
+                    result = usage(
+                        "Diplomacy: propose <alliance|trade|"
+                        "truce|nonaggression> <guild> · "
+                        "accept/decline/break <pact> · gift "
+                        "<guild> <amount>.")
+            elif verb == "board":
+                result = dict(hall.leaderboard(
+                    tenant, member, name=display_name,
+                    now=now, cfg=cfg))
+            else:  # catalog/handler drift: loud, never silent
+                result = usage(f"Unknown guild verb {verb!r}.")
+        except Exception as exc:  # noqa: BLE001 - named reply
+            result = {"ok": False, "reason": "guild_error",
+                      "reply": f"⚠️ Guild error "
+                               f"({type(exc).__name__}: {exc}). "
+                               "Nothing was silently dropped."}
+        guild = result.get("guild") or {}
+        title = (f"⚜ {guild['name']}" if guild.get("name")
+                 else "⚜ Guild hall")
+        return self._department_reply(
+            name, tenant, member, now, dept=hall,
+            result=result, before_hooks=before, base_op=op,
+            menu_id="guild_home", title=title,
+            handler="guild_action", action_id=action_id)
 
     # ── Empire (wave 49) ─────────────────────────────────────
     def _empire(self, name, tenant, member, argv, *, role,
@@ -4067,7 +5046,10 @@ class DepartmentHub:
                               "justice": "justice",
                               "vault": "vault",
                               "life": "life",
-                              "land": "land"}.get(prefix)
+                              "land": "land",
+                              "cup": "tournament",
+                              "carnival": "carnival",
+                              "guild": "guilds"}.get(prefix)
                     action_id = ""
                     if raw.startswith("ix:"):
                         parts = raw.split(":")
@@ -4081,18 +5063,57 @@ class DepartmentHub:
                     if source is None and action_id.startswith(
                             "combat_"):
                         source = "combat"
+                    if source is None:
+                        for action_prefix, action_source in (
+                                ("cup_", "tournament"),
+                                ("carnival_", "carnival"),
+                                ("guild_", "guilds")):
+                            if action_id.startswith(
+                                    action_prefix):
+                                source = action_source
+                                break
+                    if source is None:
+                        # numbered/label pick: the opened
+                        # menu names its department
+                        source = {
+                            "tournament_home": "tournament",
+                            "carnival_home": "carnival",
+                            "guild_home": "guilds",
+                        }.get(str(result.get("menu") or ""))
                     if source:
+                        events = [{"event": "explore",
+                                   "amount": 1,
+                                   "source": source,
+                                   "mutating": False,
+                                   "command":
+                                       out.get("command")}]
                         summary = self.feed_quest_events(
-                            tenant, member,
-                            [{"event": "explore", "amount": 1,
-                              "source": source,
-                              "mutating": False,
-                              "command": out.get("command")}],
+                            tenant, member, events,
                             base_op=op_id, now=moment)
                         result = dict(result)
                         result["quest_feed"] = summary
+                        guild_summary = \
+                            self.feed_guild_events(
+                                tenant, member, events,
+                                base_op=op_id, now=moment)
+                        if guild_summary.get("fed") or \
+                                guild_summary.get("errors"):
+                            result["guild_quest_feed"] = \
+                                guild_summary
                         out = dict(out)
                         out["result"] = result
+                        if guild_summary.get("notify"):
+                            out["notify"] = list(
+                                out.get("notify") or []) \
+                                + guild_summary["notify"]
+                        for done in guild_summary.get(
+                                "completed") or []:
+                            if done.get("reply"):
+                                out["reply"] = (
+                                    str(out.get("reply")
+                                        or "")
+                                    + "\n\n⚜ "
+                                    + str(done["reply"]))
             if out is not None:
                 if receipt_key:
                     self._op_receipts[receipt_key] = "menu"
@@ -4101,6 +5122,12 @@ class DepartmentHub:
                     if str(out.get("command") or "") in \
                             TOURNAMENT_KINDS:
                         self.persist_tournament()
+                    if str(out.get("command") or "") in \
+                            CARNIVAL_KINDS:
+                        self.persist_carnival()
+                    if str(out.get("command") or "") in \
+                            GUILD_KINDS:
+                        self.persist_guilds()
                 except Exception:  # noqa: BLE001
                     pass
             return out
@@ -4132,6 +5159,20 @@ class DepartmentHub:
                 "arena_tournament", tenant, member, [],
                 role=role, op_id=op_id, now=now,
                 action_id=raw[len("cup:"):].strip(),
+                display_name=display_name)
+        if raw.startswith("carnival:"):
+            # native carnival payload (carnival:carnival_pass …)
+            return self._carnival(
+                "arena_carnival", tenant, member, [],
+                role=role, op_id=op_id, now=now,
+                action_id=raw[len("carnival:"):].strip(),
+                display_name=display_name)
+        if raw.startswith("guild:"):
+            # native guild payload (guild:guild_found …)
+            return self._guild(
+                "arena_guild", tenant, member, [],
+                role=role, op_id=op_id, now=now,
+                action_id=raw[len("guild:"):].strip(),
                 display_name=display_name)
         for prefix, menu_id in (("justice:", "justice_home"),
                                 ("vault:", "vault_home"),
@@ -4186,6 +5227,24 @@ class DepartmentHub:
                 # live state, refusals answer in words
                 return self._tournament(
                     "arena_tournament", tenant, member, [],
+                    role=role, op_id=op_id, now=now,
+                    action_id=action_id,
+                    display_name=display_name)
+            if action_id.startswith("carnival_"):
+                # dynamic carnival tap (named stall/game/act):
+                # the grounds resolve it against live state,
+                # refusals answer in words with buttons
+                return self._carnival(
+                    "arena_carnival", tenant, member, [],
+                    role=role, op_id=op_id, now=now,
+                    action_id=action_id,
+                    display_name=display_name)
+            if action_id.startswith("guild_"):
+                # dynamic guild tap (join a named guild,
+                # contribute, claim, rally): the hall
+                # resolves it against live state
+                return self._guild(
+                    "arena_guild", tenant, member, [],
                     role=role, op_id=op_id, now=now,
                     action_id=action_id,
                     display_name=display_name)
@@ -4256,6 +5315,27 @@ class DepartmentHub:
                            str(action.get("command")
                                or "arena_tournament"))
             return out
+        if handler == "carnival_action":
+            out = self._carnival(
+                str(action.get("command")
+                    or "arena_carnival"),
+                tenant, member, [], role=role, op_id=op_id,
+                now=now, action_id=str(action["id"]),
+                display_name=display_name)
+            out.setdefault("command",
+                           str(action.get("command")
+                               or "arena_carnival"))
+            return out
+        if handler == "guild_action":
+            out = self._guild(
+                str(action.get("command") or "arena_guild"),
+                tenant, member, [], role=role, op_id=op_id,
+                now=now, action_id=str(action["id"]),
+                display_name=display_name)
+            out.setdefault("command",
+                           str(action.get("command")
+                               or "arena_guild"))
+            return out
         command = str(action.get("command") or "")
         if command.startswith("arena_septorch"):
             # pre-rename session action: same leaf, new name
@@ -4267,7 +5347,9 @@ class DepartmentHub:
                 or command in EMPIRE_KINDS \
                 or command in TOURNAMENT_KINDS \
                 or command in CARD_KINDS \
-                or command in DICE_KINDS:
+                or command in DICE_KINDS \
+                or command in CARNIVAL_KINDS \
+                or command in GUILD_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller

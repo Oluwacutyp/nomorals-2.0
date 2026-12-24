@@ -79,9 +79,16 @@ departments around it instead of beside them:
 
 Standalone pure module: no network, no sends, no shared
 registry edits.  The integrator wires the declared command
-intents, applies returned legs, feeds arena events into
+intents, feeds arena events into
 :meth:`GuildHall.record_event`, and ticks beside the other
-department ticks.
+department ticks.  Wave 54 binds the hall to the canonical
+group ledger (:meth:`GuildHall.bind_economy`, the carnival/
+championship discipline): bound, every leg is a ledger move
+member <-> ``guild:<id>:treasury`` / ``guild:escrow`` <->
+tenant treasury under its deterministic ``arena:guild:`` op
+id, genesis seeding is treasury-funded only (no mint into
+the real supply), and grants ride the earn leg.  Unbound,
+the labelled fake book stands exactly as wave 53 shipped it.
 """
 from __future__ import annotations
 
@@ -420,17 +427,72 @@ def generate_quest_board(tenant: str, day: int, *,
 
 
 class GuildHall:
-    """One hall, many tenants, conserved money, exactly-once."""
+    """One hall, many tenants, conserved money, exactly-once.
+    Unbound it keeps its own labelled fake book; bound, every
+    leg rides the canonical group ledger (wave 54)."""
 
     ADMIN_ROLES = ("owner", "admin", "group_owner",
                    "group_admin")
+    ESCROW_ACCOUNT = "guild:escrow"
 
-    def __init__(self, state: dict[str, Any] | None = None):
+    def __init__(self, state: dict[str, Any] | None = None,
+                 economy: Any = None):
         self.state: dict[str, Any] = state or {}
         self.state.setdefault("version", 1)
         self.state.setdefault("tenants", {})
         self.state.setdefault("minted", 0)
         self.state.setdefault("burned", 0)
+        self._economy = economy
+
+    def bind_economy(self, economy: Any) -> "GuildHall":
+        """Bind to the canonical GroupEconomy: from here every
+        money leg is a ledger move, never the department's own
+        purse.  Idempotent for the same economy; rebinding to
+        a different one is refused loudly."""
+        if self._economy is not None and economy is not None \
+                and self._economy is not economy:
+            raise GuildError(
+                "guild hall already bound to another economy")
+        if economy is not None:
+            self._economy = economy
+        return self
+
+    @property
+    def economy(self) -> Any:
+        return self._economy
+
+    @property
+    def bound(self) -> bool:
+        return self._economy is not None
+
+    @staticmethod
+    def _ledger_account(account: tuple) -> str:
+        """Canonical ledger account for a guild book account:
+        member key, ``guild:<id>:treasury``, ``guild:escrow``
+        or ``""`` (the tenant treasury)."""
+        kind = account[0]
+        if kind == "member":
+            return str(account[1])
+        if kind == "guild":
+            return f"guild:{account[1]}:treasury"
+        if kind == "escrow":
+            return GuildHall.ESCROW_ACCOUNT
+        return ""
+
+    def _wallet_of(self, tenant: str, key: str,
+                   m: dict) -> int:
+        if self.bound:
+            return int(self._economy.balance(tenant, key))
+        return int(m["wallet"])
+
+    def _treasury_of(self, t: dict, tenant: str) -> int:
+        """Tenant treasury truth: bound, the canonical figure
+        (the mirror re-syncs, outside income included);
+        unbound, the book's own treasury."""
+        if self.bound:
+            t["treasury"] = int(
+                self._economy.treasury_balance(tenant))
+        return int(t["treasury"])
 
     # -- plumbing -------------------------------------------------
     def _tenant(self, tenant: str) -> dict[str, Any]:
@@ -496,6 +558,7 @@ class GuildHall:
                 "saga_pressure": "guilds"}
         t["hooks"].append(hook)
         t["hooks"] = t["hooks"][-60:]
+        t.setdefault("_pending_hooks", []).append(hook)
         return hook
 
     # -- money legs ------------------------------------------------
@@ -508,16 +571,21 @@ class GuildHall:
             return f"guild:{account[1]}:treasury"
         return kind  # escrow | treasury | mint:genesis
 
-    def _balance_of(self, t: dict, account: tuple) -> int:
+    def _balance_of(self, t: dict, account: tuple,
+                    tenant: str = "") -> int:
         kind = account[0]
         if kind == "member":
+            if self.bound and tenant:
+                return int(self._economy.balance(
+                    tenant, account[1]))
             return int(t["members"][account[1]]["wallet"])
         if kind == "guild":
             return int(t["guilds"][account[1]]["treasury"])
         if kind == "escrow":
             return int(t["escrow"])
         if kind == "treasury":
-            return int(t["treasury"])
+            return self._treasury_of(t, tenant) if tenant \
+                else int(t["treasury"])
         return 10**18  # mint:genesis, labelled and tracked
 
     def _move(self, t: dict, tenant: str, legs: list,
@@ -529,10 +597,21 @@ class GuildHall:
         amount = int(amount)
         if amount <= 0:
             return
-        if self._balance_of(t, src) < amount:
+        if self._balance_of(t, src, tenant) < amount:
             raise GuildError(
                 f"insufficient funds for {reason}: "
                 f"{self._account_label(src)}")
+        leg_op = (f"arena:guild:{_fp(tenant)}:{op_base}:"
+                  f"{len(legs)}")
+        if self.bound and src[0] != "mint":
+            ok = bool(self._economy._move(
+                tenant, self._ledger_account(src),
+                self._ledger_account(dst), amount, "wager",
+                f"arena guild {reason}"[:300], op_id=leg_op))
+            if not ok:
+                raise GuildError(
+                    f"canonical ledger refused {reason}: "
+                    f"{self._account_label(src)}")
         for account, delta in ((src, -amount), (dst, amount)):
             kind = account[0]
             if kind == "member":
@@ -545,9 +624,16 @@ class GuildHall:
                 t["treasury"] += delta
             elif kind == "mint" and delta < 0:
                 self.state["minted"] += amount
+        if self.bound:
+            for account in (src, dst):
+                if account[0] == "member" and \
+                        account[1] in t["members"]:
+                    t["members"][account[1]]["wallet"] = int(
+                        self._economy.balance(
+                            tenant, account[1]))
+            self._treasury_of(t, tenant)
         legs.append({
-            "op_id": f"arena:guild:{_fp(tenant)}:{op_base}:"
-                     f"{len(legs)}",
+            "op_id": leg_op,
             "tenant": str(tenant),
             "src": self._account_label(src),
             "dst": self._account_label(dst),
@@ -566,7 +652,9 @@ class GuildHall:
         if t["seeded"]:
             return legs
         t["seeded"] = True
-        if pol["tenant_seed"]:
+        if self.bound:
+            self._treasury_of(t, tenant)
+        elif pol["tenant_seed"]:
             self._move(t, tenant, legs, "genesis",
                        ("mint",), ("treasury",),
                        pol["tenant_seed"], "tenant genesis seed")
@@ -590,10 +678,19 @@ class GuildHall:
             t["guilds"][gid] = guild
             t["past_names"].append(charter["name"])
             if pol["npc_seed_treasury"]:
-                self._move(t, tenant, legs, "genesis",
-                           ("mint",), ("guild", gid),
-                           pol["npc_seed_treasury"],
-                           "npc guild genesis seed")
+                if self.bound:
+                    seed = min(pol["npc_seed_treasury"],
+                               self._treasury_of(t, tenant))
+                    if seed:
+                        self._move(
+                            t, tenant, legs, "genesis",
+                            ("treasury",), ("guild", gid),
+                            seed, "npc guild treasury seed")
+                else:
+                    self._move(t, tenant, legs, "genesis",
+                               ("mint",), ("guild", gid),
+                               pol["npc_seed_treasury"],
+                               "npc guild genesis seed")
         return legs
 
     @staticmethod
@@ -747,9 +844,11 @@ class GuildHall:
                         t, key, pol, now))
         if key:
             t["sessions"][key] = menu.action_ids()
+        pending_hooks = t.pop("_pending_hooks", [])
         out = {"ok": ok, "reply": redact_phones(reply),
                "plain": redact_phones(reply),
-               "legs": legs or [], **extra,
+               "legs": legs or [],
+               "hooks": pending_hooks, **extra,
                "whatsapp": render_whatsapp(menu),
                "telegram": render_telegram(menu),
                "numbered": render_numbered(menu),
@@ -786,6 +885,23 @@ class GuildHall:
         key, m = self._member(t, member, name)
         legs: list = []
         self._ensure_seeded(t, tenant, pol, now, legs)
+        if self.bound:
+            from .tick_hooks import EconomyBinding
+            op = op_id or f"grant:{_fp(key)}:{int(amount)}"
+            ok = EconomyBinding(self._economy).credit_earn(
+                tenant, key, int(amount),
+                "arena guild grant", "arena:guild", now,
+                f"arena:guild:{_fp(tenant)}:{op}")
+            if not ok:
+                raise GuildError(
+                    "canonical grant refused (earn cap or "
+                    "pseudo member)")
+            m["wallet"] = self._wallet_of(tenant, key, m)
+            return self._result(
+                t, op_id, True,
+                f"Granted {format_big(amount)} sparks.",
+                key, pol, now, legs=legs, wallet=m["wallet"],
+                fake=False)
         self._move(t, tenant, legs, self._op_base(t, op_id),
                    ("mint",), ("member", key), int(amount),
                    "genesis grant")
@@ -820,8 +936,33 @@ class GuildHall:
                 "ok": t["escrow"] == expected}
         expected_total = (self.state["minted"]
                           - self.state["burned"])
+        if self.bound:
+            guild_detail = {}
+            for tid, t in self.state["tenants"].items():
+                escrow_detail[tid]["escrow"] = int(
+                    self._economy.balance(
+                        tid, self.ESCROW_ACCOUNT))
+                escrow_detail[tid]["ok"] = (
+                    escrow_detail[tid]["escrow"]
+                    == escrow_detail[tid]["expected"])
+                for gid, guild in t["guilds"].items():
+                    canonical = int(self._economy.balance(
+                        tid, f"guild:{gid}:treasury"))
+                    guild_detail[gid] = {
+                        "treasury": canonical,
+                        "expected": guild["treasury"],
+                        "ok": canonical == guild["treasury"]}
+            return {"ok": all(
+                        d["ok"] for d in escrow_detail.values())
+                    and all(d["ok"]
+                            for d in guild_detail.values()),
+                    "bound": True,
+                    "tenants": len(self.state["tenants"]),
+                    "escrow": escrow_detail,
+                    "guilds": guild_detail}
         return {"ok": held == expected_total and all(
                     d["ok"] for d in escrow_detail.values()),
+                "bound": False,
                 "held": held, "expected": expected_total,
                 "minted": self.state["minted"],
                 "burned": self.state["burned"],
@@ -832,7 +973,8 @@ class GuildHall:
         t = self._tenant(tenant)
         key, m = self._member(t, member)
         guild = self._my_guild(t, key)
-        return {"name": m["name"], "wallet": m["wallet"],
+        return {"name": m["name"],
+                "wallet": self._wallet_of(tenant, key, m),
                 "guild": (guild["charter"]["name"] if guild
                           else ""),
                 "role": self._role_of(guild, key),
@@ -908,11 +1050,12 @@ class GuildHall:
                 t, "This hall is full of guilds already.",
                 key, pol, now, "too_many_guilds", legs=legs)
         cost = pol["founding_fee"] + pol["founding_seed"]
-        if m["wallet"] < cost:
+        if self._wallet_of(tenant, key, m) < cost:
             return self._refuse(
                 t, f"Founding needs {format_big(cost)} sparks "
                    f"(fee + treasury seed); you hold "
-                   f"{format_big(m['wallet'])}.", key, pol, now,
+                   f"{format_big(self._wallet_of(tenant, key, m))}.",
+                key, pol, now,
                 "insufficient_funds", legs=legs)
         epoch = t["stats"]["founded"]
         charter = generate_charter(
@@ -1389,10 +1532,12 @@ class GuildHall:
             return self._refuse(t, "Join a guild before "
                                    "contributing.", key, pol,
                                 now, "no_guild")
-        if amount <= 0 or m["wallet"] < amount:
+        if amount <= 0 or \
+                self._wallet_of(tenant, key, m) < amount:
             return self._refuse(
                 t, f"Contribute needs a positive amount you "
-                   f"hold (wallet {format_big(m['wallet'])}).",
+                   f"hold (wallet "
+                   f"{format_big(self._wallet_of(tenant, key, m))}).",
                 key, pol, now, "insufficient_funds")
         legs: list = []
         self._move(t, tenant, legs, self._op_base(t, op_id),
@@ -1551,12 +1696,12 @@ class GuildHall:
             return self._result(t, op_id, True,
                                 "No dues owed. The book is "
                                 "clean.", key, pol, now)
-        if pay <= 0 or m["wallet"] < pay:
+        if pay <= 0 or self._wallet_of(tenant, key, m) < pay:
             return self._refuse(
                 t, f"Dues debt is {format_big(debt)} sparks; "
                    f"your wallet holds "
-                   f"{format_big(m['wallet'])}.", key, pol, now,
-                "insufficient_funds", legs=legs)
+                   f"{format_big(self._wallet_of(tenant, key, m))}.",
+                key, pol, now, "insufficient_funds")
         legs: list = []
         self._move(t, tenant, legs, self._op_base(t, op_id),
                    ("member", key), ("guild", guild["id"]), pay,
@@ -1987,13 +2132,15 @@ class GuildHall:
                                    "active war.", key, pol, now,
                                 "no_war")
         mine = war["rally_by"].get(key, 0)
-        if amount <= 0 or m["wallet"] < amount or \
+        if amount <= 0 or \
+                self._wallet_of(tenant, key, m) < amount or \
                 mine + amount > pol["rally_cap"]:
             return self._refuse(
                 t, f"Rally cap is {format_big(pol['rally_cap'])} "
                    f"sparks per member (you: "
                    f"{format_big(mine)}; wallet "
-                   f"{format_big(m['wallet'])}).", key, pol, now,
+                   f"{format_big(self._wallet_of(tenant, key, m))}).",
+                key, pol, now,
                 "rally_cap")
         legs: list = []
         self._move(t, tenant, legs, self._op_base(t, op_id),
@@ -2232,7 +2379,7 @@ class GuildHall:
             return self._refuse(t, "Your guild already holds a "
                                    "quest — finish it first.",
                                 key, pol, now, "quest_open")
-        sponsor = min(t["treasury"],
+        sponsor = min(self._treasury_of(t, tenant),
                       quest["reward"] * pol["quest_sponsor_bps"]
                       // 10_000)
         guild_share = quest["reward"] - sponsor
@@ -2591,8 +2738,10 @@ class GuildHall:
                 periods += 1
             for key, roster in guild["members"].items():
                 roster["dues_debt"] += dues * periods
-                pay = min(t["members"][key]["wallet"],
-                          roster["dues_debt"])
+                pay = min(
+                    self._wallet_of(
+                        tenant, key, t["members"][key]),
+                    roster["dues_debt"])
                 if pay:
                     self._move(t, tenant, legs, base,
                                ("member", key),
@@ -2685,7 +2834,7 @@ class GuildHall:
         for guild in npcs:
             # Trade income recycles from the tenant treasury;
             # a broke tenant means lean days, never a mint.
-            income = min(t["treasury"],
+            income = min(self._treasury_of(t, tenant),
                          guild["npc_members"] * rng.randint(5, 30))
             if income:
                 self._move(t, tenant, legs, base, ("treasury",),
@@ -2953,9 +3102,11 @@ def guild_integrator_bundle() -> dict[str, Any]:
             "intents": declared_guild_commands(),
             "hall_factory": GuildHall,
             "legs": "every mutating op returns legs with "
-                    "deterministic arena:guild: op ids; apply "
-                    "exactly once, never render legs (they "
-                    "carry canonical member accounts)",
+                    "deterministic arena:guild: op ids; bound "
+                    "halls move them on the canonical ledger "
+                    "exactly once, unbound legs are the "
+                    "labelled fake book; never render legs "
+                    "(they carry canonical member accounts)",
             "note": "Wire arena_guild* + arena:guild_* buttons, "
                     "one persisted hall per arena store, tick "
                     "beside department ticks, feed arena events "
@@ -2984,7 +3135,8 @@ def audit_guilds(hall: GuildHall | None = None,
     return {"conservation": hall.audit_conservation(),
             "roster_ok": roster_ok, "leader_ok": leader_ok,
             "commands": len(GUILD_COMMAND_INTENTS),
-            "roles": list(ROLES), "fake_legs": True,
+            "roles": list(ROLES),
+            "fake_legs": not hall.bound,
             "surfaces": ["charter", "membership", "roles",
                          "treasury", "dues", "upgrades",
                          "diplomacy", "wars", "quests",

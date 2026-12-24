@@ -407,7 +407,6 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('godtier', ('gt',), 'God-tier scorecard studio: completeness census of every module/class + ranked work queue (proxies, not proof)'),
     ('verify-matrix', ('vm',), 'Verification studio: verified/unverified capability matrix across providers, backends, bridges, tools'),
     ('deep-eval', ('de',), 'Deep eval studio: reasoning/tool-use/long-horizon/self-correction/freedom departments with quality bars'),
-    ('ladder', (), 'Capability ladder: vertical end-to-end missions with held-out learning proof and honest live gates'),
     ('wiki', (), 'Wiki department: pages, indexed search, integrity, learning'),
     ('recruit', (), 'Recruitment department: vacancies, candidate pipeline, funnel, learning'),
     ('re', (), 'Reverse engineering: evidence-led static inspection of binaries (built-in spine + self-provisioned Ghidra rung)'),
@@ -579,6 +578,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('assets', (), 'Assets department: demo, doctor, health, list, due, costs, metrics'),
     ('retrieval', (), 'Retrieval department: demo, doctor, health, spine verbs'),
     ('hijack-guard', (), 'Hijack guard: demo, check, health, metrics, learning, qa'),
+    ('ladder', (), 'Capability ladder: vertical end-to-end missions with held-out learning proof and honest live gates'),
 )
 
 
@@ -10798,6 +10798,28 @@ def _parser() -> argparse.ArgumentParser:
     shared: dict[str, Any] = {}
     for _cmds, builder in _CHUNK_BUILDERS:
         builder(sub, shared)
+    # Every subparser re-declares --json (store_true, default
+    # False); argparse applies that default when the subparser is
+    # entered, clobbering a global ``nm --json <command>`` parsed
+    # before it. SUPPRESS defaults on every non-root --json make
+    # the full tree agree with the boot path's global-json rule:
+    # global or command-level --json both land True, neither
+    # leaves the root default False.
+    stack = [parser]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for action in current._actions:
+            if current is not parser and action.dest == "json":
+                action.default = argparse.SUPPRESS
+            choices = getattr(action, "choices", None)
+            if isinstance(choices, dict):
+                stack.extend(
+                    v for v in choices.values()
+                    if isinstance(v, argparse.ArgumentParser))
     return parser
 
 

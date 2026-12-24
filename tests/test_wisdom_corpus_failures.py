@@ -99,29 +99,21 @@ def test_854_control_expansion_appends_terms(tmp_path):
 
 # ── 1069: _index_metadata ───────────────────────────────────────────────
 
-def _db(tmp_path: Path, name: str, ddl: str, rows=()) -> str:
-    path = tmp_path / name
-    con = sqlite3.connect(str(path))
-    con.execute(ddl)
-    for row in rows:
-        con.execute("INSERT INTO books VALUES (?, ?)", row)
-    con.commit()
-    con.close()
-    return str(path)
-
-
 def test_1069_missing_books_table_returns_empty(tmp_path):
-    path = _db(tmp_path, "lib1.db", "CREATE TABLE other (x TEXT)")
+    # _index_metadata reads through library.book_titles(); a books
+    # table read crash there degrades to empty metadata.
+    def _boom():
+        raise sqlite3.OperationalError("no such table: books")
+
     c = _bare(tmp_path)
-    c.library = types.SimpleNamespace(db_path=lambda: path)
+    c.library = types.SimpleNamespace(book_titles=_boom)
     assert c._index_metadata() == {}
 
 
 def test_1069_control_metadata_resolved(tmp_path):
-    path = _db(tmp_path, "lib2.db", "CREATE TABLE books (slug TEXT, title TEXT)",
-               rows=[("bk1", "[myslug] Some Title")])
     c = _bare(tmp_path)
-    c.library = types.SimpleNamespace(db_path=lambda: path)
+    c.library = types.SimpleNamespace(
+        book_titles=lambda: [("bk1", "[myslug] Some Title")])
     c._manifest = {"myslug": ManifestEntry(
         slug="myslug", title="Some Title", tradition="buddhism",
         canon_status="canon", source_url="http://x")}

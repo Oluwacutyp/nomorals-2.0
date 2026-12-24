@@ -904,8 +904,13 @@ class TutorSession:
                 f"• {skill}: {start:.2f} → {now_v:.2f} {arrow} "
                 f"(BKT P(knows)={bkt_v:.2f}, recall≈{recall:.0%})")
         try:
-            weak = self.mastery.weakest()
-            lines.append(f"• weakest skill: {weak} — that's where we focus next")
+            # Empty mastery has no weakest skill to name — weakest()
+            # defaults to "general" for question generation, but the
+            # report must not dress that default up as a finding.
+            if self.mastery.skills:
+                weak = self.mastery.weakest()
+                lines.append(
+                    f"• weakest skill: {weak} — that's where we focus next")
         except ValueError as exc:
             _log.debug("tutor.report failed", exc_info=True)
         if self.notebook is not None:

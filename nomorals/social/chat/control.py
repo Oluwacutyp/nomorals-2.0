@@ -67,7 +67,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_MENU_COMMANDS",
            "ARENA_LIFE_COMMANDS", "ARENA_EMPIRE_COMMANDS",
            "ARENA_TOURNAMENT_COMMANDS", "ARENA_CARD_COMMANDS",
-           "ARENA_DICE_COMMANDS",
+           "ARENA_DICE_COMMANDS", "ARENA_CARNIVAL_COMMANDS",
+           "ARENA_GUILD_COMMANDS", "ARENA_MOTION_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
@@ -334,6 +335,11 @@ ARENA_CARD_COMMANDS: tuple[str, ...] = (
 ARENA_DICE_COMMANDS: tuple[str, ...] = (
     'arena_dice',
 )
+#: Wave-54 Carnival (8) + Guilds (9) + Motion Cards (2):
+#: public-first multi-tenant, menu-opening, in-room authority.
+ARENA_CARNIVAL_COMMANDS: tuple[str, ...] = ('arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance')
+ARENA_GUILD_COMMANDS: tuple[str, ...] = ('arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board')
+ARENA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -357,7 +363,8 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
     + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
-    + ARENA_DICE_COMMANDS
+    + ARENA_DICE_COMMANDS + ARENA_CARNIVAL_COMMANDS \
+    + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -374,7 +381,8 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     # wave 51: every Card Atelier reply opens its card menu
     *ARENA_CARD_COMMANDS,
     # dice table: every reply opens its stake-button menu
-    *ARENA_DICE_COMMANDS})
+    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -477,7 +485,8 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # wave 51: Card Atelier primaries, public-first
     *ARENA_CARD_COMMANDS,
     # dice table primary, public-first
-    *ARENA_DICE_COMMANDS,
+    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -862,6 +871,10 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
             # + exactly-once enforce at dispatch, expired
             # stake taps land on the leaf and move no money
             return caller_may_run("arena_dice", is_owner)
+        if action.startswith("carnival_"):
+            return caller_may_run("arena_carnival", is_owner)
+        if action.startswith("guild_"):
+            return caller_may_run("arena_guild", is_owner)
         if action.startswith("cup_"):
             # wave 51 dynamic championship tap (back-a-named-
             # entrant / tactic ids are minted per season, not
@@ -1292,6 +1305,25 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_rich_list_card': (0, None),  # /arena_rich_list_card [neon|royal|lagos_pop] · /arena rich_list_card
     'arena_tournament_card': (0, None),  # /arena_tournament_card [neon|royal|lagos_pop] · /arena tournament_card
     'arena_dice': (0, None),  # /arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit] · /arena dice
+    'arena_carnival': (0, None),  # wave54
+    'arena_carnival_pass': (0, None),  # wave54
+    'arena_carnival_stalls': (0, None),  # wave54
+    'arena_carnival_games': (0, None),  # wave54
+    'arena_carnival_shows': (0, None),  # wave54
+    'arena_carnival_quest': (0, None),  # wave54
+    'arena_carnival_board': (0, None),  # wave54
+    'arena_carnival_advance': (0, None),  # wave54
+    'arena_guild': (0, None),  # wave54
+    'arena_guild_found': (0, None),  # wave54
+    'arena_guild_join': (0, None),  # wave54
+    'arena_guild_leave': (0, None),  # wave54
+    'arena_guild_treasury': (0, None),  # wave54
+    'arena_guild_quests': (0, None),  # wave54
+    'arena_guild_war': (0, None),  # wave54
+    'arena_guild_diplomacy': (0, None),  # wave54
+    'arena_guild_board': (0, None),  # wave54
+    'festival_card': (0, None),  # wave54
+    'arena_moment_card': (0, None),  # wave54
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -2904,7 +2936,8 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_EMPIRE_COMMANDS,
     *ARENA_TOURNAMENT_COMMANDS,
     *ARENA_CARD_COMMANDS,
-    *ARENA_DICE_COMMANDS,
+    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -8335,6 +8368,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_tournament_honours', 'arena_tournament_advance',
       'arena_land_card', 'arena_rich_list_card',
       'arena_tournament_card', 'arena_dice',
+      'arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance', 'arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board', 'festival_card', 'arena_moment_card',
       ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
@@ -8680,6 +8714,25 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_rich_list_card': "Rich List card: podium leaderboard — /arena_rich_list_card",
     'arena_tournament_card': "Tournament bracket card — /arena_tournament_card",
     'arena_dice': "Dice table: two-dice picks, disclosed edge — /arena_dice",
+    'arena_carnival': "Arena Carnival — /arena_carnival",
+    'arena_carnival_pass': "Arena Carnival Pass — /arena_carnival_pass",
+    'arena_carnival_stalls': "Arena Carnival Stalls — /arena_carnival_stalls",
+    'arena_carnival_games': "Arena Carnival Games — /arena_carnival_games",
+    'arena_carnival_shows': "Arena Carnival Shows — /arena_carnival_shows",
+    'arena_carnival_quest': "Arena Carnival Quest — /arena_carnival_quest",
+    'arena_carnival_board': "Arena Carnival Board — /arena_carnival_board",
+    'arena_carnival_advance': "Arena Carnival Advance — /arena_carnival_advance",
+    'arena_guild': "Arena Guild — /arena_guild",
+    'arena_guild_found': "Arena Guild Found — /arena_guild_found",
+    'arena_guild_join': "Arena Guild Join — /arena_guild_join",
+    'arena_guild_leave': "Arena Guild Leave — /arena_guild_leave",
+    'arena_guild_treasury': "Arena Guild Treasury — /arena_guild_treasury",
+    'arena_guild_quests': "Arena Guild Quests — /arena_guild_quests",
+    'arena_guild_war': "Arena Guild War — /arena_guild_war",
+    'arena_guild_diplomacy': "Arena Guild Diplomacy — /arena_guild_diplomacy",
+    'arena_guild_board': "Arena Guild Board — /arena_guild_board",
+    'festival_card': "Festival Card — /festival_card",
+    'arena_moment_card': "Arena Moment Card — /arena_moment_card",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",

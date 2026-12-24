@@ -374,8 +374,12 @@ class _LookupRuntimeTests(unittest.TestCase):
             "personal": SimpleNamespace(vault=vault)}
         self.rt._lookup_user_full = lambda uid: {
             "username": "ada_ng", "name": "Ada N."}
-        out = self._lookup("5478650254", "7")
-        assert "+2348099988877 (added via /addcontact" in out
+        import html
+        import unicodedata
+
+        out = unicodedata.normalize(
+            "NFKC", html.unescape(self._lookup("5478650254", "7")))
+        assert "+2348099988877 (added via `/addcontact`" in out
 
     def test_phone_journal_row_for_another_account_ignored(self):
         # A contact_added row naming a DIFFERENT account never

@@ -23,6 +23,7 @@ from typing import Any
 from unittest import mock
 
 from nomorals.accounts.vault import CredentialVault
+from nomorals.core.policy import CapabilitySet
 from nomorals.connectors import GitHubConnector, GitHubError
 from nomorals.storage.db import Database
 from nomorals.tools import services
@@ -244,7 +245,8 @@ class PublicActionsTests(unittest.TestCase):
     def test_service_list_discovers_public_actions(self) -> None:
         registry = ToolRegistry()
         services.register(registry)
-        out = registry.call("service_list", context=SimpleNamespace())
+        out = registry.call("service_list", context=SimpleNamespace(),
+                            capabilities=CapabilitySet.all())
         self.assertTrue(out.ok, out)
         gh = next(s for s in out.value["services"] if s["id"] == "github")
         actions = {a["action"]: a for a in gh["actions"]}
@@ -258,7 +260,8 @@ class PublicActionsTests(unittest.TestCase):
         _route_repo(http)
         registry = ToolRegistry()
         services.register(registry)
-        ctx = SimpleNamespace(capabilities=None, vault=None, db=None)
+        ctx = SimpleNamespace(capabilities=CapabilitySet.all(),
+                              vault=None, db=None)
         with mock.patch(
             "nomorals.connectors.registry.create_connector",
             return_value=conn,
@@ -279,7 +282,8 @@ class PublicActionsTests(unittest.TestCase):
         _route_user(http)
         registry = ToolRegistry()
         services.register(registry)
-        ctx = SimpleNamespace(capabilities=None, vault=None, db=None)
+        ctx = SimpleNamespace(capabilities=CapabilitySet.all(),
+                              vault=None, db=None)
         with mock.patch(
             "nomorals.connectors.registry.create_connector",
             return_value=conn,
@@ -289,8 +293,11 @@ class PublicActionsTests(unittest.TestCase):
                 action="get_repo",
                 params={"full_name": "Oluwacutyp/goldenswing"},
             )
-        self.assertTrue(out.ok, out)
-        self.assertFalse(out.value["ok"], out.value)
+        # The gate refuses before any API call: with no vault the
+        # connector cannot even initialise for a token action, and
+        # the registry surfaces the tool's {ok: False} as Err.
+        self.assertFalse(out.ok, out)
+        self.assertIn("vault", str(out.error).lower())
         # The token action never reached the API: no vault, no connect.
         self.assertEqual(http.calls, [])
 

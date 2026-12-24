@@ -394,6 +394,12 @@ ARENA_CARD_KINDS: frozenset[str] = frozenset(
 #: not yet probed, numbered text works).
 ARENA_DICE_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_DICE_COMMANDS", ()))
+ARENA_CARNIVAL_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_CARNIVAL_COMMANDS", ()))
+ARENA_GUILD_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_GUILD_COMMANDS", ()))
+ARENA_MOTION_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_MOTION_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
@@ -401,7 +407,9 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(
 ARENA_ALL_KINDS: frozenset[str] = \
     ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
     | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
-    | ARENA_CARD_KINDS | ARENA_DICE_KINDS
+    | ARENA_CARD_KINDS | ARENA_DICE_KINDS \
+    | ARENA_CARNIVAL_KINDS | ARENA_GUILD_KINDS \
+    | ARENA_MOTION_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",
@@ -442,6 +450,12 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("visual")
     if kind in ARENA_DICE_KINDS:
         tags.add("arena_dice")
+    if kind in ARENA_CARNIVAL_KINDS:
+        tags.add("arena_carnival")
+    if kind in ARENA_GUILD_KINDS:
+        tags.add("arena_guild")
+    if kind in ARENA_MOTION_KINDS:
+        tags.add("arena_motion"); tags.add("visual")
     if kind in DESIGN_KINDS:
         tags.add("design")
         tags.add("visual")
@@ -1071,6 +1085,13 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("arena_dice", "telegram-public", Verdict.WORKS),
     ("arena_dice", "whatsapp-group", Verdict.DEGRADED),
     ("arena_dice", "whatsapp-self", Verdict.WORKS),
+    ("arena_carnival", "telegram-public", Verdict.WORKS),
+    ("arena_carnival", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_guild", "telegram-public", Verdict.WORKS),
+    ("arena_guild", "whatsapp-group", Verdict.DEGRADED),
+    ("festival_card", "telegram-public", Verdict.DEGRADED),
+    ("festival_card", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_moment_card", "whatsapp-self", Verdict.DEGRADED),
 )
 
 

@@ -1541,11 +1541,15 @@ ARENA_WA_CARD_COMMANDS: tuple[str, ...] = (
 ARENA_WA_DICE_COMMANDS: tuple[str, ...] = (
     'arena_dice',
 )
+ARENA_WA_CARNIVAL_COMMANDS: tuple[str, ...] = ('arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance')
+ARENA_WA_GUILD_COMMANDS: tuple[str, ...] = ('arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board')
+ARENA_WA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
     + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS \
-    + ARENA_WA_DICE_COMMANDS
+    + ARENA_WA_DICE_COMMANDS + ARENA_WA_CARNIVAL_COMMANDS \
+    + ARENA_WA_GUILD_COMMANDS + ARENA_WA_MOTION_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (

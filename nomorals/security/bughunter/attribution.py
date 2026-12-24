@@ -2,9 +2,10 @@
 
 One entry per vendored file, each with its upstream path, its
 vendored path in Devon's tree, its licence, and the SHA-256 of the
-file as read. ``verify_attribution`` recomputes the hashes against
-BOTH the upstream clone on disk and Devon's vendored copy, so
-provenance is checkable at runtime, not a comment. Entries come in
+file as read. ``verify_attribution`` recomputes the hash against
+Devon's vendored copy on every machine and against the upstream
+clone too when it is on disk, so provenance is checkable at
+runtime, not a comment. Entries come in
 two kinds:
 
 * ``upstream`` — a file vendored from elementalsouls/Claude-BugHunter
@@ -58,12 +59,18 @@ def verify_attribution(path: str | Path | None = None, *,
                        ) -> dict[str, Any]:
     """Verify every [[upstream]] and [[devon]] entry.
 
-    Upstream entries are hash-checked against the clone AND against
-    Devon's vendored copy (both must equal the pinned SHA-256);
-    devon entries are checked to exist. An upstream entry carrying
-    ``upstream_sha256`` is adapted (reformatting only): the clone
-    file is checked against ``upstream_sha256`` and the vendored
-    copy against ``sha256``. Returns {verified, failed, skipped}.
+    Upstream entries are hash-checked against Devon's vendored copy
+    (always — the pinned SHA-256 in the TOML is the provenance
+    record, so verification works on any machine, clone or not) and,
+    when the upstream clone is present, against the clone file too.
+    An explicitly passed ``clone_root`` that lacks a file reports it
+    skipped (the caller asked for that cross-check); the default
+    clone simply being absent is not a skip — the vendored pin was
+    still enforced. Devon entries are checked to exist. An upstream
+    entry carrying ``upstream_sha256`` is adapted (reformatting
+    only): the clone file is checked against ``upstream_sha256``
+    and the vendored copy against ``sha256``.
+    Returns {verified, failed, skipped, clone_present}.
     """
     toml_path = Path(path) if path is not None else DEFAULT_ATTRIBUTION_PATH
     if not toml_path.exists():
@@ -78,17 +85,8 @@ def verify_attribution(path: str | Path | None = None, *,
     verified = 0
     failed: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
+    clone_present = clones.is_dir()
     for entry in data["upstream"]:
-        source = clones / entry["file"]
-        if not source.exists():
-            skipped.append({"id": entry["id"],
-                            "reason": f"missing upstream file {source}"})
-            continue
-        clone_sha = entry.get("upstream_sha256", entry["sha256"])
-        if _sha256(source) != clone_sha:
-            failed.append({"id": entry["id"],
-                           "reason": f"hash mismatch for {entry['file']}"})
-            continue
         vendored = repo_root / entry["vendored"]
         if not vendored.exists():
             failed.append({"id": entry["id"],
@@ -99,6 +97,18 @@ def verify_attribution(path: str | Path | None = None, *,
                            "reason": "hash mismatch for vendored "
                                      f"{entry['vendored']}"})
             continue
+        source = clones / entry["file"]
+        if source.exists():
+            clone_sha = entry.get("upstream_sha256", entry["sha256"])
+            if _sha256(source) != clone_sha:
+                failed.append({"id": entry["id"],
+                               "reason": "hash mismatch for "
+                                         f"{entry['file']}"})
+                continue
+        elif clone_root is not None:
+            skipped.append({"id": entry["id"],
+                            "reason": f"missing upstream file {source}"})
+            continue
         verified += 1
     for entry in data.get("devon", []):
         target = repo_root / entry["file"]
@@ -107,7 +117,8 @@ def verify_attribution(path: str | Path | None = None, *,
                            "reason": f"missing Devon file {target}"})
             continue
         verified += 1
-    return {"verified": verified, "failed": failed, "skipped": skipped}
+    return {"verified": verified, "failed": failed,
+            "skipped": skipped, "clone_present": clone_present}
 
 
 def verify_against_clone(clone_root: str | Path | None = None,

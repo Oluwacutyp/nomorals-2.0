@@ -2212,7 +2212,17 @@ class MCPServer:
                         ("result" in msg or "error" in msg):
                     self.handle_client_response(session, msg)
                     continue
-                if concurrency == "sequential" or lanes is None:
+                # Handshake barrier: initialize / discover /
+                # notifications/initialized run inline, in read
+                # order, so the session is established (and its
+                # response emitted) before any later message is
+                # dispatched to a lane — concurrent lanes could
+                # otherwise answer tools/list before initialize.
+                _method = (str(msg.get("method") or "")
+                           if isinstance(msg, dict) else "")
+                if concurrency == "sequential" or lanes is None \
+                        or _method in ("initialize", "server/discover",
+                                       "notifications/initialized"):
                     handle(msg)
                 else:
                     from ..core.lanes import INTERACTIVE, STANDARD

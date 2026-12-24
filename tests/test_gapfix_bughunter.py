@@ -50,17 +50,25 @@ WEAK_FINDING = {
 
 
 def _registry():
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools.registry import ToolRegistry
 
-    registry = ToolRegistry(SimpleNamespace())
+    # Owner context grant: a bare context is deny-closed by design,
+    # so the fixture mirrors the owner Devon runs as.
+    registry = ToolRegistry(
+        SimpleNamespace(capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 
 
 def _call(registry, name, **kwargs):
     # registry.call returns an Outcome, not the dict — unwrap .value
-    # the same way the craftlauncher test does.
+    # the same way the craftlauncher test does. A tool's honest
+    # {ok: False, error: ...} dict is converted by the registry to
+    # Err(tool.error); surface it back in the dict shape.
     outcome = registry.call(name, **kwargs)
+    if getattr(outcome, "ok", True) is False:
+        return {"ok": False, "error": str(outcome.error)}
     if hasattr(outcome, "value"):
         return outcome.value
     return outcome

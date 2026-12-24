@@ -26,8 +26,24 @@ from nomorals.core.progress_events import (
     ProgressTracker,
     bind_tracker,
 )
+import pytest
+
+from nomorals.media.download_failures import forget_url_failure
 from nomorals.media.downloader import MediaDownloader
 from nomorals.media.resolver import ResolvedAudio
+
+_URL = "https://example.invalid/song.mp3"
+
+
+@pytest.fixture(autouse=True)
+def _forget_dead_link_memory():
+    # The dead-link failure memory persists in NM_HOME across
+    # downloads (by design); without isolation an earlier test's
+    # recorded failure refuses a later test's first download
+    # before any attempt is counted.
+    forget_url_failure(_URL)
+    yield
+    forget_url_failure(_URL)
 
 
 def _tracker() -> ProgressTracker:

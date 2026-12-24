@@ -51,9 +51,10 @@ def test_command_index_syncs_with_full_tree():
             if v is sub.choices[action.dest] and k != action.dest)
         live.append((action.dest, aliases, action.help))
     assert live == list(command_index())
-    # Census unchanged: 244 canonical commands, 370 choices w/ aliases.
-    assert len(live) == 244
-    assert len(sub.choices) == 370
+    # Census: 254 canonical commands, 385 choices w/ aliases
+    # (ladder + department commands landed after the wave-5 pin).
+    assert len(live) == 254
+    assert len(sub.choices) == 385
 
 
 def test_shallow_help_byte_identical_to_full():
