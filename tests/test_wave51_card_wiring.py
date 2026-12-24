@@ -8,7 +8,7 @@ transport, no network, no live send.  The old needs_rasterize /
 rasterization_required_for_live flags are replaced by a real
 PNG (png_ready) or a labelled absence — asserted, not assumed.
 Live photo/tap proof with Stephanie remains owed (parity
-degraded).  Arena total 159 -> 162 (+3 card primaries).
+degraded).  Arena total 159 -> 162 (+3 card) -> 163 (+1 dice).
 """
 from __future__ import annotations
 
@@ -112,14 +112,14 @@ class CatalogPinningTests(_ArenaCase):
                 cell["status"],
                 "works" if cell["surface"] == "numbered"
                 else "degraded")
-        # arena totals: 159 before -> 162 after (+3)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 162)
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 162)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 162)
+        # arena totals: 159 -> 162 card -> 163 dice (+1)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 163)
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 163)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 163)
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 162)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 163)
         self.assertEqual(
-            len(departments.all_catalog_entries()), 162)
+            len(departments.all_catalog_entries()), 163)
         for kind in CARD_KINDS:
             self.assertIn(kind, binding.ARENA_MENU_KINDS)
             self.assertIn(kind, control.ARENA_MENU_COMMANDS)
@@ -197,8 +197,10 @@ class CatalogPinningTests(_ArenaCase):
         self.assertEqual(len(cells), 3 * len(wa_routes.WA_ROUTES))
         for kind in CARD_KINDS:
             route = wa_routes.arena_wa_route(kind)
-            self.assertEqual(route["render"],
-                             "buttons_or_list+numbered")
+            # wave 52: PNG photo lane heads the card reply
+            self.assertEqual(
+                route["render"],
+                "photo+caption+buttons_or_list+numbered")
             self.assertIsNotNone(route["route"])
 
 
@@ -344,9 +346,10 @@ class DispatchTests(_ArenaCase):
             self.assertIsNotNone(result.menu, kind)
             self.assertIn(result.menu["kind"],
                           ("buttons", "list"), kind)
+            # wave 52: PNG photo lane heads the card reply
             self.assertEqual(
                 result.wa_route["render"],
-                "buttons_or_list+numbered", kind)
+                "photo+caption+buttons_or_list+numbered", kind)
             self.assertTrue(result.result["delivery"], kind)
             self.assertTrue(all(
                 leg["status"] == "pending"

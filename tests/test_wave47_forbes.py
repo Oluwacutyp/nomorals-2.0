@@ -284,7 +284,7 @@ def test_button_resolution_and_dispatch_specs():
                                 "args": ["books"]}
     dice = handle_rich_list_button("arena:rich_list_dice")
     assert dice["dispatch"]["command"] == "arena_dice"
-    assert dice["target_status"] == "declared_new_intent"
+    assert dice["target_status"] == "existing"  # dice leaf wired
     assert handle_rich_list_button("arena:checkin")["ok"] is False
 
 
@@ -352,7 +352,7 @@ def test_catalog_control_parity_audit():
     assert audit["badges"] == list(BADGE_CODES)
     assert audit["phone_never_rendered"] is True
     assert audit["button_targets"]["rich_list_dice"] == \
-        "declared_new_intent"
+        "existing"  # dice leaf wired
     assert "owed" in audit["live_proof"]
     assert [a["id"] for a in RICH_LIST_ACTIONS] == [
         "rich_list_slots", "rich_list_dice", "rich_list_sportsbook"]

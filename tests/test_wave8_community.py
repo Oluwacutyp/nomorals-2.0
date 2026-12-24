@@ -25,7 +25,9 @@ def test_registry_covers_every_module_and_capability():
     assert reg["uncovered_modules"] == []
     assert reg["unknown_modules_on_disk"] == []
     assert set(reg["modules_on_disk"]) == set(dept.MODULES)
-    assert len(dept.MODULES) == 40  # 39 specialists + department
+    # __init__ + department organ + every specialist module,
+    # incl. member_registry / companion_sync / tenancy.
+    assert len(dept.MODULES) == 44
 
 
 def test_package_all_covers_modules():

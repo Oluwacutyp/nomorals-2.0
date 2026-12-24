@@ -30,8 +30,11 @@ packet``): the photo leg carries the atelier PNG when Pillow is
 present and says ``raster_unavailable`` plainly when it is not.
 The old ``needs_rasterize`` / ``rasterization_required_for_live``
 flags are gone — replaced by an actual render or an explicit
-absence, never a pretend photo.  Live photo/button proof with
-Stephanie on WA/TG remains owed; parity marks it degraded.
+absence, never a pretend photo.  Wave 52 wired the surface
+send lane (``card_photo_lane``: PNG bytes -> media head /
+gateway send_media, exactly-once claim, caption + buttons,
+SVG/text fallback named); live photo/button proof with
+Stephanie on WA/TG remains owed, so parity stays degraded.
 
 Domain naming only: land card, rich-list card, tournament card.
 """
@@ -41,6 +44,9 @@ from typing import Any, Iterable, Sequence
 
 from ..designux.card_atelier import (
     build_card_packet, deliver_card_art, tournament_card_art)
+from .card_photo_lane import (  # noqa: F401  (re-exported seam)
+    CardPhotoLane, card_photo_media_head, deliver_card_photo,
+    photo_lane_note)
 
 __all__ = [
     "CARD_COMMAND_INTENTS", "CARD_KINDS", "CARD_VERBS",
@@ -51,6 +57,8 @@ __all__ = [
     "build_tournament_card_packet", "deliver_card_packet",
     "land_card_actions", "rich_list_card_actions",
     "tournament_card_actions",
+    "CardPhotoLane", "card_photo_media_head",
+    "deliver_card_photo", "photo_lane_note",
 ]
 
 CARD_THEMES = ("neon", "royal", "lagos_pop")
@@ -127,8 +135,10 @@ def control_entries() -> list[dict[str, Any]]:
 
 
 def parity_cells() -> list[dict[str, Any]]:
-    """Kind x surface, no live-proof claims: the PNG packet and
-    buttons are code-rendered (``degraded``) until a real
+    """Kind x surface, no live-proof claims: wave 52 wired
+    the PNG photo send lane code-side (media head -> adapter
+    send_media, exactly-once, caption + buttons, SVG/text
+    fallback), but the cells stay ``degraded`` until a real
     photo/tap is probed with Stephanie; numbered text works."""
     cells = []
     for e in CARD_COMMAND_INTENTS:
@@ -139,8 +149,10 @@ def parity_cells() -> list[dict[str, Any]]:
                           else "degraded",
                 "note": ("numbered caption + picks"
                          if surface == "numbered" else
-                         "atelier PNG packet + buttons rendered; "
-                         "live photo/tap not yet probed")})
+                         "PNG photo send lane wired code-side "
+                         "(exactly-once media head, caption + "
+                         "buttons, SVG/text fallback); live "
+                         "photo/tap not yet probed")})
     return cells
 
 
@@ -151,6 +163,11 @@ def card_integrator_bundle() -> dict[str, Any]:
             "parity": parity_cells(),
             "atelier": atelier_integrator_bundle(),
             "fake_legs": True,
+            "photo_lane": "card_photo_lane wired (wave 52): "
+                          "PNG -> media head/gateway "
+                          "send_media, exactly-once claim, "
+                          "caption + buttons, SVG/text "
+                          "fallback named",
             "live_proof": "owed: card photo + button taps on "
                           "WA/TG with Stephanie"}
 
@@ -312,19 +329,15 @@ def land_card_actions(card: dict[str, Any]) -> list[dict[str, Any]]:
 
 def rich_list_card_actions() -> list[dict[str, Any]]:
     """Slots / Dice / Sportsbook under the rich-list card.
-    Slots and Sportsbook land on existing casino surfaces;
-    Dice is a declared intent with no dice leaf yet, so its tap
-    opens the casino floor and says so — never a dead button
-    pretending a dice game ran."""
+    All three land on live leaves: Slots and Sportsbook on
+    existing casino surfaces, Dice on the dice table."""
     return [
         {"id": "rich_list_slots", "label": "🎰 Slots",
          "command": "arena_casino", "args": "slots",
          "handler": "command", "target_status": "existing"},
         {"id": "rich_list_dice", "label": "🎲 Dice",
-         "command": "arena_casino", "args": "",
-         "handler": "command",
-         "target_status": "declared_new_intent",
-         "note": "no dice leaf yet; opens the casino floor"},
+         "command": "arena_dice", "args": "",
+         "handler": "command", "target_status": "existing"},
         {"id": "rich_list_sportsbook", "label": "🏟 Sportsbook",
          "command": "arena_odds", "args": "books",
          "handler": "command", "target_status": "existing"},

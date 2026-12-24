@@ -5041,9 +5041,14 @@ def env_var_path(env_var: str) -> str | None:
         env_var_path("NM_CHAT_MEDIA_IN_GROUPS") -> "chat.media_in_groups"
         env_var_path("HF_TOKEN") -> "llm.hf_token"
     """
-    # Check explicit map first
+    # Check explicit map first. A ``direct:`` entry names a module
+    # that reads the variable itself — there is no Settings field,
+    # so the config path is None (direct_env_consumer answers the
+    # other question). Returning the direct: marker here made
+    # dead-knob pins (NM_MASTODON_TOKEN) read as mapped settings.
     if env_var in _ENV_MAP:
-        return _ENV_MAP[env_var]
+        target = _ENV_MAP[env_var]
+        return None if target.startswith(_DIRECT_PREFIX) else target
 
     # Strip NM_ prefix if present
     if env_var.startswith("NM_"):

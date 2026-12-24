@@ -103,6 +103,7 @@ __all__ = [
     "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
     "ARENA_LIFE_KINDS", "ARENA_EMPIRE_KINDS",
     "ARENA_TOURNAMENT_KINDS", "ARENA_CARD_KINDS",
+    "ARENA_DICE_KINDS",
     "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "cell_for",
     "status_redirect_message",
@@ -384,10 +385,15 @@ ARENA_EMPIRE_KINDS: frozenset[str] = frozenset(
 #: Wave-51 Championship primaries (every reply menu-opening).
 ARENA_TOURNAMENT_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_TOURNAMENT_COMMANDS", ()))
-#: Wave-51 Card Atelier primaries (every reply menu-opening,
-#: photo packet code-rendered; live photo/tap not probed).
+#: Wave-51 Card Atelier primaries (every reply menu-opening;
+#: wave-52 PNG photo send lane wired code-side, live
+#: photo/tap not probed — cells stay degraded).
 ARENA_CARD_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_CARD_COMMANDS", ()))
+#: Dice table primary (every reply menu-opening; live tap
+#: not yet probed, numbered text works).
+ARENA_DICE_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_DICE_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
@@ -395,7 +401,7 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(
 ARENA_ALL_KINDS: frozenset[str] = \
     ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
     | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
-    | ARENA_CARD_KINDS
+    | ARENA_CARD_KINDS | ARENA_DICE_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",
@@ -434,6 +440,8 @@ def _tags_for(kind: str) -> frozenset[str]:
     if kind in ARENA_CARD_KINDS:
         tags.add("arena_card")
         tags.add("visual")
+    if kind in ARENA_DICE_KINDS:
+        tags.add("arena_dice")
     if kind in DESIGN_KINDS:
         tags.add("design")
         tags.add("visual")
@@ -763,9 +771,13 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "telegram-public", "telegram-personal"):
         return cell(
             Verdict.DEGRADED,
-            "Card Atelier PNG packet + buttons are code-"
-            "rendered; the live photo send/tap on this surface "
-            "is not yet probed with Stephanie",
+            "Card Atelier PNG photo send lane is wired "
+            "code-side (wave 52: packet PNG -> media head -> "
+            "adapter send_media, exactly-once claim per "
+            "message id, caption + bound buttons, SVG/text "
+            "fallback when raster/route fails); the live "
+            "photo send/tap on this surface is not yet probed "
+            "with Stephanie",
             "caption + numbered picks always ride and dispatch "
             "the same leaf; live photo proof owed, never faked "
             "as sent")
@@ -1054,6 +1066,11 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("arena_rich_list_card", "telegram-public",
      Verdict.DEGRADED),
     ("arena_tournament_card", "whatsapp-self", Verdict.WORKS),
+    # dice table reaches the public surfaces (degraded floor
+    # on WA group: live tap not yet probed)
+    ("arena_dice", "telegram-public", Verdict.WORKS),
+    ("arena_dice", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_dice", "whatsapp-self", Verdict.WORKS),
 )
 
 

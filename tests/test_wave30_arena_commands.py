@@ -66,11 +66,11 @@ class CatalogPinningTests(unittest.TestCase):
             list(wa_routes.ARENA_WA_DEPARTMENT_COMMANDS), kinds)
         self.assertEqual(set(parity.ARENA_DEPARTMENT_KINDS),
                          set(kinds))
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 162)  # +19 empire w49, +8 championship +3 card w51
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 162)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 163)  # +19 empire w49, +8 championship +3 card w51, +1 dice
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 163)
         self.assertEqual(len(wa_routes.ARENA_WA_ALL_COMMANDS),
-                         162)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 162)
+                         163)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 163)
         # menu kinds agree across binding/control/parity/WA
         menu = set(departments.DEPARTMENT_MENU_KINDS)
         self.assertEqual(set(binding.DEPARTMENT_MENU_KINDS), menu)
@@ -178,7 +178,7 @@ class CatalogPinningTests(unittest.TestCase):
         cells = wa_routes.arena_wa_all_cells()
         self.assertEqual(
             len(cells),
-            162 * len(wa_routes.WA_ROUTES))  # +19 w49, +11 w51
+            163 * len(wa_routes.WA_ROUTES))  # +19 w49, +11 w51, +1 dice
         self.assertEqual(
             len({(c["command"], c["surface"]) for c in cells}),
             len(cells))

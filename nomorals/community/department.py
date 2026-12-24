@@ -141,19 +141,21 @@ SCHEMA = "nomorals.community.department/v1"
 PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
                  "workstation")
 
-#: Every module in the package (39 specialists + this organ) — the
+#: Every module in the package (specialists + this organ) — the
 #: registry must cover all of them; QA fails on an uncovered module
 #: and on a module file the registry does not know.
 MODULES = (
-    "__init__", "ajo", "audio", "audio_rooms", "bridges", "department",
+    "__init__", "ajo", "audio", "audio_rooms", "bridges",
+    "companion_sync", "department",
     "devon_fm", "digest", "economy_jobs", "events", "failures",
     "fedban", "fedban_global", "federations", "group_conflict",
     "group_economy", "group_exchange", "group_extras", "group_gangs",
     "group_growth", "group_memory", "group_real_estate", "groups",
     "growth", "insights", "liveliness", "media_tools", "meetups",
+    "member_registry",
     "miniapps", "miniapps2", "mirroring", "orchestration", "parties",
     "parties_quick", "party_jobs", "persona", "policy", "registry",
-    "token_economy", "truth_matrix", "welcome_moderation",
+    "tenancy", "token_economy", "truth_matrix", "welcome_moderation",
 )
 
 #: The department's canonical capability set — identical on every
@@ -169,6 +171,7 @@ CAPABILITIES = (
     "growth_insights_liveliness", "orchestration_routing",
     "policy_registry_isolation", "failure_ledger",
     "pipeline_lanes", "learning", "metrics_doctor_qa",
+    "tenancy_principals", "roster_sync_identity",
 )
 
 
@@ -308,10 +311,21 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "Status orchestration, multi-device routing, scheduled "
         "posts and sequences dispatched per target in parallel."),
     Specialist(
+        "member-roster", ("member_registry", "companion_sync"),
+        ("membership_roster", "roster_sync_identity"),
+        ("platform-roster-reconcile", "bot-mtproto-primary",
+         "companion-fallback-consent"),
+        "nomorals.community.member_registry.MemberRegistry",
+        "Every member registered, not only speakers: join/service "
+        "events, roster reconcile, MTProto participant enumeration "
+        "(bot-token primary, companion fallback under consent), "
+        "identity ledger with opt-in announcements, honest "
+        "coverage/unknown labelling."),
+    Specialist(
         "policy-registry", ("__init__", "policy", "registry",
-                            "failures", "truth_matrix"),
+                            "failures", "truth_matrix", "tenancy"),
         ("policy_registry_isolation", "failure_ledger",
-         "metrics_doctor_qa"),
+         "metrics_doctor_qa", "tenancy_principals"),
         ("closed-allowlist", "ast-isolation-gate"),
         "nomorals.community.registry.community_registry",
         "The isolation contract, the closed capability allowlist, "

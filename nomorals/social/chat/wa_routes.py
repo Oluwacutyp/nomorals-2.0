@@ -119,6 +119,8 @@ __all__ = [
     "arena_wa_tournament_cells",
     "ARENA_WA_CARD_COMMANDS",
     "arena_wa_card_cells",
+    "ARENA_WA_DICE_COMMANDS",
+    "arena_wa_dice_cells",
     "arena_wa_route", "arena_wa_cells",
     "arena_wa_department_cells", "arena_wa_all_cells",
     # wave 28 native interactive buttons
@@ -1524,16 +1526,26 @@ ARENA_WA_TOURNAMENT_COMMANDS: tuple[str, ...] = (
 #: Wave-51 Card Atelier primaries on WhatsApp (pinned
 #: against arena.departments CARD_KINDS + control
 #: ARENA_CARD_COMMANDS).  Every reply renders WA
-#: buttons/list + numbered fallback with the card photo
-#: packet in the result; live photo/tap not probed.
+#: buttons/list + numbered fallback; wave 52 wired the PNG
+#: photo send lane (media head -> bridge send_media,
+#: exactly-once, caption + buttons, SVG/text fallback);
+#: live photo/tap not probed, cells stay degraded.
 ARENA_WA_CARD_COMMANDS: tuple[str, ...] = (
     'arena_land_card', 'arena_rich_list_card',
     'arena_tournament_card',
 )
+#: Dice table primary on WhatsApp (pinned against
+#: arena.departments DICE_KINDS + control
+#: ARENA_DICE_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback; live tap not probed.
+ARENA_WA_DICE_COMMANDS: tuple[str, ...] = (
+    'arena_dice',
+)
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
-    + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS
+    + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS \
+    + ARENA_WA_DICE_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
@@ -1556,7 +1568,9 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     # wave 51: every Championship reply opens its menu
     *ARENA_WA_TOURNAMENT_COMMANDS,
     # wave 51: every Card Atelier reply opens its card menu
-    *ARENA_WA_CARD_COMMANDS})
+    *ARENA_WA_CARD_COMMANDS,
+    # dice table: every reply opens its stake-button menu
+    *ARENA_WA_DICE_COMMANDS})
 
 
 def arena_wa_route(command: str, *, chat_kind: str = "group",
@@ -1609,16 +1623,28 @@ def arena_wa_route(command: str, *, chat_kind: str = "group",
             _HEALTH_RANK[_health_of(health, rid)],
             route_by_id(rid).base_latency_ms, rid))
         support = "supported" if candidates else "none"
+    card = kind in ARENA_WA_CARD_COMMANDS
     return {
         "command": kind, "chat_kind": chat_kind,
         "route": candidates[0] if candidates else None,
         "candidates": candidates, "rejected": rejected,
         "support": support,
-        "render": ("buttons_or_list+numbered" if menu
+        # wave 52: card replies head with the PNG photo leg
+        # (send_media image + caption + buttons, exactly-once);
+        # other menu kinds keep buttons/list + numbered
+        "render": ("photo+caption+buttons_or_list+numbered"
+                   if card else
+                   "buttons_or_list+numbered" if menu
                    else "text"),
-        "fallback": "numbered text menu; reply with a number "
-                    "(handle_arena_menu_text dispatches the "
-                    "same leaf a tap would)",
+        "fallback": ("SVG/text card + numbered picks named "
+                     "in the reply when raster/route fails; "
+                     "reply with a number "
+                     "(handle_arena_menu_text dispatches the "
+                     "same leaf a tap would); live photo/tap "
+                     "proof owed" if card else
+                     "numbered text menu; reply with a number "
+                     "(handle_arena_menu_text dispatches the "
+                     "same leaf a tap would)"),
     }
 
 
@@ -1693,8 +1719,33 @@ def arena_wa_tournament_cells() -> tuple[dict[str, Any], ...]:
 
 
 def arena_wa_card_cells() -> tuple[dict[str, Any], ...]:
-    """3 Card Atelier commands x WA routes, same cell law."""
-    return _arena_wa_cells_for(ARENA_WA_CARD_COMMANDS)
+    """3 Card Atelier commands x WA routes, same cell law.
+
+    Wave 52: the PNG photo lane rides the programmable
+    bridges (media head -> send_media image + caption +
+    buttons, exactly-once claim, SVG/text fallback named in
+    the reply) — annotated on the cells, verdict unchanged
+    degraded until a live photo/tap is probed."""
+    cells = []
+    for cell in _arena_wa_cells_for(ARENA_WA_CARD_COMMANDS):
+        cell = dict(cell)
+        if cell["verdict"] == "degraded":
+            cell["reason"] += (
+                "; card PNG photo lane wired code-side "
+                "(send_media image + caption + buttons, "
+                "exactly-once, SVG/text fallback), live "
+                "photo/tap not probed")
+            cell["remedy"] = (
+                "caption + numbered picks always ride; "
+                "photo falls back to the SVG/text card "
+                "named in the reply")
+        cells.append(cell)
+    return tuple(cells)
+
+
+def arena_wa_dice_cells() -> tuple[dict[str, Any], ...]:
+    """1 Dice table command x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_DICE_COMMANDS)
 
 
 def design_wa_cells() -> tuple[dict[str, Any], ...]:

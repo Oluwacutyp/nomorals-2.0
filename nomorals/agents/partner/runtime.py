@@ -18013,6 +18013,8 @@ class PartnerRuntime(
                     # wave 51: 3 Card Atelier primaries
                     "arena_land_card", "arena_rich_list_card",
                     "arena_tournament_card",
+                    # dice table primary
+                    "arena_dice",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -18032,7 +18034,10 @@ class PartnerRuntime(
                 kind, command.tail or arg, _arena_ctx,
                 context=self.context)
             if _arena_res is not None:
-                return self._arena_reply(_arena_res, chat_key)
+                return self._arena_reply(
+                    _arena_res, chat_key,
+                    message_id=str(getattr(
+                        message, "message_id", "") or ""))
 
         # ── self-improvement arena ───────────────────────────────────────────
         if kind == "arena":
@@ -19103,7 +19108,53 @@ class PartnerRuntime(
             message_id=str(getattr(message, "message_id", "")
                            or ""))
 
-    def _arena_reply(self, result: Any, chat_key: str) -> Any:
+    def _arena_card_photo(self, result: Any, chat_key: str,
+                          reply: str, message_id: str = ""):
+        """Wave-52 card photo lane: an atelier packet in the
+        result becomes the reply's media head (PNG photo +
+        caption + bound buttons through _send_control_reply's
+        adapter send_media), claimed exactly once per inbound
+        message id.  Raster unavailable / corrupt / deduped:
+        no media head, and the reply's photo note is rewritten
+        to the lane's honest line (SVG/text fallback named) —
+        the caption + numbered picks always ride either way.
+        No chat key (internal probe) or no packet: unchanged.
+        Never raises; a lane failure keeps the text card."""
+        inner = getattr(result, "result", None) or {}
+        packet = inner.get("card_art") \
+            if isinstance(inner, dict) else None
+        if not packet or not chat_key or not reply:
+            return reply, None
+        try:
+            import re as _re
+
+            from ...arena.card_photo_lane import (
+                card_photo_media_head, photo_lane_note)
+            settings = getattr(getattr(self, "context", None),
+                               "settings", None)
+            home = (getattr(settings, "home_path", None)
+                    or getattr(settings, "home", None))
+            media, leg = card_photo_media_head(
+                packet,
+                surface=str(chat_key).partition(":")[0],
+                chat=str(chat_key), op_id=str(message_id or ""),
+                spool_dir=(str(home) + "/card-photos")
+                if home else None)
+            note = photo_lane_note(leg)
+            reply, swapped = _re.subn(
+                r"🖼 Card photo packet ready \([^)]*\); live "
+                r"photo send not yet probed — caption \+ "
+                r"buttons below work now\.", note, reply)
+            if not swapped:
+                reply = reply.rstrip() + "\n" + note
+            return reply, media
+        except Exception as exc:  # noqa: BLE001 - text card stands
+            _log.warning("arena card photo lane failed, text "
+                         "card fallback: %s", exc)
+            return reply, None
+
+    def _arena_reply(self, result: Any, chat_key: str,
+                     message_id: str = "") -> Any:
         """ArenaResult -> the reply the send lane carries.
 
         Duplicate (redelivered message id): empty reply, and the
@@ -19124,8 +19175,17 @@ class PartnerRuntime(
             _control_deliveries.set(_control_deliveries.get() + 1)
             return ""
         reply = str(getattr(result, "reply", "") or "")
+        # Wave-52: card packet -> PNG photo media head (or the
+        # honest SVG/text note) before any early return, so a
+        # menu-less card reply still carries its photo leg.
+        reply, card_media = self._arena_card_photo(
+            result, chat_key, reply, message_id)
         menu_spec = getattr(result, "menu", None)
         if not menu_spec or not reply:
+            if card_media and reply:
+                from ...social.chat.tgbot_buttons import (
+                    actionable)
+                return actionable(reply, [], media=card_media)
             return reply
         try:
             from ...arena.menus import bind_menu, build_menu
@@ -19174,13 +19234,19 @@ class PartnerRuntime(
                 pairs.append((label,
                               "/" + bound.wire_id(action.id)))
             if not pairs:
-                return reply
+                return actionable(reply, [], media=card_media)
             rows = [pairs[i:i + 2]
                     for i in range(0, len(pairs), 2)]
-            return actionable(reply, rows)
+            return actionable(reply, rows, media=card_media)
         except Exception as exc:  # noqa: BLE001 - numbered fallback
             _log.warning("arena menu bind failed, numbered "
                          "fallback: %s", exc)
+            if card_media:
+                # bind failure loses the buttons, never the
+                # photo: caption + numbered picks ride it
+                from ...social.chat.tgbot_buttons import (
+                    actionable)
+                return actionable(reply, [], media=card_media)
             return reply
 
     def _arena_menu_hook(self, message: ChatMessage) -> Any:
@@ -19284,8 +19350,10 @@ class PartnerRuntime(
                             if tap.reason else
                             "that button didn't go through — "
                             "open /arena_home for a fresh menu.")
-                return self._arena_reply(tap.value,
-                                         message.chat.key)
+                return self._arena_reply(
+                    tap.value, message.chat.key,
+                    message_id=str(getattr(
+                        message, "message_id", "") or ""))
             from ...arena.binding import handle_arena_menu_text
             result = handle_arena_menu_text(
                 text, ctx, context=self.context)
@@ -19298,7 +19366,10 @@ class PartnerRuntime(
                             "yours — open /arena_home for a "
                             "fresh menu.")
                 return None
-            return self._arena_reply(result, message.chat.key)
+            return self._arena_reply(
+                result, message.chat.key,
+                message_id=str(getattr(
+                    message, "message_id", "") or ""))
         except Exception as exc:  # noqa: BLE001 - hook never eats chat
             record_failure(
                 "runtime.PartnerRuntime._arena_menu_hook", exc)

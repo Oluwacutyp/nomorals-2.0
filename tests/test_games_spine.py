@@ -9,7 +9,15 @@ from nomorals.games.invent import (
 from nomorals.games.tournaments import (
     new_tournament, load_tournament, list_tournaments, MatchResult,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
+
+# Bare actor labels mint no grant (deny-closed gate): the owner
+# leg carries the owner grant, the outsider leg exactly the
+# public social.play grant production hands gated chats.
+OWNER = {"actor": "owner", "capabilities": CapabilitySet.all()}
+OUTSIDER = {"actor": "outsider",
+            "capabilities": CapabilitySet.of("social.play")}
 
 
 def _good_design():
@@ -83,40 +91,43 @@ class TestGamesTool:
         return r
 
     def test_list(self, reg):
-        out = reg.call("games", action="list", actor="owner")
+        out = reg.call("games", action="list", **OWNER)
         assert out.ok and out.value["count"] > 30
 
     def test_start_move_state(self, reg):
         chat = "pytest:games1"
         out = reg.call("games", action="start", game="numberguess",
-                       players="pytest", chat=chat, actor="owner")
+                       players="pytest", chat=chat, **OWNER)
         assert out.ok, out.value
         assert out.value["room_id"]
-        out = reg.call("games", action="state", chat=chat, actor="owner")
+        out = reg.call("games", action="state", chat=chat, **OWNER)
         assert out.ok and out.value["game"] == "numberguess"
         out = reg.call("games", action="move", move="50", chat=chat,
-                       name="pytest", actor="owner")
+                       name="pytest", **OWNER)
         assert out.ok
 
     def test_unknown_game(self, reg):
         out = reg.call("games", action="start", game="nosuchgame",
-                       chat="pytest:games2", actor="owner")
-        assert out.ok and not out.value["ok"]
+                       chat="pytest:games2", **OWNER)
+        # The registry lifts the handler's {"ok": False} into a
+        # typed Err naming the unknown game + the real roster.
+        assert not out.ok
+        assert "unknown game 'nosuchgame'" in out.error.message
 
     def test_spectate(self, reg):
         chat = "pytest:games3"
         reg.call("games", action="start", game="wordchain",
-                 players="pytest", chat=chat, actor="owner")
-        out = reg.call("games", action="spectate", chat=chat, actor="owner")
+                 players="pytest", chat=chat, **OWNER)
+        out = reg.call("games", action="spectate", chat=chat, **OWNER)
         assert out.ok and "transcript" in out.value
 
     def test_outsider_can_play(self, reg):
-        out = reg.call("games", action="list", actor="outsider")
+        out = reg.call("games", action="list", **OUTSIDER)
         assert out.ok
 
     def test_tournament_tool(self, reg):
         out = reg.call("games", action="tournament", game="wordchain",
                        players="x,y", name="Pytest Cup", rounds=1,
-                       actor="owner")
+                       **OWNER)
         assert out.ok, out.value
         assert out.value["tournament"]["players"] == ["x", "y"]

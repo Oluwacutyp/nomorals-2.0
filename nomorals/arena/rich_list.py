@@ -44,9 +44,9 @@ the card.  This module is that department, standalone:
   numbered text.  Targets are declared dispatch specs: Slots ->
   ``arena_casino slots`` (the slots floor, not a stake demand),
   Sportsbook -> ``arena_odds books`` (the existing odds books),
-  Dice -> ``arena_dice`` (declared here for the integrator; no
-  dice command exists yet and this module does not pretend
-  otherwise — see :func:`audit_rich_list`).
+  Dice -> ``arena_dice`` (the dice table leaf; declared here,
+  wired in departments/control/parity/WA — see
+  :func:`audit_rich_list`).
 * **Packets + fake legs** — :func:`build_rich_list_packet` returns the
   whole surface (rows, SVG + fingerprint, caption, WA/TG/numbered
   legs).  :func:`deliver_rich_list_packet` sends through an injected
@@ -716,15 +716,15 @@ def rich_list_caption(rows: list[dict[str, Any]], *,
 
 # ── buttons: slots / dice / sportsbook ───────────────────────────
 
-#: Declared dispatch specs.  Dice is a new intent this department
-#: declares; slots/sportsbook land on existing casino surfaces.
+#: Declared dispatch specs.  Dice lands on the dice table
+#: leaf; slots/sportsbook land on existing casino surfaces.
 RICH_LIST_ACTIONS: tuple[dict[str, Any], ...] = (
     {"id": "rich_list_slots", "label": "🎰 Slots",
      "command": "arena_casino", "args": ["slots"],
      "hint": "Slots floor", "target_status": "existing"},
     {"id": "rich_list_dice", "label": "🎲 Dice",
      "command": "arena_dice", "args": [],
-     "hint": "Dice game", "target_status": "declared_new_intent"},
+     "hint": "Dice game", "target_status": "existing"},
     {"id": "rich_list_sportsbook", "label": "🏟 Sportsbook",
      "command": "arena_odds", "args": ["books"],
      "hint": "Odds books", "target_status": "existing"},
@@ -944,12 +944,17 @@ def catalog_entries() -> list[dict[str, Any]]:
                   "land, FX, movement) + Slots/Dice/Sportsbook",
          "department": "arena-rich-list", "handler": "rich_list"},
         {"name": "arena_dice", "aliases": ["dice"],
-         "args": "[stake]", "phase": "24/7", "menu": "casino_home",
+         "args": "[high|low|seven|doubles <stake>|"
+                 "total <2-12> <stake>|rules|audit]",
+         "phase": "24/7", "menu": "dice_home",
          "mutating": True,
-         "blurb": "Dice game (declared by the Rich List card; "
-                  "integrator routes to the casino dice leg)",
-         "department": "arena-casino", "handler": "declared",
-         "target_status": "declared_new_intent"},
+         "blurb": "Dice table: two-dice picks (high/low/seven/"
+                  "doubles/exact total) at disclosed-edge "
+                  "prices, fair-RNG audit, stake buttons",
+         "department": "arena-casino",
+         "handler": "nomorals.arena.departments."
+                    "DepartmentHub.dispatch",
+         "target_status": "existing"},
     ]
 
 

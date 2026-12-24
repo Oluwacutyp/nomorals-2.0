@@ -75,11 +75,11 @@ class CatalogPinningTests(unittest.TestCase):
         self.assertEqual(
             list(wa_routes.ARENA_WA_LIFE_COMMANDS), kinds)
         self.assertEqual(set(parity.ARENA_LIFE_KINDS), set(kinds))
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 162)  # +19 empire w49, +8 championship +3 card w51
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 162)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 162)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 163)  # +19 empire w49, +8 championship +3 card w51, +1 dice
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 163)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 163)
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 162)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 163)
         self.assertIn("arena_life", control.ARENA_MENU_COMMANDS)
         self.assertIn("arena_life", parity.ARENA_MENU_KINDS)
         self.assertIn("arena_life",
@@ -87,7 +87,7 @@ class CatalogPinningTests(unittest.TestCase):
         entries = departments.life_catalog_entries()
         self.assertEqual([e["name"] for e in entries], kinds)
         self.assertEqual(
-            len(departments.all_catalog_entries()), 162)
+            len(departments.all_catalog_entries()), 163)
         for entry in entries:
             self.assertNotIn(
                 entry["verb"], binding.PRESERVED_ARENA_VERBS)

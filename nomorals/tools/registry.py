@@ -5790,7 +5790,9 @@ class ToolRegistry:
                 try:
                     return max(0, int(env))
                 except ValueError:
-                    pass
+                    _log.warning(
+                        "%s=%r is not an integer; ignoring it for "
+                        "batch width", env_name, env)
         settings = getattr(self.context, "settings", None) \
             if self.context is not None else None
         tune = None
@@ -5803,6 +5805,8 @@ class ToolRegistry:
                 from ..core.runtune import build_tune
                 tune = build_tune(settings)
             except Exception:  # noqa: BLE001 - sizing never gates work
+                _log.debug("build_tune failed; batch width falls "
+                           "back to profile sizing", exc_info=True)
                 tune = None
         sizing = getattr(tune, "sizing", None)
         exact = getattr(sizing, "tool_batch_width", None)
@@ -5817,7 +5821,9 @@ class ToolRegistry:
                 continue
             try:
                 cand = val() if callable(val) else val
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - envelope probe is best-effort
+                _log.debug("sizing envelope %r raised; trying the "
+                           "next shape", name, exc_info=True)
                 continue
             if isinstance(cand, dict):
                 scale = cand.get("scale", cand.get("pressure_scale"))
@@ -5845,7 +5851,9 @@ class ToolRegistry:
                     os.environ.get("NM_PROFILE", "").strip())
                 kind = str(getattr(prof, "kind", "") or "").lower()
                 threads = max(2, int(getattr(prof, "cpu", 0) or 0) * 2)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - sizing never gates work
+                _log.debug("resolve_profile failed; batch width "
+                           "falls back to 8 threads", exc_info=True)
                 threads = 8
         # Fallback mirrors runtune SizingEnvelope bases.
         base = {"embedded": 2, "termux": 3, "mobile": 3, "vps": 8,
@@ -6063,7 +6071,9 @@ class ToolRegistry:
                     completed += 1
                     try:
                         results[idx] = fut.result()
-                    except BaseException as exc:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001 - isolation:
+                        # one call's failure never cancels siblings;
+                        # KeyboardInterrupt/SystemExit propagate.
                         errors[idx] = exc
         finally:
             executor.shutdown(wait=True)

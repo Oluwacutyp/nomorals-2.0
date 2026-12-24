@@ -15,6 +15,7 @@ from pathlib import Path
 from nomorals.core.config import (
     PartnerSettings,
     SocialSettings,
+    direct_env_consumer,
     env_var_path,
     load_settings,
 )
@@ -207,8 +208,11 @@ class LoadSettingsChannelConfigTest(unittest.TestCase):
 
 class EnvExampleDocumentationTest(unittest.TestCase):
     """Meta-guard: every variable documented in .env.example (commented or
-    not) must resolve to a real config field. This is the test that would
-    have caught the silently-ignored NM_CHAT_* / NM_PARTNER_PLATFORMS bug."""
+    not) must DO something — resolve to a real config field, or be
+    direct-read by a named module (the doctor's mapped/direct law;
+    env_var_path alone is None for direct keys by design). This is
+    the test that would have caught the silently-ignored NM_CHAT_* /
+    NM_PARTNER_PLATFORMS bug."""
 
     def test_every_documented_variable_resolves(self) -> None:
         example = Path(__file__).resolve().parent.parent / ".env.example"
@@ -223,7 +227,8 @@ class EnvExampleDocumentationTest(unittest.TestCase):
             # a real variable line; guard just in case
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
                 continue
-            if env_var_path(key) is None:
+            if env_var_path(key) is None \
+                    and direct_env_consumer(key) is None:
                 unresolved.append(key)
         self.assertEqual(unresolved, [],
                          f".env.example documents variables that never reach config: {unresolved}")

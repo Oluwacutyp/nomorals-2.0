@@ -76,6 +76,11 @@ __all__ += ["member_registry"]
 # Wave 17 builder K: command/settings/principal truth matrix
 # (decoration audit).  Name only, lazy.
 __all__ += ["truth_matrix"]
+
+# Roster sync + multi-tenant principals: MTProto participant
+# enumeration / identity ledger, per-group tenant isolation.
+# Names only, lazy.
+__all__ += ["companion_sync", "tenancy"]
 # De-duplicate while keeping order (earlier waves named some twice
 # across tiers); __all__ is a surface list, not a set.
 __all__ = list(dict.fromkeys(__all__))

@@ -67,6 +67,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_MENU_COMMANDS",
            "ARENA_LIFE_COMMANDS", "ARENA_EMPIRE_COMMANDS",
            "ARENA_TOURNAMENT_COMMANDS", "ARENA_CARD_COMMANDS",
+           "ARENA_DICE_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
@@ -324,6 +325,15 @@ ARENA_CARD_COMMANDS: tuple[str, ...] = (
     'arena_land_card', 'arena_rich_list_card',
     'arena_tournament_card',
 )
+#: Dice table primary (1) — the Rich List card's declared
+#: intent, now a real leaf: public-first, per-tenant, sparks
+#: on the canonical ledger, disclosed edge, fair-RNG audit.
+#: Bare dice is NOT registered; the ``/arena dice`` namespace
+#: routes through arena.binding + DepartmentHub.  Pinned
+#: against arena.departments.DICE_KINDS + dice bundle by tests.
+ARENA_DICE_COMMANDS: tuple[str, ...] = (
+    'arena_dice',
+)
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -346,7 +356,8 @@ LEGACY_COMMAND_ALIASES.update({
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
-    + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS
+    + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
+    + ARENA_DICE_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -361,7 +372,9 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     # wave 51: every Championship reply opens its dynamic menu
     *ARENA_TOURNAMENT_COMMANDS,
     # wave 51: every Card Atelier reply opens its card menu
-    *ARENA_CARD_COMMANDS})
+    *ARENA_CARD_COMMANDS,
+    # dice table: every reply opens its stake-button menu
+    *ARENA_DICE_COMMANDS})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -463,6 +476,8 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     *ARENA_TOURNAMENT_COMMANDS,
     # wave 51: Card Atelier primaries, public-first
     *ARENA_CARD_COMMANDS,
+    # dice table primary, public-first
+    *ARENA_DICE_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -841,6 +856,12 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
             # ids minted per quote): leaf is the public land
             # card surface; session + quote enforce at dispatch
             return caller_may_run("arena_land_card", is_owner)
+        if action.startswith("dice_"):
+            # dice stake/rules/audit tap (stake ids minted per
+            # session): leaf is the public dice table; session
+            # + exactly-once enforce at dispatch, expired
+            # stake taps land on the leaf and move no money
+            return caller_may_run("arena_dice", is_owner)
         if action.startswith("cup_"):
             # wave 51 dynamic championship tap (back-a-named-
             # entrant / tactic ids are minted per season, not
@@ -1270,6 +1291,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_land_card': (0, None),  # /arena_land_card [district] [count] [neon|royal|lagos_pop] · /arena land_card
     'arena_rich_list_card': (0, None),  # /arena_rich_list_card [neon|royal|lagos_pop] · /arena rich_list_card
     'arena_tournament_card': (0, None),  # /arena_tournament_card [neon|royal|lagos_pop] · /arena tournament_card
+    'arena_dice': (0, None),  # /arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit] · /arena dice
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -2882,6 +2904,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_EMPIRE_COMMANDS,
     *ARENA_TOURNAMENT_COMMANDS,
     *ARENA_CARD_COMMANDS,
+    *ARENA_DICE_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -5313,6 +5336,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_tournament_card [neon|royal|lagos_pop]· /arena tournament_card [neon|royal|lagos_pop]',
                 "example": '/arena tournament_card',
                 "related": "/arena_land_card · /arena_rich_list_card · /arena_tournament_card"},
+    'arena_dice': {"what": "Dice table: two-dice picks (high/low/seven/doubles/exact total) at disclosed-edge prices, fair-RNG audit, stake buttons. Casino department, per-tenant (your group's own world); sparks on the canonical group ledger, house edge disclosed, fair-RNG commit-reveal audit, buttons + numbered text always ride.",
+                "usage": '/arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]· /arena dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]',
+                "example": '/arena dice high 50',
+                "related": "/arena_dice · /arena_casino · /arena_rich_list_card"},
     'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
                 "usage": "/design [identity|card|audit|benchmark|preview] [season]",
                 "example": '/design',
@@ -8292,7 +8319,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_tournament_tactic', 'arena_tournament_bracket',
       'arena_tournament_honours', 'arena_tournament_advance',
       'arena_land_card', 'arena_rich_list_card',
-      'arena_tournament_card',
+      'arena_tournament_card', 'arena_dice',
       ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
@@ -8637,6 +8664,7 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_land_card': "Land card: district plot map, scarcity, your price — /arena_land_card",
     'arena_rich_list_card': "Rich List card: podium leaderboard — /arena_rich_list_card",
     'arena_tournament_card': "Tournament bracket card — /arena_tournament_card",
+    'arena_dice': "Dice table: two-dice picks, disclosed edge — /arena_dice",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",

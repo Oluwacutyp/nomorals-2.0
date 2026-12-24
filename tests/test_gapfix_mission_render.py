@@ -283,12 +283,17 @@ class TestEnsureRenderTickJob:
         sched = _FakeScheduler()
         first = ensure_render_tick_job(sched)
         second = ensure_render_tick_job(sched)
-        assert first is second
+        # ensure_job returns a status dict copy, never the stored
+        # row (slice 59/66 contract) — identity is not promised;
+        # id + status are the idempotence proof.
+        assert first["status"] == "created"
+        assert second["status"] == "unchanged"
+        assert second["id"] == first["id"]
         assert len(sched.jobs) == 1
         assert sched.jobs[0]["name"] == RENDER_JOB
         assert sched.jobs[0]["spec"] == RENDER_SPEC
         stale = ensure_render_tick_job(sched, spec="every 1h")
-        assert stale is not first
+        assert stale["status"] == "updated"
         assert len(sched.jobs) == 1
         assert sched.jobs[0]["spec"] == "every 1h"
 

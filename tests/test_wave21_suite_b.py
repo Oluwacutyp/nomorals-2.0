@@ -184,9 +184,14 @@ def test_fresh_timeout_bisects_in_same_invocation(tmp_path):
         encoding="utf-8")
     out = tmp_path / "campaign"
     plan = suite_shards.build_plan(root, shards=1, chunk_files=0)
+    # Budget must clear interpreter+pytest startup on a loaded box
+    # (parallel campaign shards): at 2s the PASSING leaves timed
+    # out before collection finished and only 1 of 3 passed —
+    # a startup race, not a bisection failure. 10s still times
+    # the 30s sleeper out at every level.
     campaign = suite_shards.run_campaign(
         plan, out, Path(sys.executable), parallel=1, extra_args=[],
-        chunk_timeout=2, deadline_seconds=None, resume=False)
+        chunk_timeout=10, deadline_seconds=None, resume=False)
     assert campaign["complete"] is False
     assert campaign["totals"]["passed"] == 3
     assert campaign["slow_files"][0]["file"] == "tests/test_sleep.py"

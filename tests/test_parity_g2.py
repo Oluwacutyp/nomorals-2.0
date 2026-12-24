@@ -177,7 +177,14 @@ class FakeTelegramAdapter:
     def __init__(self):
         self.created: list[tuple] = []
         self.left: list[str] = []
+        self.sent: list[tuple] = []
         self.create_error = ""
+
+    def send(self, chat, text, **kwargs):
+        # Private-lane delivery leg: personal answers from a group
+        # land in the owner's DM, recorded here.
+        self.sent.append((getattr(chat, "chat_id", chat), text))
+        return SimpleNamespace(ok=True, message_id="TG-TEST-1")
 
     def start(self, handler):
         self._handler = handler
@@ -269,8 +276,14 @@ def rig(tmp_path_factory):
     bridge.close()
 
 
-def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
+def _op(rig, text, *, platform="whatsapp",
+        chat_id=f"{OWNER}@s.whatsapp.net",
         kind=ChatKind.DM, title="", sender_id=None, mid=""):
+    # Owner commands default to the owner's SELF-CHAT: typed in a
+    # contact DM (PN_POSTER) or a group, a personal command's
+    # answer is private-laned with only a pointer in place — the
+    # direct-reply pins below are self-chat law. Group-origin
+    # legs pass chat_id/kind explicitly and pin the pointer.
     if sender_id is None:
         sender_id = OWNER if platform == "whatsapp" else TG_OWNER
     chat = ChatRef(platform=platform, chat_id=chat_id,
@@ -282,6 +295,12 @@ def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
         ts=MIDDAY_TS, meta={"owner_command": True})
     return rig["runtime"].handle_control(
         text, chat.key, message=msg)
+
+
+def _wa_private_texts(rig):
+    """Texts the bridge was asked to send (private-lane legs)."""
+    return [str(c.get("text") or c.get("body") or "")
+            for c in rig["bridge"].cmds("send")]
 
 
 def _journal_rows(rig, account_id):
@@ -434,13 +453,14 @@ def test_joinlink_invalid_link_is_a_different_line(rig):
 
 def test_joinlink_usage_no_traffic(rig):
     # A bare /joinlink is answered by the catalog's arity
-    # layer (the command takes 1+ arguments) with a pointer to
-    # /help — before any handler or wire traffic.
+    # layer (the command takes 1+ arguments) with usage + the
+    # next-message capture offer — before any handler or wire
+    # traffic.
     bridge = rig["bridge"]
     before = len(bridge.cmds("group_join_link"))
     reply = _op(rig, "/joinlink")
     assert "needs 1 argument" in reply
-    assert "/help joinlink" in reply
+    assert "Usage: /joinlink" in reply
     assert len(bridge.cmds("group_join_link")) == before
 
 
@@ -463,7 +483,12 @@ def test_leave_wa_group_here(rig):
     before = len(bridge.cmds("group_leave"))
     reply = _op(rig, "/leave", chat_id=GROUP, kind=ChatKind.GROUP,
                 title=GROUP_SUBJECT)
-    assert reply == f"left {GROUP_SUBJECT}."
+    # Personal command from a group: the room gets the pointer,
+    # the real answer lands in the owner's private lane.
+    assert "private lane" in reply
+    assert wait_for(lambda: any(
+        f"left {GROUP_SUBJECT}." in t
+        for t in _wa_private_texts(rig)))
     assert wait_for(lambda: len(bridge.cmds("group_leave")) > before)
     assert bridge.cmds("group_leave")[-1]["chat"] == GROUP
     assert "chat_left" in _journal_kinds(rig, rig["rec"].id)
@@ -493,7 +518,9 @@ def test_leave_owner_stop_halts(rig):
         before = len(bridge.cmds("group_leave"))
         reply = _op(rig, "/leave", chat_id=GROUP,
                     kind=ChatKind.GROUP, title=GROUP_SUBJECT)
-        assert "standing stop" in reply
+        assert "private lane" in reply
+        assert wait_for(lambda: any(
+            "standing stop" in t for t in _wa_private_texts(rig)))
         assert len(bridge.cmds("group_leave")) == before
     finally:
         rig["sup"].registry.set_owner_stopped("whatsapp", False)
@@ -528,8 +555,8 @@ def test_newgroup_wrong_surface_names_its_home(rig):
 
 
 def test_newchannel_usage(rig):
-    # Bare /newchannel: the arity layer answers with the /help
-    # pointer, exactly like /joinlink — nothing is created.
+    # Bare /newchannel: the arity layer answers with usage,
+    # exactly like /joinlink — nothing is created.
     created_before = list(rig["tg"].created)
     reply = _op(rig, "/newchannel", platform="telegram",
                 chat_id=TG_OWNER, kind=ChatKind.DM)
@@ -555,7 +582,10 @@ def test_leave_tg_group(rig):
                 chat_id=TG_GROUP, kind=ChatKind.GROUP,
                 title="Some Channel")
     assert rig["tg"].left == [TG_GROUP]
-    assert reply == "left Some Channel."
+    # Pointer in the room; the answer in the owner's TG DM.
+    assert "private lane" in reply
+    assert any("left Some Channel." in text
+               for _chat, text in rig["tg"].sent)
     assert "chat_left" in _journal_kinds(rig, rig["tg_rec"].id)
 
 

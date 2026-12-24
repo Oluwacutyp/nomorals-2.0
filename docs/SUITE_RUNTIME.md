@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-51 working tree
-- **Test files:** 2,908 (`tests/test_*.py`)
-- **Test functions:** 59,181 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-52 working tree
+- **Test files:** 2,911 (`tests/test_*.py`)
+- **Test functions:** 59,213 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,745,942 non-blank, non-comment lines across 6,961 files (1,842,690 lines in `nomorals/` across 4,010 files)
+- **Python in repo :** 2,748,203 non-blank, non-comment lines across 6,966 files (1,843,990 lines in `nomorals/` across 4,012 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -969,3 +969,10 @@ namespace separated from tests' own `home`. New queue 45
 (browser_solved/wave21, smallmodels sklearn/wave8/contentops/
 registry, parity_g2/games_spine, mission_render, caps_slice30).
 Details: `docs/WAVE51_SUITE.md`.
+
+## Wave-52 — queue 45 root-fixed + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** 72/156 chunks,
+1,047/2,279 files, executed 22,095, passed 21,526, failed 367,
+errors 28, skipped 174. Queue 45 root-fixed. Details:
+`docs/WAVE52_SUITE.md`.

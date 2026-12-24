@@ -254,7 +254,11 @@ def test_restore_helper_returns_zero_without_adder(tmp_path):
 
 def test_takeover_resolution_saves_and_audits_without_values(tmp_path):
     store = _store(tmp_path)
-    mgr = TakeoverManager(TakeoverConfig(wait_timeout_s=30),
+    # Public base configured: without it the manager refuses to
+    # issue a loopback link at all (H-28 fail-loud gate).
+    mgr = TakeoverManager(
+        TakeoverConfig(wait_timeout_s=30,
+                       base_url="https://takeover.example.test"),
                           data_dir=tmp_path, session_store=store)
     tab = FakeTab(CF_HTML)
     tab.jar = [dict(CLEARANCE)]
@@ -284,7 +288,9 @@ def test_takeover_resolution_saves_and_audits_without_values(tmp_path):
 
 def test_takeover_still_blocked_saves_nothing(tmp_path):
     store = _store(tmp_path)
-    mgr = TakeoverManager(TakeoverConfig(wait_timeout_s=1),
+    mgr = TakeoverManager(
+        TakeoverConfig(wait_timeout_s=1,
+                       base_url="https://takeover.example.test"),
                           data_dir=tmp_path, session_store=store)
     tab = FakeTab(CF_HTML)
     tab.jar = [dict(CLEARANCE)]

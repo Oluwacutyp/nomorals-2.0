@@ -358,8 +358,13 @@ class TestApplyEffect:
         c1, _ = two_clips
         params: dict = {}
         kw: dict = {}
-        if effect == "beat_pulse":
-            params["beats"] = [0.5]
+        if effect in ("beat_pulse", "drop_flash"):
+            params["beats"] = [0.5, 1.0, 1.5]
+        if effect == "caption_pop":
+            params["words"] = [{"text": "Watch", "start": 0.0,
+                                "end": 0.5},
+                               {"text": "this", "start": 0.5,
+                                "end": 1.0}]
         if effect == "flash":
             params["time"] = 0.5
         if effect == "ken_burns":

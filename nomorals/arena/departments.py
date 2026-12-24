@@ -69,6 +69,7 @@ from ..community.group_economy import canonical_member_key
 from .card_delivery import CARD_COMMAND_INTENTS
 from .careers import CAREER_COMMAND_INTENTS, CareerBook
 from .casino import CasinoEngine
+from .dice import DICE_COMMAND_INTENTS, DiceTable, parse_dice_args
 from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
                      dispatch_combat)
 from .justice import Justice
@@ -109,6 +110,10 @@ __all__ = [
     # surfaces stay pinned as their own)
     "CARD_INTENTS", "CARD_KINDS", "CARD_VERBS",
     "CARD_MENU_KINDS", "card_catalog_entries",
+    # Dice table primary (separate tuple; prior surfaces
+    # stay pinned as their own)
+    "DICE_INTENTS", "DICE_KINDS", "DICE_VERBS",
+    "DICE_MENU_KINDS", "dice_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -203,8 +208,8 @@ _JUSTICE_INTENTS = (
 
 _MARKET_INTENTS = (
     _intent("arena_casino", ["casino"],
-            "[slots|odds|crash|stats|rules|limits|exclude]",
-            "Casino floor menu: slots, crash, odds books",
+            "[slots|dice|odds|crash|stats|rules|limits|exclude]",
+            "Casino floor menu: slots, dice, crash, odds books",
             "arena-casino", menu="casino_home",
             menu_opening=True),
     _intent("arena_slots", ["slots2"], "<stake>",
@@ -487,6 +492,37 @@ assert not (set(CARD_KINDS) & set(TOURNAMENT_KINDS)), \
     "card primary collides with a tournament primary"
 
 
+# ── Dice table catalog ───────────────────────────────────────
+# The one dice primary the Rich List card declared, imported
+# from dice.py's declaration so the catalog cannot drift.
+# Mutating and menu-opening: every reply carries stake buttons
+# + numbered text; money settles on the casino house/ledger
+# (DiceTable composes CasinoEngine).  Bare "dice" resolves
+# only in the /arena namespace (binding._DICE_VERBS).
+DICE_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _intent(e["name"], e["aliases"], e["args"], e["blurb"],
+            "arena-casino", phase=e["phase"],
+            menu=e["menu"], mutating=True, menu_opening=True)
+    for e in DICE_COMMAND_INTENTS)
+DICE_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in DICE_INTENTS)
+DICE_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in DICE_INTENTS)
+DICE_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in DICE_INTENTS if e["menu_opening"])
+assert DICE_KINDS == ("arena_dice",)
+assert not (set(DICE_KINDS) & set(DEPARTMENT_KINDS)), \
+    "dice primary collides with a department primary"
+assert not (set(DICE_KINDS) & set(LIFE_KINDS)), \
+    "dice primary collides with a life primary"
+assert not (set(DICE_KINDS) & set(EMPIRE_KINDS)), \
+    "dice primary collides with an empire primary"
+assert not (set(DICE_KINDS) & set(TOURNAMENT_KINDS)), \
+    "dice primary collides with a tournament primary"
+assert not (set(DICE_KINDS) & set(CARD_KINDS)), \
+    "dice primary collides with a card primary"
+
+
 def department_catalog_entries() -> list[dict[str, Any]]:
     """Wave-29 department intents as integrator catalog data,
     same shape as ``commands.catalog_entries``."""
@@ -574,15 +610,34 @@ def card_catalog_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def dice_catalog_entries() -> list[dict[str, Any]]:
+    """Dice table intent as integrator catalog data, same
+    shape as ``department_catalog_entries``."""
+    entries = []
+    for e in DICE_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
-    Championship 8 + Card Atelier 3, one catalog."""
+    Championship 8 + Card Atelier 3 + Dice table 1, one
+    catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
             + empire_catalog_entries()
             + tournament_catalog_entries()
-            + card_catalog_entries())
+            + card_catalog_entries()
+            + dice_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -609,6 +664,11 @@ for _e in CARD_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in DICE_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (docs/WAVE49_NAMING.md).
@@ -625,7 +685,7 @@ _BY_TOKEN.setdefault("forbes", "arena_rich_list")
 _BY_NAME = {e["name"]: e
             for e in DEPARTMENT_INTENTS + LIFE_INTENTS
             + EMPIRE_INTENTS + TOURNAMENT_INTENTS
-            + CARD_INTENTS}
+            + CARD_INTENTS + DICE_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -671,6 +731,7 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
     "casino_home": ("🎰 Casino", (
         ("casino", "🎰 Casino floor", "arena_casino", ""),
         ("slots", "🎰 Slots", "arena_slots", ""),
+        ("dice", "🎲 Dice", "arena_dice", ""),
         ("odds", "📊 Odds books", "arena_odds", ""),
         ("crash", "📈 Crash", "arena_crash", ""),
         ("rich_list", "💰 Rich List", "arena_rich_list", ""),
@@ -736,6 +797,20 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
          "arena_empire_council", ""),
         ("empire_home", "🌍 Empire home", "arena_empire", ""),
     )),
+    # Dice table home — static fallback ids; live replies
+    # carry the table's dynamic stake actions (dice_<pick>_
+    # <stake>) with the same dice_rules/dice_audit ids.
+    "dice_home": ("🎲 Dice table", (
+        ("dice", "🎲 Dice table", "arena_dice", ""),
+        ("dice_rules", "📜 Dice rules & prices",
+         "arena_dice", "rules"),
+        ("dice_audit", "🔎 Fair-RNG audit",
+         "arena_dice", "audit"),
+        ("casino", "🎰 Casino floor", "arena_casino", ""),
+        ("rich_list_card", "💰 Rich List card",
+         "arena_rich_list_card", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
     # wave 51: Championship home — static fallback ids; live
     # replies carry the hall's dynamic actions (enter/back a
     # named entrant/tactic) with the same cup_* ids.
@@ -777,6 +852,7 @@ _MENU_FOR = {
     **{kind: "empire_home" for kind in EMPIRE_KINDS},
     **{kind: "tournament_home" for kind in TOURNAMENT_KINDS},
     **{kind: "markets_home" for kind in CARD_KINDS},
+    **{kind: "dice_home" for kind in DICE_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -795,11 +871,19 @@ DEPARTMENT_ACTIONS.setdefault(
 # session-bound: land-card buy ids are quote-scoped, not here).
 for _aid, _target in {
         "rich_list_slots": ("arena_casino", "slots"),
-        "rich_list_dice": ("arena_casino", ""),
+        "rich_list_dice": ("arena_dice", ""),
         "rich_list_sportsbook": ("arena_odds", "books"),
         "card_tournament_refresh": ("arena_tournament_card", ""),
 }.items():
     DEPARTMENT_ACTIONS.setdefault(_aid, _target)
+# Dice stake buttons are session-bound money taps: minted in
+# a live dice session they roll; after expiry the same id
+# lands on the dice leaf with fresh buttons and moves no
+# money (never a dead tap, never a surprise stake).
+for _pick in ("high", "low", "seven", "doubles"):
+    for _stake in (10, 50, 100, 500):
+        DEPARTMENT_ACTIONS.setdefault(
+            f"dice_{_pick}_{_stake}", ("arena_dice", ""))
 for _aid, _target in list(DEPARTMENT_ACTIONS.items()):
     if _aid.startswith("empire_"):
         DEPARTMENT_ACTIONS.setdefault(
@@ -993,6 +1077,11 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_land_card": (("explore", "land", False),),
     "arena_rich_list_card": (("markets", "markets", False),),
     "arena_tournament_card": (("explore", "tournament", False),),
+    # Dice table: a roll banks casino like slots/crash; the
+    # subverb law in department_quest_events keeps home/rules/
+    # audit reads explore-only.
+    "arena_dice": (("casino", "casino", True),
+                   ("explore", "casino", True)),
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -1061,6 +1150,12 @@ def department_quest_events(
                  "mutating": True, "command": name},
                 {"event": "explore", "amount": 1,
                  "source": "vault", "mutating": True,
+                 "command": name}], None
+    if name == "arena_dice" and sub not in (
+            "high", "low", "seven", "doubles", "total",
+            "roll"):
+        return [{"event": "explore", "amount": 1,
+                 "source": "casino", "mutating": False,
                  "command": name}], None
     if name == "arena_odds" and sub == "bet":
         return [{"event": "casino", "amount": 1,
@@ -1208,6 +1303,9 @@ class DepartmentHub:
                 balance=hooks["balance"])
             self.tournament = self._standalone_tournament(ov)
         self.empire = self._standalone_empire(ov)
+        # Dice table composes the one casino (house, limits,
+        # RNG epoch, receipts) whichever path built it.
+        self.dice = ov.get("dice") or DiceTable(self.casino)
         self._load_books()
         self._load_sessions()
 
@@ -3612,7 +3710,7 @@ class DepartmentHub:
                 return self._usage("arena_casino")
             result = self.casino.fund_house(
                 tenant, amount, role=role, now=now, op_id=op_id)
-        elif sub in ("slots", "odds", "crash"):
+        elif sub in ("slots", "odds", "crash", "dice"):
             return self.dispatch(
                 f"arena_{sub}", tenant, member, argv[1:],
                 role=role, op_id=op_id, now=now)
@@ -3724,6 +3822,68 @@ class DepartmentHub:
         return self._wrap("📈 Crash", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="casino_home")
+
+    def _cmd_dice(self, tenant, member, argv, *, role, op_id,
+                  now):
+        """Dice leaf: home/rules/audit reads and stake rolls on
+        the casino house/ledger.  Every reply opens the dice
+        menu (stake buttons + numbered, tenant+member-bound
+        session); usage/refusals answer in words with buttons,
+        never silent, never a guessed stake."""
+        parsed = parse_dice_args(argv)
+        if parsed["unknown"]:
+            out = self._usage("arena_dice")
+            result = dict(out["result"])
+            result["unknown"] = parsed["unknown"]
+            body = out["reply"] + (
+                "\nUnknown: " + " ".join(parsed["unknown"]))
+            return self._dice_reply(tenant, member, now,
+                                    body=body, result=result)
+        action = parsed["action"]
+        if action == "roll":
+            stake = _amount(parsed["stake"])
+            if stake is None:
+                return self._usage("arena_dice")
+            result = self.dice.roll(
+                tenant, member, parsed["pick"], stake,
+                now=now, op_id=op_id)
+        elif action == "rules":
+            result = self.dice.rules(tenant, now=now)
+        elif action == "audit":
+            result = self.dice.audit(tenant, member, now=now)
+        elif action == "reveal":
+            result = self.casino.reveal_epoch(
+                tenant, parsed["epoch"], now=now, op_id=op_id)
+            if result.get("ok"):
+                result = dict(result)
+                result["text"] = (
+                    f"🔎 Epoch {result['epoch']} seed revealed: "
+                    f"{result['seed']}\nEvery dice roll that "
+                    "day recomputes from tenant|member|dice|"
+                    "nonce (blocks 0/1).")
+        elif action == "stats":
+            result = self.casino.stats(tenant, member, now=now)
+        else:
+            result = self.dice.home(tenant, member, now=now)
+        result = dict(result)
+        actions = result.pop("actions", None)
+        body = str(result.get("text") or "") or _humanize(
+            "🎲 Dice table", result)
+        return self._dice_reply(tenant, member, now, body=body,
+                                result=result, actions=actions)
+
+    def _dice_reply(self, tenant, member, now, *, body, result,
+                    actions=None):
+        from .dice import dice_actions
+        opened = self._open_menu(
+            tenant, member, "dice_home", "", now,
+            actions=actions or dice_actions(),
+            title="🎲 Dice table")
+        result.update(opened)
+        reply = (body + "\n\n" + opened["numbered"]).strip()
+        return {"ok": bool(result.get("ok", True)),
+                "command": "arena_dice", "result": result,
+                "reply": reply, "notify": []}
 
     def _cmd_rich_list(self, tenant, member, argv, *, role, op_id,
                     now):
@@ -4035,6 +4195,12 @@ class DepartmentHub:
                     cmd[0], tenant, member,
                     cmd[1].split() if cmd[1] else [],
                     role=role, op_id=op_id, now=now)
+            if action_id.startswith("dice_"):
+                # expired session-bound stake tap: land on the
+                # dice leaf with fresh buttons, move no money
+                return self.dispatch(
+                    "arena_dice", tenant, member, [],
+                    role=role, op_id=op_id, now=now)
             if action_id.startswith("land_"):
                 return self._land_action(
                     action_id, tenant, member, role=role,
@@ -4100,7 +4266,8 @@ class DepartmentHub:
         if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
                 or command in EMPIRE_KINDS \
                 or command in TOURNAMENT_KINDS \
-                or command in CARD_KINDS:
+                or command in CARD_KINDS \
+                or command in DICE_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller
