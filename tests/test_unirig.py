@@ -374,7 +374,7 @@ def test_models_command_dispatches_unirig(monkeypatch):
     mp = _modelsprov()
     calls: list[list[str]] = []
 
-    def _fake_provision(wanted):
+    def _fake_provision(wanted, **_kw):  # context/progress/cancel ride along
         calls.append(list(wanted))
         return {"ok": True, "box": dict(BIG_LINUX_BOX),
                 "backends": {"unirig": {"ok": True, "status": "installed",

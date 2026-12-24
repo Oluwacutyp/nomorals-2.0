@@ -10874,6 +10874,27 @@ def _parse_cached(command: str | None,
     return namespace
 
 
+def _global_json_requested(args: Sequence[str]) -> bool:
+    """``nm --json <command>``: the global flag precedes the
+    command token. Every subparser re-declares ``--json`` with
+    default False, which clobbered the global value during the
+    parse (wave-36 queue: ``--json doctor`` printed prose)."""
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if not token.startswith("--"):
+            return False  # the command token: globals end here
+        matched = _match_global(token)
+        if matched is None:
+            return False
+        if matched == "--json":
+            return True
+        if matched in _GLOBAL_VALUE_OPTS and "=" not in token:
+            i += 1  # skip the option's value too
+        i += 1
+    return False
+
+
 def parse_cli_args(argv: Sequence[str] | None = None
                    ) -> argparse.Namespace:
     """Parse ``nm`` arguments on the fast boot path.
@@ -10888,5 +10909,9 @@ def parse_cli_args(argv: Sequence[str] | None = None
     args = list(sys.argv[1:] if argv is None else argv)
     command = _scan_command(args)
     if command == "":
-        return _parser().parse_args(args)
-    return _parse_cached(command, args)
+        namespace = _parser().parse_args(args)
+    else:
+        namespace = _parse_cached(command, args)
+    if _global_json_requested(args):
+        namespace.json = True
+    return namespace

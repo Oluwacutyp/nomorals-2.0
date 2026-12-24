@@ -150,9 +150,19 @@ class BenchmarkDB:
         )
 
     # ── scoring ──────────────────────────────────────────────────────────────
+    def _drain_writes(self) -> None:
+        """Read-your-writes: async ``record`` hands rows to the DB
+        agent; a read that races it undercounts (wave-36 queue:
+        cost_per_task saw 3 of 4 successes, leaderboard lost a
+        model). Drain first — idle queues return at once."""
+        drain = getattr(self.db, "drain", None)
+        if drain is not None:
+            drain()
+
     def samples(
         self, model_id: str, capability: Capability | str = "", limit: int = SCORE_WINDOW
     ) -> list[dict[str, Any]]:
+        self._drain_writes()
         cap = capability.value if isinstance(capability, Capability) else str(capability)
         sql = ("SELECT latency_s, success, memory_mb, source, created_at "
                "FROM model_benchmarks WHERE model_id = ?")
@@ -184,6 +194,7 @@ class BenchmarkDB:
         ids = list(dict.fromkeys(model_ids))
         if not ids:
             return {}
+        self._drain_writes()
         cap = capability.value if isinstance(capability, Capability) else str(capability)
         placeholders = ", ".join("?" for _ in ids)
         sql = ("SELECT model_id, latency_s, success, memory_mb, source, created_at "
@@ -257,6 +268,7 @@ class BenchmarkDB:
         return self.summary_rows(model_id, rows)
 
     def models(self) -> list[str]:
+        self._drain_writes()
         with self._lock:
             return [r["model_id"] for r in
                     self.db.query("SELECT DISTINCT model_id FROM model_benchmarks")]

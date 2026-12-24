@@ -728,7 +728,9 @@ class LeadsSweepTests(unittest.TestCase):
         ev = CommentEvent(platform="instagram", post_id="post1",
                           commenter="ada", commenter_contact="ada_ig",
                           text="VAULT please!")
-        results = handle_comment(self.store, ev)
+        # Honesty rule: no sender = nothing sent, not "dmed".
+        results = handle_comment(
+            self.store, ev, dm_sender=lambda *a: True)
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0]["dmed"])
         self.assertIn("check your DMs", results[0]["public_reply"])
@@ -741,7 +743,7 @@ class LeadsSweepTests(unittest.TestCase):
         ev = CommentEvent(platform="instagram", post_id="post9",
                           commenter="bo", commenter_contact="bo_ig",
                           text="PLAN!")
-        handle_comment(self.store, ev)
+        handle_comment(self.store, ev, dm_sender=lambda *a: True)
         stats = self.store.funnel_stats(trig.trigger_id)
         self.assertEqual(stats["keyword"], "PLAN")
         self.assertEqual(stats["comments"], 1)

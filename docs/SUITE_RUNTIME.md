@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-35 working tree (counts re-derived by wave-33 integrator)
-- **Test files:** 2,835 (`tests/test_*.py`)
-- **Test functions:** 58,218 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-36 working tree
+- **Test files:** 2,838 (`tests/test_*.py`)
+- **Test functions:** 58,282 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,675,030 non-blank, non-comment lines across 6,836 files (1,791,536 lines in `nomorals/` across 3,958 files)
+- **Python in repo:** 2,679,577 non-blank, non-comment lines across 6,843 files (1,795,063 lines in `nomorals/` across 3,962 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -826,3 +826,31 @@ failures/errors: **not green, not claimed green.**
 Status: **NOT GREEN — campaign INCOMPLETE.** Snapshot 8931a8bd, 3/112 chunks, executed 1,544, passed 1,525, failed 18, skipped 1. Queue 18/18 root-fixed incl parity media-delivered false-bug product fix. Details docs/WAVE34_SUITE_A.md. Census 58,218 test functions / 2,835 test files.
 
 Wave35: NOT GREEN incomplete. 6/138 chunks, executed 2,382 passed 2,323 failed 46 queue 46/46 root-fixed. Census 58,218 test functions / 2,835 test files. docs/WAVE35_SUITE.md
+
+## Wave-36 — campaign slice + queue 46 root-fixed (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `734b7d26`
+(wave 35). Advance-not-replay todo (wave-35 todo − 112 executed
++ 3 new wave-35 files = 2,543 files) on a snapshot at
+`~/workspace/suite-runs-w36/`: 11/174 chunks, 154/2,543 files,
+executed 3,393, passed 3,233, failed 46, errors 0, skipped 114,
+wall 839 s, exit 2 INCOMPLETE (`--shards 6 --parallel 3
+--chunk-files 15 --chunk-timeout 600 --deadline-seconds 720`).
+
+Queue 46/46 addressed: product fixes — gateway `**kwargs`
+adapters receive authored buttons/kwargs again, broadcast
+`stop_on` abort honoured at pace 0, `/room` community root
+aligned with `/cgroup`, scheduler lane-starvation inline
+fallback (+ lanes partial-start cleanup), benchmark
+read-your-writes drain, global `nm --json <command>` honoured;
+harness/stale-pin root fixes for the rest, 6 named
+cryptography-extra skips, marketing/vcpu load-only named.
+Verification: 17 queue files, 411 collected, 402 passed,
+6 skipped, 3 marketing wall-clock timing failures under load
+(file passes 21/21 alone). Details: `docs/WAVE36_SUITE.md`.
+Resume: `scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w36/campaign --files-from
+~/workspace/suite-runs-w36/files-todo.txt --shards 6 --parallel 3
+--chunk-files 15 --chunk-timeout 600 --resume`. Until a campaign
+lands complete executed == collected with zero failures/errors:
+**not green, not claimed green.**

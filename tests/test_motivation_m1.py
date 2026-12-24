@@ -404,7 +404,10 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(adapter.calls), 1)
         text, kw = adapter.calls[0]
         self.assertEqual(kw.get("parse_mode"), "HTML")
-        self.assertIn("<b>🌙 Evening motivation", text)
+        # Themed SYSTEM banner (design sweep): styled title line,
+        # then the plain window line — both pinned.
+        self.assertIn("𝓜𝓞𝓣𝓘𝓥𝓐𝓣𝓘𝓞𝓝", text)
+        self.assertIn("🌙 Evening motivation — discipline", text)
         self.assertIn("<b>fast</b>", text)
 
 

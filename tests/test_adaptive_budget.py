@@ -211,6 +211,7 @@ def test_day_rollover_resets_spend():
 
 class _MockProvider:
     name = "mock"
+    zero_cost = True  # spends nothing: budget_mode='required' exempt
     model_id = "mock-model"
     capabilities = {"chat", "complete"}
 

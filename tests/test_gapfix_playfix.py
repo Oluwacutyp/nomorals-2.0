@@ -154,6 +154,17 @@ def _engine_with_download(download_fn):
     return engine
 
 
+def _downloaded_local(item):
+    """A landed download: local file named for the chosen source
+    (the identity verifier rightly rejects a URL-as-path whose
+    tags name watch?v=… — real downloads land as local files)."""
+    vid = str(item.get("path") or "").split("v=")[-1] or "track"
+    title = str(item.get("title") or "audio").lower()
+    slug = "-".join(title.replace("(", " ").replace(")", " ").split())
+    return {"ok": True, "path": f"/tmp/{vid}-{slug}.mp3",
+            "title": item.get("title", "audio")}
+
+
 def _wav_file(tmp_path, name="song.wav", seconds=2.0, sr=22050):
     """A real mono WAV (sine) the DSP chain can render."""
     from nomorals.audio.dsp import write_mono_wav
@@ -276,9 +287,7 @@ def test_version_parse_forms():
 
 def test_play_reverb_trailing_pulls_sourced_version_first():
     rt = _handler(_chat())
-    engine = _engine_with_download(
-        lambda item: {"ok": True, "path": item.get("path", ""),
-                      "title": item.get("title", "audio")})
+    engine = _engine_with_download(_downloaded_local)
     orig = _yt_res()
     reverb_cand = _yt_cand(
         title="Nightmares To Dreams (Reverb Version)",
@@ -302,9 +311,7 @@ def test_play_reverb_trailing_pulls_sourced_version_first():
 
 def test_play_reverb_leading_form():
     rt = _handler(_chat())
-    engine = _engine_with_download(
-        lambda item: {"ok": True, "path": item.get("path", ""),
-                      "title": item.get("title", "audio")})
+    engine = _engine_with_download(_downloaded_local)
     orig = _yt_res()
     reverb_cand = _yt_cand(
         title="Nightmares To Dreams (Reverb Version)",
@@ -332,9 +339,7 @@ def test_version_request_is_not_demoted():
     """A requested edit is the answer even when the original is
     obtainable — the edit-demotion sort must not bury it."""
     rt = _handler(_chat())
-    engine = _engine_with_download(
-        lambda item: {"ok": True, "path": item.get("path", ""),
-                      "title": item.get("title", "audio")})
+    engine = _engine_with_download(_downloaded_local)
     orig = _yt_res()
     orig_cand = _yt_cand(title="Nightmares To Dreams")
     reverb_cand = _yt_cand(

@@ -23,6 +23,14 @@ from .engine import AnticipationEngine, PreMortem, PreparedMitigation
 from .idle import (IdleScheduleSpec, anticipation_idle_schedule,
                    register_idle_schedule, run_idle_cycle,
                    submit_idle_cycle)
+from .self_evolution import (ChangeGateVerdict, CurriculumCase,
+                             CurriculumPlan, GateCheck,
+                             RollbackSimulation, SelfProposedChange,
+                             canary_plan, curriculum_cycle,
+                             evaluate_change, evaluate_generated,
+                             generate_curriculum, simulate_rollback,
+                             teach_generated,
+                             weaknesses_from_foresight)
 from .scenarios import (COUNTERFACTUALS, DIMENSIONS, MECHANISMS,
                         Mechanism, Scenario, adversarial_variants,
                         counterfactuals, enumerate_scenarios)
@@ -39,6 +47,12 @@ __all__ = [
     "derive_traits", "enumerate_scenarios", "evaluate_foresight",
     "foresight_score", "register_idle_schedule", "run_idle_cycle",
     "submit_idle_cycle", "teach_curriculum",
+    # wave 36 self-evolution
+    "ChangeGateVerdict", "CurriculumCase", "CurriculumPlan",
+    "GateCheck", "RollbackSimulation", "SelfProposedChange",
+    "canary_plan", "curriculum_cycle", "evaluate_change",
+    "evaluate_generated", "generate_curriculum", "simulate_rollback",
+    "teach_generated", "weaknesses_from_foresight",
 ]
 
 
@@ -66,6 +80,21 @@ class AnticipationDepartment:
 
     def evaluate(self, **kw: Any) -> dict[str, Any]:
         return evaluate_foresight(**kw)
+
+    # -- self-evolution (wave 36): generated curriculum + change gate --
+    def generate_curriculum(self, **kw: Any) -> CurriculumPlan:
+        return generate_curriculum(**kw)
+
+    def curriculum_cycle(self, **kw: Any) -> dict[str, Any]:
+        return curriculum_cycle(**kw)
+
+    def evaluate_change(self, change: SelfProposedChange,
+                        **kw: Any) -> ChangeGateVerdict:
+        return evaluate_change(change, engine=self.engine, **kw)
+
+    def simulate_rollback(self, change: SelfProposedChange,
+                          state: Any, **kw: Any) -> RollbackSimulation:
+        return simulate_rollback(change, state, **kw)
 
     # -- idle scheduling (wave 19): labelled, preemptible farm work --
     def idle_schedule(self, **kw: Any) -> list[IdleScheduleSpec]:

@@ -1429,6 +1429,22 @@ def control_room(tail: str, context=None, chat=None,
 
 def _control_room(tail, context, chat, sender, sender_id,
                   store, platform, tip_fn, transcriber, group_store) -> str:
+    # Rooted with the other community stores (the _audio_store /
+    # _control_cgroup idiom): a deployment community_dir roots BOTH
+    # the room store and the themed-group store the community check
+    # reads — bare defaults disagreed with /cgroup about home, so a
+    # community created in the deployment dir was "no such
+    # community" here (wave-36 suite queue).
+    _root = getattr(getattr(context, "settings", None),
+                    "community_dir", None)
+    if _root:
+        if store is None:
+            store = RoomStore(data_dir=Path(_root) / "audio_rooms")
+        if group_store is None:
+            from .groups import GroupStore
+
+            group_store = GroupStore(
+                data_dir=Path(_root) / "themed_groups")
     st = store or RoomStore()
     who = (sender or sender_id or "anon").strip() or "anon"
     who_id = (sender_id or sender or "anon").strip() or "anon"

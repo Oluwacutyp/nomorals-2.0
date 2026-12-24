@@ -587,7 +587,8 @@ class RouterSweepTests(unittest.TestCase):
 
         seen_keys: list[str] = []
         p = Flaky(base_url="http://localhost:9", api_keys=["k1", "k2"])
-        r = self._router()
+        # Spendable provider: budget_mode='required' needs a budget.
+        r = self._router(daily_budget_usd=10.0)
         r.add(p, name="flaky")
         resp = r.chat(_msgs("hi"))
         self.assertTrue(resp.ok, resp.error)
@@ -601,7 +602,11 @@ class RouterSweepTests(unittest.TestCase):
             log = CostLog(path)
             log.record(provider="x", model="m", cost_usd=5.0)
             r = LLMRouter(daily_budget_usd=1.0, cost_log_path=path)
-            r.add(MockProvider(), name="a")
+            # A SPENDABLE provider: zero-cost routes keep serving
+            # past the cap by design, so the block pin needs paid.
+            paid = MockProvider()
+            paid.zero_cost = False
+            r.add(paid, name="a")
             resp = r.chat(_msgs("hi"))
             self.assertFalse(resp.ok)
             self.assertEqual(resp.failure_class, "budget")

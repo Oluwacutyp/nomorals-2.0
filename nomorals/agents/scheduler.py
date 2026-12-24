@@ -3632,7 +3632,36 @@ class Scheduler:
             finally:
                 self._dispatch_local.depth = depth
             return results
-        lanes = self._dispatch_lanes()
+        try:
+            lanes = self._dispatch_lanes()
+        except RuntimeError as exc:
+            # Thread starvation at lane creation (wave-36 queue):
+            # the lanes are an optimisation, not a gate — dispatch
+            # inline so each job reaches the payload start gate,
+            # which defers starved jobs with backoff and records
+            # the run, instead of crashing the whole catch-up.
+            _log.warning(
+                "scheduler: dispatch lanes cannot start (%s) — "
+                "dispatching %d job(s) inline", exc, len(rows))
+            with self._dispatch_executor_lock:
+                self._dispatch_users = max(
+                    0, getattr(self, "_dispatch_users", 1) - 1)
+                self._dispatch_executor = None
+            self._dispatch_local.depth = (
+                getattr(self._dispatch_local, "depth", 0) + 1)
+            try:
+                for row in rows:
+                    try:
+                        results.append(self._execute(
+                            row, trigger_source=trigger_source))
+                    except Exception:  # noqa: BLE001
+                        self._tick_errors = getattr(
+                            self, "_tick_errors", 0) + 1
+                        _log.exception(
+                            "scheduler job crashed: %s", row.get("id"))
+            finally:
+                self._dispatch_local.depth -= 1
+            return results
         try:
             return self._dispatch_on_lanes(
                 lanes, rows, trigger_source)

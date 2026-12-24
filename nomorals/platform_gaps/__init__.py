@@ -34,6 +34,13 @@ definition (code path exists, wired over the pool); live proof
 stays named per row.  Equivalent/recognition/guidance rows stay
 ``partial`` however complete the Devon side is.
 
+Wave 36 adds ``next_partial``: the next ten partial rows
+(channel stats, block/report; Stars payments, fiat payments,
+business connection, Premium gift; stickers/emoji, forward,
+presence/status, history/search) wired code-side over fake-able
+transports and kept honestly ``partial`` -- each row names the
+leg code alone cannot close.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -71,6 +78,19 @@ from .top_partial import (PROMOTED_FEATURES, DiscordTopService,
                           parse_invite_code, parse_poll, parse_thread,
                           parse_voice_message, parse_voice_status,
                           verify_webapp_init_data)
+from .next_partial import (NEXT_FEATURES, NEXT_WIRING,
+                           DiscordNextService, NextServices,
+                           TelegramNextService, WhatsAppNextService,
+                           build_next_services, custom_emoji_markup,
+                           parse_business_connection,
+                           parse_channel_stats,
+                           parse_custom_emoji_markup,
+                           parse_forward_snapshot,
+                           parse_presence_update,
+                           parse_search_results,
+                           parse_star_transaction,
+                           parse_sticker_items,
+                           parse_successful_payment, presence_payload)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

@@ -21,6 +21,7 @@ fake pairing supervisor; no network, no real bridge).
 
 from __future__ import annotations
 
+import importlib.util
 import sqlite3
 import tempfile
 import unittest
@@ -29,6 +30,15 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.social.pairing import AccountRecord, PairingRegistry
+
+#: Sealing needs the optional ``cryptography`` extra (chat extra);
+#: absent in this venv, the seal tests skip BY NAME (apkforge
+#: precedent) instead of erroring — the skip-path tests below
+#: still run and prove the no-auth/no-passphrase behaviour.
+_HAS_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
+_NEEDS_CRYPTOGRAPHY = unittest.skipUnless(
+    _HAS_CRYPTOGRAPHY,
+    "optional dependency 'cryptography' not installed (chat extra)")
 
 ACC = "whatsapp:2348012345678"
 DIGITS = "2348012345678"
@@ -137,6 +147,7 @@ def _runtime(tmp: Path, *, running: bool):
 
 
 class TestDailyBackupSessionCopy(unittest.TestCase):
+    @_NEEDS_CRYPTOGRAPHY
     def test_daily_backup_writes_sealed_copy_that_round_trips(self):
         from nomorals.social.chat.baileys_guard import restore_session_encrypted
 
@@ -162,6 +173,7 @@ class TestDailyBackupSessionCopy(unittest.TestCase):
             self.assertTrue(any(sealed in b for b in bodies))
             self.assertFalse(any(PASSPHRASE in b for b in bodies))
 
+    @_NEEDS_CRYPTOGRAPHY
     def test_wrong_passphrase_refuses_restore(self):
         from nomorals.social.chat.baileys_guard import (
             backup_session_encrypted,
@@ -214,6 +226,7 @@ class TestDailyBackupSessionCopy(unittest.TestCase):
             self.assertFalse(any("WhatsApp session" in b for b in bodies))
 
 
+@_NEEDS_CRYPTOGRAPHY
 class TestPairSessionVerbs(unittest.TestCase):
     def _patch_vault(self, vault):
         patcher = mock.patch(

@@ -32,6 +32,9 @@ from .radar import (GateSpec, IdleJob, Source, TechRadar,
 from .idle import (IdleScheduleSpec, register_idle_schedule,
                    run_idle_cycle, submit_idle_cycle,
                    tech_radar_idle_schedule)
+from .evolution_velocity import (VelocitySample,
+                                 evolution_velocity_report,
+                                 velocity_from_ladder_entries)
 from .sandbox import Sandbox
 from .fetchers import (FeedFetcher, FeedWatch, FetchError,
                        GitHubReleasesFetcher, HttpClient, PackageWatch,
@@ -129,6 +132,15 @@ class TechRadarDepartment:
 
     def register_idle(self, scheduler: Any, farm: Any) -> list[str]:
         return register_idle_schedule(scheduler, farm, self.radar)
+
+    def evolution_velocity(self, samples: Any, **kw: Any
+                           ) -> dict[str, Any]:
+        """Wave-36 velocity vector over injected samples."""
+        return evolution_velocity_report(samples, **kw)
+
+    def velocity_from_ladder(self, entries: Any, **kw: Any
+                             ) -> dict[str, Any]:
+        return velocity_from_ladder_entries(entries, **kw)
 
     def health(self) -> dict[str, Any]:
         return self.radar.health()

@@ -166,6 +166,23 @@ class WaBridgeTests(unittest.TestCase):
 
 class PhotoTests(unittest.TestCase):
     def setUp(self):
+        # The download seam: HttpClient refuses file:// (SSRF
+        # guard), so the fixture photo lands via a copy double —
+        # the send_media path under test is unchanged, and a
+        # missing source still fails the download honestly.
+        from nomorals.agents.partner import runtime_group as _rg
+
+        def _copy_download(url, path, **_kw):
+            src = url[len("file://"):] if url.startswith("file://") else ""
+            if not src or not os.path.isfile(src):
+                return False
+            shutil.copyfile(src, path)
+            return True
+
+        patcher = mock.patch.object(
+            _rg, "_download_photo", _copy_download)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp(prefix="nm-lookup-test-")
         # A minimal valid JPEG (SOI + EOI) the dossier can carry.
         self.jpg = os.path.join(self.tmp, "ada.jpg")

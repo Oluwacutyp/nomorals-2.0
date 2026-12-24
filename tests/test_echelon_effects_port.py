@@ -125,7 +125,11 @@ LEFT_BOX_MASK = {"kind": "box", "box": [0, 0, W // 2, H], "feather": 0}
 
 class TestPropertyRegistry:
     def test_registry_is_total_over_builders(self):
-        assert set(EFFECT_PROPERTIES) == set(EFFECTS) | {"velocity_ramp"}
+        # velocity_ramp/freeze_frame/remove_video_background are
+        # structural (render.py chain builders, effect_rung names
+        # them), not filter builders in EFFECTS.
+        assert set(EFFECT_PROPERTIES) == set(EFFECTS) | {
+            "velocity_ramp", "freeze_frame", "remove_video_background"}
 
     def test_every_declared_default_validates(self):
         for name, params in EFFECT_PROPERTIES.items():
@@ -697,18 +701,25 @@ class TestSurfaces:
         class FakeContext:
             workspace = "/tmp/studio_fx_ws"
 
+        from nomorals.core.policy import CapabilitySet
+
         reg = ToolRegistry(context=FakeContext()).register_builtins()
-        out = reg.call("studio_effect_properties")
+        grant = CapabilitySet.of("fs.read")
+        out = reg.call("studio_effect_properties", capabilities=grant)
         assert out.ok and out.value["ok"] is True
         radius = out.value["effects"]["blur"]["params"]["radius"]
         assert radius["keyframable"] == "sampled"
-        one = reg.call("studio_effect_properties", effect="blur")
+        one = reg.call("studio_effect_properties", effect="blur",
+                       capabilities=grant)
         assert one.value["effect"] == "blur"
         deferred = reg.call("studio_effect_properties",
-                            effect="camera3d")
+                            effect="camera3d", capabilities=grant)
         assert "deferred" in deferred.value
-        bad = reg.call("studio_effect_properties", effect="nope")
-        assert bad.value["ok"] is False
+        bad = reg.call("studio_effect_properties", effect="nope",
+                       capabilities=grant)
+        # Registry lifts {ok: False, reason} to a typed Err.
+        assert not bad.ok
+        assert "unknown effect 'nope'" in str(bad.error)
 
     def test_parity_record_carries_the_effects_rows(self):
         parity = (Path(__file__).parent.parent / "nomorals" / "media"

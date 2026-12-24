@@ -77,7 +77,11 @@ class TestConfigEnvStatus(unittest.TestCase):
             old_cwd = os.getcwd()
             os.chdir(tmp)
             try:
-                with mock.patch.dict(os.environ, {}, clear=True):
+                # Boot env file = NM_HOME/.env (cwd .env only under
+                # NM_LOAD_CWD_ENV opt-in — untrusted cwd must not
+                # shadow the owner's boot contract).
+                with mock.patch.dict(
+                        os.environ, {"NM_HOME": tmp}, clear=True):
                     status = config_env_status()
             finally:
                 os.chdir(old_cwd)
@@ -247,7 +251,14 @@ class TestChatDoctor(unittest.TestCase):
         # reads the key from settings, so an env-only key with an empty
         # settings field is a real failure the doctor must name.
         with tempfile.TemporaryDirectory(prefix="nm-p43-") as tmp:
-            rt = self._runtime(tmp, **{"llm.provider": "groq"})
+            rt = self._runtime(tmp, **{
+                "llm.provider": "groq",
+                "llm.groq_api_key": "gsk-from-settings",
+            })
+            # Settings load now fail-fasts on provider-without-key;
+            # the doctor check covers the key going missing after
+            # boot (env-only key must not satisfy it).
+            rt.context.settings.llm.groq_api_key = ""
             with mock.patch.dict(os.environ,
                                  {"NM_GROQ_API_KEY": "gsk-env-only"},
                                  clear=True):
@@ -297,7 +308,9 @@ class TestCliDoctorExitCode(unittest.TestCase):
 class TestSetupWizard(unittest.TestCase):
     def _run_wizard(self, tmp_cwd: str, tmp_home: str, answers: list[str]):
         from nomorals.cmdline.commands.doctor import _cmd_setup
-        env_file = os.path.join(tmp_cwd, ".env")
+        # The wizard writes the BOOT file (NM_HOME/.env), preserving
+        # the operator's existing home file; cwd .env is not it.
+        env_file = os.path.join(tmp_home, ".env")
         with open(env_file, "w", encoding="utf-8") as fh:
             fh.write("# my hand-kept comment\nNM_UNRELATED_KEY=keepme\n")
         context = SimpleNamespace(

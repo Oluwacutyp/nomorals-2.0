@@ -165,6 +165,25 @@ def _present_outbound(platform: str, text: str,
         return text, parse_mode
 
 
+def _send_accepts(adapter: Any, name: str) -> bool:
+    """True when ``adapter.send`` can receive keyword ``name`` —
+    declared explicitly OR via ``**kwargs``. The declared-only
+    check dropped authored buttons (and fresh/output_kind/origin/
+    mentions/buttons_form) for every ``send(chat, text, **kw)``
+    adapter, which accepts them all (wave-36 suite queue:
+    motivation push arrived buttonless)."""
+    try:
+        import inspect
+
+        params = inspect.signature(adapter.send).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD
+               for param in params.values())
+
+
 def _normalize_buttons(
         buttons: list | None) -> list | None:
     """Lower rich ``Action`` items in button rows to JSON-safe
@@ -1623,70 +1642,26 @@ class ChatGateway:
         # send declares them, and each adapter renders its own
         # honest form: native keyboard, Discord view, WhatsApp
         # interactive/list, or tappable action lines in the text.
-        if buttons is not None or reply_keyboard is not None:
-            try:
-                import inspect
-
-                _send_params = inspect.signature(
-                    adapter.send).parameters
-            except (TypeError, ValueError):
-                _send_params = {}
-            if buttons is not None and "buttons" in _send_params:
-                kwargs["buttons"] = buttons
-            if reply_keyboard is not None \
-                    and "reply_keyboard" in _send_params:
-                kwargs["reply_keyboard"] = reply_keyboard
+        if buttons is not None and _send_accepts(adapter, "buttons"):
+            kwargs["buttons"] = buttons
+        if reply_keyboard is not None and _send_accepts(
+                adapter, "reply_keyboard"):
+            kwargs["reply_keyboard"] = reply_keyboard
         if parse_mode and limits.supports_html:
             kwargs["parse_mode"] = parse_mode
-        adapter_accepts_fresh = False
-        if fresh:
-            try:
-                import inspect
-
-                adapter_accepts_fresh = (
-                    "fresh" in inspect.signature(adapter.send).parameters)
-            except (TypeError, ValueError):
-                adapter_accepts_fresh = False
-        adapter_accepts_kind = False
-        if output_kind is not None:
-            try:
-                import inspect
-
-                _params = inspect.signature(adapter.send).parameters
-                adapter_accepts_kind = (
-                    "output_kind" in _params and "output_meta" in _params)
-            except (TypeError, ValueError):
-                adapter_accepts_kind = False
-        adapter_accepts_origin = False
-        if origin_command is not None:
-            try:
-                import inspect
-
-                _params = inspect.signature(adapter.send).parameters
-                adapter_accepts_origin = (
-                    "origin_command" in _params)
-            except (TypeError, ValueError):
-                adapter_accepts_origin = False
-        adapter_accepts_buttons_form = False
-        if buttons_form:
-            try:
-                import inspect
-
-                adapter_accepts_buttons_form = (
-                    "buttons_form" in inspect.signature(
-                        adapter.send).parameters)
-            except (TypeError, ValueError):
-                adapter_accepts_buttons_form = False
-        adapter_accepts_mentions = False
-        if mentions:
-            try:
-                import inspect
-
-                adapter_accepts_mentions = (
-                    "mentions" in inspect.signature(
-                        adapter.send).parameters)
-            except (TypeError, ValueError):
-                adapter_accepts_mentions = False
+        adapter_accepts_fresh = bool(
+            fresh and _send_accepts(adapter, "fresh"))
+        adapter_accepts_kind = bool(
+            output_kind is not None
+            and _send_accepts(adapter, "output_kind")
+            and _send_accepts(adapter, "output_meta"))
+        adapter_accepts_origin = bool(
+            origin_command is not None
+            and _send_accepts(adapter, "origin_command"))
+        adapter_accepts_buttons_form = bool(
+            buttons_form and _send_accepts(adapter, "buttons_form"))
+        adapter_accepts_mentions = bool(
+            mentions and _send_accepts(adapter, "mentions"))
         attempts = 0
 
         def _call() -> SendResult:
@@ -3165,7 +3140,11 @@ class ChatGateway:
         sent = failed = 0
         aborted = False
         consecutive_failures = 0
-        if pace_seconds <= 0 and len(chats or []) > 1:
+        # stop_on is an abort contract: a parallel fan-out has
+        # already sent everything before the first failure lands,
+        # so it can never abort — pace-0 broadcasts with stop_on
+        # set run the sequential abort path below (wave-36 queue).
+        if pace_seconds <= 0 and len(chats or []) > 1 and not stop_on:
             # No pacing requested: fan out on the outbox lanes —
             # every chat in parallel, per-chat FIFO preserved.
             # (Paced broadcasts stay sequential: the pace IS the

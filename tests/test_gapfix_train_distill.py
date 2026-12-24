@@ -348,7 +348,11 @@ class JobTests(unittest.TestCase):
         sched = _FakeScheduler()
         first = mod.ensure_distill_job(sched)
         second = mod.ensure_distill_job(sched)
-        self.assertEqual(first, second)
+        # Same job, honestly reported: created, then unchanged.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "unchanged")
+        self.assertTrue(second["already_scheduled"])
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(first["name"], mod.DISTILL_JOB)
         self.assertEqual(first["payload"]["tool"], mod.DISTILL_TOOL)
@@ -368,7 +372,7 @@ class _FakeScheduler:
     def list_jobs(self):
         return list(self.jobs)
 
-    def add(self, name, spec, kind, payload, routine=False):
+    def add(self, name, spec, kind, payload, routine=False, **kw):
         job = {"id": f"job-{len(self.jobs)}", "name": name,
                "spec": spec, "kind": kind, "payload": payload,
                "routine": routine}

@@ -134,10 +134,15 @@ class SiblingHandleControlTests(unittest.TestCase):
         self.assertIn("Scheduled for this group in 5 min", out)
 
     def test_member_cgroup_schedule(self):
+        # The grant admits the member to the handler (not the
+        # owner gate, not the kind refusal); scheduling to the
+        # whole group is then admins-only by design (B6, like
+        # /digest) — a plain member is refused by name, and the
+        # owner case above proves the schedule itself works.
         out = self._drive("u2", "/cgroup schedule 5 probe post")
         self.assertNotIn("just for the owner", out)
         self.assertNotIn("belong to a group chat", out)
-        self.assertIn("Scheduled for this group in 5 min", out)
+        self.assertIn("Only group admins can schedule posts", out)
 
     def test_member_room_create(self):
         gid = self._create_community()

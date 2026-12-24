@@ -269,8 +269,19 @@ class MissionRunTest(unittest.TestCase):
                     "subject": {"sha256": "ab" * 32},
                     "evidence_ids": ["ev-dynamic"],
                     "unknowns": [], "card_text": "dynamic card"}
-            with mock.patch.object(ReEngine, "run_dynamic",
-                                   return_value=fake):
+            available = {
+                "frida": {"available": False, "state": "unavailable",
+                          "detail": "frida not provisioned"},
+                "gdb": {"available": True, "state": "ready",
+                        "detail": "gdb ready"},
+                "sandbox": {"available": True, "state": "ready",
+                            "detail": "namespace sandbox works"},
+                "available": True, "rung": "gdb"}
+            with mock.patch(
+                    "nomorals.agents.reverse.dynamic.dynamic_state",
+                    return_value=available), \
+                    mock.patch.object(ReEngine, "run_dynamic",
+                                      return_value=fake):
                 res = engine.run_mission(
                     "what does it do when run?", [target])
             self.assertEqual(res["status"], "closed", res)

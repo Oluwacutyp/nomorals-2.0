@@ -1909,8 +1909,22 @@ class PriorityLaneExecutor:
                              name=f"{self.thread_name_prefix}-{i}")
             for i in range(self.workers)
         ]
-        for t in self._threads:
-            t.start()
+        started: list[threading.Thread] = []
+        try:
+            for t in self._threads:
+                t.start()
+                started.append(t)
+        except BaseException:
+            # A starved start must not leak the workers that did
+            # start: signal shutdown and join them before the
+            # failure propagates to the caller's fallback.
+            self._shutdown = True
+            with self._cond:
+                self._cond.notify_all()
+            for t in started:
+                t.join(timeout=2.0)
+            self._threads = []
+            raise
 
     def _convert_to_private(self, reason: str,
                             requeue: list[_Job]) -> None:
