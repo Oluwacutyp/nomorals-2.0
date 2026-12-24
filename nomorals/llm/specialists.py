@@ -23,10 +23,15 @@ before taste becomes targets):
 * **Versioned store.** One model file per job per version on disk,
   with a manifest carrying the held-out numbers — a retrain never
   silently replaces a working model.
-* **Lazy backends, honest walls.** sklearn is the default (present
-  everywhere); LightGBM/XGBoost/CatBoost are lazy imports — a missing
-  package is an ``unavailable`` reason naming the wall, never a fake
-  model. CPU-only, seconds-scale: small models, small data.
+* **Lazy backends, honest walls.** sklearn is the preferred rung;
+  LightGBM/XGBoost/CatBoost are lazy imports — a missing package is
+  an ``unavailable`` reason naming the wall, never a fake model.
+  The ``logistic`` backend additionally carries a stdlib rung
+  (logistic regression / ridge from scratch, split and metrics
+  included), so the small-ML jobs train on a bare box with no
+  sklearn provisioned yet — self-provisioning upgrades the rung,
+  it is never a precondition for learning. CPU-only,
+  seconds-scale: small models, small data.
 
 Layer: L3 (``llm/``) — imports only stdlib + ``core``. Callers in
 ``characters/`` (L4), ``games/`` (L5), ``media/`` (L4) and ``agents/``
@@ -241,6 +246,147 @@ def _cat_estimators() -> dict[str, Any]:
     }
 
 
+
+# ── stdlib rung for the logistic backend ────────────────────────────────
+#
+# sklearn is an extra (``ta``), provisioned on demand — a bare box
+# has none, and the learned rungs (DJ cue suggester et al.) must
+# not go dark until provisioning lands. These estimators implement
+# the exact surface train()/predict_one() read (fit / predict /
+# predict_proba) with deterministic stdlib math: standardized
+# features, full-batch gradient descent for the classifier,
+# closed-form ridge for the regressor. Pickle-friendly plain
+# floats, so ModelStore round-trips them like any estimator.
+
+class _StdlibLogistic:
+    """Logistic regression from scratch (the no-sklearn rung)."""
+
+    def __init__(self, *, l2: float = 0.01, lr: float = 0.5,
+                 iters: int = 1000) -> None:
+        self.l2, self.lr, self.iters = l2, lr, iters
+        self._mean: list[float] = []
+        self._std: list[float] = []
+        self._w: list[float] = []
+        self._b = 0.0
+
+    def _z(self, row: list[float]) -> list[float]:
+        return [(float(v) - m) / sd
+                for v, m, sd in zip(row, self._mean, self._std,
+                                    strict=True)]
+
+    def fit(self, X: list[list[float]],
+            y: list[float]) -> "_StdlibLogistic":
+        n = len(X)
+        d = len(X[0]) if n else 0
+        self._mean = [sum(r[j] for r in X) / n for j in range(d)]
+        self._std = []
+        for j in range(d):
+            var = sum((r[j] - self._mean[j]) ** 2 for r in X) / n
+            self._std.append(math.sqrt(var) or 1.0)
+        Z = [self._z(r) for r in X]
+        w = [0.0] * d
+        b = 0.0
+        for _ in range(self.iters):
+            gw = [0.0] * d
+            gb = 0.0
+            for z, label in zip(Z, y, strict=True):
+                p = 1.0 / (1.0 + math.exp(
+                    -max(-35.0, min(35.0,
+                                    sum(wi * zi for wi, zi
+                                        in zip(w, z, strict=True))
+                                    + b))))
+                err = p - float(label)
+                for j in range(d):
+                    gw[j] += err * z[j]
+                gb += err
+            for j in range(d):
+                w[j] -= self.lr * (gw[j] / n + self.l2 * w[j])
+            b -= self.lr * (gb / n)
+        self._w, self._b = w, b
+        return self
+
+    def predict_proba(self, X: list[list[float]]) -> list[list[float]]:
+        out = []
+        for row in X:
+            z = self._z(row)
+            logit = sum(wi * zi for wi, zi
+                        in zip(self._w, z, strict=True)) + self._b
+            p = 1.0 / (1.0 + math.exp(-max(-35.0, min(35.0, logit))))
+            out.append([1.0 - p, p])
+        return out
+
+    def predict(self, X: list[list[float]]) -> list[int]:
+        return [1 if p[1] >= 0.5 else 0
+                for p in self.predict_proba(X)]
+
+
+class _StdlibRidge:
+    """Ridge regression from scratch (normal equations)."""
+
+    def __init__(self, *, l2: float = 1.0) -> None:
+        self.l2 = l2
+        self._mean: list[float] = []
+        self._std: list[float] = []
+        self._w: list[float] = []
+        self._b = 0.0
+
+    def fit(self, X: list[list[float]],
+            y: list[float]) -> "_StdlibRidge":
+        n = len(X)
+        d = len(X[0]) if n else 0
+        self._mean = [sum(r[j] for r in X) / n for j in range(d)]
+        self._std = []
+        for j in range(d):
+            var = sum((r[j] - self._mean[j]) ** 2 for r in X) / n
+            self._std.append(math.sqrt(var) or 1.0)
+        y_mean = sum(y) / n
+        # A = Z^T Z + l2 I, rhs = Z^T (y - y_mean); solve A w = rhs
+        # by Gaussian elimination with partial pivoting.
+        A = [[0.0] * d for _ in range(d)]
+        rhs = [0.0] * d
+        for row, label in zip(X, y, strict=True):
+            z = [(float(v) - m) / sd for v, m, sd
+                 in zip(row, self._mean, self._std, strict=True)]
+            dy = float(label) - y_mean
+            for i in range(d):
+                rhs[i] += z[i] * dy
+                for j in range(d):
+                    A[i][j] += z[i] * z[j]
+        for i in range(d):
+            A[i][i] += self.l2
+        for col in range(d):
+            piv = max(range(col, d), key=lambda r: abs(A[r][col]))
+            A[col], A[piv] = A[piv], A[col]
+            rhs[col], rhs[piv] = rhs[piv], rhs[col]
+            denom = A[col][col] or 1e-12
+            for r in range(col + 1, d):
+                factor = A[r][col] / denom
+                for c in range(col, d):
+                    A[r][c] -= factor * A[col][c]
+                rhs[r] -= factor * rhs[col]
+        w = [0.0] * d
+        for i in range(d - 1, -1, -1):
+            w[i] = (rhs[i] - sum(A[i][j] * w[j]
+                                 for j in range(i + 1, d))) / (
+                                     A[i][i] or 1e-12)
+        self._w, self._b = w, y_mean
+        return self
+
+    def predict(self, X: list[list[float]]) -> list[float]:
+        out = []
+        for row in X:
+            z = [(float(v) - m) / sd for v, m, sd
+                 in zip(row, self._mean, self._std, strict=True)]
+            out.append(self._b + sum(wi * zi for wi, zi
+                                     in zip(self._w, z,
+                                            strict=True)))
+        return out
+
+
+def _stdlib_estimators() -> dict[str, Any]:
+    return {"logistic": (_StdlibLogistic(), _StdlibRidge())}
+
+
 _BACKEND_LOADERS: dict[str, Callable[[], dict[str, Any]]] = {
     "sklearn": _sk_estimators,
     "lightgbm": _lgbm_estimators,
@@ -256,10 +402,16 @@ _BACKEND_OWNER: dict[str, str] = {
 
 
 def backend_available(backend: str) -> tuple[bool, str]:
-    """Is ``backend`` importable here? Returns (ok, reason)."""
+    """Is ``backend`` usable here? Returns (ok, reason).
+
+    ``logistic`` is always usable: sklearn when provisioned, the
+    stdlib rung otherwise. The tree/boosting backends honestly
+    report their missing package."""
     owner = _BACKEND_OWNER.get(backend)
     if owner is None:
         return False, f"unknown backend {backend!r}"
+    if backend == "logistic":
+        return True, "ok"
     try:
         _BACKEND_LOADERS[owner]()
     except Exception as exc:  # noqa: BLE001 - any import failure is a wall
@@ -280,7 +432,12 @@ def _make_estimator(spec: LearnerSpec) -> Any:
     try:
         estimators = _BACKEND_LOADERS[owner]()
     except Exception as exc:  # noqa: BLE001 - import failure is a wall
-        raise BackendUnavailable(spec.backend, str(exc)) from exc
+        if spec.backend == "logistic":
+            # No sklearn on this box yet: the stdlib rung trains
+            # the same job; provisioning upgrades it later.
+            estimators = _stdlib_estimators()
+        else:
+            raise BackendUnavailable(spec.backend, str(exc)) from exc
     pair = estimators.get(spec.backend)
     if pair is None:
         raise BackendUnavailable(spec.backend, "no estimator registered")
@@ -321,9 +478,10 @@ def _rows_to_xy(rows: list[dict[str, Any]],
 def _split(X: list[list[float]], y: list[float], seed: int = 0,
            test_frac: float = 0.2) -> tuple[Any, Any, Any, Any]:
     """Deterministic train/test split (fixed seed). Falls back to an
-    unstratified split when a class is too thin to stratify."""
-    from sklearn.model_selection import train_test_split
-
+    unstratified split when a class is too thin to stratify.
+    Stdlib shuffle when sklearn is not provisioned — the split is
+    a pure function of (n, seed) either way, so the code rung is
+    scored on exactly the slice the model was."""
     n = len(X)
     n_test = max(1, min(n - 1, int(round(n * test_frac))))
     strat = None
@@ -334,6 +492,28 @@ def _split(X: list[list[float]], y: list[float], seed: int = 0,
             strat = labels
     except (TypeError, ValueError):
         strat = None
+    try:
+        from sklearn.model_selection import train_test_split
+    except Exception:  # noqa: BLE001 - stdlib rung, same contract
+        import random
+        rng = random.Random(seed)
+        if strat is not None:
+            test_idx: list[int] = []
+            for label in (0, 1):
+                idx = [i for i, v in enumerate(strat) if v == label]
+                rng.shuffle(idx)
+                take = max(1, int(round(len(idx) * test_frac)))
+                test_idx.extend(idx[:take])
+            test_set = set(test_idx[:n_test]) if len(test_idx) > n_test \
+                else set(test_idx)
+        else:
+            idx = list(range(n))
+            rng.shuffle(idx)
+            test_set = set(idx[:n_test])
+        train_idx = [i for i in range(n) if i not in test_set]
+        test_sorted = sorted(test_set)
+        return ([X[i] for i in train_idx], [X[i] for i in test_sorted],
+                [y[i] for i in train_idx], [y[i] for i in test_sorted])
     return train_test_split(X, y, test_size=n_test, random_state=seed,
                             stratify=strat)
 
@@ -343,21 +523,22 @@ def _heldout_score(model: Any, X_test: Any, y_test: list[float],
     """(model score, naive-baseline score) on the held-out slice.
     Classifier: accuracy vs the majority-class rate. Regressor:
     1 - MAE/range vs predicting the train mean."""
-    from sklearn.metrics import accuracy_score, mean_absolute_error
-
+    # Plain arithmetic — accuracy/MAE need no sklearn, and the
+    # stdlib rung must score on a bare box too.
     if kind == "classifier":
         pred = [int(v) for v in model.predict(X_test)]
         true = [int(v) for v in y_test]
-        acc = float(accuracy_score(true, pred))
+        acc = (sum(1 for a, b in zip(pred, true, strict=True)
+                   if a == b) / max(len(true), 1))
         maj = max(true.count(0), true.count(1)) / max(len(true), 1)
-        return acc, float(maj)
+        return float(acc), float(maj)
     pred = [float(v) for v in model.predict(X_test)]
     true = [float(v) for v in y_test]
-    mae = float(mean_absolute_error(true, pred))
+    mae = (sum(abs(a - b) for a, b in zip(pred, true, strict=True))
+           / max(len(true), 1))
     span = (max(true) - min(true)) or 1.0
     mean_pred = sum(true) / len(true)
-    base_mae = float(mean_absolute_error(
-        true, [mean_pred] * len(true)))
+    base_mae = sum(abs(mean_pred - b) for b in true) / max(len(true), 1)
     return max(0.0, 1.0 - mae / span), max(0.0, 1.0 - base_mae / span)
 
 

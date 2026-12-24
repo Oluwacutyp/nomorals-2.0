@@ -23,6 +23,9 @@ from .deep_foresight import (AlternativePlanner, CausalHypothesis,
                              DeepForesight, DeepRehearsal, EtaModel,
                              HypothesisBoard, IncidentSeed, RouteLeg,
                              SystemMap, sibling_hunt)
+from .drills import (DRILL_MECHANISMS, DrillContext, DrillOutcome,
+                     DrillRange, DrillReport, FakeWorld, GuardSet,
+                     HeldOutReport, reference_guards, weakened_guards)
 from .engine import AnticipationEngine, PreMortem, PreparedMitigation
 from .idle import (IdleScheduleSpec, anticipation_idle_schedule,
                    register_idle_schedule, run_idle_cycle,
@@ -67,6 +70,10 @@ __all__ = [
     "DeepRehearsal", "EtaModel", "HypothesisBoard", "IncidentSeed",
     "RouteLeg", "SystemMap", "sibling_hunt",
     "propose_teaching_change",
+    # wave 60 rehearsal drills: guards proven by execution
+    "DRILL_MECHANISMS", "DrillContext", "DrillOutcome", "DrillRange",
+    "DrillReport", "FakeWorld", "GuardSet", "HeldOutReport",
+    "reference_guards", "weakened_guards",
 ]
 
 
@@ -126,6 +133,26 @@ class AnticipationDepartment:
     def register_idle(self, scheduler: Any, farm: Any,
                       **kw: Any) -> list[str]:
         return register_idle_schedule(scheduler, farm, self.engine, **kw)
+
+    # -- rehearsal drills (wave 60): claimed guards proven by execution --
+    def drill_range(self, **kw: Any) -> DrillRange:
+        if getattr(self, "_drill_range", None) is None:
+            self._drill_range = DrillRange(self.engine, **kw)
+        return self._drill_range
+
+    def drill(self, mechanisms=None, **kw: Any) -> DrillReport:
+        return self.drill_range().drill(mechanisms, **kw)
+
+    def drill_action(self, action: ActionSpec | str,
+                     **kw: Any) -> DrillReport:
+        return self.drill_range().drill_action(action, **kw)
+
+    def held_out_missions(self, **kw: Any) -> HeldOutReport:
+        return self.drill_range().held_out_missions(**kw)
+
+    def audit_guard_proofs(self, claimed_guards, **kw: Any) -> dict:
+        return self.drill_range().audit_guard_proofs(claimed_guards,
+                                                     **kw)
 
     def health(self) -> dict[str, Any]:
         status = self.engine.status()

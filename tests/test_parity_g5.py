@@ -859,9 +859,18 @@ def test_composed_addcontact_usage_and_unresolvable(rig):
 
 
 def test_composed_addcontact_on_whatsapp_is_honest(rig):
+    # Asked in the owner's WhatsApp SELF-CHAT (chat JID == the
+    # paired account's own number, adapter-stamped self_chat):
+    # the honest address-book answer lands in place. (In a
+    # contact DM the same personal reply private-lanes to the
+    # self-chat instead of landing in front of the contact —
+    # the parity dispatcher's law, not this pin's subject.)
     out = _op(rig, f"/addcontact Ada | {PHONE}",
               platform="whatsapp",
-              chat_id="2348000000000@s.whatsapp.net")
+              chat_id="2348000000000@s.whatsapp.net",
+              sender_id="2348000000000",
+              meta_extra={"self_chat": True,
+                          "caller_platform": "whatsapp"})
     assert "phone's address book" in out
     assert not _reqs(rig["client"], "AddContactRequest")
 

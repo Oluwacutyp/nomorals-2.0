@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -136,8 +137,11 @@ def test_spine_tools_registered():
     from nomorals.tools import errorsys
     from nomorals.tools.registry import ToolRegistry
 
-    ctx = MagicMock()
-    ctx.error_system = None
+    # A bare MagicMock ctx leaks mock reprs into the registry's
+    # settings validation (registry_default_grant must be a real
+    # mode word); the double states exactly what it has: no
+    # settings, no booted error system.
+    ctx = SimpleNamespace(error_system=None, settings=None)
     reg = ToolRegistry(ctx)
     # Register just this module directly — immune to other modules'
     # import-time failures polluting the full builtin registration.
@@ -150,8 +154,11 @@ def test_tools_degrade_gracefully_without_boot():
     from nomorals.tools import errorsys
     from nomorals.tools.registry import ToolRegistry
 
-    ctx = MagicMock()
-    ctx.error_system = None
+    # A bare MagicMock ctx leaks mock reprs into the registry's
+    # settings validation (registry_default_grant must be a real
+    # mode word); the double states exactly what it has: no
+    # settings, no booted error system.
+    ctx = SimpleNamespace(error_system=None, settings=None)
     reg = ToolRegistry(ctx)
     errorsys.register(reg)
     set_error_system(None)

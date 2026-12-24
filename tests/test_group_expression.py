@@ -149,14 +149,21 @@ def _stock(rt, tmp_path, tags=("welcome",)):
 
 
 def test_no_welcome_gif_in_unclaimed_room(tmp_path):
+    # Unclaimed = not designated AND the bot not a verified
+    # admin here. The double must say so: with the default
+    # administrator stamp the §33a probe verifies the bot's
+    # standing and the room is bot-claimed, so the welcome
+    # rightly fires — that is the claimed-room pin below.
     rt, adapter, chat = _rig(tmp_path, platform="telegram",
-                             key=USER_KEY)
+                             key=USER_KEY, bot_status="member")
     _stock(rt, tmp_path)
     assert rt.turn(_join(chat)) is True
     # the welcome TEXT path is exactly as the gate build left
     # it: nothing posts abroad — and no GIF rides it either
     assert rt.sent == []
     assert adapter.media_sent == []
+    assert rt._group_surface().claim_state(USER_KEY)["claimed"] \
+        is False
     kinds = [a["kind"] for a in
              rt._group_surface().audit(USER_KEY)]
     assert "system_output_suppressed" in kinds

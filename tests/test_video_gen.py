@@ -225,12 +225,19 @@ class FakeComfy:
     """Stands in for ComfyUIBackend.generate_video — records the call,
     writes a fake mp4, returns its path."""
 
-    def __init__(self):
+    def __init__(self, home=None):
         self.calls = []
+        # Hermetic: the fake renders into its own home (the
+        # test's tmp tree), never a shared /tmp/fake.mp4 that
+        # parallel runs collide on and cross-device moves
+        # choke on.
+        self.home = Path(home) if home else None
 
     def generate_video(self, prompt, **kw):
         self.calls.append((prompt, kw))
-        out = Path(kw.get("out_dir") or "/tmp") / "fake.mp4"
+        dest = Path(kw.get("out_dir") or self.home)
+        dest.mkdir(parents=True, exist_ok=True)
+        out = dest / "fake.mp4"
         out.write_bytes(b"FAKEVIDEO")
         return out
 
@@ -245,12 +252,15 @@ def test_generate_video_local_path(monkeypatch, tmp_path):
                               workflow="wan22_t2v", paid=False, fps=16,
                               max_duration_s=10, reason="test")
 
-    fake = FakeComfy()
+    fake = FakeComfy(home=tmp_path / "comfy-out")
     monkeypatch.setattr(vm, "VideoModelRouter", _FixedRouter)
     monkeypatch.setattr("nomorals.media_edit.comfy.ComfyUIBackend",
                         lambda **kw: fake)
-    path = generate_video("a cat", duration_s=2, out_dir=tmp_path)
+    path = generate_video("a cat", duration_s=2,
+                          out_dir=tmp_path / "final")
     assert path.exists() and path.suffix == ".mp4"
+    assert path.read_bytes() == b"FAKEVIDEO"
+    assert not (tmp_path / "comfy-out" / "fake.mp4").exists()
     assert fake.calls and fake.calls[0][0] == "a cat"
     assert fake.calls[0][1]["duration_s"] == 2
 

@@ -805,6 +805,8 @@ class CarnivalGrounds:
                            "arena_carnival_shows"),
                 MenuAction("carnival_quest", "🗺 Fair quest",
                            "arena_carnival_quest"),
+                MenuAction("carnival_ball", "🎭 Masquerade ball",
+                           "arena_carnival"),
             ]
         actions += [
             MenuAction("carnival_board", "🏅 Scoreboard",
@@ -2221,7 +2223,76 @@ class CarnivalGrounds:
                 "edition": ed["edition"], "slot": ed["slot"],
                 "mood": ed["mood"], "pool": ed["pool"],
                 "leader": board[0]["name"] if board else "",
+                "masquerade": self.masquerade_hall(
+                    tenant).department_brief(tenant)
+                if t.get("masquerade") else
+                {"active": False, "department": "masquerade"},
                 "hooks": copy.deepcopy(t["hooks"][-5:])}
+
+    # -- masquerade ball (composed department) -------------------
+    def masquerade_hall(self, tenant: str):
+        """The tenant's masquerade hall, state nested inside
+        the carnival tenant record so the existing persisted
+        carnival snapshot carries the ball with it -- no new
+        store, no new primary.  Bound grounds hand the hall
+        the same canonical ledger."""
+        from .masquerade import MasqueradeHall
+        t = self._tenant(tenant)
+        state = t.setdefault("masquerade", {})
+        hall = MasqueradeHall(state)
+        if self.bound:
+            hall.bind_economy(self._economy)
+        return hall
+
+    def _masquerade(self, tenant, member, action, args, *,
+                    op_id, now, name, role, cfg, saga_brief):
+        """Delegate a ``ball*`` verb / ``carnival_ball_*`` tap
+        to the masquerade hall with the carnival brief as
+        context (mood warms the room, saga bends the finale).
+        Unbound, the member purse is mirrored in and out with
+        minted adjusted by the mirror delta, so both books
+        conserve exactly; bound, both ride the one canonical
+        ledger and no mirror exists."""
+        t = self._tenant(tenant)
+        hall = self.masquerade_hall(tenant)
+        key = canonical_member_key(member)
+        context = {"carnival": self.department_brief(tenant),
+                   "saga": saga_brief or {}}
+        mirrored = False
+        if not self.bound and key:
+            _k, m = self._member(t, member, name)
+            ht = hall._tenant(tenant)
+            _hk, hm = hall._member(ht, member, name)
+            delta = int(m["wallet"]) - int(hm["wallet"])
+            if delta:
+                hm["wallet"] += delta
+                hall.state["minted"] += delta
+            mirrored = True
+        result = hall.dispatch(
+            tenant, member, action, args, op_id=op_id, now=now,
+            name=name, role=role, cfg=cfg, context=context)
+        if mirrored:
+            ht = hall._tenant(tenant)
+            hm = ht["members"].get(key)
+            if hm is not None:
+                delta = int(hm["wallet"]) - int(m["wallet"])
+                if delta:
+                    m["wallet"] += delta
+                    self.state["minted"] += delta
+        # ball hooks join the carnival hook log so the hub's
+        # living-news publish sees them (department stays
+        # "masquerade" on the hook; dedupe by hook id)
+        known = {h.get("id") for h in t["hooks"]}
+        for hook in result.get("hooks") or []:
+            if hook.get("id") not in known:
+                t["hooks"].append(copy.deepcopy(hook))
+        t["hooks"] = t["hooks"][-60:]
+        # bare numbered picks against the carnival session
+        # must resolve the ball menu just shown
+        if key and result.get("actions"):
+            t["sessions"][key] = [
+                a["id"] for a in result["actions"]]
+        return result
 
     # -- dispatch: verbs, button ids, numbered picks ----------------
     def dispatch(self, tenant: str, member: str, action: str,
@@ -2341,10 +2412,18 @@ class CarnivalGrounds:
             return self.cancel(tenant, role=role,
                                member=member, op_id=op_id,
                                now=now)
+        if a == "ball" or a.startswith("ball_") \
+                or a == "masquerade" \
+                or a.startswith("masquerade_"):
+            return self._masquerade(
+                tenant, member, a, args, op_id=op_id, now=now,
+                name=name, role=role, cfg=cfg,
+                saga_brief=saga_brief)
         return self._result(
             t, "", False,
             "Carnival verbs: (status) · pass · stalls · "
-            "games · shows · quest · board · advance.",
+            "games · shows · quest · board · advance · "
+            "ball (masquerade).",
             key, reason="bad_verb")
 
 
@@ -2395,7 +2474,10 @@ def carnival_integrator_bundle() -> dict[str, Any]:
                     "per arena store, tick beside department "
                     "ticks, hooks into living news + saga "
                     "brief in, EconomyBinding canonical legs "
-                    "via bind_economy, legs[] on every result."}
+                    "via bind_economy, legs[] on every result. "
+                    "Masquerade ball composed behind the "
+                    "carnival_ball door (masquerade.py, zero "
+                    "new primaries)."}
 
 
 def audit_carnival(grounds: CarnivalGrounds | None = None,
@@ -2418,4 +2500,4 @@ def audit_carnival(grounds: CarnivalGrounds | None = None,
                          "approaches", "charms", "stage",
                          "cheers", "tips", "quest", "mood",
                          "finale", "encore", "learning",
-                         "hooks", "cancel"]}
+                         "masquerade", "hooks", "cancel"]}

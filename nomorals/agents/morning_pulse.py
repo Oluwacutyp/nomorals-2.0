@@ -1387,6 +1387,11 @@ def slot_rows(context: Any, *, with_jobs: bool = True,
             "enabled": bool(prefs["enabled"]),
             "voice": bool(prefs["voice"]),
             "catchup": prefs.get("catchup") or "",
+            # The full last-run marker rides the row: status is
+            # the health view, and stages/elapsed/delivered_*
+            # are the evidence — flattening to last_ts alone
+            # dropped the very facts status exists to show.
+            "last_run": dict(marker),
             "last_ts": float(marker.get("ts") or 0),
             "last_delivered": bool(marker.get("delivered_text")
                                    or marker.get("delivered_audio")),

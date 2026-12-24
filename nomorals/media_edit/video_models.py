@@ -464,7 +464,12 @@ def generate_video(prompt: str, *, duration_s: int = 5,
         dest.mkdir(parents=True, exist_ok=True)
         final = dest / Path(video_path).name
         if Path(video_path).resolve() != final.resolve():
-            Path(video_path).replace(final)
+            # shutil.move, not Path.replace: the backend renders
+            # into its own output dir (often /tmp or the ComfyUI
+            # tree) and out_dir may live on another filesystem —
+            # a bare rename dies EXDEV there, move copies across.
+            import shutil
+            shutil.move(str(video_path), str(final))
         return final
     return Path(video_path)
 
