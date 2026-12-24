@@ -63,6 +63,27 @@ actually lives by.  This department is the missing year:
   through the canonical ledger.  The carnival proof's legs are
   the carnival's own unbound fake legs, conservation-audited.
 
+Wave 57 deepens the living year without touching the wired
+surface: generated multi-day festival arcs (chapters + a quest
+chain per observance, completed in order, catch-up allowed,
+future chapters never), cross-observance combos when holidays
+coincide (motifs/effects fused, clamped, cross-tradition
+bonus), tenant tradition opt-in/opt-out toggles persisted per
+tenant plus personal observances (birthdays/anniversaries,
+visibility-scoped, birth year hidden unless opted in), a
+seasonal economy packet for the markets/guilds integrator
+seams (category price multipliers + guild bonus, clamped,
+fake legs), a countdown/anticipation notice schedule fired
+exactly once by tick (catch-up collapses to the latest notice
+per observance, never a flood), seeded random-event chains
+across consecutive days, and a progression proof digest so
+stage/title advancement survives snapshot/restore provably.
+The seven deep verbs (``SEASONAL_DEEP_COMMAND_INTENTS``) are
+wired end-to-end by the wave-57 integrator: sixteen seasonal
+primaries in the catalog, the deep doors behind the menu's
+``seasonal_deep`` action (WA list cap), dispatch answering
+every verb.
+
 Nothing here sends or touches the network; transitions emit
 hooks for the integrator to publish.  Member keys and phone
 numbers never appear in a public view.
@@ -104,11 +125,19 @@ __all__ = [
     "render_seasonal_surfaces", "catalog_entries",
     "control_entries", "parity_cells",
     "seasonal_integrator_bundle", "audit_seasonal",
+    # wave 57 deeper living year
+    "SEASONAL_DEEP_COMMAND_INTENTS",
+    "declared_seasonal_deep_commands", "PERSONAL_KINDS",
+    "MARKET_CATEGORIES", "COUNTDOWN_OFFSETS",
+    "personal_observances", "generate_festival_arc",
+    "observance_combos", "combo_on",
+    "seasonal_economy_packet", "seasonal_price",
+    "countdown_schedule", "roll_random_chain",
 ]
 
 SURFACES = ("whatsapp", "telegram", "discord", "web", "numbered")
 
-SEASONAL_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
+_SEASONAL_BASE_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
     {"name": "arena_seasonal", "aliases": ["seasonal", "today_fest"],
      "args": "", "phase": "any", "menu": "seasonal",
      "blurb": "Today in your living year: observance, generated "
@@ -146,6 +175,64 @@ SEASONAL_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "blurb": "The Christmas Eve Carnival in your timezone "
               "and theme"},
 )
+
+
+#: Wave 57 deep verbs, wired end-to-end by the integrator:
+#: merged into SEASONAL_COMMAND_INTENTS below so binding /
+#: departments / control / parity / WA routes / registry
+#: census all derive from this one declaration.
+#: SeasonalGrounds.dispatch answers every verb.
+SEASONAL_DEEP_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
+    {"name": "arena_seasonal_arc", "aliases": ["seasonal_arc"],
+     "args": "[observance] [advance]", "phase": "any",
+     "menu": "seasonal",
+     "blurb": "The generated multi-day festival arc: chapters, "
+              "quest chain, your progress; advance completes "
+              "today's chapter"},
+    {"name": "arena_seasonal_combo",
+     "aliases": ["seasonal_combo"],
+     "args": "[join]", "phase": "any", "menu": "seasonal",
+     "blurb": "When holidays coincide: the fused combo "
+              "celebration live today"},
+    {"name": "arena_seasonal_personal",
+     "aliases": ["seasonal_personal"],
+     "args": "[add <kind> <MM-DD> <label>|celebrate|remove <id>]",
+     "phase": "any", "menu": "seasonal",
+     "blurb": "Personal observances: birthdays and "
+              "anniversaries your group keeps"},
+    {"name": "arena_seasonal_economy",
+     "aliases": ["seasonal_economy"],
+     "args": "", "phase": "any", "menu": "seasonal",
+     "blurb": "Seasonal economy: market price bends and "
+              "guild bonus for today"},
+    {"name": "arena_seasonal_countdown",
+     "aliases": ["seasonal_countdown"],
+     "args": "", "phase": "any", "menu": "seasonal",
+     "blurb": "Countdown and anticipation notices coming "
+              "in your living year"},
+    {"name": "arena_seasonal_chain",
+     "aliases": ["seasonal_chain"],
+     "args": "[claim]", "phase": "any", "menu": "seasonal",
+     "blurb": "Your random-event chain across consecutive "
+              "days; claim today's link"},
+    {"name": "arena_seasonal_traditions",
+     "aliases": ["seasonal_traditions"],
+     "args": "[on|off <tradition>]", "phase": "any",
+     "menu": "seasonal", "admin": True,
+     "blurb": "Tenant tradition opt-in/opt-out (admins): "
+              "which calendars this group lives by"},
+)
+
+
+def declared_seasonal_deep_commands() -> list[dict[str, Any]]:
+    return [dict(c) for c in SEASONAL_DEEP_COMMAND_INTENTS]
+
+
+#: The sixteen wired seasonal primaries: the wave-55/56 nine
+#: plus the wave-57 deep seven, one declaration.
+SEASONAL_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
+    _SEASONAL_BASE_COMMAND_INTENTS
+    + SEASONAL_DEEP_COMMAND_INTENTS)
 
 
 def declared_seasonal_commands() -> list[dict[str, Any]]:
@@ -235,17 +322,43 @@ def resolve_seasonal_profile(
                 traditions.append(name)
         if "global" not in traditions:
             traditions.insert(0, "global")
+    # Wave 57: explicit opt-in/opt-out over the declared list.
+    # Opt-out is sovereign — even "global" can be switched off
+    # by a tenant that wants only its own calendars.  A
+    # persisted SeasonalGrounds toggle (set_tradition) wins
+    # over cfg at view time; cfg wins over defaults here.
+    def _tradition_names(value: Any) -> list[str]:
+        out: list[str] = []
+        for item in value or ():
+            name = str(item).strip().lower().replace("-", "_")
+            if name in TRADITIONS and name not in out:
+                out.append(name)
+        return out
+
+    for name in _tradition_names(pick("traditions_on", None)):
+        if name not in traditions:
+            traditions.append(name)
+    traditions_off = _tradition_names(
+        pick("traditions_off", None)
+        or pick("traditions_opt_out", None)
+        or pick("opt_out_traditions", None))
+    traditions = [t for t in traditions
+                  if t not in traditions_off]
     overrides = raw.get("overrides") or {}
     custom = raw.get("custom") or []
+    personal = raw.get("personal") or []
     return {
         "locale": locale, "language": language, "region": region,
         "timezone": "UTC" if tz_fallback else tz_name,
         "timezone_fallback": tz_fallback,
         "hemisphere": hemisphere, "climate": climate,
         "traditions": traditions,
+        "traditions_off": traditions_off,
         "overrides": dict(overrides) if isinstance(
             overrides, dict) else {},
         "custom": list(custom) if isinstance(custom, list) else [],
+        "personal": list(personal) if isinstance(
+            personal, list) else [],
         "theme_pinned": pick("theme_pinned", None),
     }
 
@@ -1382,6 +1495,781 @@ def roll_random_event(tenant: str, day: date,
     }
 
 
+# ── wave 57: personal observances ───────────────────────────────
+# Birthdays, anniversaries, memorials and a member's own days.
+# Visibility is the contract: "tenant" days are the group's,
+# "member"/"private" days are visible only to their owner, and
+# a birth year is never shown unless the owner opted into
+# show_age (anniversary years show by default — that count is
+# the celebration).  Feb 29 days observe on Feb 28 in common
+# years unless the owner chose Mar 1 or skip.
+
+PERSONAL_KINDS = ("birthday", "anniversary", "memorial",
+                  "custom")
+_PERSONAL_VISIBILITY = ("tenant", "member", "private")
+_PERSONAL_MOTIFS = {
+    "birthday": ("candles", "cake", "wishes"),
+    "anniversary": ("rings", "photos", "two names"),
+    "memorial": ("candles", "quiet flowers", "stories"),
+    "custom": ("celebration",),
+}
+
+
+def _parse_personal_date(raw: dict[str, Any]
+                         ) -> tuple[int | None, int, int]:
+    """(birth_year|None, month, day) or SeasonalError."""
+    value = str(raw.get("date") or raw.get("month_day")
+                or raw.get("birthday") or "").strip()
+    parts = value.split("-")
+    try:
+        if len(parts) == 3:
+            year, month, day = (int(p) for p in parts)
+        elif len(parts) == 2:
+            year, month, day = None, int(parts[0]), int(parts[1])
+        else:
+            raise ValueError(value)
+        date(2024, month, day)  # leap year: Feb 29 is legal
+    except ValueError:
+        raise SeasonalError(
+            f"personal date {value!r} is not YYYY-MM-DD "
+            f"or MM-DD") from None
+    if year is not None and not 1900 <= year <= 9999:
+        raise SeasonalError("personal year out of range")
+    return year, month, day
+
+
+def _validate_personal(raw: Any) -> dict[str, Any]:
+    """Normalise one personal-observance declaration or raise
+    SeasonalError loudly (state registration path).  The cfg
+    path catches and skips — a broken cfg row never breaks
+    the tenant's year."""
+    if not isinstance(raw, dict):
+        raise SeasonalError("personal observance must be a map")
+    kind = str(raw.get("kind") or "custom").strip().lower()
+    if kind not in PERSONAL_KINDS:
+        raise SeasonalError(
+            f"personal kind {kind!r} not in {PERSONAL_KINDS}")
+    year, month, day = _parse_personal_date(raw)
+    visibility = str(raw.get("visibility")
+                     or "tenant").strip().lower()
+    if visibility not in _PERSONAL_VISIBILITY:
+        raise SeasonalError(
+            f"visibility {visibility!r} not in "
+            f"{_PERSONAL_VISIBILITY}")
+    label = redact_phones(
+        str(raw.get("name") or raw.get("label")
+            or kind.title())).strip()[:80]
+    if not label:
+        raise SeasonalError("personal observance needs a name")
+    feb29 = str(raw.get("feb29_policy")
+                or "feb28").strip().lower()
+    if feb29 not in ("feb28", "mar1", "skip"):
+        raise SeasonalError(f"feb29_policy {feb29!r} unknown")
+    show_age = raw.get("show_age")
+    if show_age is None:
+        show_age = kind == "anniversary"
+    return {
+        "id": str(raw.get("id") or ""),
+        "member": canonical_member_key(
+            str(raw.get("member") or raw.get("owner") or "")),
+        "owner_name": safe_name(
+            str(raw.get("owner_name") or ""), ""),
+        "name": label, "kind": kind,
+        "date": (f"{year:04d}-{month:02d}-{day:02d}"
+                 if year else f"{month:02d}-{day:02d}"),
+        "visibility": visibility, "show_age": bool(show_age),
+        "feb29_policy": feb29,
+        "lead_days": max(0, min(30, int(
+            raw.get("lead_days") or 7))),
+        "motifs": [str(x)[:40] for x in
+                   (raw.get("motifs") or ())[:6]],
+    }
+
+
+def _personal_instance(row: dict[str, Any], year: int,
+                       profile: dict[str, Any]
+                       ) -> dict[str, Any] | None:
+    birth_year, month, day = _parse_personal_date(row)
+    try:
+        observed = date(year, month, day)
+    except ValueError:  # Feb 29 in a common year
+        if row["feb29_policy"] == "skip":
+            return None
+        observed = (date(year, 3, 1)
+                    if row["feb29_policy"] == "mar1"
+                    else date(year, 2, 28))
+    turning = (year - birth_year
+               if birth_year and row["show_age"] else None)
+    slug = re.sub(r"[^a-z0-9]+", "_",
+                  row["name"].lower()).strip("_") or row["kind"]
+    pid = row["id"] or (
+        f"personal:{row['kind']}:{slug}:"
+        + _fp(row["member"], row["date"])[:6])
+    motifs = row["motifs"] or list(_PERSONAL_MOTIFS[row["kind"]])
+    return {
+        "id": pid, "name": row["name"], "kind": row["kind"],
+        "tradition": "personal", "calendar": "personal",
+        "rule": f"personal:{month:02d}-{day:02d}",
+        "date": observed.isoformat(),
+        "end_date": observed.isoformat(), "span_days": 1,
+        "lead_days": row["lead_days"],
+        "lead_start": (observed - timedelta(
+            days=row["lead_days"])).isoformat(),
+        "regions": "*", "motifs": motifs,
+        "approx": False, "tolerance_days": 0,
+        "source": "personal",
+        "season": season_for(observed, profile["hemisphere"],
+                             profile["climate"]),
+        "timezone": profile["timezone"],
+        "starts_at": _local_ts(profile, observed, 0, 0),
+        "visibility": row["visibility"],
+        "owner_name": row["owner_name"],
+        "turning": turning,
+        "turning_label": (
+            f"{turning} years" if turning
+            and row["kind"] == "anniversary" else
+            f"turning {turning}" if turning else ""),
+        "observed_shifted": (month, day) == (2, 29)
+            and (observed.month, observed.day) != (2, 29),
+        # owner key is an internal join handle only; public
+        # views strip it (see _public_personal).
+        "_owner": row["member"],
+    }
+
+
+def _public_personal(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if not k.startswith("_")}
+
+
+def personal_observances(profile: dict[str, Any], year: int, *,
+                         member: str = "",
+                         rows: Any = None
+                         ) -> list[dict[str, Any]]:
+    """One year of personal observances visible to ``member``.
+
+    Tenant-visible days show for everyone; member/private days
+    show only to their owner (canonical key match).  Member
+    keys never appear in the output.  Broken cfg rows are
+    skipped, never fatal."""
+    year = int(year)
+    if not 1970 <= year <= 9999:
+        raise SeasonalError("year out of range")
+    viewer = canonical_member_key(member) if member else ""
+    out: list[dict[str, Any]] = []
+    for raw in (profile.get("personal") or ()
+                if rows is None else rows):
+        try:
+            row = _validate_personal(raw)
+        except SeasonalError:
+            continue
+        if row["visibility"] != "tenant" \
+                and (not viewer or viewer != row["member"]):
+            continue
+        instance = _personal_instance(row, year, profile)
+        if instance is not None:
+            out.append(_public_personal(instance))
+    out.sort(key=lambda r: (r["date"], r["name"]))
+    return out
+
+
+def _personal_between(start: date, end: date,
+                      profile: dict[str, Any], *,
+                      member: str = ""
+                      ) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for year in range(start.year, end.year + 1):
+        for row in personal_observances(
+                profile, year, member=member):
+            if start.isoformat() <= row["date"] <= end.isoformat():
+                rows.append(row)
+    return sorted(rows, key=lambda r: (r["date"], r["name"]))
+
+
+# ── wave 57: generated multi-day festival arcs ──────────────────
+# An observance anchor becomes a journey: anticipation chapters
+# build, the eve gathers, peak chapters celebrate, afterglow
+# settles.  Every chapter carries a quest step chained to the
+# previous chapter, so the arc is completed in order — catch-up
+# after a missed day is allowed, future chapters never are.
+
+_ARC_QUEST_VERBS = ("gather", "prepare", "welcome", "craft",
+                    "taste", "sing", "light", "share", "honour",
+                    "remember", "parade", "feast")
+
+
+def _arc_chapter_dates(instance: dict[str, Any]
+                       ) -> tuple[date, date, list[date]]:
+    peak = date.fromisoformat(instance["date"])
+    lead = max(0, min(30, int(instance.get("lead_days") or 0)))
+    span = max(1, min(45, int(instance.get("span_days") or 1)))
+    start = peak - timedelta(days=lead)
+    end = peak + timedelta(days=span - 1 + 2)  # +2 afterglow
+    total = (end - start).days + 1
+    if total <= 16:
+        days = [start + timedelta(days=i) for i in range(total)]
+    else:
+        # Long observances (Advent, Ramadan, Lent) beat weekly
+        # with the eve, peak and finale always present.
+        picks = {start, peak - timedelta(days=1), peak,
+                 peak + timedelta(days=span - 1), end}
+        cursor = start
+        while cursor <= end:
+            picks.add(cursor)
+            cursor += timedelta(days=7)
+        days = sorted(picks)[:14]
+        if end not in days:
+            days[-1] = end
+    return start, end, days
+
+
+def generate_festival_arc(
+        tenant: str, instance: dict[str, Any],
+        profile: dict[str, Any], *,
+        history: Any = (),
+        learning: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+    """Compose the multi-day arc around one observance.
+
+    Pure function of (tenant, observance, local date, profile,
+    history, learning): every surface replays the same arc,
+    another tenant lives a different journey around the same
+    anchor.  Chapters wear the rotating theme of their own day,
+    so a long arc visibly crosses Neon Empire / Royal Ledger /
+    Lagos Pop.  Reward caps are fake-leg ceilings, never money.
+    """
+    tenant = str(tenant or "default").strip() or "default"
+    peak = date.fromisoformat(instance["date"])
+    span = max(1, int(instance.get("span_days") or 1))
+    start, end, days = _arc_chapter_dates(instance)
+    rng = _rng("seasonal-arc", tenant, instance["id"],
+               instance["date"], profile["locale"],
+               profile["hemisphere"], profile["climate"])
+    past = {str(x) for x in (history or ())}
+    motifs = list(instance.get("motifs") or ("celebration",))
+    name = ""
+    for _attempt in range(32):
+        name = (f"The {rng.choice(_EVENT_ADJ)} "
+                f"{rng.choice(_EVENT_NOUN)} Arc: "
+                f"{instance['name']}")
+        if name not in past:
+            break
+    event = generate_seasonal_event(
+        tenant, instance, profile, learning=learning)
+    programme = event["programme"]
+    arc_id = "arc-" + _fp(tenant, instance["id"],
+                          instance["date"])
+    chapters: list[dict[str, Any]] = []
+    for index, day in enumerate(days):
+        if day < peak - timedelta(days=1):
+            phase = "anticipation"
+        elif day == peak - timedelta(days=1):
+            phase = "eve"
+        elif day <= peak + timedelta(days=span - 1):
+            phase = "peak"
+        else:
+            phase = "afterglow"
+        activity = programme[index % len(programme)]
+        decision = theme_for_day(
+            tenant, day, hemisphere=profile["hemisphere"],
+            climate=profile["climate"],
+            pinned=profile.get("theme_pinned"))
+        base_points = {"anticipation": 15, "eve": 25,
+                       "peak": 40, "afterglow": 20}[phase]
+        chapters.append({
+            "id": f"{arc_id}:ch{index}",
+            "index": index, "date": day.isoformat(),
+            "phase": phase,
+            "title": (f"{rng.choice(_EVENT_ADJ)} "
+                      f"{rng.choice(motifs).title()} — "
+                      f"{phase.title()}"),
+            "motif": rng.choice(motifs),
+            "activity": {"kind": activity["kind"],
+                         "label": activity["label"],
+                         "venue": activity["venue"]},
+            "theme": decision.theme,
+            "theme_display": theme_family(
+                decision.theme).display,
+            "quest": {
+                "id": f"{arc_id}:q{index}",
+                "verb": rng.choice(_ARC_QUEST_VERBS),
+                "label": (f"{rng.choice(_ARC_QUEST_VERBS).title()} "
+                          f"the {rng.choice(motifs)}"),
+                "target": rng.randint(1, 3),
+                "points": base_points + rng.randint(0, 10),
+                "prerequisite": (chapters[-1]["id"]
+                                 if chapters else None),
+            },
+            "reward_cap": activity["reward_cap"],
+            "finale": index == len(days) - 1,
+        })
+    finale_bonus = 60 + 10 * len(chapters)
+    return {
+        "id": arc_id, "tenant": tenant, "name": name,
+        "observance": instance,
+        "starts": start.isoformat(), "peak": peak.isoformat(),
+        "ends": end.isoformat(),
+        "chapters": chapters,
+        "chapter_count": len(chapters),
+        "total_points": sum(c["quest"]["points"]
+                            for c in chapters) + finale_bonus,
+        "finale_bonus_points": finale_bonus,
+        "reward_cap_total": sum(c["reward_cap"]
+                                for c in chapters) + 600,
+        "themes": sorted({c["theme"] for c in chapters}),
+        "theme_displays": sorted(
+            {c["theme_display"] for c in chapters}),
+        "event_name": event["name"],
+        "greeting": event["greeting"],
+        "effects": event["effects"],
+        "fingerprint": _fp("arc", tenant, instance["id"],
+                           instance["date"]),
+        "fake_legs": True,
+    }
+
+
+# ── wave 57: cross-observance combos ───────────────────────────
+# When holidays coincide the year does not pick a winner: the
+# observances fuse into one generated combo celebration —
+# motifs braided, programme drawn from every tradition present,
+# economy effects combined and clamped, a bonus that grows
+# with the number of calendars and grows again when the fusion
+# crosses traditions.  Personal days can join a combo too.
+
+def _combine_effects(packets: list[dict[str, float]]
+                     ) -> dict[str, float]:
+    """Fuse effect dicts: multipliers compound their deviation
+    from 1.0, deltas add; everything re-clamps to
+    EFFECT_RANGES so a combo can never break the economy."""
+    combined: dict[str, float] = {}
+    for packet in packets:
+        for key, value in (packet or {}).items():
+            if key not in EFFECT_RANGES:
+                continue
+            if EFFECT_RANGES[key][2] == "mult":
+                current = combined.get(key, 1.0)
+                combined[key] = 1.0 + (current - 1.0) \
+                    + (float(value) - 1.0)
+            else:
+                combined[key] = combined.get(key, 0.0) \
+                    + float(value)
+    return _clamp_effects(combined)
+
+
+def _combo_packet(tenant: str, rows: list[dict[str, Any]],
+                  window_start: date, window_end: date,
+                  profile: dict[str, Any],
+                  learning: dict[str, Any] | None = None
+                  ) -> dict[str, Any]:
+    rows = sorted(rows, key=lambda r: (r["date"], r["name"]))
+    ids = [r["id"] for r in rows]
+    rng = _rng("seasonal-combo", tenant, *ids,
+               window_start.isoformat(), profile["locale"])
+    traditions = sorted({r["tradition"] for r in rows})
+    cross = len([t for t in traditions
+                 if t not in ("global", "personal")]) >= 2
+    motifs: list[str] = []
+    for row in rows:
+        for motif in row.get("motifs") or ():
+            if motif not in motifs:
+                motifs.append(motif)
+    names = " × ".join(r["name"] for r in rows[:3])
+    if len(rows) > 3:
+        names += f" +{len(rows) - 3} more"
+    name = (f"{rng.choice(_EVENT_ADJ)} "
+            f"{rng.choice(_EVENT_NOUN)}: {names}")
+    events = [generate_seasonal_event(
+        tenant, row, profile, learning=learning)
+        for row in rows[:4]]
+    programme: list[dict[str, Any]] = []
+    for event in events:
+        for activity in event["programme"][:2]:
+            programme.append({**activity,
+                              "from_observance":
+                                  event["observance"]["id"]})
+    bonus_bps = min(2000, 500 + 250 * (len(rows) - 1)
+                    + (500 if cross else 0))
+    decision = theme_for_day(
+        tenant, window_start, hemisphere=profile["hemisphere"],
+        climate=profile["climate"],
+        pinned=profile.get("theme_pinned"))
+    return {
+        "id": "combo-" + _fp(tenant, *ids,
+                             window_start.isoformat()),
+        "tenant": tenant, "name": name,
+        "observances": rows, "observance_ids": ids,
+        "traditions": traditions, "cross_tradition": cross,
+        "starts": window_start.isoformat(),
+        "ends": window_end.isoformat(),
+        "motifs": motifs[:10],
+        "programme": programme[:8],
+        "effects": _combine_effects(
+            [e["effects"] for e in events]),
+        "bonus_bps": bonus_bps,
+        "points": 40 + 20 * len(rows) + (20 if cross else 0),
+        "reward_cap": 400 + 200 * len(rows),
+        "theme": decision.theme,
+        "theme_display": theme_family(decision.theme).display,
+        "greeting": events[0]["greeting"] if events else "",
+        "fingerprint": _fp("combo", tenant, *ids,
+                           window_start.isoformat()),
+        "fake_legs": True,
+    }
+
+
+def observance_combos(profile: dict[str, Any], start: date,
+                      end: date, *, tenant: str = "default",
+                      member: str = "",
+                      learning: dict[str, Any] | None = None
+                      ) -> list[dict[str, Any]]:
+    """Every coincidence window in [start, end]: consecutive
+    days where the same set of >=2 observances is live fuse
+    into one combo.  Tenant-visible personal days (and the
+    viewer's own) can be part of the fusion."""
+    if end < start:
+        raise SeasonalError("combo window ends before it starts")
+    if (end - start).days > 400:
+        raise SeasonalError("combo window too wide (400d max)")
+    rows = observances_between(start, end, profile)
+    rows += _personal_between(start, end, profile, member=member)
+    by_day: dict[date, list[dict[str, Any]]] = {}
+    day = start
+    while day <= end:
+        live = [r for r in rows
+                if r["date"] <= day.isoformat() <= r["end_date"]]
+        if len(live) >= 2:
+            by_day[day] = live
+        day += timedelta(days=1)
+    combos: list[dict[str, Any]] = []
+    run_start: date | None = None
+    run_key: tuple[str, ...] = ()
+    run_rows: list[dict[str, Any]] = []
+    cursor = start
+    while cursor <= end + timedelta(days=1):
+        live = by_day.get(cursor, [])
+        key = tuple(sorted(r["id"] for r in live))
+        if key != run_key:
+            if run_start is not None and run_key:
+                combos.append(_combo_packet(
+                    tenant, run_rows, run_start,
+                    cursor - timedelta(days=1), profile,
+                    learning=learning))
+            run_start = cursor if key else None
+            run_key = key
+            run_rows = live
+        cursor += timedelta(days=1)
+    return combos
+
+
+def combo_on(tenant: str, day: date, profile: dict[str, Any],
+             *, member: str = "",
+             learning: dict[str, Any] | None = None
+             ) -> dict[str, Any] | None:
+    """The combo live on one tenant-local day, or None."""
+    combos = observance_combos(
+        profile, day, day, tenant=tenant, member=member,
+        learning=learning)
+    return combos[0] if combos else None
+
+
+# ── wave 57: seasonal economy packet (integrator seam) ─────────
+# Markets and guilds do not guess what a festival does to
+# prices: this packet is the seam.  Category price multipliers
+# bend with the live observances' motifs, the combo bonus and
+# the phase of the day; guild bonus bps reward playing
+# together during a celebration.  Everything is clamped,
+# seeded, expires at tenant-local midnight, and moves no
+# money itself — legs stay fake until the integrator posts.
+
+MARKET_CATEGORIES = ("food", "gifts", "travel", "craft",
+                     "entertainment", "charity")
+_CATEGORY_MOTIFS = {
+    "food": ("feast", "cake", "iftar", "food", "picnics",
+             "cook", "table", "fruit", "sweets"),
+    "gifts": ("gifts", "gift", "letters", "roses", "flowers",
+              "wishes"),
+    "travel": ("parade", "voyage", "pilgrimage", "journey",
+               "homecoming"),
+    "craft": ("lanterns", "candles", "craft", "masks",
+              "decorations", "lights"),
+    "entertainment": ("drums", "music", "dance", "carnival",
+                      "games", "bells", "song"),
+    "charity": ("giving", "charity", "remembrance", "vigil",
+                "blessing", "honour"),
+}
+_PRICE_MULT_RANGE = (0.85, 1.45)
+
+
+def seasonal_economy_packet(
+        tenant: str, day: date, profile: dict[str, Any], *,
+        member: str = "",
+        learning: dict[str, Any] | None = None,
+        combo: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+    """Today's seasonal economy bend for the integrator.
+
+    ``market_price_mult`` is per category (apply with
+    ``seasonal_price``), ``guild_bonus_bps`` caps at 1500,
+    ``effects`` carries the clamped EFFECT_RANGES keys the
+    events integrator already understands.  A quiet day bends
+    almost nothing; a cross-tradition combo at peak bends the
+    most — and still inside the clamps."""
+    tenant = str(tenant or "default").strip() or "default"
+    live = observance_on(day, profile)
+    live += _personal_between(day, day, profile, member=member)
+    if combo is None:
+        combo = combo_on(tenant, day, profile, member=member,
+                         learning=learning)
+    upcoming = next_observances(
+        profile, now=_local_ts(profile, day, 12, 0), count=3)
+    anticipating = [r for r in upcoming
+                    if r["lead_start"] <= day.isoformat()
+                    < r["date"]]
+    if any(r["date"] == day.isoformat() for r in live):
+        phase = "peak"
+    elif live:
+        phase = "spanning"
+    elif anticipating:
+        phase = "anticipation"
+    else:
+        phase = "quiet"
+    intensity = {"quiet": 0.1, "anticipation": 0.45,
+                 "spanning": 0.7, "peak": 1.0}[phase]
+    if combo:
+        intensity = min(1.25, intensity
+                        + combo["bonus_bps"] / 4000)
+    motifs = [m.lower() for r in live + anticipating
+              for m in (r.get("motifs") or ())]
+    rng = _rng("seasonal-economy", tenant, day.isoformat(),
+               profile["locale"])
+    price_mult: dict[str, float] = {}
+    for category in MARKET_CATEGORIES:
+        affinity = sum(
+            1 for motif in motifs
+            if any(word in motif
+                   for word in _CATEGORY_MOTIFS[category]))
+        bend = (min(0.30, affinity * 0.06)
+                + rng.uniform(-0.02, 0.08)) * intensity
+        if category == "charity":
+            bend = abs(bend) * 0.5  # giving rises, never taxed
+        lo, hi = _PRICE_MULT_RANGE
+        price_mult[category] = round(
+            max(lo, min(hi, 1.0 + bend)), 3)
+    events = [generate_seasonal_event(
+        tenant, row, profile, learning=learning)
+        for row in live[:4]]
+    # A combo's effects already fuse its observances; adding
+    # the single events again would double-count the bend.
+    effects = (dict(combo["effects"]) if combo else
+               _combine_effects([e["effects"] for e in events]))
+    guild_bonus_bps = int(min(
+        1500, round(600 * intensity)
+        + (combo["bonus_bps"] // 2 if combo else 0)))
+    return {
+        "tenant": tenant, "date": day.isoformat(),
+        "phase": phase, "intensity": round(intensity, 3),
+        "live": [r["id"] for r in live],
+        "anticipating": [r["id"] for r in anticipating],
+        "combo_id": combo["id"] if combo else None,
+        "cross_tradition": bool(
+            combo and combo["cross_tradition"]),
+        "market_price_mult": price_mult,
+        "guild_bonus_bps": guild_bonus_bps,
+        "guild_xp_mult": round(1.0 + guild_bonus_bps / 10_000, 4),
+        "effects": effects,
+        "expires_at": _local_ts(
+            profile, day + timedelta(days=1), 0, 0),
+        "timezone": profile["timezone"],
+        "seam": {
+            "markets": "price = seasonal_price(base, category, "
+                       "packet); markets dept clamps final "
+                       "price in its own book",
+            "guilds": "add guild_bonus_bps to guild rewards "
+                      "earned before expires_at",
+            "events": "effects keys are EFFECT_RANGES-clamped "
+                      "for the events integrator",
+            "legs": "no money moves here; reward legs on "
+                    "join/arc/combo results are fake until "
+                    "the canonical ledger posts them",
+        },
+        "fingerprint": _fp("economy", tenant, day.isoformat()),
+        "fake_legs": True,
+    }
+
+
+def seasonal_price(base_amount: int, category: str,
+                   packet: dict[str, Any]) -> int:
+    """Apply a packet's category multiplier to a base price.
+    Integer sparks, never negative, a priced thing never
+    becomes free by season alone."""
+    if category not in MARKET_CATEGORIES:
+        raise SeasonalError(
+            f"market category {category!r} not in "
+            f"{MARKET_CATEGORIES}")
+    base = int(base_amount)
+    if base <= 0:
+        return 0
+    mult = float((packet.get("market_price_mult") or {})
+                 .get(category, 1.0))
+    lo, hi = _PRICE_MULT_RANGE
+    mult = max(lo, min(hi, mult))
+    return max(1, int(round(base * mult)))
+
+
+# ── wave 57: countdown / anticipation notice schedule ──────────
+# The year announces itself: anticipation notices at widening
+# offsets for major observances, countdown, eve, peak and
+# afterglow — always at 09:00 tenant-local (never a 3am ping),
+# each with a dedupe key so tick fires it exactly once.
+
+COUNTDOWN_OFFSETS = (30, 14, 7, 3, 1, 0)
+_NOTICE_KINDS = {30: "anticipation", 14: "anticipation",
+                 7: "anticipation", 3: "countdown",
+                 1: "eve", 0: "peak"}
+
+
+def countdown_schedule(
+        tenant: str, profile: dict[str, Any], *,
+        now: float | None = None, horizon_days: int = 60,
+        member: str = "", include_personal: bool = True,
+        ) -> list[dict[str, Any]]:
+    """Future notices in [now, now+horizon], sorted by fire
+    time.  Offset depth scales with the observance's lead:
+    a 10-day-lead feast earns the full 30/14/7/3/1/0 ladder,
+    a small day earns a short one — anticipation without
+    spam.  Personal notices follow visibility: tenant days
+    announce to the group, private days only to their owner
+    (pass ``member``)."""
+    now = time.time() if now is None else now
+    horizon_days = max(1, min(180, int(horizon_days)))
+    today = _local_day(profile, now)
+    rows = observances_between(
+        today - timedelta(days=45),
+        today + timedelta(days=horizon_days + 45), profile)
+    if include_personal:
+        rows += _personal_between(
+            today - timedelta(days=45),
+            today + timedelta(days=horizon_days + 45),
+            profile, member=member)
+    notices: list[dict[str, Any]] = []
+    for row in rows:
+        peak = date.fromisoformat(row["date"])
+        lead = max(0, int(row.get("lead_days") or 0))
+        offsets = [o for o in COUNTDOWN_OFFSETS
+                   if o <= max(lead * 3, 0)] or [0]
+        plan = [(peak - timedelta(days=o), o) for o in offsets]
+        if int(row.get("span_days") or 1) > 1 or lead >= 7:
+            plan.append((date.fromisoformat(row["end_date"])
+                         + timedelta(days=1), -1))
+        for fire_day, offset in plan:
+            fire_at = _local_ts(profile, fire_day, 9, 0)
+            if not now <= fire_at <= now + horizon_days * 86_400:
+                continue
+            kind = ("afterglow" if offset < 0
+                    else _NOTICE_KINDS[offset])
+            rng = _rng("seasonal-notice", tenant, row["id"],
+                       row["date"], offset)
+            motif = rng.choice(list(row.get("motifs")
+                                    or ("celebration",)))
+            decision = theme_for_day(
+                tenant, fire_day,
+                hemisphere=profile["hemisphere"],
+                climate=profile["climate"],
+                pinned=profile.get("theme_pinned"))
+            if kind == "peak":
+                headline = f"🎉 {row['name']} is today — {motif}"
+            elif kind == "eve":
+                headline = (f"🌙 Tomorrow: {row['name']} "
+                            f"— {motif} tonight")
+            elif kind == "afterglow":
+                headline = (f"✨ {row['name']} settles into "
+                            f"afterglow — stories and leftovers")
+            else:
+                headline = (f"⏳ {offset} days to {row['name']} "
+                            f"— {motif} preparations")
+            notices.append({
+                "dedupe_key": (f"notice:{tenant}:{row['id']}:"
+                               f"{row['date']}:{offset}"),
+                "observance_id": row["id"],
+                "observance_name": row["name"],
+                "tradition": row["tradition"],
+                "kind": kind, "offset_days": offset,
+                "fire_date": fire_day.isoformat(),
+                "fire_at": fire_at,
+                "peak_date": row["date"],
+                "headline": redact_phones(headline),
+                "theme": decision.theme,
+                "theme_display": theme_family(
+                    decision.theme).display,
+                "timezone": profile["timezone"],
+            })
+    notices.sort(key=lambda n: (n["fire_at"], n["observance_name"]))
+    return notices[:120]
+
+
+# ── wave 57: random-event chains ───────────────────────────────
+# A random happening can be the first link of a chain: seeded
+# happenings on consecutive days, each claimable only on its
+# own day and only after the previous link, escalating to a
+# finale bonus.  Miss a day and the chain breaks — the next
+# claim starts a fresh chain, honestly labelled.
+
+def roll_random_chain(
+        tenant: str, start_day: date, profile: dict[str, Any],
+        *, member: str = "",
+        instance: dict[str, Any] | None = None,
+        history: Any = (),
+        ) -> dict[str, Any]:
+    """The seeded chain beginning on ``start_day`` (2-4 links).
+    Replay always returns the same chain, so a retry can never
+    reroll a short chain into a long one."""
+    tenant = str(tenant or "default").strip() or "default"
+    scope = canonical_member_key(member) if member else "group"
+    rng = _rng("seasonal-chain", tenant, start_day.isoformat(),
+               scope)
+    roll = rng.random()
+    length = 2 if roll < 0.5 else 3 if roll < 0.85 else 4
+    past = {str(x) for x in (history or ())}
+    title = ""
+    for _attempt in range(32):
+        title = (f"{rng.choice(_EVENT_ADJ)} "
+                 f"{rng.choice(_EVENT_NOUN)} Chain")
+        if title not in past:
+            break
+    chain_id = "chain-" + _fp(tenant, start_day.isoformat(),
+                              scope)
+    links: list[dict[str, Any]] = []
+    for index in range(length):
+        day = start_day + timedelta(days=index)
+        event = roll_random_event(
+            tenant, day, profile, member=member,
+            instance=instance if index == 0 else None,
+            history=history)
+        links.append({
+            **event,
+            "id": f"{chain_id}:link{index}",
+            "chain_id": chain_id, "index": index,
+            "prerequisite": (links[-1]["id"] if links else None),
+            "points": event["points"] + index * 10,
+            "finale": index == length - 1,
+            "finale_bonus_points": (50 * length
+                                    if index == length - 1
+                                    else 0),
+        })
+    return {
+        "id": chain_id, "tenant": tenant, "title": title,
+        "scope": "personal" if member else "group",
+        "starts": start_day.isoformat(),
+        "ends": (start_day
+                 + timedelta(days=length - 1)).isoformat(),
+        "links": links, "length": length,
+        "total_points": sum(link["points"] for link in links)
+            + links[-1]["finale_bonus_points"],
+        "fingerprint": _fp("chain", tenant,
+                           start_day.isoformat(), scope),
+        "fake_legs": True,
+    }
+
+
 # ── stages, title chain, hidden achievements/titles ─────────────
 
 #: Seasonal journey stages: points climb, perks are capped
@@ -1488,6 +2376,25 @@ _HIDDEN_ACHIEVEMENTS: tuple[dict[str, Any], ...] = (
      "stat": "christmas_eve_joins", "threshold": 1,
      "hint": "be there the first time the bells ring",
      "rarity": "rare"},
+    # wave 57 deep behaviours
+    {"id": "arc_walker", "name": "Arc Walker",
+     "title": "Walker of Arcs", "stat": "arc_chapters",
+     "threshold": 5, "hint": "some journeys take days",
+     "rarity": "rare"},
+    {"id": "combo_weaver", "name": "Combo Weaver",
+     "title": "Weaver of Two Calendars", "stat": "combo_joins",
+     "threshold": 1, "hint": "when holidays meet, join both",
+     "rarity": "rare"},
+    {"id": "personal_keeper", "name": "Personal Keeper",
+     "title": "Keeper of Personal Days",
+     "stat": "personal_celebrations", "threshold": 1,
+     "hint": "the smallest days matter most",
+     "rarity": "uncommon"},
+    {"id": "chain_finisher", "name": "Chain Finisher",
+     "title": "Finisher of Chains",
+     "stat": "chains_completed", "threshold": 1,
+     "hint": "fortune, followed day after day",
+     "rarity": "epic"},
 )
 
 
@@ -1532,7 +2439,7 @@ _SEASONAL_ACTIONS = (
      "arena_seasonal_random"),
     ("seasonal_calendar", "🗓 Calendar",
      "arena_seasonal_calendar"),
-    ("seasonal_next", "⏭ Coming up", "arena_seasonal_next"),
+    ("seasonal_deep", "🌌 Deeper year", "arena_seasonal"),
     ("seasonal_stage", "🏅 My stage", "arena_seasonal_stage"),
     ("seasonal_titles", "👑 My titles", "arena_seasonal_titles"),
     ("seasonal_board", "🏆 Board", "arena_seasonal_board"),
@@ -1621,13 +2528,23 @@ def _member_record() -> dict[str, Any]:
                       "legendary_found": 0, "carnival_plays": 0,
                       "gift_actions": 0, "quests_done": 0,
                       "board_weeks": 0,
-                      "christmas_eve_joins": 0},
+                      "christmas_eve_joins": 0,
+                      # wave 57 deep behaviours
+                      "arc_chapters": 0, "arcs_completed": 0,
+                      "combo_joins": 0,
+                      "personal_celebrations": 0,
+                      "chain_links": 0, "chains_completed": 0,
+                      "chains_broken": 0},
             "traditions": [], "themes": [], "seasons": [],
             "achievements": {}, "titles": [],
             "equipped_title": "", "title_step": 0, "stage": 0,
             "random_claims": [], "daily_points": {},
             "last_join_date": "", "streak_days": 0,
-            "advancement_history": []}
+            "advancement_history": [],
+            # wave 57: arc progress, combo/personal receipts,
+            # the active random-event chain
+            "arc_progress": {}, "combo_joins": [],
+            "personal_celebrated": [], "chain": None}
 
 
 class SeasonalGrounds:
@@ -1658,13 +2575,24 @@ class SeasonalGrounds:
         return str(tenant) in self.state["tenants"]
 
     def _tenant(self, tenant: str) -> dict[str, Any]:
-        return self.state["tenants"].setdefault(str(tenant), {
+        t = self.state["tenants"].setdefault(str(tenant), {
             "members": {}, "receipts": {}, "event_history": [],
             "random_history": [], "hooks": [],
             "learning": {"activities": {}, "traditions": {}},
             "last_tick_date": "", "stats": {"joins": 0,
                                             "random_claims": 0,
                                             "unlocks": 0}})
+        # Wave 57 backfill: a pre-wave-57 snapshot restores
+        # into the deeper year without losing progression.
+        t.setdefault("tradition_toggles", {})
+        t.setdefault("personal", [])
+        t.setdefault("notices_emitted", [])
+        t.setdefault("chain_history", [])
+        for key in ("arc_advances", "combo_joins",
+                    "personal_celebrations", "chain_claims",
+                    "notices_fired"):
+            t["stats"].setdefault(key, 0)
+        return t
 
     def _member(self, t: dict, member: str,
                 name: str = "") -> tuple[str, dict[str, Any]]:
@@ -1672,9 +2600,37 @@ class SeasonalGrounds:
         if not key:
             raise SeasonalError("member required")
         record = t["members"].setdefault(key, _member_record())
+        fresh = _member_record()
+        for field, value in fresh.items():
+            record.setdefault(field, value)
+        for stat, value in fresh["stats"].items():
+            record["stats"].setdefault(stat, value)
         if name:
             record["name"] = safe_name(name, record["name"])
         return key, record
+
+    def _profile_for(self, t: dict,
+                     cfg: dict[str, Any] | None
+                     ) -> dict[str, Any]:
+        """Tenant profile with persisted state merged over cfg:
+        tradition toggles set by admins and state-registered
+        personal observances win over cfg declarations, cfg
+        wins over defaults.  One tenant's toggles/personal
+        days never leak into another tenant's profile."""
+        profile = resolve_seasonal_profile(cfg)
+        traditions = list(profile["traditions"])
+        for tradition, enabled in (
+                t.get("tradition_toggles") or {}).items():
+            if tradition not in TRADITIONS:
+                continue
+            if enabled and tradition not in traditions:
+                traditions.append(tradition)
+            elif not enabled and tradition in traditions:
+                traditions.remove(tradition)
+        profile["traditions"] = traditions
+        profile["personal"] = list(profile.get("personal") or ()) \
+            + list(t.get("personal") or ())
+        return profile
 
     def _once(self, t: dict, op_id: str) -> dict | None:
         if op_id and op_id in t["receipts"]:
@@ -1807,7 +2763,7 @@ class SeasonalGrounds:
              cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
         t = self._tenant(tenant)
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         today = _local_day(profile, now)
         live = observance_on(today, profile)
         upcoming = next_observances(profile, now=now, count=3)
@@ -1829,10 +2785,24 @@ class SeasonalGrounds:
             history=t["random_history"])
         lines.append(f"🎲 {random_event['title']} "
                      f"({random_event['rarity']})")
+        # wave 57: combo fusion, economy bend and personal
+        # days ride the home view; private days only for owner
+        combo = combo_on(tenant, today, profile, member=member,
+                         learning=t["learning"])
+        if combo:
+            lines.append(f"✨ Combo: {combo['name']}")
+        personal_today = _personal_between(
+            today, today, profile, member=member)
+        for row in personal_today:
+            lines.append(f"🎂 {row['name']}")
         extra: dict[str, Any] = {
             "profile": profile, "today": today.isoformat(),
             "live": live, "upcoming": upcoming,
-            "random_event": random_event}
+            "random_event": random_event, "combo": combo,
+            "personal_today": personal_today,
+            "economy": seasonal_economy_packet(
+                tenant, today, profile, member=member,
+                learning=t["learning"], combo=combo)}
         if member:
             _key, record = self._member(t, member)
             extra["me"] = self._public_member(record)
@@ -1847,7 +2817,7 @@ class SeasonalGrounds:
                       ) -> dict[str, Any]:
         now = time.time() if now is None else now
         t = self._tenant(tenant)
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         year = int(year or _local_day(profile, now).year)
         calendar = seasonal_calendar(
             year, profile, include_all=include_all)
@@ -1868,7 +2838,7 @@ class SeasonalGrounds:
                   ) -> dict[str, Any]:
         now = time.time() if now is None else now
         t = self._tenant(tenant)
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         upcoming = next_observances(profile, now=now, count=8)
         lines = ["⏭ Coming up in your living year:"]
         for row in upcoming:
@@ -1892,7 +2862,7 @@ class SeasonalGrounds:
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         today = _local_day(profile, now)
         window = observances_between(
             today - timedelta(days=40),
@@ -1994,7 +2964,7 @@ class SeasonalGrounds:
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         today = _local_day(profile, now)
         _key, record = self._member(t, member, name)
         live = observance_on(today, profile)
@@ -2179,21 +3149,770 @@ class SeasonalGrounds:
         return self._result(t, "", True, "\n".join(lines),
                             board=board)
 
+    # -- wave 57 deep behaviours ---------------------------------
+    def _note_celebration(self, record: dict,
+                          traditions: Any, theme: str,
+                          season: str) -> None:
+        for tradition in traditions or ():
+            if tradition not in record["traditions"]:
+                record["traditions"].append(tradition)
+        if theme and theme not in record["themes"]:
+            record["themes"].append(theme)
+        if season and season not in record["seasons"]:
+            record["seasons"].append(season)
+
+    def traditions_view(self, tenant: str, member: str = "", *,
+                        now: float | None = None,
+                        cfg: dict[str, Any] | None = None
+                        ) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        on = profile["traditions"]
+        off = [x for x in TRADITIONS if x not in on]
+        lines = ["🗓 Calendars this group lives by:",
+                 "On: " + (", ".join(on) or "—"),
+                 "Off: " + (", ".join(off) or "—")]
+        if t["tradition_toggles"]:
+            lines.append("Admin toggles: " + ", ".join(
+                f"{k}={'on' if v else 'off'}" for k, v in
+                sorted(t["tradition_toggles"].items())))
+        return self._result(
+            t, "", True, "\n".join(lines),
+            traditions_on=on, traditions_off=off,
+            tradition_toggles=dict(t["tradition_toggles"]))
+
+    def set_tradition(self, tenant: str, member: str,
+                      tradition: str, enabled: bool, *,
+                      role: str = "member", name: str = "",
+                      op_id: str = "",
+                      now: float | None = None,
+                      cfg: dict[str, Any] | None = None
+                      ) -> dict[str, Any]:
+        """Admin opt-in/opt-out, persisted per tenant and
+        winning over cfg.  Members can view, never toggle —
+        the group's calendars are the group owner's call."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        wanted = str(tradition or "").strip().lower() \
+            .replace("-", "_")
+        if wanted not in TRADITIONS:
+            return self._result(
+                t, op_id, False,
+                f"No calendar called {wanted!r}. Have: "
+                + ", ".join(TRADITIONS),
+                reason="bad_tradition")
+        if role not in self.ADMIN_ROLES:
+            return self._result(
+                t, op_id, False,
+                "Only group admins can change which calendars "
+                "this group lives by.",
+                reason="admin_required")
+        t["tradition_toggles"][wanted] = bool(enabled)
+        profile = self._profile_for(t, cfg)
+        hook = self._hook(
+            t, "tradition_toggle",
+            f"🗓 {wanted} calendar switched "
+            f"{'on' if enabled else 'off'} for this group", now)
+        return self._result(
+            t, op_id, True,
+            f"🗓 {wanted} is now "
+            f"{'on' if enabled else 'off'}. This group lives "
+            f"by: {', '.join(profile['traditions']) or '—'}.",
+            hooks=[hook], traditions_on=profile["traditions"],
+            tradition_toggles=dict(t["tradition_toggles"]))
+
+    def register_personal(
+            self, tenant: str, member: str, *,
+            label: str = "", kind: str = "birthday",
+            date_value: str = "", visibility: str = "tenant",
+            show_age: bool | None = None, motifs: Any = (),
+            lead_days: int = 7, feb29_policy: str = "feb28",
+            name: str = "", op_id: str = "",
+            now: float | None = None,
+            cfg: dict[str, Any] | None = None
+            ) -> dict[str, Any]:
+        """Register a personal observance for this tenant.
+        Exactly-once by op_id and by identity; visibility and
+        show_age are the owner's choices, stored with the day."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        key, record = self._member(t, member, name)
+        owner = record["name"]
+        try:
+            row = _validate_personal({
+                "member": key, "owner_name": owner,
+                "name": label or f"{owner}'s {kind}",
+                "kind": kind, "date": date_value,
+                "visibility": visibility, "show_age": show_age,
+                "motifs": list(motifs or ()),
+                "lead_days": lead_days,
+                "feb29_policy": feb29_policy})
+        except SeasonalError as exc:
+            return self._result(t, op_id, False, str(exc),
+                                reason="invalid_personal")
+        slug = re.sub(r"[^a-z0-9]+", "_",
+                      row["name"].lower()).strip("_") or kind
+        row["id"] = (f"personal:{kind}:{slug}:"
+                     + _fp(tenant, key, row["date"])[:8])
+        existing = next((r for r in t["personal"]
+                         if r.get("id") == row["id"]), None)
+        if existing is not None:
+            return self._result(
+                t, op_id, False,
+                f"{row['name']} is already on this group's "
+                f"personal calendar.",
+                reason="already_registered",
+                personal={k: v for k, v in existing.items()
+                          if k != "member"})
+        mine = [r for r in t["personal"]
+                if r.get("member") == key]
+        if len(mine) >= 12 or len(t["personal"]) >= 500:
+            return self._result(
+                t, op_id, False,
+                "Personal calendar is full for now.",
+                reason="personal_cap")
+        t["personal"].append(row)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        instance = _personal_instance(row, today.year, profile)
+        if instance and instance["date"] < today.isoformat():
+            instance = _personal_instance(
+                row, today.year + 1, profile)
+        hook = self._hook(
+            t, "personal_registered",
+            f"🎂 {row['name']} joined the personal calendar"
+            if row["visibility"] == "tenant" else
+            "🎂 A personal day was registered", now)
+        return self._result(
+            t, op_id, True,
+            f"🎂 {row['name']} ({kind}) is on the calendar"
+            + (f" — next {_human_date(instance['date'])}"
+               if instance else "")
+            + f" ({visibility} visibility).",
+            hooks=[hook],
+            personal=_public_personal(instance) if instance
+            else {k: v for k, v in row.items() if k != "member"})
+
+    def remove_personal(self, tenant: str, member: str,
+                        personal_id: str, *,
+                        role: str = "member", op_id: str = "",
+                        now: float | None = None
+                        ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        key, _record = self._member(t, member)
+        row = next((r for r in t["personal"]
+                    if r.get("id") == personal_id), None)
+        if row is None or (row.get("member") != key
+                           and role not in self.ADMIN_ROLES):
+            # Same refusal for unknown and not-yours: probing
+            # personal ids confirms nothing.
+            return self._result(
+                t, op_id, False,
+                "That personal day isn't yours to remove.",
+                reason="not_removable")
+        t["personal"] = [r for r in t["personal"]
+                         if r.get("id") != personal_id]
+        return self._result(
+            t, op_id, True,
+            f"Removed {row['name']} from the personal calendar.",
+            personal_id=personal_id)
+
+    def personal_view(self, tenant: str, member: str = "", *,
+                      now: float | None = None,
+                      cfg: dict[str, Any] | None = None
+                      ) -> dict[str, Any]:
+        """Upcoming personal days visible to this member —
+        tenant days for everyone, private days only their
+        owner's.  Birth years never print unless show_age."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        rows = _personal_between(
+            today, today + timedelta(days=370), profile,
+            member=member)
+        lines = ["🎂 Personal days coming up:"]
+        for row in rows[:12]:
+            turning = (f" ({row['turning_label']})"
+                       if row["turning_label"] else "")
+            when = ("today!" if row["date"] == today.isoformat()
+                    else f"in {(date.fromisoformat(row['date']) - today).days}d")
+            lines.append(
+                f"{_human_date(row['date'])} {row['name']}"
+                f"{turning} — {when}")
+        if not rows:
+            lines.append("None yet — register a birthday or "
+                         "anniversary and the year will keep it.")
+        return self._result(t, "", True, "\n".join(lines),
+                            personal=rows[:25])
+
+    def celebrate_personal(
+            self, tenant: str, member: str, *,
+            personal_id: str = "", name: str = "",
+            op_id: str = "", now: float | None = None,
+            cfg: dict[str, Any] | None = None
+            ) -> dict[str, Any]:
+        """Celebrate a personal day live today, exactly once
+        per member per occurrence, fake leg for the ledger."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        rows = _personal_between(today, today, profile,
+                                 member=member)
+        if personal_id:
+            rows = [r for r in rows if r["id"] == personal_id]
+        if not rows:
+            return self._result(
+                t, op_id, False,
+                "No personal day you can see is live today.",
+                reason="no_personal_today")
+        instance = rows[0]
+        key, record = self._member(t, member, name)
+        receipt = f"{instance['id']}:{instance['date']}"
+        if receipt in record["personal_celebrated"]:
+            return self._result(
+                t, op_id, False,
+                f"You already celebrated {instance['name']} "
+                f"today — the year remembers.",
+                reason="already_celebrated",
+                personal=instance,
+                me=self._public_member(record))
+        record["personal_celebrated"].append(receipt)
+        milestone = bool(instance["turning"]
+                         and instance["turning"] % 10 == 0)
+        raw_points = 20 + (30 if milestone else 0)
+        granted = self._award_points(record, today, raw_points)
+        record["stats"]["personal_celebrations"] += 1
+        t["stats"]["personal_celebrations"] += 1
+        decision = theme_for_day(
+            tenant, today, hemisphere=profile["hemisphere"],
+            climate=profile["climate"],
+            pinned=profile.get("theme_pinned"))
+        self._note_celebration(record, ["personal"],
+                               decision.theme,
+                               instance["season"])
+        reward = min(400, 50 + granted * 3)
+        leg = {"op_id": "arena:seasonal:"
+               + _fp(tenant, receipt, key),
+               "src": "treasury", "dst": "member",
+               "amount": reward,
+               "reason": "personal day celebration",
+               "fake": True}
+        hooks = [self._hook(
+            t, "personal_celebrated",
+            f"🎂 {record['name']} celebrated "
+            f"{instance['name']}", now)]
+        hooks += self._evaluate(t, record, now)
+        turning = (f" ({instance['turning_label']})"
+                   if instance["turning_label"] else "")
+        return self._result(
+            t, op_id, True,
+            f"🎂 {instance['name']}{turning} — celebrated! "
+            f"+{granted} pts, {reward} sparks pending.",
+            legs=[leg], hooks=hooks, personal=instance,
+            points_granted=granted,
+            me=self._public_member(record))
+
+    def _arc_for(self, tenant: str, t: dict, profile: dict,
+                 today: date, observance_id: str,
+                 member: str) -> dict[str, Any] | None:
+        rows = observances_between(
+            today - timedelta(days=60),
+            today + timedelta(days=60), profile)
+        rows += _personal_between(
+            today - timedelta(days=60),
+            today + timedelta(days=60), profile, member=member)
+        if observance_id:
+            rows = [r for r in rows if r["id"] == observance_id]
+        if not rows:
+            return None
+        # Rank by arc window cheaply, generate only the winner:
+        # an all-traditions tenant has dozens of nearby anchors
+        # and generating every arc would tax the message path.
+        def rank(row: dict) -> tuple:
+            start, end, _days = _arc_chapter_dates(row)
+            live = start <= today <= end
+            peak = date.fromisoformat(row["date"])
+            return (0 if live else 1,
+                    abs((peak - today).days), row["name"])
+
+        winner = sorted(rows, key=rank)[0]
+        return generate_festival_arc(
+            tenant, winner, profile, history=t["event_history"],
+            learning=t["learning"])
+
+    def arc_view(self, tenant: str, member: str = "", *,
+                 observance_id: str = "",
+                 now: float | None = None,
+                 cfg: dict[str, Any] | None = None
+                 ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        arc = self._arc_for(tenant, t, profile, today,
+                            observance_id, member)
+        if arc is None:
+            return self._result(
+                t, "", False,
+                "No festival arc is near — check what's "
+                "coming up.", reason="no_arc",
+                upcoming=next_observances(profile, now=now,
+                                          count=3))
+        done: list[str] = []
+        if member:
+            _key, record = self._member(t, member)
+            done = list(record["arc_progress"].get(arc["id"], []))
+        lines = [f"🧭 {arc['name']}",
+                 f"{_human_date(arc['starts'])} → "
+                 f"{_human_date(arc['ends'])} · "
+                 f"{len(done)}/{arc['chapter_count']} chapters"]
+        for chapter in arc["chapters"]:
+            mark = "✓" if chapter["id"] in done else "○"
+            lines.append(
+                f"{mark} {_human_date(chapter['date'])} "
+                f"{chapter['title']} "
+                f"({chapter['theme_display']}) — quest: "
+                f"{chapter['quest']['label']} "
+                f"+{chapter['quest']['points']} pts")
+        nxt = next((c for c in arc["chapters"]
+                    if c["id"] not in done), None)
+        return self._result(
+            t, "", True, "\n".join(lines), arc=arc,
+            arc_progress={"completed": done,
+                          "next_chapter": nxt,
+                          "complete": nxt is None})
+
+    def advance_arc(self, tenant: str, member: str, *,
+                    observance_id: str = "",
+                    chapter_id: str = "", name: str = "",
+                    op_id: str = "",
+                    now: float | None = None,
+                    cfg: dict[str, Any] | None = None
+                    ) -> dict[str, Any]:
+        """Complete the next arc chapter.  Chapters chain in
+        order: a missed day can be caught up while the arc
+        lives, a future chapter can never be taken early, and
+        each chapter completes exactly once per member."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        arc = self._arc_for(tenant, t, profile, today,
+                            observance_id, member)
+        if arc is None or not (arc["starts"]
+                               <= today.isoformat()
+                               <= arc["ends"]):
+            return self._result(
+                t, op_id, False,
+                "No festival arc is live today — its chapters "
+                "open with the anticipation.",
+                reason="no_live_arc",
+                upcoming=next_observances(profile, now=now,
+                                          count=3))
+        key, record = self._member(t, member, name)
+        done = record["arc_progress"].setdefault(arc["id"], [])
+        nxt = next((c for c in arc["chapters"]
+                    if c["id"] not in done), None)
+        if nxt is None:
+            return self._result(
+                t, op_id, False,
+                f"{arc['name']} is complete — every chapter "
+                f"walked.", reason="arc_complete", arc=arc,
+                me=self._public_member(record))
+        if chapter_id and chapter_id != nxt["id"]:
+            return self._result(
+                t, op_id, False,
+                "Chapters walk in order — the next chapter is "
+                f"{nxt['title']}.", reason="out_of_order",
+                arc=arc, next_chapter=nxt)
+        if nxt["date"] > today.isoformat():
+            return self._result(
+                t, op_id, False,
+                f"The next chapter opens "
+                f"{_human_date(nxt['date'])} — anticipation "
+                f"is part of the arc.", reason="not_yet",
+                arc=arc, next_chapter=nxt)
+        done.append(nxt["id"])
+        finale = nxt["finale"]
+        raw_points = nxt["quest"]["points"] + (
+            arc["finale_bonus_points"] if finale else 0)
+        granted = self._award_points(record, today, raw_points)
+        record["stats"]["arc_chapters"] += 1
+        record["stats"]["quests_done"] += 1
+        if finale:
+            record["stats"]["arcs_completed"] += 1
+        t["stats"]["arc_advances"] += 1
+        self._note_celebration(
+            record, [arc["observance"]["tradition"]],
+            nxt["theme"], arc["observance"]["season"])
+        reward = min(nxt["reward_cap"] + (600 if finale else 0),
+                     50 + granted * 3)
+        leg = {"op_id": "arena:seasonal:"
+               + _fp(tenant, nxt["id"], key),
+               "src": "treasury", "dst": "member",
+               "amount": reward, "reason": "festival arc chapter",
+               "fake": True}
+        hooks = [self._hook(
+            t, "arc_chapter",
+            f"🧭 {record['name']} completed "
+            f"{nxt['title']} ({len(done)}/"
+            f"{arc['chapter_count']})", now)]
+        hooks += self._evaluate(t, record, now)
+        return self._result(
+            t, op_id, True,
+            f"🧭 {nxt['title']} complete "
+            f"({len(done)}/{arc['chapter_count']})"
+            + (" — arc finale! " if finale else ". ")
+            + f"+{granted} pts, {reward} sparks pending.",
+            legs=[leg], hooks=hooks, arc=arc, chapter=nxt,
+            points_granted=granted,
+            arc_progress={"completed": list(done),
+                          "complete": finale},
+            me=self._public_member(record))
+
+    def combo_view(self, tenant: str, member: str = "", *,
+                   now: float | None = None,
+                   cfg: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        combo = combo_on(tenant, today, profile, member=member,
+                         learning=t["learning"])
+        if combo is None:
+            ahead = observance_combos(
+                profile, today + timedelta(days=1),
+                today + timedelta(days=60), tenant=tenant,
+                member=member, learning=t["learning"])
+            nxt = ahead[0] if ahead else None
+            lines = ["✨ No holidays coincide today."]
+            if nxt:
+                lines.append(
+                    f"Next fusion {_human_date(nxt['starts'])}: "
+                    f"{nxt['name']}")
+            return self._result(t, "", True, "\n".join(lines),
+                                combo=None, next_combo=nxt)
+        lines = [f"✨ {combo['name']}",
+                 f"{_human_date(combo['starts'])} → "
+                 f"{_human_date(combo['ends'])} · "
+                 f"{', '.join(combo['traditions'])}"
+                 + (" · cross-tradition bonus"
+                    if combo["cross_tradition"] else ""),
+                 f"Join for +{combo['points']} pts "
+                 f"(bonus {combo['bonus_bps']} bps)"]
+        for activity in combo["programme"][:4]:
+            lines.append(f"• {activity['title']} "
+                         f"({activity['venue']})")
+        return self._result(t, "", True, "\n".join(lines),
+                            combo=combo)
+
+    def join_combo(self, tenant: str, member: str, *,
+                   combo_id: str = "", name: str = "",
+                   op_id: str = "",
+                   now: float | None = None,
+                   cfg: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+        """Join today's fused combo, exactly once per member
+        per coincidence window."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        combo = combo_on(tenant, today, profile, member=member,
+                         learning=t["learning"])
+        if combo is None:
+            return self._result(
+                t, op_id, False,
+                "No holidays coincide today — no combo to join.",
+                reason="no_combo")
+        if combo_id and combo_id != combo["id"]:
+            return self._result(
+                t, op_id, False,
+                "That fusion has passed; today's combo is "
+                f"{combo['name']}.", reason="combo_changed",
+                combo=combo)
+        key, record = self._member(t, member, name)
+        if combo["id"] in record["combo_joins"]:
+            return self._result(
+                t, op_id, False,
+                f"You already joined {combo['name']}.",
+                reason="already_joined", combo=combo,
+                me=self._public_member(record))
+        record["combo_joins"].append(combo["id"])
+        granted = self._award_points(record, today,
+                                     combo["points"])
+        record["stats"]["combo_joins"] += 1
+        t["stats"]["combo_joins"] += 1
+        self._note_celebration(
+            record, combo["traditions"], combo["theme"],
+            combo["observances"][0]["season"])
+        reward = min(combo["reward_cap"], 100 + granted * 3)
+        leg = {"op_id": "arena:seasonal:"
+               + _fp(tenant, combo["id"], key),
+               "src": "treasury", "dst": "member",
+               "amount": reward, "reason": "combo celebration",
+               "fake": True}
+        hooks = [self._hook(
+            t, "combo_joined",
+            f"✨ {record['name']} joined {combo['name']}", now)]
+        hooks += self._evaluate(t, record, now)
+        return self._result(
+            t, op_id, True,
+            f"✨ {combo['greeting']} You joined "
+            f"{combo['name']} (+{granted} pts, {reward} sparks "
+            f"pending).", legs=[leg], hooks=hooks, combo=combo,
+            points_granted=granted,
+            me=self._public_member(record))
+
+    def economy_view(self, tenant: str, member: str = "", *,
+                     now: float | None = None,
+                     cfg: dict[str, Any] | None = None
+                     ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        packet = seasonal_economy_packet(
+            tenant, today, profile, member=member,
+            learning=t["learning"])
+        lines = [f"📈 Seasonal economy · {packet['phase']} "
+                 f"phase ({profile['timezone']})",
+                 "Market bends: " + ", ".join(
+                     f"{cat} ×{mult}"
+                     for cat, mult in
+                     packet["market_price_mult"].items()),
+                 f"Guild bonus: +{packet['guild_bonus_bps']} bps"
+                 + (" · cross-tradition combo"
+                    if packet["cross_tradition"] else "")]
+        return self._result(t, "", True, "\n".join(lines),
+                            economy=packet)
+
+    def countdown_view(self, tenant: str, member: str = "", *,
+                       horizon_days: int = 45,
+                       now: float | None = None,
+                       cfg: dict[str, Any] | None = None
+                       ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        notices = countdown_schedule(
+            tenant, profile, now=now,
+            horizon_days=horizon_days, member=member)
+        lines = ["⏳ Countdown notices in your living year:"]
+        for notice in notices[:12]:
+            lines.append(
+                f"{_human_date(notice['fire_date'])} 09:00 "
+                f"{notice['timezone']} — {notice['headline']} "
+                f"({notice['theme_display']})")
+        if not notices:
+            lines.append("Nothing on the horizon yet.")
+        return self._result(t, "", True, "\n".join(lines),
+                            notices=notices)
+
+    def _chain_state(self, tenant: str, t: dict, record: dict,
+                     profile: dict, today: date, member: str
+                     ) -> tuple[dict[str, Any], bool]:
+        """(chain packet, is_preview).  An active chain is the
+        stored one; otherwise today's chain is a preview that
+        claiming will start."""
+        state = record.get("chain")
+        if state:
+            start = date.fromisoformat(state["starts"])
+            chain = roll_random_chain(
+                tenant, start, profile, member=member,
+                history=t["chain_history"])
+            if start <= today <= date.fromisoformat(
+                    chain["ends"]):
+                return chain, False
+        return roll_random_chain(
+            tenant, today, profile, member=member,
+            history=t["chain_history"]), True
+
+    def chain_view(self, tenant: str, member: str, *,
+                   name: str = "", now: float | None = None,
+                   cfg: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        _key, record = self._member(t, member, name)
+        chain, preview = self._chain_state(
+            tenant, t, record, profile, today, member)
+        claimed = ([] if preview else
+                   list(record["chain"]["claimed"]))
+        lines = [f"🔗 {chain['title']} "
+                 f"({chain['length']} links"
+                 + (", starts when you claim" if preview
+                    else "") + ")"]
+        for link in chain["links"]:
+            mark = "✓" if link["index"] in claimed else "○"
+            lines.append(
+                f"{mark} {_human_date(link['date'])} "
+                f"{link['title']} ({link['rarity']}) "
+                f"+{link['points']} pts"
+                + (f" + finale {link['finale_bonus_points']}"
+                   if link["finale"] else ""))
+        return self._result(
+            t, "", True, "\n".join(lines), chain=chain,
+            chain_progress={"claimed": claimed,
+                            "preview": preview})
+
+    def claim_chain_link(self, tenant: str, member: str, *,
+                         name: str = "", op_id: str = "",
+                         now: float | None = None,
+                         cfg: dict[str, Any] | None = None
+                         ) -> dict[str, Any]:
+        """Claim today's chain link.  Links claim only on
+        their own day, in order; a missed day breaks the
+        chain and this claim honestly starts a fresh one."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        profile = self._profile_for(t, cfg)
+        today = _local_day(profile, now)
+        key, record = self._member(t, member, name)
+        broken = False
+        state = record.get("chain")
+        if state:
+            start = date.fromisoformat(state["starts"])
+            chain = roll_random_chain(
+                tenant, start, profile, member=member,
+                history=t["chain_history"])
+            index = (today - start).days
+            if index < len(state["claimed"]):
+                return self._result(
+                    t, op_id, False,
+                    "Today's chain link is already claimed — "
+                    "the next rolls at local midnight.",
+                    reason="already_claimed", chain=chain,
+                    me=self._public_member(record))
+            if index > len(state["claimed"]) \
+                    or today > date.fromisoformat(chain["ends"]):
+                broken = True
+                record["stats"]["chains_broken"] += 1
+                record["chain"] = None
+                state = None
+        if not state:
+            chain = roll_random_chain(
+                tenant, today, profile, member=member,
+                history=t["chain_history"])
+            record["chain"] = {"id": chain["id"],
+                               "starts": today.isoformat(),
+                               "claimed": []}
+            state = record["chain"]
+        index = len(state["claimed"])
+        link = chain["links"][index]
+        state["claimed"].append(index)
+        finale = link["finale"]
+        raw_points = link["points"] + link["finale_bonus_points"]
+        granted = self._award_points(record, today, raw_points)
+        record["stats"]["chain_links"] += 1
+        t["stats"]["chain_claims"] += 1
+        if finale:
+            record["stats"]["chains_completed"] += 1
+            record["chain"] = None
+            if chain["title"] not in t["chain_history"]:
+                t["chain_history"].append(chain["title"])
+                t["chain_history"] = t["chain_history"][-200:]
+        reward = min(link["reward_cap"]
+                     + (500 if finale else 0),
+                     50 + granted * 3)
+        leg = {"op_id": "arena:seasonal:"
+               + _fp(tenant, link["id"], key),
+               "src": "treasury", "dst": "member",
+               "amount": reward, "reason": "random chain link",
+               "fake": True}
+        hooks = [self._hook(
+            t, "chain_link",
+            f"🔗 {record['name']} claimed link {index + 1}/"
+            f"{chain['length']} of {chain['title']}", now)]
+        hooks += self._evaluate(t, record, now)
+        prefix = ("The old chain broke — a fresh one begins. "
+                  if broken else "")
+        return self._result(
+            t, op_id, True,
+            f"{prefix}🔗 {link['title']} ({link['rarity']}) "
+            f"claimed ({index + 1}/{chain['length']})"
+            + (" — chain complete! " if finale else ". ")
+            + f"+{granted} pts, {reward} sparks pending.",
+            legs=[leg], hooks=hooks, chain=chain, link=link,
+            chain_broken=broken, points_granted=granted,
+            me=self._public_member(record))
+
+    def progression_proof(self, tenant: str, member: str, *,
+                          name: str = "",
+                          now: float | None = None
+                          ) -> dict[str, Any]:
+        """Auditable digest of stage/title progression: the
+        same member restored from a snapshot (JSON round-trip
+        included) produces the identical digest, and
+        re-evaluation never duplicates an advancement."""
+        t = self._tenant(tenant)
+        _key, record = self._member(t, member, name)
+        me = self._public_member(record)
+        payload = {
+            "points": record["points"],
+            "stage": record["stage"],
+            "title_step": record["title_step"],
+            "equipped_title": record["equipped_title"],
+            "titles": list(record["titles"]),
+            "achievements": sorted(record["achievements"]),
+            "advancement_history":
+                copy.deepcopy(record["advancement_history"]),
+        }
+        digest = hashlib.sha256(repr(sorted(
+            payload.items())).encode()).hexdigest()
+        proof = {**payload, "digest": digest,
+                 "stage_name": me["stage"]["name"],
+                 "title_chain": me["title_chain"]}
+        return self._result(
+            t, "", True,
+            f"🏅 {record['name']}: stage {record['stage']} "
+            f"{me['stage']['name']}, title step "
+            f"{record['title_step']}, "
+            f"{len(record['achievements'])} hidden honours, "
+            f"{len(record['advancement_history'])} recorded "
+            f"advancements.",
+            proof=proof, me=me)
+
     def tick(self, tenant: str, *, now: float | None = None,
              cfg: dict[str, Any] | None = None
              ) -> dict[str, Any]:
         """Exactly-once per tenant-local day: announce live
         observances and the group random happening; a tenant
         returning after a gap gets ONE catch-up digest naming
-        what it missed (bounded), never a flood."""
+        what it missed (bounded), never a flood.  Wave 57:
+        countdown/anticipation notices due since the last
+        tick fire here exactly once by dedupe key; a gap
+        collapses to the latest notice per observance, the
+        rest are marked superseded, never replayed."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
-        profile = resolve_seasonal_profile(cfg)
+        profile = self._profile_for(t, cfg)
         today = _local_day(profile, now)
         if t["last_tick_date"] == today.isoformat():
             return self._result(
                 t, "", True, "Seasonal tick already ran today.",
-                duplicate=True, today=today.isoformat())
+                duplicate=True, today=today.isoformat(),
+                notices_due=[])
         missed: list[dict[str, Any]] = []
         if t["last_tick_date"]:
             last = date.fromisoformat(t["last_tick_date"])
@@ -2202,7 +3921,28 @@ class SeasonalGrounds:
             if gap_start < today:
                 missed = observances_between(
                     gap_start, today - timedelta(days=1), profile)
+            notice_from = _local_ts(profile, last, 0, 0)
+        else:
+            notice_from = _local_ts(profile, today, 0, 0)
         t["last_tick_date"] = today.isoformat()
+        # Group-visible notices only: private personal days
+        # never announce to the room (member="" filters them).
+        due = [n for n in countdown_schedule(
+            tenant, profile, now=notice_from,
+            horizon_days=max(2, (today - _local_day(
+                profile, notice_from)).days + 2))
+            if n["fire_at"] <= now
+            and n["dedupe_key"] not in t["notices_emitted"]]
+        latest: dict[str, dict[str, Any]] = {}
+        for notice in due:  # sorted: later wins per observance
+            latest[notice["observance_id"]] = notice
+        notices_due = sorted(
+            latest.values(), key=lambda n: n["fire_at"])
+        superseded = len(due) - len(notices_due)
+        for notice in due:
+            t["notices_emitted"].append(notice["dedupe_key"])
+        t["notices_emitted"] = t["notices_emitted"][-500:]
+        t["stats"]["notices_fired"] += len(notices_due)
         live = observance_on(today, profile)
         random_event = roll_random_event(
             tenant, today, profile,
@@ -2218,11 +3958,16 @@ class SeasonalGrounds:
             t, "random_event_group",
             f"🎲 {random_event['title']} "
             f"({random_event['rarity']})", now))
+        for notice in notices_due:
+            hooks.append(self._hook(
+                t, "countdown_notice", notice["headline"], now))
         lines = [f"🎉 {_human_date(today)} in the living year"]
         for row in live:
             lines.append(f"Live: {row['name']}")
         lines.append(f"🎲 {random_event['title']} "
                      f"({random_event['rarity']})")
+        for notice in notices_due[:4]:
+            lines.append(notice["headline"])
         if missed:
             lines.append(
                 "While you were away: "
@@ -2230,13 +3975,19 @@ class SeasonalGrounds:
         return self._result(
             t, "", True, "\n".join(lines), hooks=hooks,
             today=today.isoformat(), live=live, missed=missed,
-            random_event=random_event)
+            random_event=random_event,
+            notices_due=notices_due,
+            notices_superseded=superseded)
 
     def department_brief(self, tenant: str) -> dict[str, Any]:
         t = self._tenant(tenant)
         return {"department": "seasonal",
                 "members": len(t["members"]),
                 "stats": dict(t["stats"]),
+                "tradition_toggles":
+                    dict(t["tradition_toggles"]),
+                "personal_observances": len(t["personal"]),
+                "notices_emitted": len(t["notices_emitted"]),
                 "hooks": copy.deepcopy(t["hooks"][-5:])}
 
     def dispatch(self, tenant: str, member: str, action: str,
@@ -2294,6 +4045,105 @@ class SeasonalGrounds:
                                     now=now)
         if a == "board":
             return self.board(tenant, member, now=now)
+        # wave 57 deep verbs (wired primaries)
+        if a == "arc":
+            if args.get("advance"):
+                return self.advance_arc(
+                    tenant, member,
+                    observance_id=str(
+                        args.get("observance") or ""),
+                    chapter_id=str(args.get("chapter") or ""),
+                    name=name, op_id=op_id, now=now, cfg=cfg)
+            return self.arc_view(
+                tenant, member,
+                observance_id=str(args.get("observance") or ""),
+                now=now, cfg=cfg)
+        if a in ("arc_advance", "advance_arc"):
+            return self.advance_arc(
+                tenant, member,
+                observance_id=str(args.get("observance") or ""),
+                chapter_id=str(args.get("chapter") or ""),
+                name=name, op_id=op_id, now=now, cfg=cfg)
+        if a == "combo":
+            if args.get("join"):
+                return self.join_combo(
+                    tenant, member,
+                    combo_id=str(args.get("combo") or ""),
+                    name=name, op_id=op_id, now=now, cfg=cfg)
+            return self.combo_view(tenant, member, now=now,
+                                   cfg=cfg)
+        if a in ("combo_join", "join_combo"):
+            return self.join_combo(
+                tenant, member,
+                combo_id=str(args.get("combo") or ""),
+                name=name, op_id=op_id, now=now, cfg=cfg)
+        if a == "personal":
+            if args.get("add"):
+                return self.register_personal(
+                    tenant, member,
+                    label=str(args.get("label") or ""),
+                    kind=str(args.get("kind") or "birthday"),
+                    date_value=str(args.get("date") or ""),
+                    visibility=str(
+                        args.get("visibility") or "tenant"),
+                    show_age=args.get("show_age"),
+                    name=name, op_id=op_id, now=now, cfg=cfg)
+            if args.get("remove"):
+                return self.remove_personal(
+                    tenant, member, str(args["remove"]),
+                    role=role, op_id=op_id, now=now)
+            if args.get("celebrate"):
+                return self.celebrate_personal(
+                    tenant, member,
+                    personal_id=str(
+                        args.get("personal") or ""),
+                    name=name, op_id=op_id, now=now, cfg=cfg)
+            return self.personal_view(tenant, member, now=now,
+                                      cfg=cfg)
+        if a in ("personal_celebrate", "celebrate_personal"):
+            return self.celebrate_personal(
+                tenant, member,
+                personal_id=str(args.get("personal") or ""),
+                name=name, op_id=op_id, now=now, cfg=cfg)
+        if a == "economy":
+            return self.economy_view(tenant, member, now=now,
+                                     cfg=cfg)
+        if a == "countdown":
+            return self.countdown_view(
+                tenant, member,
+                horizon_days=int(args.get("horizon") or 45),
+                now=now, cfg=cfg)
+        if a == "chain":
+            if args.get("claim"):
+                return self.claim_chain_link(
+                    tenant, member, name=name, op_id=op_id,
+                    now=now, cfg=cfg)
+            return self.chain_view(tenant, member, name=name,
+                                   now=now, cfg=cfg)
+        if a in ("chain_claim", "claim_chain"):
+            return self.claim_chain_link(
+                tenant, member, name=name, op_id=op_id,
+                now=now, cfg=cfg)
+        if a == "traditions":
+            if args.get("tradition"):
+                return self.set_tradition(
+                    tenant, member, str(args["tradition"]),
+                    bool(args.get("enabled", True)), role=role,
+                    name=name, op_id=op_id, now=now, cfg=cfg)
+            return self.traditions_view(tenant, member, now=now,
+                                        cfg=cfg)
+        if a == "deep":
+            view = self.view(tenant, member, now=now, cfg=cfg)
+            view["seasonal_deep_menu"] = True
+            view["reply"] = (
+                "🌌 The deeper living year: festival arc · "
+                "combo · personal days · seasonal economy · "
+                "countdown · event chain · traditions "
+                "(admins toggle).\n" + str(view.get("reply") or ""))
+            return view
+        if a == "progression":
+            return self.progression_proof(
+                tenant, member, name=name, now=now)
         if a in ("christmas_eve", "christmas_eve_carnival"):
             proof = christmas_eve_carnival(
                 tenant, year=args.get("year"), cfg=cfg, now=now)
@@ -2307,7 +4157,9 @@ class SeasonalGrounds:
         return self._result(
             t, "", False,
             "Seasonal verbs: (today) · calendar · next · join · "
-            "random · stage · titles · board · christmas_eve.",
+            "random · stage · titles · board · christmas_eve · "
+            "arc · combo · personal · economy · countdown · "
+            "chain · traditions · deep · progression.",
             reason="bad_verb")
 
 
@@ -2455,7 +4307,9 @@ def catalog_entries() -> list[dict[str, Any]]:
 
 def control_entries() -> list[dict[str, Any]]:
     return [{"command": c["name"], "arity": (0, None),
-             "admin": False, "public": True,
+             # traditions: view is public, the toggle itself
+             # is room-admin law inside the grounds
+             "admin": bool(c.get("admin")), "public": True,
              "help": {"what": c["blurb"],
                       "usage": f"/{c['name']} {c['args']}".strip(),
                       "example": f"/{c['name']}",
@@ -2484,6 +4338,31 @@ def seasonal_integrator_bundle() -> dict[str, Any]:
             "control": control_entries(),
             "parity": parity_cells(),
             "intents": declared_seasonal_commands(),
+            # wave 57 deep layer: wired primaries (also in
+            # catalog/control/parity above via the merged
+            # SEASONAL_COMMAND_INTENTS); kept named so the
+            # deep surface stays auditable as its own set.
+            "deep_intents": declared_seasonal_deep_commands(),
+            "deep_api": [
+                "generate_festival_arc", "observance_combos",
+                "combo_on", "personal_observances",
+                "seasonal_economy_packet", "seasonal_price",
+                "countdown_schedule", "roll_random_chain",
+                "SeasonalGrounds.arc_view/advance_arc",
+                "SeasonalGrounds.combo_view/join_combo",
+                "SeasonalGrounds.register_personal/"
+                "remove_personal/personal_view/"
+                "celebrate_personal",
+                "SeasonalGrounds.traditions_view/set_tradition",
+                "SeasonalGrounds.economy_view/countdown_view",
+                "SeasonalGrounds.chain_view/claim_chain_link",
+                "SeasonalGrounds.progression_proof"],
+            "economy_seam": "seasonal_economy_packet(tenant, "
+                            "day, profile) -> market_price_mult "
+                            "per category (apply via "
+                            "seasonal_price), guild_bonus_bps "
+                            "(<=1500), clamped effects; expires "
+                            "tenant-local midnight; fake legs",
             "grounds_factory": SeasonalGrounds,
             "fake_legs": "seasonal reward legs are pure + fake; "
                          "integrator posts them through the "
@@ -2498,7 +4377,16 @@ def seasonal_integrator_bundle() -> dict[str, Any]:
                     "cfg locale/timezone/traditions/overrides/"
                     "custom observances, record_action feeds "
                     "from carnival/gifts/quests/board, hooks "
-                    "into living news, legs[] on every result."}
+                    "into living news, legs[] on every result. "
+                    "Wave 57: deep_intents "
+                    "(arena_seasonal_arc/combo/personal/economy/"
+                    "countdown/chain/traditions) wired through "
+                    "binding/departments/control/parity/WA+TG "
+                    "routes + registry census, admin role "
+                    "passed through for tradition toggles; "
+                    "economy packet feeding markets/guilds and "
+                    "tick notices_due hook publishing remain "
+                    "the named seams."}
 
 
 def audit_seasonal(grounds: SeasonalGrounds | None = None
@@ -2513,6 +4401,10 @@ def audit_seasonal(grounds: SeasonalGrounds | None = None
             region for r in catalog
             if r["regions"] != "*" for region in r["regions"]}),
         "commands": len(SEASONAL_COMMAND_INTENTS),
+        "deep_commands": len(SEASONAL_DEEP_COMMAND_INTENTS),
+        "personal_kinds": list(PERSONAL_KINDS),
+        "market_categories": list(MARKET_CATEGORIES),
+        "countdown_offsets": list(COUNTDOWN_OFFSETS),
         "surfaces": list(SURFACES),
         "themes": list(THEME_NAMES),
         "stages": len(STAGE_LADDER),

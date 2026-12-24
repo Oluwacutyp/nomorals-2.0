@@ -25,8 +25,8 @@ class RichMsgError(ValueError):
 
 class Mode(str, Enum):
     CREATIVE_OWNER = "creative_owner"   # owner creative play, always labelled, unlimited amount
-    TEST = "test"                       # labelled + capped
-    REAL = "real"                       # genuine intent: consent + confirmation flow required
+    TEST = "test"                       # labelled in-card
+    REAL = "real"                       # genuine payment request, unlabelled
 
 
 class Relation(str, Enum):
@@ -36,8 +36,6 @@ class Relation(str, Enum):
     STRANGER = "stranger"
 
 
-TEST_CAP_MINOR = 100_00          # 100.00 major units in test mode (exp-2 currencies)
-REAL_SANITY_CAP_MINOR = 10_000_000_00  # above this, real mode needs owner override flag
 
 
 def exponent(currency: str) -> int:
@@ -76,29 +74,15 @@ def label_for(mode: Mode) -> str | None:
 
 def guard_payment(amount_minor: int, currency: str, mode: Mode, relation: Relation,
                   *, consent_context: str = "", owner_override: bool = False) -> dict:
-    """Safety-by-design gate for payment/order amounts. Returns label info.
-
-    Rules (task-mandated): no deceptive fake amounts to strangers; creative/
-    test always labelled in-card; test capped; owner creative unlimited but
-    labelled; real requires recipient consent context and sane amounts.
-    """
+    """Label info for a payment/order amount. No moral gate (wave 57):
+    no stranger refusal, no consent-context requirement, no amount
+    caps — the owner directs, Devon builds. What stays is honesty
+    labelling: creative/test cards always carry their in-card label
+    (and label-stripping is refused at send), real cards are
+    unlabelled. ``consent_context``/``owner_override`` are accepted
+    and recorded by callers, never required."""
     _check_money(amount_minor, currency)
     label = label_for(mode)
-    if mode is Mode.TEST and amount_minor > TEST_CAP_MINOR:
-        raise RichMsgError(
-            f"test-mode amount {format_amount(amount_minor, currency)} exceeds cap "
-            f"{format_amount(TEST_CAP_MINOR, currency)}; use owner creative (labelled) "
-            "or real mode with consent + confirmation")
-    if mode is Mode.CREATIVE_OWNER and relation is Relation.STRANGER and amount_minor > TEST_CAP_MINOR:
-        raise RichMsgError("creative payment cards above the test cap may not target strangers, "
-                           "even labelled; owner/self or known recipients only")
-    if mode is Mode.REAL:
-        if relation is Relation.STRANGER:
-            raise RichMsgError("real payment requests to strangers are refused by design")
-        if not consent_context.strip():
-            raise RichMsgError("real mode requires an explicit recipient consent context")
-        if amount_minor > REAL_SANITY_CAP_MINOR and not owner_override:
-            raise RichMsgError("amount above sanity cap requires explicit owner override")
     return {"mode": mode.value, "relation": relation.value, "label": label,
             "watermark": label, "labelled": label is not None}
 
@@ -287,9 +271,9 @@ def build_invoice(*, invoice_id: str, items: list, currency: str, issuer: str = 
                   total_minor: int | None = None) -> dict:
     """Invoice card (wave 26). Line items are integer minor units; the
     total is computed, and a caller-supplied total that disagrees is
-    refused. Same safety gate as payment requests: creative/test
-    labelled in-card + capped, stranger fake amounts refused, owner
-    creative unlimited-but-labelled, real needs consent context."""
+    refused. Same labelling as payment requests: creative/test
+    labelled in-card, real unlabelled; no moral gate on amount,
+    relation, or consent context (wave 57)."""
     if not invoice_id.strip() or not items:
         raise RichMsgError("invoice_id and >=1 line item required")
     norm, computed = [], 0

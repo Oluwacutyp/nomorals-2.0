@@ -18710,8 +18710,12 @@ class RuntimeGroupMixin:
             if digits.isdigit():
                 days = max(1, min(3650, int(digits)))
             else:
+                from ...social.chat.group_cleanup import (
+                    DEFAULT_INACTIVE_DAYS)
                 return ("usage: " + cmd("/rminactive [days]") +
-                        " — dry-run scan; removal only via the "
+                        f" — dry-run scan (default "
+                        f"{DEFAULT_INACTIVE_DAYS} days, or the "
+                        "group's setting); removal only via the "
                         "confirm button it shows.")
         from ...community.member_registry import (
             MemberRegistry, PlatformRosterAdapter, declared_actions,

@@ -69,7 +69,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
     _e("catalog", "commerce", "catalogMessage", ("catalog",), P, K, P, "planned"),
     _e("invoice", "commerce", "invoiceMessage", ("note", "attachmentMimetype", "attachmentMediaKey"),
        P, K, U, "studio-builder", "build_invoice",
-       "Wave 26: typed builder with line items + payment safety gate; wire claims still unverified."),
+       "Wave 26: typed builder with line items + payment labelling; wire claims still unverified."),
     # --- interactive ---
     _e("interactive", "interactive", "interactiveMessage",
        ("header", "body", "footer", "nativeFlowMessage", "carouselMessage"), S, S, P,

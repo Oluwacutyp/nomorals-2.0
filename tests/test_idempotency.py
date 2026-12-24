@@ -304,8 +304,22 @@ class RunnerIdempotencyTests(unittest.TestCase):
         runner._execute_step(m2, _fake_step())
         self.assertEqual(len(calls), 2)  # same step name, new mission → runs
 
+    def test_default_runner_dedupes_via_context_db(self):
+        # Law: omitted idempotency -> a store built from the
+        # context db (dedupe ON by default); only an explicit
+        # None opts out (next test).
+        runner = self._runner()
+        self.assertIsInstance(runner.idempotency, IdempotencyStore)
+        calls = []
+        runner._run_step_agent = lambda m, s, t, policy=None: calls.append(1) or StepOutcome(
+            step=s.name, ok=True)
+        mission = self.missions.create_new("do the thing")
+        runner._execute_step(mission, _fake_step())
+        runner._execute_step(mission, _fake_step())
+        self.assertEqual(len(calls), 1)  # second drive replayed
+
     def test_no_idempotency_store_executes_every_time(self):
-        runner = self._runner()  # default: idempotency=None
+        runner = self._runner(idempotency=None)  # explicit opt-out
         self.assertIsNone(runner.idempotency)
         calls = []
         runner._run_step_agent = lambda m, s, t, policy=None: calls.append(1) or StepOutcome(

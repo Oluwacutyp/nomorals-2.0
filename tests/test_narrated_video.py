@@ -49,7 +49,15 @@ def _tagged_source_lines() -> list[str]:
                  if ln.strip().startswith("def _tagged_reply"))
     body: list[str] = []
     in_doc = False
-    for ln in lines[start + 1:]:
+    # Skip the signature's continuation lines (the def wraps:
+    # ``buttons=None):`` is signature, not body — counting it
+    # inflated the trace by a fragment line).
+    sig_depth = lines[start].count("(") - lines[start].count(")")
+    idx = start + 1
+    while sig_depth > 0 and idx < len(lines):
+        sig_depth += lines[idx].count("(") - lines[idx].count(")")
+        idx += 1
+    for ln in lines[idx:]:
         stripped = ln.strip()
         if '"""' in stripped:
             # A docstring boundary line: one triple-quote opens or

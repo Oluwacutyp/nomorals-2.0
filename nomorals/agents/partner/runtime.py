@@ -18060,7 +18060,7 @@ class PartnerRuntime(
                     "arena_saga", "arena_saga_choose",
                     "arena_saga_rep", "arena_saga_npc",
                     "arena_saga_history",
-                    # wave 56: 9 Living Seasonal primaries
+                    # wave 56/57: 16 Living Seasonal primaries
                     "arena_seasonal",
                     "arena_seasonal_calendar",
                     "arena_seasonal_next",
@@ -18070,6 +18070,13 @@ class PartnerRuntime(
                     "arena_seasonal_titles",
                     "arena_seasonal_board",
                     "arena_christmas_eve",
+                    "arena_seasonal_arc",
+                    "arena_seasonal_combo",
+                    "arena_seasonal_personal",
+                    "arena_seasonal_economy",
+                    "arena_seasonal_countdown",
+                    "arena_seasonal_chain",
+                    "arena_seasonal_traditions",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -18130,6 +18137,27 @@ class PartnerRuntime(
         if kind == "webnav":
             return self._control_webnav(command.tail or arg, chat_key=chat_key,
                                         message=message)
+        if kind == "fleet":
+            # Browser fleet: hand Devon a link, parallel independent
+            # own/disposable accounts. Owner-only; honest setup card
+            # until a real driver is configured (never fake live).
+            from ...social.chat.fleet_command import (
+                FleetContext, handle_fleet_command)
+            _chat = getattr(message, "chat", None)
+            _ck = str(getattr(_chat, "kind", "") or "").lower()
+            _res = handle_fleet_command(
+                kind, command.tail or arg,
+                FleetContext(
+                    platform=(chat_key or "").partition(":")[0].lower()
+                             or "whatsapp",
+                    chat_id=str(getattr(_chat, "id", "") or chat_key or ""),
+                    chat_kind=("group" if "group" in _ck else
+                               "channel" if "channel" in _ck else "dm"),
+                    sender_id=str(getattr(message, "sender_id", "") or ""),
+                    is_owner=bool(message is not None
+                                  and self._is_operator(message))))
+            if _res is not None:
+                return _res.reply
         if kind == "takeover":
             # Top-level alias of /browser takeover (2026-12-02: the
             # owner typed /takeover and it did not exist — parse

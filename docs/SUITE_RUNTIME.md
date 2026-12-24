@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-56 working tree
-- **Test files:** 2,925 (`tests/test_*.py`)
-- **Test functions:** 59,525 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-57 working tree
+- **Test files:** 2,927 (`tests/test_*.py`)
+- **Test functions:** 59,562 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,772,644 non-blank, non-comment lines across 6,998 files (1,861,904 lines in `nomorals/` across 4,030 files)
+- **Python in repo :** 2,776,354 non-blank, non-comment lines across 7,001 files (1,864,567 lines in `nomorals/` across 4,031 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 1007 chat commands (559 public) — pinned in
+  commands / 131 aliases; 1015 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -1105,3 +1105,19 @@ across the 5 queue files + 2 trendclip tests, exit 0.
 Details: `docs/WAVE55_SUITE.md`. Until a campaign lands
 complete executed == collected with zero failures/errors:
 **not green, not claimed green.**
+
+## Wave-57 — fleet command + deep seasonal wiring + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Frozen-plan campaign
+resumed from the wave-56 base snapshot: **87/156 chunks,
+1,269/2,279 files, executed 26,737, passed 26,055, failed 469,
+errors 28, skipped 185, wall 577 s** (was 84/156, 25,836
+executed). Recorded totals still carry pre-fix failures inside
+frozen chunk summaries until those chunks re-run; details in
+`docs/WAVE57_SUITE.md`. Census 59,562 test functions / 2,927
+test files; 1015 registered commands (566 public; +1 owner-only
+`/fleet`, +7 deep seasonal primaries
+`arena_seasonal_{arc,combo,personal,economy,countdown,chain,traditions}`);
+arena 203 primaries, parity missing 0, WA/TG cells degraded
+until live tap proof with Stephanie. Full-suite green still
+owed, not claimed.

@@ -149,10 +149,12 @@ from .guilds import (GUILD_COMMAND_INTENTS, GuildError,
                      guild_integrator_bundle,
                      resolve_guild_policy)
 from .seasonal import (SEASONAL_COMMAND_INTENTS,
+                       SEASONAL_DEEP_COMMAND_INTENTS,
                        SeasonalError, SeasonalGrounds,
                        audit_seasonal,
                        christmas_eve_carnival,
                        declared_seasonal_commands,
+                       declared_seasonal_deep_commands,
                        seasonal_integrator_bundle)
 from .tick_hooks import (ArenaDepartments, EconomyBinding,
                          claim_and_pay,
@@ -230,7 +232,11 @@ __all__ = [
     "save_carnival_snapshot", "publish_carnival_hooks",
     "guild_snapshot_path", "load_guild_snapshot",
     "save_guild_snapshot", "publish_guild_hooks",
-    # wave 56: Living Seasonal wiring
+    # wave 56/57: Living Seasonal wiring (16 primaries)
+    "SEASONAL_COMMAND_INTENTS",
+    "SEASONAL_DEEP_COMMAND_INTENTS",
+    "declared_seasonal_commands",
+    "declared_seasonal_deep_commands",
     "SEASONAL_KINDS", "SEASONAL_MENU_KINDS",
     "SEASONAL_INTENTS", "seasonal_catalog_entries",
     "seasonal_snapshot_path", "load_seasonal_snapshot",

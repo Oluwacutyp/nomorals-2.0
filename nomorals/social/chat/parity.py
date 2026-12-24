@@ -105,6 +105,7 @@ __all__ = [
     "ARENA_TOURNAMENT_KINDS", "ARENA_CARD_KINDS",
     "ARENA_DICE_KINDS",
     "DESIGN_KINDS", "DESIGN_MENU_KINDS",
+    "FLEET_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -402,7 +403,7 @@ ARENA_MOTION_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MOTION_COMMANDS", ()))
 ARENA_SAGA_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_SAGA_COMMANDS", ()))
-#: Wave-56 Living Seasonal primaries (every reply menu-
+#: Wave-56/57 Living Seasonal primaries, 16 (every reply menu-
 #: opening; dynamic join/equip taps, live tap not yet
 #: probed — WA cells stay degraded, numbered works).
 ARENA_SEASONAL_KINDS: frozenset[str] = frozenset(
@@ -411,6 +412,12 @@ DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_MENU_COMMANDS", ()))
+#: Wave-57 Browser Fleet primary (owner-only/personal scope:
+#: works for the owner on owner surfaces, degraded where the
+#: reply must route private, honest platform-limited on
+#: status/SMS — never silent, never public).
+FLEET_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "FLEET_COMMANDS", ()))
 ARENA_ALL_KINDS: frozenset[str] = \
     ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
     | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
@@ -473,6 +480,8 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("visual")
     if kind in DESIGN_MENU_KINDS:
         tags.add("design_menu")
+    if kind in FLEET_KINDS:
+        tags.add("browser_fleet")
     if kind in _control.GAME_COMMANDS:
         tags.add("game")
     if kind in getattr(_control, "CONFIRMABLE_COMMANDS", ()):  # quit/forget
@@ -1115,9 +1124,46 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
      Verdict.WORKS),
     ("arena_christmas_eve", "whatsapp-group",
      Verdict.DEGRADED),
+    # wave 57: deep seasonal primaries, same floor
+    ("arena_seasonal_arc", "telegram-public", Verdict.WORKS),
+    ("arena_seasonal_arc", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_combo", "telegram-public",
+     Verdict.WORKS),
+    ("arena_seasonal_combo", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_personal", "telegram-public",
+     Verdict.WORKS),
+    ("arena_seasonal_personal", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_economy", "telegram-public",
+     Verdict.WORKS),
+    ("arena_seasonal_economy", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_countdown", "telegram-public",
+     Verdict.WORKS),
+    ("arena_seasonal_countdown", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_chain", "telegram-public", Verdict.WORKS),
+    ("arena_seasonal_chain", "whatsapp-group",
+     Verdict.DEGRADED),
+    ("arena_seasonal_traditions", "telegram-public",
+     Verdict.WORKS),
+    ("arena_seasonal_traditions", "whatsapp-group",
+     Verdict.DEGRADED),
     ("arena_board", "telegram-public", Verdict.WORKS),
     ("arena_board", "whatsapp-group", Verdict.DEGRADED),
     ("arena_home", "telegram-public", Verdict.WORKS),
+    # wave 57: browser fleet, owner-only on every surface
+    # (personal scope: private-routed reply off owner surfaces)
+    ("fleet", "telegram-personal", Verdict.WORKS),
+    ("fleet", "whatsapp-self", Verdict.WORKS),
+    ("fleet", "web", Verdict.WORKS),
+    ("fleet", "cli", Verdict.WORKS),
+    ("fleet", "telegram-public", Verdict.DEGRADED),
+    ("fleet", "whatsapp-group", Verdict.DEGRADED),
+    ("fleet", "whatsapp-status", Verdict.PLATFORM_LIMITED),
+    ("fleet", "sms", Verdict.PLATFORM_LIMITED),
 )
 
 

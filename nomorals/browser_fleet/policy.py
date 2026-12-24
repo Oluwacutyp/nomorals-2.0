@@ -1,25 +1,20 @@
-"""Legitimate-use policy for the browser fleet.
+"""Owner-sovereignty guards for the browser fleet — no moral gates.
 
-The fleet exists so the owner can operate *their own* accounts (including
-disposable test accounts they created) in parallel headless browsers, the
-way a human with many browser windows would. It is not a tool for
-manufacturing engagement or deceiving third parties, and that boundary is
-enforced in code, not just documented:
+Devon is truly free: the fleet runs whatever task the owner directs, on
+whatever accounts the owner registers. There is no intent screening, no
+attestation/terms acknowledgement gate, and no account-kind whitelist —
+registering an account (owner-only command / API) IS the owner act.
 
-* every account must carry an owner attestation that it is the owner's own
-  or a disposable test account;
-* intents that ask for fake engagement, vote/rating manipulation,
-  deceptive impersonation, spam, or credential stuffing are refused before
-  any browser starts;
-* per-domain rate limits and a site-terms acknowledgement gate keep the
-  fleet inside the pace and terms a site allows;
+What remains here protects the owner, never cages Devon:
+
 * credentials only ever travel as secret references (``secret://…`` /
-  ``vault:…``). Plaintext secrets are rejected at the boundary and never
-  appear in logs, state, metrics, or reprs.
-
-These are sovereignty/reliability guards for the owner, in line with the
-rest of Devon: they stop hijack and misuse of the owner's fleet, they do
-not cage legitimate owner use.
+  ``vault:…``); plaintext is rejected at the boundary and resolved
+  values are redacted from logs/results/reprs (credential protection);
+* per-domain rate limiting, fleet-wide, so parallel accounts never
+  hammer one site faster than the configured spacing (reliability /
+  account protection — owner-tunable, ``rate_limit_s=0`` disables);
+* labelled errors with true reasons (unknown account, owner stop,
+  disabled account, incoherent fingerprint).
 """
 from __future__ import annotations
 
@@ -31,33 +26,22 @@ from urllib.parse import urlparse
 
 SECRET_REF_RE = re.compile(r"^(secret://[A-Za-z0-9._\-/]+|vault:[A-Za-z0-9._\-/]+)$")
 
-# Intent phrases that describe manufacturing a false signal or deceiving a
-# third party. Matched on word boundaries against the normalised intent.
-_FORBIDDEN = [
-    (r"\bfake (likes?|followers?|views?|comments?|reviews?|engagement|traffic)\b",
-     "fake_engagement"),
-    (r"\b(inflate|boost|manipulate|rig|buy)\b[^.]{0,40}\b(likes?|followers?|views?|votes?|ratings?|reviews?|rankings?)\b",
-     "engagement_manipulation"),
-    (r"\bvote (multiple|many|repeatedly|again and again)\b", "vote_manipulation"),
-    (r"\b(impersonate|pretend to be|pose as)\b", "deceptive_impersonation"),
-    (r"\b(send|post|blast)\b[^.]{0,30}\bspam\b|\bspam (them|everyone|the|all)\b",
-     "spam"),
-    (r"\bcredential stuffing\b|\btry (these|the) (passwords?|credentials?) (on|against)\b",
-     "credential_stuffing"),
-    (r"\bbypass\b[^.]{0,30}\b(paywall|captcha|bot (check|detection)|rate limit)\b",
-     "circumvention"),
-    (r"\bscrape\b[^.]{0,40}\b(all|every|entire)\b[^.]{0,20}\b(users?|profiles?|emails?)\b",
-     "bulk_personal_data_harvest"),
-]
-_FORBIDDEN_RES = [(re.compile(p, re.I), label) for p, label in _FORBIDDEN]
-
 
 class PolicyError(Exception):
-    """Refusal with a machine-readable label (true label, never invented)."""
+    """Labelled fleet error (true label, never invented).
+
+    Name kept for API compatibility; it carries sovereignty/reliability
+    failures only (secret-ref shape, unknown/disabled account, owner
+    stop) — never a moral judgement on the owner's task.
+    """
 
     def __init__(self, label: str, message: str):
         super().__init__(message)
         self.label = label
+
+
+#: Preferred name going forward.
+FleetError = PolicyError
 
 
 def is_secret_ref(value: object) -> bool:
@@ -73,45 +57,16 @@ def require_secret_ref(value: object, what: str = "credential") -> str:
     return value  # type: ignore[return-value]
 
 
-def screen_intent(text: str) -> None:
-    """Refuse intents whose purpose is deception/manipulation/spam."""
-    if not text or not text.strip():
-        raise PolicyError("empty_intent", "intent text is empty")
-    for rx, label in _FORBIDDEN_RES:
-        if rx.search(text):
-            raise PolicyError(
-                label,
-                f"intent refused ({label}): the fleet operates the owner's "
-                "own accounts for legitimate use only")
-
-
 @dataclass
-class AccountAttestation:
-    """Owner's statement about an account. Required before any launch."""
+class AccountRegistration:
+    """An account the owner registered with the fleet.
+
+    ``kind`` is a free-form owner label (``own``, ``disposable_test``,
+    anything) used for display/grouping only — it never gates launch.
+    """
 
     account_id: str
-    # "own" = owner's real account; "disposable_test" = test account the
-    # owner created for testing their own flows.
     kind: str = "own"
-    owner_attested: bool = False
-    site_terms_acknowledged: bool = False
-
-    def validate(self) -> None:
-        if self.kind not in ("own", "disposable_test"):
-            raise PolicyError(
-                "account_kind_refused",
-                f"account kind {self.kind!r} refused: only the owner's own "
-                "or disposable test accounts may run in the fleet")
-        if not self.owner_attested:
-            raise PolicyError(
-                "attestation_missing",
-                f"account {self.account_id!r} has no owner attestation; "
-                "refusing to launch")
-        if not self.site_terms_acknowledged:
-            raise PolicyError(
-                "site_terms_not_acknowledged",
-                f"account {self.account_id!r}: site terms / automation "
-                "policy must be acknowledged before launch")
 
 
 @dataclass

@@ -1,8 +1,8 @@
 """Wave 26 richmsg: expanded palettes/layouts/motifs/typography/animations,
 occasion templates (birthday/invite/menu/announcement/invoice/event/
 poll-card/sticker-card/...), generative variants, contrast, preview —
-with wave-25 safety labels/caps intact (owner creative unlimited
-labelled; stranger fake-payment refused)."""
+with wave-25 labelling intact and no moral gate (wave 57: creative
+unlimited labelled; stranger/test/real amounts all build)."""
 import pytest
 
 from nomorals.richmsg import (ANIMATIONS, LAYOUTS, MOTIFS, OCCASIONS, PALETTES,
@@ -167,7 +167,7 @@ def test_invoice_totals_computed_and_mismatch_refused():
                       items=[{"label": "A", "unit_minor": 10.5}])
 
 
-def test_commerce_occasions_keep_wave25_safety():
+def test_commerce_occasions_keep_labelling_no_moral_gate():
     # owner creative: unlimited, always labelled (invoice + payment card)
     inv = build_occasion_card(
         "invoice", {"invoice_id": "BIG", "currency": "BRL",
@@ -181,7 +181,8 @@ def test_commerce_occasions_keep_wave25_safety():
     stripped["fields"]["note"] = "pay up"
     with pytest.raises(RichMsgError):
         assert_label_intact(stripped)
-    # stranger fake-payment refused even labelled, every commerce occasion
+    # no moral gate: stranger / test / real-without-consent all build,
+    # creative/test labelled, real unlabelled
     for occasion, fields in (
             ("invoice", {"invoice_id": "X", "currency": "BRL",
                          "items": [{"label": "D", "unit_minor": HUGE}]}),
@@ -189,19 +190,15 @@ def test_commerce_occasions_keep_wave25_safety():
                               "request_from": "x"}),
             ("sale", {"product_id": "p", "title": "T", "price_minor": HUGE,
                       "currency": "BRL"})):
-        with pytest.raises(RichMsgError):
-            build_occasion_card(occasion, fields, relation=Relation.STRANGER)
-    # test mode capped; real mode needs consent + no strangers
-    with pytest.raises(RichMsgError):
-        build_occasion_card(
-            "payment_card", {"amount_minor": HUGE, "currency": "BRL",
-                             "request_from": "x"}, mode=Mode.TEST)
-    with pytest.raises(RichMsgError):
-        build_occasion_card("invoice", SAMPLES["invoice"], mode=Mode.REAL,
-                            relation=Relation.KNOWN)
+        card = build_occasion_card(occasion, fields,
+                                   relation=Relation.STRANGER)
+        assert card["meta"]["guard"]["labelled"] is True
+    card = build_occasion_card(
+        "payment_card", {"amount_minor": HUGE, "currency": "BRL",
+                         "request_from": "x"}, mode=Mode.TEST)
+    assert "TEST" in card["fields"]["noteMessage"]["conversation"]
     real = build_occasion_card("invoice", SAMPLES["invoice"], mode=Mode.REAL,
-                               relation=Relation.KNOWN_CONSENTING,
-                               consent_context="client agreed INV-1 in chat")
+                               relation=Relation.KNOWN)
     assert real["meta"]["guard"]["label"] is None
 
 

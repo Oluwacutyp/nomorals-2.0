@@ -656,7 +656,8 @@ for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
 
 
 # ── Living Seasonal catalog (wave 56) ────────────────────────
-# The 9 wave-55 seasonal primaries, imported from the
+# The 16 seasonal primaries (9 wave-55/56 + 7 wave-57
+# deep), imported from the
 # department declaration (SEASONAL_COMMAND_INTENTS) so the
 # catalog cannot drift, dispatched by DepartmentHub._seasonal
 # into ONE persisted SeasonalGrounds per arena store
@@ -678,15 +679,17 @@ SEASONAL_INTENTS: tuple[dict[str, Any], ...] = tuple(
                    "arena_seasonal_next",
                    "arena_seasonal_stage",
                    "arena_seasonal_board",
-                   "arena_christmas_eve"}))
+                   "arena_christmas_eve",
+                   "arena_seasonal_economy",
+                   "arena_seasonal_countdown"}))
 SEASONAL_KINDS: tuple[str, ...] = tuple(
     e["name"] for e in SEASONAL_INTENTS)
 SEASONAL_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in SEASONAL_INTENTS)
 SEASONAL_MENU_KINDS: frozenset[str] = frozenset(
     e["name"] for e in SEASONAL_INTENTS if e["menu_opening"])
-assert len(SEASONAL_KINDS) == 9
-assert len(set(SEASONAL_KINDS)) == 9
+assert len(SEASONAL_KINDS) == 16
+assert len(set(SEASONAL_KINDS)) == 16
 for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
                TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
                CARNIVAL_KINDS, GUILD_KINDS, MOTION_KINDS,
@@ -877,7 +880,7 @@ def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
     Championship 8 + Card Atelier 3 + Dice table 1 +
     Carnival 8 + Guilds 9 + Motion Cards 2 + Saga 5 +
-    Living Seasonal 9, one catalog."""
+    Living Seasonal 16, one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
@@ -1159,10 +1162,12 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("saga", "📖 Saga chapter", "arena_saga", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
-    # wave 56: Living Seasonal home — static fallback ids;
-    # live replies carry the grounds' dynamic actions (join
-    # the named live observance, equip an owned title) with
-    # the same seasonal_* ids.
+    # wave 56/57: Living Seasonal home — static fallback
+    # ids; live replies carry the grounds' dynamic actions
+    # (join the named live observance, equip an owned title)
+    # with the same seasonal_* ids.  WA list cap (10 incl.
+    # arena home) puts the seven deep doors behind the
+    # seasonal_deep door; deep replies carry them directly.
     "seasonal_home": ("🎉 Living Year", (
         ("seasonal_join", "✨ Join event",
          "arena_seasonal_join", ""),
@@ -1170,8 +1175,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
          "arena_seasonal_random", ""),
         ("seasonal_calendar", "🗓 Calendar",
          "arena_seasonal_calendar", ""),
-        ("seasonal_next", "⏭ Coming up",
-         "arena_seasonal_next", ""),
+        ("seasonal_deep", "🌌 Deeper year",
+         "arena_seasonal", "deep"),
         ("seasonal_stage", "🏅 My stage",
          "arena_seasonal_stage", ""),
         ("seasonal_titles", "👑 My titles",
@@ -1226,6 +1231,20 @@ for _menu_id, (_title, _actions) in _MENUS.items():
 # buttons/sessions resolves to the same leaf.
 DEPARTMENT_ACTIONS.setdefault(
     "forbes", DEPARTMENT_ACTIONS["rich_list"])
+# Wave-57: seasonal_next left the home menu for the deep
+# door (countdown covers coming-up); already-delivered
+# next/deep buttons still resolve to their leaves.
+for _aid, _target in {
+        "seasonal_next": ("arena_seasonal_next", ""),
+        "seasonal_arc": ("arena_seasonal_arc", ""),
+        "seasonal_combo": ("arena_seasonal_combo", ""),
+        "seasonal_personal": ("arena_seasonal_personal", ""),
+        "seasonal_economy": ("arena_seasonal_economy", ""),
+        "seasonal_countdown": ("arena_seasonal_countdown", ""),
+        "seasonal_chain": ("arena_seasonal_chain", ""),
+        "seasonal_traditions": ("arena_seasonal_traditions", ""),
+}.items():
+    DEPARTMENT_ACTIONS.setdefault(_aid, _target)
 # Wave-51 card buttons on delivered cards resolve their leaf
 # even after the menu session expires (money taps stay
 # session-bound: land-card buy ids are quote-scoped, not here).
@@ -3847,6 +3866,40 @@ class DepartmentHub:
         from .clock import local_date
         from .seasonal import (observance_on,
                                resolve_seasonal_profile)
+        deep_kinds = {
+            "arena_seasonal_arc", "arena_seasonal_combo",
+            "arena_seasonal_personal", "arena_seasonal_economy",
+            "arena_seasonal_countdown", "arena_seasonal_chain",
+            "arena_seasonal_traditions"}
+        if name in deep_kinds or (isinstance(result, dict)
+                                  and result.get(
+                                      "seasonal_deep_menu")):
+            # deep reply: every deep door tappable (9 + arena
+            # home = WA list cap), coming-up rides here too
+            return [
+                {"id": "seasonal_home", "label": "🎉 Today",
+                 "command": "arena_seasonal"},
+                {"id": "seasonal_arc", "label": "🏮 Festival arc",
+                 "command": "arena_seasonal_arc"},
+                {"id": "seasonal_combo", "label": "🌈 Combo day",
+                 "command": "arena_seasonal_combo"},
+                {"id": "seasonal_personal",
+                 "label": "🎂 Personal days",
+                 "command": "arena_seasonal_personal"},
+                {"id": "seasonal_economy",
+                 "label": "🪙 Season economy",
+                 "command": "arena_seasonal_economy"},
+                {"id": "seasonal_countdown",
+                 "label": "⏳ Countdown",
+                 "command": "arena_seasonal_countdown"},
+                {"id": "seasonal_chain", "label": "🔗 Event chain",
+                 "command": "arena_seasonal_chain"},
+                {"id": "seasonal_traditions",
+                 "label": "🕯 Traditions",
+                 "command": "arena_seasonal_traditions"},
+                {"id": "seasonal_next", "label": "⏭ Coming up",
+                 "command": "arena_seasonal_next"},
+            ]
         actions = [{"id": "seasonal_home", "label": "🎉 Today",
                     "command": "arena_seasonal"}]
         titles = ((result.get("me") or {}).get("titles")
@@ -3893,8 +3946,8 @@ class DepartmentHub:
         actions += [
             {"id": "seasonal_calendar", "label": "🗓 Calendar",
              "command": "arena_seasonal_calendar"},
-            {"id": "seasonal_next", "label": "⏭ Coming up",
-             "command": "arena_seasonal_next"},
+            {"id": "seasonal_deep", "label": "🌌 Deeper year",
+             "command": "arena_seasonal"},
             {"id": "seasonal_stage", "label": "🏅 My stage",
              "command": "arena_seasonal_stage"},
             {"id": "seasonal_titles", "label": "👑 My titles",
@@ -4029,7 +4082,10 @@ class DepartmentHub:
         treasury-funded through the canonical ledger.
         Authority is tenant law: any stranger may view/join/
         claim; only this room's owner/admin may force the
-        daily tick.  The Christmas Eve Carnival is a preview
+        daily tick or toggle traditions (wave-57 deep verbs
+        arc/combo/personal/economy/countdown/chain/
+        traditions ride the same grounds, legs, and menu —
+        deep doors behind seasonal_deep, WA list cap).  The Christmas Eve Carnival is a preview
         walkthrough on throwaway grounds — its legs stay
         fake, labelled, and move no sparks."""
         from .tick_hooks import _hook_ids
@@ -4068,6 +4124,18 @@ class DepartmentHub:
                                     []),
                 "seasonal_board": ("arena_seasonal_board", []),
                 "christmas_eve": ("arena_christmas_eve", []),
+                "seasonal_deep": ("arena_seasonal", ["deep"]),
+                "seasonal_arc": ("arena_seasonal_arc", []),
+                "seasonal_combo": ("arena_seasonal_combo", []),
+                "seasonal_personal":
+                    ("arena_seasonal_personal", []),
+                "seasonal_economy":
+                    ("arena_seasonal_economy", []),
+                "seasonal_countdown":
+                    ("arena_seasonal_countdown", []),
+                "seasonal_chain": ("arena_seasonal_chain", []),
+                "seasonal_traditions":
+                    ("arena_seasonal_traditions", []),
             }
             if action_id in static:
                 name, args = static[action_id]
@@ -4115,7 +4183,9 @@ class DepartmentHub:
         if name == "arena_seasonal" and sub in (
                 "calendar", "next", "join", "random", "stage",
                 "titles", "board", "christmas_eve",
-                "christmas_eve_carnival"):
+                "christmas_eve_carnival", "arc", "combo",
+                "personal", "economy", "countdown", "chain",
+                "traditions"):
             nested = {
                 "christmas_eve": "arena_christmas_eve",
                 "christmas_eve_carnival":
@@ -4147,11 +4217,18 @@ class DepartmentHub:
                     else:
                         result = dict(grounds.tick(
                             tenant, now=now, cfg=cfg))
+                elif sub == "deep":
+                    result = dict(grounds.dispatch(
+                        tenant, member, "deep", {},
+                        op_id=op, now=now,
+                        name=display_name, role=role, cfg=cfg))
                 elif args:
                     result = usage(
                         "Seasonal verbs: calendar · next · "
                         "join · random · stage · titles · "
-                        "board · christmas_eve.")
+                        "board · christmas_eve · arc · combo · "
+                        "personal · economy · countdown · "
+                        "chain · traditions · deep.")
                 else:
                     result = dict(grounds.view(
                         tenant, member, now=now, cfg=cfg))
@@ -4207,6 +4284,140 @@ class DepartmentHub:
             elif verb == "board":
                 result = dict(grounds.board(
                     tenant, member, now=now))
+            elif verb == "arc":
+                # [observance] [advance] | advance [observance]
+                advance = any(a.lower() == "advance"
+                              for a in args)
+                obs = next((a for a in args
+                            if a.lower() != "advance"), "")
+                if advance:
+                    result = dict(grounds.advance_arc(
+                        tenant, member, observance_id=obs,
+                        name=display_name, op_id=op, now=now,
+                        cfg=cfg))
+                    if result.get("ok"):
+                        bound = self._post_seasonal_legs(
+                            tenant, member, result)
+                else:
+                    result = dict(grounds.arc_view(
+                        tenant, member, observance_id=obs,
+                        now=now, cfg=cfg))
+            elif verb == "combo":
+                if sub == "join":
+                    result = dict(grounds.join_combo(
+                        tenant, member, name=display_name,
+                        op_id=op, now=now, cfg=cfg))
+                    if result.get("ok"):
+                        bound = self._post_seasonal_legs(
+                            tenant, member, result)
+                elif args:
+                    result = usage(
+                        "Combo: /arena seasonal_combo [join].")
+                else:
+                    result = dict(grounds.combo_view(
+                        tenant, member, now=now, cfg=cfg))
+            elif verb == "personal":
+                if not args:
+                    result = dict(grounds.personal_view(
+                        tenant, member, now=now, cfg=cfg))
+                elif sub == "celebrate":
+                    result = dict(grounds.celebrate_personal(
+                        tenant, member,
+                        personal_id=args[1] if len(args) > 1
+                        else "", name=display_name, op_id=op,
+                        now=now, cfg=cfg))
+                    if result.get("ok"):
+                        bound = self._post_seasonal_legs(
+                            tenant, member, result)
+                elif sub == "remove" and len(args) >= 2:
+                    result = dict(grounds.remove_personal(
+                        tenant, member, args[1], role=role,
+                        op_id=op, now=now))
+                elif sub == "add" and len(args) >= 4:
+                    label_args = list(args[3:])
+                    visibility = "tenant"
+                    show_age = None
+                    while label_args and label_args[-1].lower(
+                    ) in ("private", "tenant", "show_age",
+                          "show-age"):
+                        token = label_args.pop().lower()
+                        if token in ("private", "tenant"):
+                            visibility = token
+                        else:
+                            show_age = True
+                    result = dict(grounds.register_personal(
+                        tenant, member,
+                        label=" ".join(label_args),
+                        kind=args[1].lower(),
+                        date_value=args[2],
+                        visibility=visibility,
+                        show_age=show_age, name=display_name,
+                        op_id=op, now=now, cfg=cfg))
+                else:
+                    result = usage(
+                        "Personal days: /arena "
+                        "seasonal_personal [add <kind> <MM-DD> "
+                        "<label> [private] [show_age] | "
+                        "celebrate [id] | remove <id>].")
+            elif verb == "economy":
+                if args:
+                    result = usage(
+                        "Season economy: /arena "
+                        "seasonal_economy.")
+                else:
+                    result = dict(grounds.economy_view(
+                        tenant, member, now=now, cfg=cfg))
+            elif verb == "countdown":
+                horizon = next(
+                    (int(a) for a in args if a.isdigit()), 45)
+                if args and not any(a.isdigit() for a in args):
+                    result = usage(
+                        "Countdown: /arena "
+                        "seasonal_countdown [days].")
+                else:
+                    result = dict(grounds.countdown_view(
+                        tenant, member,
+                        horizon_days=max(1, min(horizon, 366)),
+                        now=now, cfg=cfg))
+            elif verb == "chain":
+                if sub == "claim":
+                    result = dict(grounds.claim_chain_link(
+                        tenant, member, name=display_name,
+                        op_id=op, now=now, cfg=cfg))
+                    if result.get("ok"):
+                        bound = self._post_seasonal_legs(
+                            tenant, member, result)
+                elif args:
+                    result = usage(
+                        "Event chain: /arena "
+                        "seasonal_chain [claim].")
+                else:
+                    result = dict(grounds.chain_view(
+                        tenant, member, name=display_name,
+                        now=now, cfg=cfg))
+            elif verb == "traditions":
+                toggle = None
+                if len(args) >= 2 and sub in ("on", "off"):
+                    toggle = (args[1], sub == "on")
+                elif len(args) >= 2 and args[1].lower() in (
+                        "on", "off"):
+                    toggle = (args[0],
+                              args[1].lower() == "on")
+                if toggle is not None:
+                    # room-admin law inside the grounds;
+                    # role is this tenant's, never system
+                    result = dict(grounds.set_tradition(
+                        tenant, member, toggle[0], toggle[1],
+                        role=role, name=display_name,
+                        op_id=op, now=now, cfg=cfg))
+                elif args:
+                    result = usage(
+                        "Traditions: /arena "
+                        "seasonal_traditions [on|off "
+                        "<tradition>] (room admins toggle).")
+                else:
+                    result = dict(grounds.traditions_view(
+                        tenant, member, now=now, cfg=cfg))
             elif verb == "christmas_eve":
                 year = next(
                     (int(a) for a in args if a.isdigit()

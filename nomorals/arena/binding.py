@@ -266,7 +266,8 @@ SAGA_KINDS: tuple[str, ...] = (
     'arena_saga_npc', 'arena_saga_history',
 )
 SAGA_MENU_KINDS: frozenset[str] = frozenset(SAGA_KINDS)
-#: Wave-56 Living Seasonal primaries (9), pinned against
+#: Wave-56/57 Living Seasonal primaries (16 = 9 + 7 deep),
+#: pinned against
 #: departments.SEASONAL_KINDS / seasonal intents by tests.
 #: Literal here so binding stays import-light.  Every
 #: primary opens the dynamic seasonal menu (join the named
@@ -278,6 +279,11 @@ SEASONAL_KINDS: tuple[str, ...] = (
     'arena_seasonal_random', 'arena_seasonal_stage',
     'arena_seasonal_titles', 'arena_seasonal_board',
     'arena_christmas_eve',
+    # wave 57 deep primaries
+    'arena_seasonal_arc', 'arena_seasonal_combo',
+    'arena_seasonal_personal', 'arena_seasonal_economy',
+    'arena_seasonal_countdown', 'arena_seasonal_chain',
+    'arena_seasonal_traditions',
 )
 SEASONAL_MENU_KINDS: frozenset[str] = frozenset(SEASONAL_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
@@ -544,6 +550,13 @@ _SEASONAL_VERBS: dict[str, str] = {
     'seasonal_stage': 'arena_seasonal_stage',
     'seasonal_titles': 'arena_seasonal_titles',
     'seasonal_board': 'arena_seasonal_board',
+    'seasonal_arc': 'arena_seasonal_arc',
+    'seasonal_combo': 'arena_seasonal_combo',
+    'seasonal_personal': 'arena_seasonal_personal',
+    'seasonal_economy': 'arena_seasonal_economy',
+    'seasonal_countdown': 'arena_seasonal_countdown',
+    'seasonal_chain': 'arena_seasonal_chain',
+    'seasonal_traditions': 'arena_seasonal_traditions',
     'christmas_eve': 'arena_christmas_eve',
     'christmas_eve_carnival': 'arena_christmas_eve',
 }

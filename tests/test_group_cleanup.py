@@ -346,13 +346,30 @@ def test_rminactive_window_override_and_default(tmp_path):
     adapter = _UserbotAdapter(members)
     mixin, surface = _rig(tmp_path, adapter)
     _seed_ledger(surface)
-    # 210d window: ghost (200d silent) is inside it — no removal.
+    # 210d window: ghost (200d silent) is inside it — the scan
+    # says so truthfully (coverage + judged-none), removes nobody.
     out = mixin._control_rminactive("210", _msg())
-    assert "nothing to remove" in out
+    text = getattr(out, "text", out)
+    assert "inactive past 210d: none" in text
+    assert "active within window: 2" in text
     assert adapter.calls == []
-    # Default 90d window: ghost goes, regular (active) stays.
+    # Default 90d window: bare /rminactive is a dry-run scan
+    # (registry law) — ghost is the candidate, regular (active)
+    # stays, and nobody is removed until the confirm tap.
     out = mixin._control_rminactive("", _msg())
-    assert "1 removed" in out
+    text = getattr(out, "text", out)
+    assert "window 90d" in text
+    assert "inactive past 90d: 1" in text and "Ghost" in text
+    assert "dry run — nothing removed" in text
+    assert adapter.calls == []
+    confirm = [data for row in (getattr(out, "buttons", None) or [])
+               for _label, data in row
+               if data.startswith("rminactive confirm ")]
+    assert len(confirm) == 1, out
+    token = confirm[0].split()[-1]
+    out = mixin._control_rminactive(f"confirm {token}", _msg())
+    text = getattr(out, "text", out)
+    assert "1 removed" in text
     assert adapter.calls == [("ban", "ghost"), ("unban", "ghost")]
     assert surface.member(KEY, "ghost")["left_ts"] is not None
 

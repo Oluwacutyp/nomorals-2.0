@@ -13,6 +13,7 @@ session, so every tap is a fresh send.
 
 from __future__ import annotations
 
+import unicodedata
 import unittest
 from types import SimpleNamespace
 
@@ -78,6 +79,12 @@ def _grant(stub, player, level=6):
     StatStore(stub.context.db).grant_level_points(player.key, level)
 
 
+def _fold(text):
+    """NFKC-fold decorative glyphs (mathematical digits) to plain
+    text before matching copy pins (wave-49/55 glyph class)."""
+    return unicodedata.normalize("NFKC", text or "")
+
+
 def _cmds(out):
     if isinstance(out, ActionableMessage):
         return [(label, data) for row in (out.buttons or [])
@@ -96,7 +103,11 @@ class StatsSessionDeclarationTests(unittest.TestCase):
         out = self.stub._control_stats("", player=self.tg)
         self.assertIsInstance(out, ActionableMessage)
         self.assertEqual(out.session, "stats")
-        self.assertFalse(out.session_edit)  # the opener posts
+        # session_edit rides on the opener too: a Back tap from the
+        # profile whose tap stamp is lost must find the recorded
+        # message instead of spawning a second sheet; with nothing
+        # recorded the opener still posts fresh (live_session law).
+        self.assertTrue(out.session_edit)
 
     def test_spend_declares_session_edit_on_telegram(self):
         _grant(self.stub, self.tg)
@@ -104,7 +115,7 @@ class StatsSessionDeclarationTests(unittest.TestCase):
         self.assertIsInstance(out, ActionableMessage)
         self.assertEqual(out.session, "stats")
         self.assertTrue(out.session_edit)
-        self.assertIn("Mana +1 → 1 (14 unspent left).", out.text)
+        self.assertIn("Mana +1 → 1 (14 unspent left).", _fold(out.text))
         self.assertIn(("+mana", "stats mana 1"), _cmds(out))
         self.assertIn(("👤 Profile", "game profile"), _cmds(out))
 
@@ -114,12 +125,12 @@ class StatsSessionDeclarationTests(unittest.TestCase):
         self.assertIsInstance(out, ActionableMessage)
         self.assertEqual(out.session, "stats")
         self.assertTrue(out.session_edit)
-        self.assertIn("only 0 unspent point(s)", out.text)
+        self.assertIn("only 0 unspent point(s)", _fold(out.text))
         # No +attr buttons with nothing to spend — Profile stays,
         # and the stats rows gained an Analysis button (game-UX lane
         # 2026-12-03: the records surface lives on the stats rows).
         self.assertEqual(_cmds(out), [("👤 Profile", "game profile"),
-                                      ("📊 Analysis", "game analysis")])
+                                      ("📊 Analysis", "game analysis from:stats")])
 
     def test_whatsapp_declares_no_session(self):
         _grant(self.stub, self.wa)
@@ -130,14 +141,14 @@ class StatsSessionDeclarationTests(unittest.TestCase):
         self.assertIsInstance(spent, ActionableMessage)
         self.assertEqual(getattr(spent, "session", ""), "")
         self.assertFalse(getattr(spent, "session_edit", False))
-        self.assertIn("Mana +1 → 1 (14 unspent left).", spent.text)
+        self.assertIn("Mana +1 → 1 (14 unspent left).", _fold(spent.text))
 
     def test_whatsapp_failed_spend_is_the_bare_reason(self):
         # Exactly today's behaviour: a plain string, no buttons,
         # no session — the fresh send stays a fresh send.
         out = self.stub._control_stats("mana 1", player=self.wa)
         self.assertIsInstance(out, str)
-        self.assertIn("only 0 unspent point(s)", out)
+        self.assertIn("only 0 unspent point(s)", _fold(out))
 
     def test_local_declares_no_session(self):
         _grant(self.stub, self.local)

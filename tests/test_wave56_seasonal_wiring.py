@@ -103,7 +103,7 @@ class CatalogPinningTests(_ArenaCase):
         from nomorals.social.chat import wa_routes
         bundle = seasonal_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]
-        self.assertEqual(len(kinds), 9)
+        self.assertEqual(len(kinds), 16)  # 9 w56 + 7 deep w57
         self.assertEqual(
             [e["command"] for e in bundle["control"]], kinds)
         self.assertEqual(list(departments.SEASONAL_KINDS),
@@ -138,19 +138,25 @@ class CatalogPinningTests(_ArenaCase):
         self.assertEqual(
             binding.classify_arena_verb("christmas_eve"),
             "arena_christmas_eve")
+        for verb in ("arc", "combo", "personal", "economy",
+                     "countdown", "chain", "traditions"):
+            self.assertEqual(
+                binding.classify_arena_verb(
+                    f"seasonal_{verb}"),
+                f"arena_seasonal_{verb}")
         self.assertIsNone(
             binding.classify_arena_verb("seasonal_nope"))
         self.assertIsNone(binding.classify_arena_verb("status"))
-        # arena totals: 187 saga w55 -> 196 (+9 seasonal w56)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 196)
+        # arena totals: 187 saga w55 -> 196 (+9 seasonal w56) -> 203 (+7 deep w57)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +7 deep seasonal w57
         self.assertEqual(
-            len(set(binding.ALL_ARENA_KINDS)), 196)
+            len(set(binding.ALL_ARENA_KINDS)), 203)  # +7 deep seasonal w57
         self.assertEqual(
-            len(departments.all_catalog_entries()), 196)
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 196)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 196)
+            len(departments.all_catalog_entries()), 203)  # +7 deep seasonal w57
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)  # +7 deep seasonal w57
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)  # +7 deep seasonal w57
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 196)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +7 deep seasonal w57
 
     def test_config_policy_key(self):
         from nomorals.arena.config import (resolve_config,

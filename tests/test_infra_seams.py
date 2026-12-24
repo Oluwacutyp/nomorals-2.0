@@ -101,8 +101,9 @@ class TestSeamCBackgroundJobs(unittest.TestCase):
             finished.append("done")
             return "late-result"
 
-        reg = ToolRegistry()
-        reg.register("slow", slow, description="slow")
+        reg = ToolRegistry(enforce=False)
+        reg.register("slow", slow, description="slow",
+                     capability="fs.read", read_only=True)
         loop = ToolCallingLoop(llm=None, registry=reg, park_after_s=0.2)
         obs = loop._execute(ToolCall("slow", {}), actor="owner")
         self.assertIn("parked as a background job", obs)
@@ -127,8 +128,9 @@ class TestSeamCBackgroundJobs(unittest.TestCase):
             time.sleep(5)
             return "x"
 
-        reg = ToolRegistry()
-        reg.register("slow", slow, description="slow")
+        reg = ToolRegistry(enforce=False)
+        reg.register("slow", slow, description="slow",
+                     capability="fs.read", read_only=True)
         loop = ToolCallingLoop(llm=None, registry=reg, tool_timeout_s=1.0,
                                parallel_per_turn=True)
         t0 = time.monotonic()
@@ -158,7 +160,8 @@ class TestSeamEIdempotency(unittest.TestCase):
             calls.append({"amount": amount})
             return {"applied": amount, "n": len(calls)}
 
-        reg.register("effect", effect, description="effect")
+        reg.register("effect", effect, description="effect",
+                     capability="db.write")
         return reg, calls
 
     def test_conflicting_args_rejected_not_replayed(self):

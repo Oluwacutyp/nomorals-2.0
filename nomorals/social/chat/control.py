@@ -73,6 +73,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_SEASONAL_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
+           "FLEET_COMMANDS",
            "caller_may_run",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -349,7 +350,8 @@ ARENA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
 ARENA_SAGA_COMMANDS: tuple[str, ...] = (
     'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
     'arena_saga_npc', 'arena_saga_history')
-#: Wave-56 Living Seasonal primaries (9) — worldwide
+#: Wave-56/57 Living Seasonal primaries (16 = 9 + 7 deep)
+#: — worldwide
 #: calendars per tenant locale/timezone/traditions, generated
 #: events, hidden achievements/titles: public-first,
 #: menu-opening, dynamic join/equip taps.  Pinned against
@@ -360,12 +362,24 @@ ARENA_SEASONAL_COMMANDS: tuple[str, ...] = (
     'arena_seasonal_next', 'arena_seasonal_join',
     'arena_seasonal_random', 'arena_seasonal_stage',
     'arena_seasonal_titles', 'arena_seasonal_board',
-    'arena_christmas_eve')
+    'arena_christmas_eve',
+    'arena_seasonal_arc', 'arena_seasonal_combo',
+    'arena_seasonal_personal', 'arena_seasonal_economy',
+    'arena_seasonal_countdown', 'arena_seasonal_chain',
+    'arena_seasonal_traditions')
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
 )
 DESIGN_MENU_COMMANDS: frozenset[str] = frozenset(DESIGN_COMMANDS)
+#: Wave-57 Browser Fleet primary (1): hand Devon a link and it fans
+#: out in parallel to the owner's independent own/disposable
+#: accounts (owner lane, instant stop/health subverbs).  Owner-only
+#: (credentials): deliberately absent from PUBLIC_COMMANDS, so
+#: command_scope is personal on every surface and the reply routes
+#: private from groups.  Pinned against
+#: fleet_command.FLEET_KINDS by tests.
+FLEET_COMMANDS: tuple[str, ...] = ('fleet',)
 #: Pre-rename empire command names (wave 49 naming): hidden
 #: aliases resolving to the same leaf in parse_control /
 #: command_scope — never in the catalog, help, or menus.
@@ -1076,6 +1090,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "vnumber": (0, 2),       # /vnumber [new [country] | status | forget] — temp/SMS number
     "checksms": (0, 1),      # /checksms [code | forget] — read SMS on your temp number
     "browser": (1, None),    # /browser status|caps|engines | open|text|links|forms|headings <url> | start [url] | sessions | give <session> [goal] | close <session> | takeover [url|<session>] | run <url> [goal] | recipe list|show|replay|delete | approve|deny <id> | watch [session] | unwatch | devon [profiles|profile|start …] (owner-only)
+    "fleet": (0, None),      # /fleet <url> [intent] [accounts a,b|all] | health | stop [all|<account>] | resume | jobs | accounts | add <id> [kind] [region xx] [label=secret://…] | remove <id> | demo — browser fleet over the owner's own/disposable accounts (owner-only; setup card until a real driver is wired, never fake live)
     "webnav": (0, None),     # /webnav <url> [steps...] — one DomDriver session: observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | submit | wait ... | eval <js> | back|forward|reload | box <ref> (owner-only)
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
@@ -1396,6 +1411,13 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_seasonal_titles': (0, None),  # /arena_seasonal_titles [equip <title>] · /arena seasonal_titles
     'arena_seasonal_board': (0, None),  # /arena_seasonal_board · /arena seasonal_board
     'arena_christmas_eve': (0, None),  # /arena_christmas_eve [year] · /arena christmas_eve
+    'arena_seasonal_arc': (0, None),  # /arena_seasonal_arc [observance] [advance] · /arena seasonal_arc
+    'arena_seasonal_combo': (0, None),  # /arena_seasonal_combo [join] · /arena seasonal_combo
+    'arena_seasonal_personal': (0, None),  # /arena_seasonal_personal [add <kind> <MM-DD> <label> [private] [show_age]|celebrate [id]|remove <id>] · /arena seasonal_personal
+    'arena_seasonal_economy': (0, None),  # /arena_seasonal_economy · /arena seasonal_economy
+    'arena_seasonal_countdown': (0, None),  # /arena_seasonal_countdown [days] · /arena seasonal_countdown
+    'arena_seasonal_chain': (0, None),  # /arena_seasonal_chain [claim] · /arena seasonal_chain
+    'arena_seasonal_traditions': (0, None),  # /arena_seasonal_traditions [on|off <tradition>] (room admins toggle) · /arena seasonal_traditions
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -3012,6 +3034,10 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *DESIGN_COMMANDS,
+    # browser fleet: stateful parallel runs + instant stop stay
+    # one-message-per-command; a stack must never queue behind or
+    # auto-advance a fleet run
+    *FLEET_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
     "provision", "models",
@@ -4465,6 +4491,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "usage": "/takeover | /takeover <url> | /takeover <session>",
                  "example": "/takeover",
                  "related": "/browser /computer"},
+    "fleet": {"what": "The browser fleet: hand Devon a link and she fans it out in parallel to your independent own/disposable test accounts — each its own isolated browser session, fingerprint and lane, owner lane first, verified per account with true failure labels. Intent grammar rides the same command (click/fill/check/read clauses; password fields take secret:// refs only, never plaintext). Subverbs: health, stop [all|<account>] (instant kill-switch), resume, jobs, accounts, add/remove (owner registers accounts, no attestation gate), demo (labelled fake-driver proof). Until a real driver is wired at boot it answers an honest setup card naming what is missing — it never fakes live browsing. Owner-only on every surface; the reply routes private from groups.",
+               "usage": "/fleet <url> [intent] [accounts a,b|all] [lane owner|background] · /fleet health · /fleet stop [all|<account>] · /fleet resume · /fleet jobs · /fleet accounts · /fleet add <id> [kind] [region en-NG] [password=secret://…] · /fleet remove <id> · /fleet demo",
+               "example": "/fleet https://example.com/login click \"Sign in\" accounts main,test",
+               "related": "/browser /webnav /takeover"},
     "webnav": {"what": "Non-visual web navigation — the DomDriver over a real headless Chromium: read a page as a structured accessibility tree, find a control by role / name, click / fill / select / check / submit by stable ref, selector or text, wait for a selector / text / URL, run JS, extract structured tables / headings / links / forms / text. One command = one browser session, so a whole flow runs in one go. No login anywhere; login / challenge walls are named, never crossed. (The `webnav` brain tool and `nm browse webnav` CLI drive the same driver.) Owner only.",
                "usage": "/webnav <url> [observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | select <target> = <value> | check|uncheck <target> | submit [target] | press <key> | wait text <text> | wait url <pattern> | eval <js> | back|forward|reload | box <ref> | scroll [up|down|top]]",
                "example": "/webnav https://example.com extract links",
@@ -4813,6 +4843,37 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_home· /arena home',
                 "example": "/arena home",
                 "related": "/arena_home · /arena"},
+    # wave 57: deep living-seasonal primaries (also /arena
+    # seasonal_<verb> and /arena seasonal <verb>; deep doors
+    # behind the seasonal menu's Deeper year button)
+    "arena_seasonal_arc": {"what": "The generated multi-day festival arc for a live observance: anticipation-to-afterglow chapters with a quest chain, completed in order (catch-up allowed, future chapters never). Bare shows your progress; advance completes today's chapter and banks its reward through the group ledger.",
+                "usage": "/arena_seasonal_arc [observance] [advance] · /arena seasonal_arc · /arena seasonal arc",
+                "example": "/arena_seasonal_arc christmas_eve advance",
+                "related": "/arena_seasonal · /arena_seasonal_combo · /arena_seasonal_countdown"},
+    "arena_seasonal_combo": {"what": "When holidays from different calendars coincide, they fuse into one combo celebration with clamped combined effects and a cross-tradition bonus. Bare shows today's combo (or honestly none); join banks it exactly once.",
+                "usage": "/arena_seasonal_combo [join] · /arena seasonal_combo · /arena seasonal combo",
+                "example": "/arena_seasonal_combo join",
+                "related": "/arena_seasonal · /arena_seasonal_arc · /arena_seasonal_economy"},
+    "arena_seasonal_personal": {"what": "Personal observances your group keeps — birthdays, anniversaries, custom days. Add your own (private stays private, birth year hidden unless show_age), celebrate today's exactly once, remove your own (room admins may remove any).",
+                "usage": "/arena_seasonal_personal [add <kind> <MM-DD> <label> [private] [show_age] | celebrate [id] | remove <id>] · /arena seasonal_personal",
+                "example": "/arena_seasonal_personal add birthday 12-24 Ada",
+                "related": "/arena_seasonal · /arena_seasonal_countdown · /birthday"},
+    "arena_seasonal_economy": {"what": "Today's seasonal economy packet: how the living year bends market prices per category and the guild bonus, clamped and expiring at your tenant-local midnight. A quiet day says so honestly.",
+                "usage": "/arena_seasonal_economy · /arena seasonal_economy · /arena seasonal economy",
+                "example": "/arena_seasonal_economy",
+                "related": "/arena_seasonal · /arena_markets · /arena_guild"},
+    "arena_seasonal_countdown": {"what": "Countdown and anticipation notices coming in your living year — the notice ladder for each observance in your timezone, fired exactly once by the seasonal tick (catch-up collapses, never floods).",
+                "usage": "/arena_seasonal_countdown [days] · /arena seasonal_countdown · /arena seasonal countdown",
+                "example": "/arena_seasonal_countdown 60",
+                "related": "/arena_seasonal · /arena_seasonal_next · /arena_seasonal_calendar"},
+    "arena_seasonal_chain": {"what": "Your seeded random-event chain across consecutive days: claim today's link in order, finish for the finale bonus; a missed day breaks the chain and the next claim restarts it honestly.",
+                "usage": "/arena_seasonal_chain [claim] · /arena seasonal_chain · /arena seasonal chain",
+                "example": "/arena_seasonal_chain claim",
+                "related": "/arena_seasonal · /arena_seasonal_random · /arena_seasonal_arc"},
+    "arena_seasonal_traditions": {"what": "Which calendars this group lives by: every tradition on/off for this tenant. Viewing is open to everyone; toggling is this room's owner/admin law and persists per group, winning over config.",
+                "usage": "/arena_seasonal_traditions [on|off <tradition>] · /arena seasonal_traditions · /arena seasonal traditions",
+                "example": "/arena_seasonal_traditions on jewish",
+                "related": "/arena_seasonal · /arena_seasonal_calendar · /arena_config"},
     "arena_checkin": {"what": "Daily check-in streak (tenant-local day). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
                 "usage": '/arena_checkin· /arena checkin',
                 "example": "/arena checkin",
@@ -8362,7 +8423,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
       "engage", "cases", "runs", "jobs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
-      "checkmail", "vnumber", "checksms", "browser", "webnav", "takeover", "paper", "backup", "env", "mesh",
+      "checkmail", "vnumber", "checksms", "browser", "fleet", "webnav", "takeover", "paper", "backup", "env", "mesh",
       "hubserver", "native", "offline", "devonos", "powerplan", "sysprofile", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
@@ -8823,6 +8884,13 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_seasonal_titles': "Your titles and achievements (hidden stay hidden) \u2014 /arena_seasonal_titles",
     'arena_seasonal_board': "Seasonal board: stages, titles, celebrations joined \u2014 /arena_seasonal_board",
     'arena_christmas_eve': "The Christmas Eve Carnival in your timezone and theme \u2014 /arena_christmas_eve",
+    'arena_seasonal_arc': "Generated multi-day festival arc: chapters, quest chain, advance today's chapter \u2014 /arena_seasonal_arc",
+    'arena_seasonal_combo': "When holidays coincide: today's fused combo celebration, join it \u2014 /arena_seasonal_combo",
+    'arena_seasonal_personal': "Personal days your group keeps: birthdays, anniversaries, celebrate \u2014 /arena_seasonal_personal",
+    'arena_seasonal_economy': "Seasonal economy today: market price bends and guild bonus \u2014 /arena_seasonal_economy",
+    'arena_seasonal_countdown': "Countdown and anticipation notices in your living year \u2014 /arena_seasonal_countdown",
+    'arena_seasonal_chain': "Your random-event chain across days; claim today's link \u2014 /arena_seasonal_chain",
+    'arena_seasonal_traditions': "Which calendars this group lives by (room admins toggle) \u2014 /arena_seasonal_traditions",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",
@@ -9251,6 +9319,7 @@ LIST_ONELINERS: dict[str, str] = {
     "vnumber": "temp number: /vnumber new [country] gets a virtual number for SMS codes, per-user",
     "checksms": "read SMS on your temp number: /checksms [code | forget]",
     "browser": "the browser tool in chat: /browser status|caps|engines — honest backend report, engines probed live (owner-only) | devon — Devon's own browser, her profiles (owner-only) | recipe list|show|replay|delete (owner-only) | approve|deny <id> (owner-only) | open|text|links|forms|headings <url> | start [url] — open the browser for you to drive, your own session (owner-only) | start [url] proxy <ref> browser <name> — with a pool proxy / engine (owner-only) | proxies — the active proxy pool (owner-only) | proxy <session> <proxy|direct> — switch proxy mid-session (owner-only) | browser <session> <name> — switch engine mid-session (owner-only) | sessions — your sessions + live tabs, who holds control (owner-only) | give <session> [goal] — hand a session to Devon (owner-only) | close <session> (owner-only) | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
+    "fleet": "browser fleet — hand Devon a link, she fans it out in parallel to your own/disposable accounts: /fleet <url> [intent] [accounts a,b] · health · stop · accounts · demo (owner-only; setup card until a real driver is wired)",
     "webnav": "non-visual web navigation — one DomDriver session over headless Chromium: /webnav <url> [observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | submit | wait ... | eval <js> | box <ref>] (owner-only)",
     "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
     "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",

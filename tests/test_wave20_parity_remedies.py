@@ -51,11 +51,14 @@ def test_matrix_counts_unchanged_and_status_wired_live_owed():
     # department kinds + 43 arena primaries
     # (848 x 13 = 11024 cells); waves 29-33 grew the catalog
     # to 925 kinds (925 x 13 = 12025 cells, wave 34 suite
-    # repin on 8931a8bd); verdicts still never reclassified,
-    # missing still zero, gate still passes
+    # repin on 8931a8bd); waves 35-57 grew the catalog to
+    # 1015 kinds (1015 x 13 = 13195 cells; +1 owner-only
+    # /fleet, +7 deep seasonal primaries wave 57, repin
+    # derived live 2026-12-24); verdicts still never
+    # reclassified, missing still zero, gate still passes
     assert matrix.counts() == {
-        "works": 6386, "degraded": 3696,
-        "platform-limited": 1943, "missing": 0}
+        "works": 6817, "degraded": 4255,
+        "platform-limited": 2123, "missing": 0}
     assert parity_gate(matrix).passed
     for group in gap_report(matrix):
         if group.verdict == "degraded":

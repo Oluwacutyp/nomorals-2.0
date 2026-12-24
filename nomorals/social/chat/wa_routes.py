@@ -1547,7 +1547,7 @@ ARENA_WA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card
 ARENA_WA_SAGA_COMMANDS: tuple[str, ...] = (
     'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
     'arena_saga_npc', 'arena_saga_history')
-#: Wave-56 Living Seasonal primaries on WhatsApp (pinned
+#: Wave-56/57 Living Seasonal primaries (16) on WhatsApp (pinned
 #: against arena.departments SEASONAL_KINDS + control
 #: ARENA_SEASONAL_COMMANDS).  Every reply renders WA
 #: buttons/list + numbered fallback; live tap not probed.
@@ -1556,7 +1556,11 @@ ARENA_WA_SEASONAL_COMMANDS: tuple[str, ...] = (
     'arena_seasonal_next', 'arena_seasonal_join',
     'arena_seasonal_random', 'arena_seasonal_stage',
     'arena_seasonal_titles', 'arena_seasonal_board',
-    'arena_christmas_eve')
+    'arena_christmas_eve',
+    'arena_seasonal_arc', 'arena_seasonal_combo',
+    'arena_seasonal_personal', 'arena_seasonal_economy',
+    'arena_seasonal_countdown', 'arena_seasonal_chain',
+    'arena_seasonal_traditions')
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \

@@ -84,7 +84,7 @@ def test_other_builders_validate():
     assert build_product_card(product_id="p1", name="N", price_minor=500, currency="USD")["kind"] == "product"
 
 
-# --- safety by design ---
+# --- labelling honesty, no moral gate (wave 57) ---
 def test_owner_creative_unlimited_but_labelled():
     s = build_request_payment(amount_minor=HUGE_BRL_MINOR, currency="BRL", request_from="owner",
                               mode=Mode.CREATIVE_OWNER, relation=Relation.OWNER_SELF, note="dream")
@@ -92,25 +92,25 @@ def test_owner_creative_unlimited_but_labelled():
     assert s["meta"]["guard"]["watermark"] == s["meta"]["guard"]["label"]
 
 
-def test_test_mode_capped_and_stranger_creative_blocked():
-    with pytest.raises(RichMsgError):
-        build_request_payment(amount_minor=HUGE_BRL_MINOR, currency="BRL", request_from="x",
-                              mode=Mode.TEST, relation=Relation.OWNER_SELF)
-    with pytest.raises(RichMsgError):  # no fake huge amounts to strangers, even labelled
-        build_request_payment(amount_minor=HUGE_BRL_MINOR, currency="BRL", request_from="x",
-                              mode=Mode.CREATIVE_OWNER, relation=Relation.STRANGER)
-
-
-def test_real_mode_needs_consent_and_no_strangers():
-    with pytest.raises(RichMsgError):
-        build_request_payment(amount_minor=5000, currency="USD", request_from="x",
-                              mode=Mode.REAL, relation=Relation.KNOWN)
-    with pytest.raises(RichMsgError):
-        build_request_payment(amount_minor=5000, currency="USD", request_from="x",
-                              mode=Mode.REAL, relation=Relation.STRANGER, consent_context="agreed")
-    s = build_request_payment(amount_minor=5000, currency="USD", request_from="x",
-                              mode=Mode.REAL, relation=Relation.KNOWN_CONSENTING,
-                              consent_context="client agreed invoice #7 in chat")
+def test_no_moral_gate_on_amount_relation_or_consent():
+    # Formerly refused: test-mode cap, stranger creative, real to
+    # stranger, real without consent context. All build now;
+    # creative/test stay labelled, real stays unlabelled.
+    s = build_request_payment(amount_minor=HUGE_BRL_MINOR, currency="BRL",
+                              request_from="x", mode=Mode.TEST,
+                              relation=Relation.OWNER_SELF)
+    assert "TEST" in s["fields"]["noteMessage"]["conversation"]
+    s = build_request_payment(amount_minor=HUGE_BRL_MINOR, currency="BRL",
+                              request_from="x", mode=Mode.CREATIVE_OWNER,
+                              relation=Relation.STRANGER)
+    assert "CREATIVE" in s["fields"]["noteMessage"]["conversation"]
+    s = build_request_payment(amount_minor=5000, currency="USD",
+                              request_from="x", mode=Mode.REAL,
+                              relation=Relation.STRANGER)
+    assert s["meta"]["guard"]["label"] is None
+    s = build_request_payment(amount_minor=5000, currency="USD",
+                              request_from="x", mode=Mode.REAL,
+                              relation=Relation.KNOWN)
     assert s["meta"]["guard"]["label"] is None
 
 

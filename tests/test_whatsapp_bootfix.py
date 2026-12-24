@@ -403,12 +403,22 @@ class RuntimeBootfixTests(unittest.TestCase):
         self.assertIn(small_caps("command menu"), wa_sends[1])
 
     def test_stale_help_is_observed_never_answered(self) -> None:
-        # The boot flood itself: attach delivers the offline /help —
-        # zero sends to the self-chat.
+        # The boot flood itself: attach delivers the offline /help.
+        # Law (cmdsilence S7): the stale command never executes and
+        # never detonates as the catalog — the owner gets exactly
+        # ONE honest away-notice line, and a redelivery of the same
+        # stale message does not repeat it (answer claim).
         self.runtime._process(
             _self_chat_msg("/help", mid="wa-stale", stale=True))
-        self.assertEqual(self.gateway.sent, [])
+        self.assertEqual(len(self.gateway.sent), 1)
+        platform, text = self.gateway.sent[0]
+        self.assertEqual(platform, "whatsapp")
+        self.assertIn("arrived while I was away", text)
+        self.assertNotIn(small_caps("command menu"), text)
         self.assertEqual(self.runtime.stats.get("stale_held"), 1)
+        self.runtime._process(
+            _self_chat_msg("/help", mid="wa-stale", stale=True))
+        self.assertEqual(len(self.gateway.sent), 1)
 
     def test_stale_plain_text_sends_nothing(self) -> None:
         self.runtime._process(

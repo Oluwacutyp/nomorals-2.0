@@ -112,14 +112,14 @@ class CatalogPinningTests(_ArenaCase):
                 cell["status"],
                 "works" if cell["surface"] == "numbered"
                 else "degraded")
-        # arena totals: 159 -> 162 card -> 163 dice (+1)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 163)
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 163)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 163)
+        # arena totals: 159 -> 162 card -> 163 dice (+1) -> 203 (carnival/guild/motion/saga/seasonal/deep, w57 repin)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 163)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)
         self.assertEqual(
-            len(departments.all_catalog_entries()), 163)
+            len(departments.all_catalog_entries()), 203)
         for kind in CARD_KINDS:
             self.assertIn(kind, binding.ARENA_MENU_KINDS)
             self.assertIn(kind, control.ARENA_MENU_COMMANDS)

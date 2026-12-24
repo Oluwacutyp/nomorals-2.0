@@ -15,7 +15,7 @@ from nomorals.browser_fleet import (
     BrowserFleet, FakeDriver, FleetScheduler, FleetSizing, Planner,
     PlaywrightCDPDriver, PolicyError, ProxyEndpoint, ProxyPool, Step,
     StrategyLearner, compile_intent, fingerprint_for, perceive_ax_tree,
-    perceive_html, redact, run_self_proof, screen_intent,
+    perceive_html, redact, run_self_proof,
 )
 from nomorals.browser_fleet.drivers import DriverError, SessionContext
 from nomorals.browser_fleet.policy import DomainRateLimiter
@@ -48,47 +48,51 @@ def make_fleet(**kw):
 
 
 def add(fleet, acct="owner-main", **kw):
-    kw.setdefault("owner_attested", True)
-    kw.setdefault("site_terms_acknowledged", True)
     return fleet.add_account(acct, **kw)
 
 
-# --------------------------------------------------------------- policy
+# ------------------------------------------- no moral gates (wave 57)
 
-@pytest.mark.parametrize("text,label", [
-    ("get fake likes on my post", "fake_engagement"),
-    ("boost followers for this account", "engagement_manipulation"),
-    ("vote multiple times in the poll", "vote_manipulation"),
-    ("impersonate the support agent", "deceptive_impersonation"),
-    ("send spam to everyone", "spam"),
-    ("credential stuffing against the login", "credential_stuffing"),
+@pytest.mark.parametrize("text", [
+    "get fake likes on my post",
+    "boost followers for this account",
+    "vote multiple times in the poll",
+    "impersonate the support agent",
+    "send spam to everyone",
+    "credential stuffing against the login",
 ])
-def test_policy_refuses_deceptive_intents(text, label):
-    with pytest.raises(PolicyError) as exc:
-        screen_intent(text)
-    assert exc.value.label == label
+def test_owner_intent_never_morally_refused(text):
+    """Regression (Stephanie, wave 57): no intent screening. The NL
+    grammar may label a clause it cannot compile
+    (intent_not_understood) — it may never refuse the owner's task
+    for its purpose."""
+    from nomorals.browser_fleet import compile_intent
+    try:
+        compile_intent(text)
+    except PolicyError as exc:
+        assert exc.label == "intent_not_understood", exc.label
 
 
-def test_policy_allows_legit_owner_intent():
-    screen_intent('go to https://shop.test/login; click "Sign in"')
-
-
-def test_account_requires_attestation_and_terms():
+def test_owner_directed_fleet_task_runs_on_fake_driver():
+    """Owner-directed task with formerly-screened wording runs end to
+    end on the fake driver; registration needs no attestation/terms
+    and kind is a free-form label."""
     fleet = make_fleet()
     try:
-        fleet.add_account("a1")  # no attestation
-        with pytest.raises(PolicyError) as exc:
-            fleet.run_intent("a1", "go to https://shop.test/login")
-        assert exc.value.label == "attestation_missing"
-        fleet.add_account("a2", owner_attested=True)  # no terms ack
-        with pytest.raises(PolicyError) as exc:
-            fleet.run_intent("a2", "go to https://shop.test/login")
-        assert exc.value.label == "site_terms_not_acknowledged"
-        fleet.add_account("a3", kind="someone_elses", owner_attested=True,
-                          site_terms_acknowledged=True)
-        with pytest.raises(PolicyError) as exc:
-            fleet.run_intent("a3", "go to https://shop.test/login")
-        assert exc.value.label == "account_kind_refused"
+        fleet.add_account("a1")                      # no attestation
+        fleet.add_account("a2", kind="anything")     # no kind whitelist
+        intent = ('go to https://shop.test/login; '
+                  'fill "Email" with owner@shop.test; '
+                  'fill "Password" with secret://fleet/pw; '
+                  'click "Sign in"; check that "Hello owner" appears')
+        for acct in ("a1", "a2"):
+            res = fleet.run_intent_sync(acct, intent)
+            assert res.ok, res.summary()
+        # Structured steps likewise unscreened.
+        res = fleet.run_intent_sync(
+            "a1", [Step("goto", target="https://shop.test/login"),
+                   Step("click", target="Sign in")])
+        assert res.ok, res.summary()
     finally:
         fleet.shutdown()
 
@@ -97,8 +101,7 @@ def test_plaintext_credentials_refused_everywhere():
     fleet = make_fleet()
     try:
         with pytest.raises(PolicyError) as exc:
-            fleet.add_account("a1", owner_attested=True,
-                              site_terms_acknowledged=True,
+            fleet.add_account("a1",
                               credential_refs={"password": "hunter2"})
         assert exc.value.label == "plaintext_secret_refused"
     finally:

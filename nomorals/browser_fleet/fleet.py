@@ -18,8 +18,7 @@ from .drivers import BrowserDriver, FakeDriver, SessionContext
 from .metrics import FleetMetrics, StrategyLearner
 from .perception import VisionFallback
 from .planner import PlanResult, Planner, Step, compile_intent
-from .policy import (AccountAttestation, DomainRateLimiter, PolicyError,
-                     screen_intent)
+from .policy import AccountRegistration, DomainRateLimiter, PolicyError
 from .proxy_pool import ProxyPool
 from .scheduler import FleetScheduler, FleetSizing
 
@@ -50,16 +49,15 @@ class BrowserFleet:
 
     # ------------------------------------------------------------- setup
     def add_account(self, account_id: str, *, kind: str = "own",
-                    owner_attested: bool = False,
-                    site_terms_acknowledged: bool = False,
                     credential_refs: dict | None = None,
                     region: str | None = None) -> FleetAccount:
+        """Register an account. Registration is the owner act — no
+        attestation, terms acknowledgement, or kind whitelist gates it;
+        ``kind`` is a free-form owner label."""
         account = FleetAccount(
             account_id=account_id,
-            attestation=AccountAttestation(
-                account_id=account_id, kind=kind,
-                owner_attested=owner_attested,
-                site_terms_acknowledged=site_terms_acknowledged),
+            registration=AccountRegistration(
+                account_id=account_id, kind=kind),
             credential_refs=dict(credential_refs or {}), region=region)
         self.registry.register(account)
         self.registry.restore(account_id)
@@ -101,12 +99,11 @@ class BrowserFleet:
         Returns a Future[PlanResult]; per-account ordering and cross-
         account parallelism are the scheduler's contract."""
         if isinstance(intent, str):
-            steps = compile_intent(intent)     # policy-screened here
+            steps = compile_intent(intent)
             label = intent[:60]
         else:
             steps = list(intent)
             label = "; ".join(s.describe() for s in steps)[:60]
-            screen_intent(label)
         account = self.registry.get(account_id)
         account.validate_launchable()
 
@@ -202,7 +199,8 @@ _DEMO_PAGES = {
 
 def run_self_proof() -> dict:
     """Standalone proof on the fake driver: parallel accounts, isolated
-    sessions, secret-ref login, extraction, policy refusal, instant stop.
+    sessions, secret-ref login, extraction, owner-directed task
+    freedom (no moral intent screening), instant stop.
     No network, no real credentials."""
     checks = {}
     secrets = {"secret://fleet/demo-password": "demo-only-value"}
@@ -211,8 +209,6 @@ def run_self_proof() -> dict:
     try:
         for acct in ("owner-main", "owner-test"):
             fleet.add_account(acct, kind="disposable_test",
-                              owner_attested=True,
-                              site_terms_acknowledged=True,
                               credential_refs={"password":
                                                "secret://fleet/demo-password"})
         intent = ('go to https://example.test/login; '
@@ -236,11 +232,14 @@ def run_self_proof() -> dict:
             fps[0].seed != fps[1].seed
             and not fps[0].coherence_problems()
             and not fps[1].coherence_problems())
+        # No moral gates: an owner-directed task is never refused for
+        # its intent. (Grammar still labels what it cannot compile.)
         try:
             fleet.run_intent("owner-main", 'click "Sign in" and get fake likes')
-            checks["policy_refusal"] = False
-        except PolicyError:
-            checks["policy_refusal"] = True
+            checks["no_moral_intent_refusal"] = False
+        except PolicyError as exc:
+            checks["no_moral_intent_refusal"] = (
+                exc.label == "intent_not_understood")
         fleet.stop_all()
         stopped = fleet.run_intent("owner-main",
                                    "go to https://example.test/login")

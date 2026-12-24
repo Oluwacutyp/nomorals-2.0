@@ -1,6 +1,6 @@
 """Account registry + isolated session persistence.
 
-Each account owns: its attestation, its stable fingerprint, its sticky
+Each account owns: its registration, its stable fingerprint, its sticky
 proxy binding, its credential *references* (never plaintext), and its
 cookie/storage jar — isolated from every other account by construction.
 Persistence writes one JSON file per account under a caller-chosen
@@ -16,13 +16,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .fingerprint import FingerprintProfile, fingerprint_for
-from .policy import AccountAttestation, PolicyError, require_secret_ref
+from .policy import AccountRegistration, PolicyError, require_secret_ref
 
 
 @dataclass
 class FleetAccount:
     account_id: str
-    attestation: AccountAttestation
+    registration: AccountRegistration
     credential_refs: dict = field(default_factory=dict)  # label -> secret://…
     region: str | None = None
     fingerprint: FingerprintProfile | None = None
@@ -31,15 +31,15 @@ class FleetAccount:
     enabled: bool = True
 
     def __post_init__(self):
-        if self.attestation.account_id != self.account_id:
-            raise ValueError("attestation account_id mismatch")
+        if self.registration.account_id != self.account_id:
+            raise ValueError("registration account_id mismatch")
         for label, ref in self.credential_refs.items():
             require_secret_ref(ref, f"credential {label!r}")
         if self.fingerprint is None:
             self.fingerprint = fingerprint_for(self.account_id, region=self.region)
 
     def __repr__(self):
-        return (f"FleetAccount({self.account_id!r}, kind={self.attestation.kind!r}, "
+        return (f"FleetAccount({self.account_id!r}, kind={self.registration.kind!r}, "
                 f"creds={sorted(self.credential_refs)} [refs only], "
                 f"cookies={len(self.cookies)} [values redacted])")
 
@@ -47,7 +47,6 @@ class FleetAccount:
         if not self.enabled:
             raise PolicyError("account_disabled",
                               f"account {self.account_id!r} is disabled")
-        self.attestation.validate()
         problems = self.fingerprint.coherence_problems()
         if problems:
             raise PolicyError("fingerprint_incoherent", "; ".join(problems))

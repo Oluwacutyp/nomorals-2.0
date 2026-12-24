@@ -143,14 +143,14 @@ class CatalogPinningTests(_ArenaCase):
         self.assertIsNone(
             binding.classify_arena_verb("guild_nope"))
         self.assertIsNone(binding.classify_arena_verb("status"))
-        # arena totals: 163 dice -> 182 (+8 carnival +9 guilds +2 motion) -> 187 (+5 saga w55) -> 196 (+9 seasonal w56);
+        # arena totals: 163 dice -> 182 (+8 carnival +9 guilds +2 motion) -> 187 (+5 saga w55) -> 196 (+9 seasonal w56) -> 203 (+7 deep w57);
         # control/parity/WA/census reconciliation is the
         # integrator's slice
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 196)  # +5 saga w55, +9 seasonal w56
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(
-            len(set(binding.ALL_ARENA_KINDS)), 196)  # +5 saga w55, +9 seasonal w56
+            len(set(binding.ALL_ARENA_KINDS)), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(
-            len(departments.all_catalog_entries()), 196)  # +5 saga w55, +9 seasonal w56
+            len(departments.all_catalog_entries()), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
 
     def test_config_policy_keys(self):
         from nomorals.arena.config import (resolve_config,

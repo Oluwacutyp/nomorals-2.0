@@ -103,13 +103,13 @@ class CatalogPinningTests(_ArenaCase):
             self.assertEqual(entry["blurb"],
                              blurbs[entry["name"]])
         # arena totals: 151 w49 -> 162 w51 -> 182 dice (+1)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 196)  # +5 saga w55, +9 seasonal w56
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 196)  # +5 saga w55, +9 seasonal w56
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 196)  # +5 saga w55, +9 seasonal w56
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 196)  # +5 saga w55, +9 seasonal w56
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(
-            len(departments.all_catalog_entries()), 196)  # +5 saga w55, +9 seasonal w56
+            len(departments.all_catalog_entries()), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
         for kind in kinds:
             self.assertIn(kind, binding.ARENA_MENU_KINDS)
             self.assertIn(kind, control.ARENA_MENU_COMMANDS)

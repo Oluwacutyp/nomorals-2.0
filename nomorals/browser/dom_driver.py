@@ -11,14 +11,13 @@ and the existing ``browser/agent.py`` ``CdpDriver`` stays the
 fresh-launch fallback for callers that only need its narrow verbs —
 this module does not duplicate it.
 
-Policy line (``agent.py``): this driver operates on the
-**non-spoofing side** of the boundary. Tree-reading is neutral:
-it reads the accessibility tree and acts on the controls the tree
-names. No fingerprint spoofing, no stealth mode, no patched
-binaries, no TLS impersonation — no spoof/stealth init script is
-ever injected by this module, and fingerprint overrides stay off
-by default. Humanized timing (``browser/pacing.py``,
-``browser/humanize.py``) is politeness, not evasion, and is off
+This driver reads the accessibility tree and acts on the controls
+the tree names; it injects no stealth init script of its own and
+fingerprint overrides stay off by default — a capability default,
+not a moral boundary (wave 57 audit): the owner can enable stealth/
+fingerprint shaping through ``browser/service.py`` or the browser
+fleet whenever they direct it. Humanized timing
+(``browser/pacing.py``, ``browser/humanize.py``) is likewise off
 unless the caller opts in.
 
 Observation, in order (first success wins):

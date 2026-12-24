@@ -9,10 +9,10 @@ core builder it rides.  ``build_occasion_card`` validates required fields,
 builds the underlying spec, applies the design (seed-generative overrides
 allowed), and stamps ``meta.occasion`` + display lines for preview.
 
-Safety is inherited, never re-invented: commerce occasions (invoice,
-sale, payment_card) go through ``core.guard_payment`` — owner creative
-unlimited but always labelled, test capped, stranger fake-payment
-amounts refused even labelled, real mode needs consent context.
+Labelling is inherited, never re-invented: commerce occasions
+(invoice, sale, payment_card) go through ``core.guard_payment`` —
+creative/test always labelled in-card, real unlabelled, and no moral
+gate on amount or recipient (wave 57).
 Non-commerce occasions carry ``not_a_payment_request`` in meta so a menu
 price or birthday card can never be mistaken for a payment ask.
 """

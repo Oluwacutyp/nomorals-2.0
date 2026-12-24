@@ -153,7 +153,11 @@ NEEDS_BRAIN_CENSUS = 83
 #: arena_fun..arena_fonts; measured live 2026-12-23).
 #: 939 after wave-38 (+4 arena festival primaries);
 #: 943 after wave-39 (+4 arena living-day primaries).
-CONTROL_COMMAND_CENSUS = 1007
+#: 1007 after waves 40-56 (arena departments/saga/seasonal);
+#: 1015 after wave-57 (+ /fleet owner-only, +7 deep seasonal
+#: primaries arena_seasonal_{arc,combo,personal,economy,
+#: countdown,chain,traditions}; measured live 2026-12-24).
+CONTROL_COMMAND_CENSUS = 1015
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -167,7 +171,9 @@ CONTROL_COMMAND_CENSUS = 1007
 #: primaries are public, multi-tenant); 492 after wave-38;
 #: 496 after wave-39; 495 after wave-48 (bare /arena is
 #: verb-scoped personal, living verbs public via scope).
-PUBLIC_COMMAND_CENSUS = 559
+#: 559 after wave-56; 566 after wave-57 (+7 deep seasonal
+#: primaries public; /fleet is owner-only, not public).
+PUBLIC_COMMAND_CENSUS = 566
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

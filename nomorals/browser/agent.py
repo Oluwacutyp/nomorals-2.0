@@ -8,8 +8,10 @@ unchanged — the HTTP driver, a CDP/Playwright driver, a test fake.
 
 Hard boundaries, from the owner's architecture and the BROWSER_AGENT doc:
 
-* Identity continuity, NOT evasion. No patched binaries, no TLS
-  impersonation, no fingerprint spoofing/rotation, no stealth mode.
+* Identity continuity by default. Fingerprint/stealth shaping is a
+  capability the owner can switch on (browser/service.py stealth
+  profile, browser_fleet fingerprints) — never a moral boundary
+  this loop enforces against the owner (wave 57 audit).
 * ``None`` from a decider means "nothing safe to do" — the loop stops
   instead of guessing.
 * Autonomy ladder: observe -> propose -> act_with_approval -> act_silent.

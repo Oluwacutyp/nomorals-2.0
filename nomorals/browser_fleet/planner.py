@@ -12,7 +12,8 @@ Intents come in two shapes:
 * natural language — a small, honest grammar (``go to <url>``,
   ``click "Sign in"``, ``fill "Email" with secret://…``,
   ``check that "Welcome" appears``, ``read "Balance"``) compiled to
-  steps, with the original text policy-screened first. Anything outside
+  steps. No moral intent screening: the owner's task is the owner's.
+  Anything outside
   the grammar is a labelled refusal, not a guess; an LLM planner can sit
   above this seam later and emit the same steps.
 """
@@ -26,7 +27,7 @@ from dataclasses import dataclass, field
 from .drivers import BrowserDriver, DriverError, host_of
 from .metrics import StrategyLearner
 from .perception import Node, PageSnapshot
-from .policy import PolicyError, is_secret_ref, redact, screen_intent
+from .policy import PolicyError, is_secret_ref, redact
 
 STEP_KINDS = ("goto", "click", "fill", "select", "assert_text",
               "assert_absent", "extract", "wait_text")
@@ -103,7 +104,8 @@ _NL_RULES = [
 
 def compile_intent(text: str) -> list:
     """Compile NL intent (``;``- or newline-separated clauses) to steps."""
-    screen_intent(text)
+    if not text or not text.strip():
+        raise PolicyError("empty_intent", "intent text is empty")
     steps = []
     for clause in re.split(r"[;\n]+", text):
         clause = clause.strip().rstrip(".")
