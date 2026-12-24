@@ -1700,7 +1700,7 @@ class GameEngine:
         if howto and kind != "dm":
             msgs.append(howto)
         room.status = "active"
-        room.turn_started = time.time()
+        room.turn_started_at = time.time()
         room.last_activity = time.time()
         self._persist(room)
         self._pump_ai(room, msgs)
@@ -2073,7 +2073,7 @@ class GameEngine:
             extra = "\n".join(x for x in (notice, wager_note) if x) \
                 or None
             return self._finish(room, extra)
-        room.turn_started = time.time()
+        room.turn_started_at = time.time()
         room.last_activity = time.time()
         self._persist(room)
         msgs = []
@@ -2132,7 +2132,7 @@ class GameEngine:
                 room.turn -= 1
             if room.turn >= len(room.players):
                 room.turn = 0
-            room.turn_started = time.time()
+            room.turn_started_at = time.time()
             room.last_activity = time.time()
             out = [line + f" {player.name} is out of the game."]
             if wager_note:
@@ -2716,7 +2716,7 @@ class GameEngine:
                 room.turn -= 1
             if room.turn >= len(room.players):
                 room.turn = 0
-            room.turn_started = time.time()
+            room.turn_started_at = time.time()
             out = [line + f" {staller.name} is out of the game."]
             self._pump_ai(room, out)
             if self.is_over(room):

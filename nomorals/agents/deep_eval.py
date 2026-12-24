@@ -1911,7 +1911,7 @@ def run_deep_eval(responder: Responder, *,
     cases = cases_for(suites)
     if limit and limit > 0:
         cases = cases[:int(limit)]
-    started = time.time()
+    started = time.monotonic()
     rows: list[dict[str, Any]] = []
     for case in cases:
         row: dict[str, Any] = {
@@ -1980,7 +1980,7 @@ def run_deep_eval(responder: Responder, *,
         "below_bar": below_bar,
         "pipeline": [dict(stage) for stage in PIPELINE],
         "cases": rows,
-        "seconds": round(time.time() - started, 3),
+        "seconds": round(time.monotonic() - started, 3),
     }
 
 

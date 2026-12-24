@@ -490,7 +490,7 @@ class SyncEngine:
         if direction not in DIRECTIONS:
             raise ValueError(f"direction must be one of {DIRECTIONS}")
         chunk_size = max(0, int(chunk_size))  # 0 = one chunk
-        started = time.time()  # epoch: stored as history started_at
+        started_at = time.time()  # epoch: stored as history
         started_mono = time.monotonic()  # durations ride monotonic
         _emit("sync.started", {"peer_id": peer_id, "direction": direction,
                                "dry_run": dry_run})
@@ -515,7 +515,7 @@ class SyncEngine:
                     peer, peer_id, on_progress, chunk_size)
         except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
             duration = time.monotonic() - started_mono
-            self._record_run(peer_id, direction, started, duration,
+            self._record_run(peer_id, direction, started_at, duration,
                              pushed, pulled, conflicts,
                              ok=False, error=str(exc))
             _emit("sync.failed", {"peer_id": peer_id, "error": str(exc),
@@ -529,7 +529,7 @@ class SyncEngine:
             raise
 
         duration = time.monotonic() - started_mono
-        self._record_run(peer_id, direction, started, duration,
+        self._record_run(peer_id, direction, started_at, duration,
                          pushed, pulled, conflicts, ok=True)
         result = SyncResult(
             peer_id=peer_id, direction=direction,

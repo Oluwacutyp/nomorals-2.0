@@ -93,8 +93,7 @@ class RuntimeScheduleMixin:
                 runs = scheduler.recent_runs(ref, limit=limit)
                 if not runs:
                     return self._sched_actionable(
-                        f"no runs recorded for {ref!r}\n"
-                        f"`/schedule explain {ref}`",
+                        f"no runs recorded for {ref!r}",
                         [[("🔎 Explain", f"schedule explain {ref[:30]}"),
                           ("🗓️ Jobs", "schedule list")]])
                 lines = [f"╭─ 🧾 recent runs for {ref} ──"]
@@ -159,10 +158,10 @@ class RuntimeScheduleMixin:
                     return "usage: `/schedule rm <name or id>`"
                 if scheduler.remove(ref):
                     return self._sched_actionable(
-                        "removed.\n`/schedule list`",
+                        "removed.",
                         [[("🗓️ Jobs", "schedule list")]])
                 return self._sched_actionable(
-                    f"no job named {ref!r}.\n`/schedule list`",
+                    f"no job named {ref!r}.",
                     [[("🗓️ Scheduled jobs", "schedule list")]])
             if verb in {"enable", "disable", "pause", "resume"}:
                 args = parts[1:]
@@ -187,8 +186,7 @@ class RuntimeScheduleMixin:
                 nxt = job.get("next_run_iso") or "—"
                 toggle = ("pause" if job["enabled"] else "resume")
                 return self._sched_actionable(
-                    f"{job['name']} {word} (next {nxt}).\n"
-                    f"`/schedule explain {job['name']}`",
+                    f"{job['name']} {word} (next {nxt}).",
                     [[(f"{'⏸️ Pause' if job['enabled'] else '▶️ Resume'}",
                        f"schedule {toggle} {str(job['id'])[:12]}"),
                       ("🔎 Explain",
@@ -222,15 +220,13 @@ class RuntimeScheduleMixin:
                     n = scheduler.revive_dead_letters()
                     return self._sched_actionable(
                         f"♻️ revived {n} dead-lettered notification(s) "
-                        "— redelivery sweep will retry them.\n"
-                        "`/schedule health`",
+                        "— redelivery sweep will retry them.",
                         [[("❤️ Health", "schedule health"),
                           ("🗓️ Jobs", "schedule list")]])
                 job = scheduler.revive(ref, when=when)
                 return self._sched_actionable(
                     f"♻️ {job['name']} revived — enabled, claim/retry "
-                    f"cleared (next {job.get('next_run_iso') or '—'}).\n"
-                    f"`/schedule explain {job['name']}`",
+                    f"cleared (next {job.get('next_run_iso') or '—'}).",
                     [[("▶️ Run now",
                        f"schedule run {str(job['id'])[:12]}"),
                       ("🔎 Explain",
@@ -291,8 +287,7 @@ class RuntimeScheduleMixin:
                         ref = " ".join(args)
                 outcome = scheduler.run_now(ref, consume=consume)
                 return self._sched_actionable(
-                    f"ran {outcome['name']}: {outcome['result'][:400]}\n"
-                    f"`/schedule runs {outcome['name']}`",
+                    f"ran {outcome['name']}: {outcome['result'][:400]}",
                     [[("🧾 Runs", f"schedule runs {ref[:30]}"),
                       ("🗓️ Jobs", "schedule list")]])
             if verb == "cron":

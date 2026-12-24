@@ -200,7 +200,7 @@ class SudokuGame(MultiGame):
             "mistakes": 0, "hints_used": 0, "max_mistakes": 3,
             "difficulty": actual, "requested": requested,
             "locked": locked, "timed": bool(timed),
-            "daily": bool(daily), "start": time.time(),
+            "daily": bool(daily), "started_at": time.time(),
             "over": False, "won": False, "consumed": {},
         }
 
@@ -428,13 +428,13 @@ class SudokuGame(MultiGame):
         if s.get("timed"):
             # time attack: up to +180 for a sub-minute blitz, fading to
             # zero past 30 minutes.
-            elapsed = time.time() - s.get("start", time.time())
+            elapsed = time.time() - float(s.get("started_at") or s.get("start") or time.time())
             pts += max(0, int(1800 - elapsed) // 10)
         return pts
 
     def final_message(self, room: Room, mind: GameMind) -> str:
         s = room.state
-        elapsed = time.time() - s.get("start", time.time())
+        elapsed = time.time() - float(s.get("started_at") or s.get("start") or time.time())
         mm, ss = int(elapsed // 60), int(elapsed % 60)
         clock = f"{mm}:{ss:02d}"
         if s.get("won"):

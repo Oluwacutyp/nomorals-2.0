@@ -628,7 +628,7 @@ class BookForge:
         for c in book.chapters:
             if c.number < chapter.number and c.status == STATUS_WRITTEN:
                 prev_tail = c.text
-        started = time.time()
+        started = time.monotonic()
         write_mod.write_chapter(book, chapter, context=self.context)
         decision: dict[str, Any] | None = None
         if book.organic and not book.concluded:
@@ -647,7 +647,7 @@ class BookForge:
             "total_chapters": len(book.chapters),
             "chapter_words": chapter.words,
             "total_words": book.total_words,
-            "seconds": round(time.time() - started, 2),
+            "seconds": round(time.monotonic() - started, 2),
             "organic": book.organic,
             "concluded": book.concluded,
         }

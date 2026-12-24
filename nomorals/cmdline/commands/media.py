@@ -1232,9 +1232,9 @@ def _cmd_media_wait(args: argparse.Namespace, context: Any,
                     job_id: str, as_json: bool) -> int:
     import time
     timeout = getattr(args, "timeout", 900.0)
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     last = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             info = _media_call(context, "media_job_status", job_id=job_id)
         except RuntimeError as exc:

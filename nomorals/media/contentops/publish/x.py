@@ -255,7 +255,7 @@ class XPublisher:
     ) -> None:
         """Poll STATUS until processing_info.state == 'succeeded'."""
         info = final.get("processing_info") or {}
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         while isinstance(info, dict) and info.get("state") not in (
                 "", "succeeded"):
             state = str(info.get("state", ""))
@@ -273,7 +273,7 @@ class XPublisher:
                 wait_s = max(2.0, float(wait))
             except (TypeError, ValueError):
                 wait_s = 5.0
-            if time.time() + wait_s > deadline:
+            if time.monotonic() + wait_s > deadline:
                 raise CapabilityUnavailable(
                     "x",
                     f"X video processing still {state!r} after "

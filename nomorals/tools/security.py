@@ -180,8 +180,8 @@ def _playwright_capture_driver(platform: str, url_hint: str = "",
         page.goto(spec["url"], wait_until="domcontentloaded", timeout=45_000)
         print(f"  file one report on {platform} by hand — capturing "
               f"{needle}")
-        deadline = time.time() + timeout
-        while not hits and time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while not hits and time.monotonic() < deadline:
             page.wait_for_timeout(500)
         browser.close()
     if not hits:

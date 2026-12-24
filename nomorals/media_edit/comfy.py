@@ -430,7 +430,7 @@ class ComfyUIBackend(GenerativeBackend):
               progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
         """Poll /history until the prompt completes. Returns the history
         entry. Raises GenerativeEditError with the node's own error text."""
-        deadline = time.time() + self.timeout_s
+        deadline = time.monotonic() + self.timeout_s
         if progress_cb is not None:
             progress_cb(0.05)
         while True:
@@ -447,7 +447,7 @@ class ComfyUIBackend(GenerativeBackend):
                             + _format_execution_error(status),
                             kind="provider_error")
                     return entry
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 raise GenerativeEditError(
                     f"ComfyUI generation timed out after {self.timeout_s:.0f}s "
                     f"(prompt {prompt_id})", kind="timeout")

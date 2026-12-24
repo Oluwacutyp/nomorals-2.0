@@ -190,8 +190,8 @@ class GoogleOAuth:
             print(f"\nOpen this URL to authorize:\n{auth_url}\n")
             print(f"Waiting for authorization (timeout {timeout:.0f}s)...")
 
-            deadline = time.time() + timeout
-            while time.time() < deadline:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
                 if "code" in code_holder:
                     break
                 if "error" in error_holder:

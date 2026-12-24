@@ -125,8 +125,24 @@ class RunReport:
     status: str  # completed|failed|budget_exhausted|gate_refused
     reason: str = ""
     steps: list[StepRecord] = field(default_factory=list)
-    started: float = 0.0
-    ended: float = 0.0
+    started_at: float = 0.0  # epoch
+    ended_at: float = 0.0  # epoch
+
+    @property
+    def started(self) -> float:  # legacy alias
+        return self.started_at
+
+    @started.setter
+    def started(self, value: float) -> None:
+        self.started_at = value
+
+    @property
+    def ended(self) -> float:  # legacy alias
+        return self.ended_at
+
+    @ended.setter
+    def ended(self, value: float) -> None:
+        self.ended_at = value
 
     def describe(self) -> str:
         lines = [f"computer run — {self.status}"
@@ -466,7 +482,8 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
     """
     max_steps = max(0, int(max_steps))
     report = RunReport(goal=goal, session_id=rec.id, status="failed",
-                       started=time.time())
+                       started_at=time.time())
+    started_mono = time.monotonic()
     manager.journal("run_started", rec.id, goal=goal, max_steps=max_steps)
     try:
         current = manager.reconcile(rec)
@@ -477,7 +494,7 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
             return report
         perception = capture(manager, current)
         for n in range(1, max_steps + 1):
-            if time.time() - report.started > max_seconds:
+            if time.monotonic() - started_mono > max_seconds:
                 report.status = "budget_exhausted"
                 report.reason = (f"time budget of {max_seconds:.0f}s "
                                  "spent")
@@ -557,7 +574,7 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
         report.reason = f"step budget of {max_steps} spent"
         return report
     finally:
-        report.ended = time.time()
+        report.ended_at = time.time()
         manager.journal("run_finished", rec.id, goal=goal,
                         status=report.status, reason=report.reason,
                         steps=len(report.steps))

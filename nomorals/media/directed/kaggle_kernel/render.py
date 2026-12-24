@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-T0 = time.time()
+T0 = time.monotonic()
 WORK = Path("/kaggle/working")
 # Datasets mount deep: /kaggle/input/datasets/<user>/<slug>/face.png —
 # NOT one level under /kaggle/input (the first render kernel failed
@@ -46,7 +46,7 @@ META_JSON = "__META_JSON__"
 
 
 def log(*args: object) -> None:
-    print(f"[{time.time() - T0:8.1f}s]", *args, flush=True)
+    print(f"[{time.monotonic() - T0:8.1f}s]", *args, flush=True)
 
 
 def sh(cmd: str, timeout: int = 1200) -> subprocess.CompletedProcess:
@@ -420,7 +420,7 @@ def orchestrate() -> int:
            f"default=noprint_wrappers=1 {out} 2>&1")
     summary["latentsync"] = "latentsync-kaggle"
     summary["ffprobe"] = r.stdout.strip()
-    summary["timings"]["total_s"] = round(time.time() - T0, 1)
+    summary["timings"]["total_s"] = round(time.monotonic() - T0, 1)
     (WORK / "summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8")
     ok = ("video" in r.stdout and "audio" in r.stdout

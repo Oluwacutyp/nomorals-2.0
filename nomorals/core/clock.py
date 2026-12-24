@@ -155,7 +155,8 @@ _DURATION_NAMES = (
     r"(?:started|start_time|start|t0|begin|began|deadline|"
     r"timeout_at|end_time|stop_at|_started|_start|_t0|_deadline)")
 _WALL_NAMES = (
-    r"(?:\w*_at|\w*_ts|at|ts|timestamp|now|today|created|updated|"
+    r"(?:\w*_at|\w*_ts|at|ts|timestamp|now|now_\w+|moment|taken|"
+    r"cutoff|today|created|updated|started|finished|added|since|"
     r"expires|expiry|seen|stamp|epoch|last_\w+|first_\w+|due|"
     r"scheduled|fire_at)")
 
@@ -163,9 +164,18 @@ _RE_MONO = _re.compile(r"\btime\.(?:monotonic|perf_counter)\s*\(")
 _RE_WALL = _re.compile(r"\b_?time\.time\s*\(")
 _RE_DATETIME = _re.compile(r"\bdatetime\.(?:now|today|utcnow)\s*\(")
 _RE_DURATION_ANCHOR = _re.compile(
-    # *_at names are epoch timestamps (wall), not duration anchors.
+    # *_at / *_ts / *_now names are epoch timestamps (wall),
+    # not duration anchors (started_at, _started_ts, start_now).
     r"(?:^|[^\w.])(?:self\.)?" + _DURATION_NAMES +
-    r"(?<!_at)\w*(?<!_at)\s*=\s*_?time\.time\s*\(")
+    r"(?<!_at)(?<!_ts)(?<!_now)\w*"
+    r"(?<!_at)(?<!_ts)(?<!_now)\s*=\s*_?time\.time\s*\(")
+# Elapsed against a stored epoch (room.started_at, habit.last_*,
+# enqueued_at, a file's st_mtime, state["ts"]): wall is CORRECT
+# there — monotonic cannot be compared with a persisted epoch.
+_RE_WALL_ELAPSED = _re.compile(
+    r"_?time\.time\s*\(\s*\)\s*-\s*\(?\s*(?:float\s*\()?\s*"
+    r"[\w.\[\]()]*?(?:\w*_at|\w*_ts|last_\w+|st_mtime|mtime|"
+    r"created\w*|expires\w*|\bts\b)")
 _RE_DURATION_ELAPSED = _re.compile(
     r"(?:time\.time\s*\(\s*\)\s*-\s*(?:self\.)?" + _DURATION_NAMES +
     r"(?!\w*_at\b)\w*\b|(?:elapsed|latency|duration|took|age_s|runtime)\w*\s*="
@@ -173,9 +183,37 @@ _RE_DURATION_ELAPSED = _re.compile(
 _RE_WALL_SHAPE = _re.compile(
     r"(?:(?:self\.)?" + _WALL_NAMES + r"\s*[:=][^#]*_?time\.time\s*\(|"
     r"['\"]" + _WALL_NAMES + r"['\"]\s*:\s*_?time\.time\s*\(|"
-    r"\breturn\s+_?time\.time\s*\(|"
+    # dict-subscript epoch assignment: row["updated_at"] = time.time()
+    r"\[(?:\w*_at|\w*_ts|last_\w+|first_\w+|finished|started|"
+    r"added|since|at|ts)\]\s*=\s*\(?\s*(?:\w+\s+or\s+)?_?time\.time\s*\(|"
+    # activity/since/last anchors stored as epoch
+    r"\w*(?:activity|_since|_last)\w*\s*(?:\[[^\]]*\])?\s*="
+    r"\s*(?:\w+\s+or\s+)?_?time\.time\s*\(|"
+    # epoch fallback: now/ts/*_at ... else/or time.time()
+    r"\b(?:now|ts|at|when|after|before|start_time|\w*_at|\w*_ts|last_\w+)\b[^#]*?"
+    r"\b(?:else|or)\s+(?:float\s*\()?\s*_?time\.time\s*\(|"
+    # epoch conversion / wall kwarg / wall-key tuple value
+    r"(?:fromtimestamp|gmtime|localtime|day_key|season_id_for)"
+    r"\s*\([^#]*_?time\.time\s*\(|"
+    r"\b(?:until|since|default)\s*=\s*(?:int\s*\()?\s*_?time\.time\s*\(|"
+    r"(?:\w*_at|\w*_ts)\s*,\s*(?:str\s*\(|int\s*\(|float\s*\()*"
+    r"_?time\.time\s*\(|"
+    # uppercase epoch constants / epoch-ms / epoch buckets
+    r"[A-Z][A-Z0-9_]*_(?:AT|TS)\s*=\s*_?time\.time\s*\(|"
+    r"_?time\.time\s*\(\s*\)\s*(?:\*\s*1000|//)|"
+    # wall attr/subscript with non-literal key: seen_at[key] = ...
+    r"\w*(?:_at|_ts|_timestamp_ms|_at_ms)\s*(?:\[[^\]]*\])?\s*="
+    r"\s*(?:int\s*\()?\s*_?time\.time\s*\(|"
+    r"\[(?:last|updated|round_started|at_s)\]\s*=\s*\(?\s*"
+    r"_?time\.time\s*\(|"
+    r"\b(?:at_s|wall|date)\s*[:=][^#]*_?time\.time\s*\(|"
+    r"_?time\.time\s*\(\s*\)\s+if\s+(?:now|ts)\b|"
+    r"\breturn\s+(?:int\s*\(|float\s*\()?\s*_?time\.time\s*\(|"
     r"_?time\.time\s*\(\s*\)\s*(?:[-+<>]=?|==|!=)|"
     r"(?:[-+<>]=?|==|!=)\s*_?time\.time\s*\()")
+# SQL column assignment on the same line as its epoch parameter:
+# "updated_at=? WHERE id=?", (time.time(), ...)
+_RE_SQL_WALL = _re.compile(r"\w*_at\s*=\s*\?")
 
 
 @_dataclass(frozen=True)
@@ -201,10 +239,18 @@ def classify_clock_line(line: str) -> list[tuple[str, str]]:
     correct), ``wall_datetime``, and ``wall_unshaped`` (a wall
     read whose purpose the line shape does not prove either way —
     counted honestly, never assumed safe)."""
-    text = _re.sub(r"``[^`]*``", "", line.split("#", 1)[0])
+    raw = line.split("#", 1)[0]
+    text = _re.sub(r"``[^`]*``", "", raw)
     # Quoted dict keys keep their shape; other string contents are
     # data, not clock reads (probe literals, log text).
     text = _re.sub(r"""['"](\w+)['"]\s*:""", r"\1:", text)
+    # Wall-shaped quoted keys keep their shape too:
+    # s.get("started_at") is an epoch subtrahend, not a duration.
+    text = _re.sub(
+        r"""['"](\w*_at|\w*_ts|last_\w+|first_\w+|created\w*|"""
+        r"""expires\w*|finished|started|added|since|last|updated|"""
+        r"""round_started|at_s|at|ts)['"]""",
+        r"\1", text)
     text = _re.sub(r'"[^"]*"', '""', text)
     text = _re.sub(r"'[^']*'", "''", text)
     out: list[tuple[str, str]] = []
@@ -217,9 +263,11 @@ def classify_clock_line(line: str) -> list[tuple[str, str]]:
         return out
     if _RE_DURATION_ANCHOR.search(text):
         category = "duration_anchor"
+    elif _RE_WALL_ELAPSED.search(text):
+        category = "wall_timestamp"
     elif _RE_DURATION_ELAPSED.search(text):
         category = "duration_elapsed"
-    elif _RE_WALL_SHAPE.search(text):
+    elif _RE_WALL_SHAPE.search(text) or _RE_SQL_WALL.search(raw):
         category = "wall_timestamp"
     else:
         category = "wall_unshaped"

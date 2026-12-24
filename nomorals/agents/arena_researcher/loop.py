@@ -296,11 +296,11 @@ class ArenaResearcher:
         the research loop's tick, so a gate never pages the owner
         as a failed job.
         """
-        started = time.time()
+        started_at = time.time()
         record: dict[str, Any] = {
             "id": "ar-run-" + uuid.uuid4().hex[:12],
-            "started_at": started,
-            "finished_at": started,
+            "started_at": started_at,
+            "finished_at": started_at,
             "ok": False,
             "deferred": False,
             "skipped_reason": "",

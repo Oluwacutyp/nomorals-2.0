@@ -308,7 +308,7 @@ class LocalCloudflareBackend(CaptchaBackend):
         return True  # the managed wait needs nothing but a live tab
 
     def solve(self, challenge: Any) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         kind = str(getattr(challenge, "kind", "") or "")
         metadata = getattr(challenge, "metadata", None) or {}
         provider = str(metadata.get("provider") or "")
@@ -329,7 +329,7 @@ class LocalCloudflareBackend(CaptchaBackend):
                                          "metadata": metadata})
         return SolveResult(
             ok=bool(out.get("ok")), kind=kind, backend=self.name,
-            elapsed_ms=int((time.time() - started) * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
             detail=str(out.get("detail") or ""))
 
 

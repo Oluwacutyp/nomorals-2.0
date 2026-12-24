@@ -1876,7 +1876,7 @@ class BriefingComposer:
 
     def compose(self, ctx: Any, date: str,
                 since: float | None = None) -> Briefing:
-        t0 = time.time()
+        t0 = time.monotonic()
         since = since if since is not None else _last_briefing_at(ctx) or 0.0
         sections: list[BriefingSection] = []
         for p in self.providers:
@@ -1900,7 +1900,7 @@ class BriefingComposer:
             generated_at=time.time(), generation_ms=0.0)
         note = self._enforce_cap(briefing)
         briefing.truncated_note = note
-        briefing.generation_ms = (time.time() - t0) * 1000.0
+        briefing.generation_ms = (time.monotonic() - t0) * 1000.0
         return briefing
 
     # -- engagement: demote sustained-ignored sections, honor pins --------

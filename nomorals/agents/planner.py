@@ -327,7 +327,7 @@ class AgentPlanner:
             PlanResult with execution details
         """
         task_id = new_id("task")
-        start_time = time.time()
+        start_time = time.monotonic()
         
         # Generate plan
         plan = await self._generate_plan(goal, account)
@@ -360,7 +360,7 @@ class AgentPlanner:
                     steps_total=len(plan.steps),
                     results={},
                     errors=[f"invalid plan: {p}" for p in problems],
-                    duration_seconds=time.time() - start_time,
+                    duration_seconds=time.monotonic() - start_time,
                     summary="plan failed validation and was not executed: "
                             + "; ".join(problems[:3]),
                     plan_error=plan.plan_error,
@@ -478,7 +478,7 @@ class AgentPlanner:
             # Finalize
             plan.status = PlanStatus.COMPLETED if not errors else PlanStatus.FAILED
             plan.completed_at = time.time()
-            duration = plan.completed_at - start_time
+            duration = time.monotonic() - start_time
             
             result = PlanResult(
                 plan_id=plan.plan_id,

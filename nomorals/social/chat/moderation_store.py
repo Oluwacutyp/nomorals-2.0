@@ -111,7 +111,7 @@ def file_lock(path: str | Path, *, timeout_s: float = 10.0,
     lock_path = target.with_name(target.name + ".lock")
     with _process_lock(target):
         fd: int | None = None
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         while True:
             try:
                 fd = os.open(lock_path,
@@ -127,7 +127,7 @@ def file_lock(path: str | Path, *, timeout_s: float = 10.0,
                     with contextlib.suppress(OSError):
                         lock_path.unlink()
                     continue
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline:
                     break  # proceed unlocked rather than lose the save
                 time.sleep(0.02)
             except OSError:

@@ -463,7 +463,7 @@ def _build_locked(*, force: bool,
                 shutil.copy2(target, backup)
                 if not backup.exists():
                     backup = None
-        started = time.time()
+        started = time.monotonic()
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             if proc.returncode != 0:
@@ -482,7 +482,7 @@ def _build_locked(*, force: bool,
             with contextlib.suppress(OSError):
                 backup.unlink()
         return (f"built {target.name} with {compiler} "
-                f"in {time.time() - started:.1f}s")
+                f"in {time.monotonic() - started:.1f}s")
 
     results: list[str] = []
     all_ok = True

@@ -234,8 +234,8 @@ class SshSocksTunnel:
                 break
             _log.info("ssh tunnel %s dropped — relaunch in %.0fs",
                       self.profile.name, backoff)
-            deadline = time.time() + backoff
-            while time.time() < deadline and not self._stop.is_set():
+            deadline = time.monotonic() + backoff
+            while time.monotonic() < deadline and not self._stop.is_set():
                 time.sleep(0.2)
             if self._stop.is_set():
                 break

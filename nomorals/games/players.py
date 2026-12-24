@@ -1682,7 +1682,7 @@ class PlayerStore:
         the stale write instead of overwriting the later settle.
         """
         def _run() -> None:
-            deadline = time.time() + _WRITE_RETRY_S
+            deadline = time.monotonic() + _WRITE_RETRY_S
             while True:
                 with self._lock:
                     try:
@@ -1690,7 +1690,7 @@ class PlayerStore:
                             return
                     except Exception:  # noqa: BLE001 - retry, don't die
                         pass
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline:
                     record_failure(
                         f"players.retry:{label}",
                         RuntimeError("write never landed"))

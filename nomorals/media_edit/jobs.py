@@ -549,7 +549,7 @@ class JobManager:
             provenance: list[dict[str, Any]] = []
             total = len(stages)
             for i, (name, fn) in enumerate(stages):
-                started = time.time()
+                started = time.monotonic()
 
                 def _stage_progress(
                         frac: float, _i: int = i) -> None:
@@ -564,7 +564,7 @@ class JobManager:
                 out = result.get("output", "")
                 entry: dict[str, Any] = {
                     "stage": str(name),
-                    "elapsed_s": round(time.time() - started, 3)}
+                    "elapsed_s": round(time.monotonic() - started, 3)}
                 if out:
                     ok, detail = _verify_artifact(out)
                     if not ok:
@@ -626,14 +626,14 @@ class JobManager:
         from .limits import job_wait_timeout_s
         if timeout is None:
             timeout = job_wait_timeout_s()
-        deadline = time.time() + timeout if timeout else None
+        deadline = time.monotonic() + timeout if timeout else None
         with self._cond:
             while True:
                 job = self._owned_job(job_id, owner_key)
                 if job.status in ("done", "failed", "cancelled"):
                     return job.as_dict()
                 remaining = (None if deadline is None
-                             else deadline - time.time())
+                             else deadline - time.monotonic())
                 if remaining is not None and remaining <= 0:
                     raise MediaEditError(
                         f"timed out waiting for job {job_id}")

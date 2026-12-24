@@ -38,7 +38,11 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+try:  # Pillow optional at import (wave 66); only the sample
+    # PNG fixture needs it.
+    from PIL import Image
+except ImportError:  # pragma: no cover - audit-test exercised
+    Image = None  # type: ignore[assignment]
 
 from ..errors import DocumentError
 from .edit import DeckEditor
@@ -91,6 +95,10 @@ def load_parity(path: str | Path | None = None) -> dict[str, Any]:
 
 
 def _sample_png() -> bytes:
+    if Image is None:
+        raise DocumentError(
+            "Pillow unavailable: parity sample PNG needs PIL",
+            kind="missing_dependency")
     img = Image.new("RGB", (40, 30), (10, 200, 90))
     buf = io.BytesIO()
     img.save(buf, format="PNG")

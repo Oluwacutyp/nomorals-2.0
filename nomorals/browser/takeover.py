@@ -1086,8 +1086,8 @@ class TakeoverManager:
         deadline. Returns the bound port. The stdout drain thread
         feeds the queue; the wait polls it so a silent-but-alive
         Node cannot hang the wait past its deadline."""
-        deadline = time.time() + max(1.0, timeout_s)
-        while time.time() < deadline:
+        deadline = time.monotonic() + max(1.0, timeout_s)
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError("node exited before READY")
             try:

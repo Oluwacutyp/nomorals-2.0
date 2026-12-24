@@ -243,7 +243,7 @@ def extract_plan(input_wav: str, model: dict[str, Any] | str, *,
         audio = audio / audio_max
     times = [0.0, 0.0, 0.0]
     pipeline = Pipeline(int(loaded["tgt_sr"]), cfg)
-    t0 = _time.time()
+    t0 = _time.monotonic()
     opt_ts, audio_pad, p_len, audio_filt = pipeline.segment_plan(audio)
     pitch, pitchf = None, None
     if int(loaded["if_f0"]) == 1:
@@ -254,7 +254,7 @@ def extract_plan(input_wav: str, model: dict[str, Any] | str, *,
         pitchf = pitchf.astype(np.float32)
         pitch = torch.tensor(pitch, device=cfg.device).unsqueeze(0).long()
         pitchf = torch.tensor(pitchf, device=cfg.device).unsqueeze(0).float()
-    t1 = _time.time()
+    t1 = _time.monotonic()
     times[1] += t1 - t0
     # The loop mirrors pipeline()'s exactly (same slices, same
     # window alignment, same final-segment handling) — only the
@@ -312,12 +312,12 @@ def _extract_segment(pipeline, hubert, seg_audio, seg_pitch, seg_pitchf,
     feats = feats.view(1, -1)
     padding_mask = torch.BoolTensor(feats.shape).to(
         pipeline.device).fill_(False)
-    t0 = _time.time()
+    t0 = _time.monotonic()
     with torch.no_grad():
         feats = extract_hubert_features(
             hubert, feats.to(pipeline.device), version,
             padding_mask=padding_mask)
-    t1 = _time.time()
+    t1 = _time.monotonic()
     times[0] += t1 - t0
     out: dict[str, Any] = {
         "feats": feats.detach().cpu().numpy().astype(np.float32),

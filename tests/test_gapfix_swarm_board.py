@@ -295,7 +295,12 @@ class JobTests(unittest.TestCase):
         sched = _FakeScheduler()
         first = mod.ensure_swarm_board_job(sched)
         second = mod.ensure_swarm_board_job(sched)
-        self.assertEqual(first, second)
+        # ensure_job returns a status dict: created, then
+        # unchanged on the same row (identity by id, wave 66).
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "unchanged")
+        self.assertTrue(second["already_scheduled"])
+        self.assertEqual(first["id"], second["id"])
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(first["name"], mod.SWARM_BOARD_JOB)
         self.assertEqual(first["payload"]["tool"], mod.SWARM_BOARD_TOOL)

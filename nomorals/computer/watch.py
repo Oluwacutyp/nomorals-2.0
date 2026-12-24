@@ -680,9 +680,10 @@ class ComputerWatchManager:
     def _capture_loop(self, watch: ComputerWatch,
                       capture_fn: CaptureFn,
                       gate_fn: GateFn | None) -> None:
-        started = time.time()
+        started_at = time.time()  # epoch, displayed/persisted
+        started_mono = time.monotonic()  # budget rides monotonic
         with watch._lock:
-            watch.started_at = started
+            watch.started_at = started_at
             watch.status = STATUS_RUNNING
         watch._changed()
         last_seen = 0.0
@@ -695,8 +696,7 @@ class ComputerWatchManager:
                     self._land(watch, STATUS_CANCELLED,
                                "cancelled by the owner")
                     return
-                now = time.time()
-                if watch.budget_s and now - started > watch.budget_s:
+                if watch.budget_s and time.monotonic() - started_mono > watch.budget_s:
                     self._land(
                         watch, STATUS_DONE,
                         f"the watch budget of "
@@ -731,7 +731,7 @@ class ComputerWatchManager:
                         self._publish(watch, frame)
                     watch._changed()
                 elif not stalled:
-                    silent_since = last_seen or started
+                    silent_since = last_seen or started_at
                     if time.time() - silent_since \
                             > self._stall_after_s:
                         stalled = True

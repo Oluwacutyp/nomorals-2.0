@@ -252,7 +252,7 @@ def spam(prefix: str, count: int = 10, *, workers: int = 5,
     if lookup_bin:
         bin_data = bin_lookup(prefix)
     counts: dict[str, int] = {}
-    started = time.time()
+    started = time.monotonic()
 
     def job(card: Card) -> Card:
         check_structural(card)
@@ -269,7 +269,7 @@ def spam(prefix: str, count: int = 10, *, workers: int = 5,
     for card in done:
         counts[card.verdict] = counts.get(card.verdict, 0) + 1
     return {"bin": prefix, "count": len(done),
-            "seconds": round(time.time() - started, 1),
+            "seconds": round(time.monotonic() - started, 1),
             "counts": counts, "bin_data": bin_data,
             "cards": [c.as_dict() for c in done]}
 

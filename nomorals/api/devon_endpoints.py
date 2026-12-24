@@ -489,7 +489,7 @@ class DevonEndpoints:
         self._executor = PriorityLaneExecutor(
             workers=self.config.workers or None,
             thread_name_prefix="devon-endpoints-job", work_kind="unknown")
-        self._started = time.time()
+        self._started = time.monotonic()
 
     # -- plumbing ------------------------------------------------------
 
@@ -596,7 +596,7 @@ class DevonEndpoints:
     def h_health(self, request: Request) -> tuple[int, str, bytes]:
         return 200, "application/json", _json_bytes({
             "ok": True, "service": "devon-endpoints", "version": VERSION,
-            "uptime_s": round(time.time() - self._started, 1),
+            "uptime_s": round(time.monotonic() - self._started, 1),
             "jobs_dir": str(self.jobs.jobs_dir),
             "chat": self._chat_status()})
 

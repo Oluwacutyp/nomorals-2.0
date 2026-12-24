@@ -4728,10 +4728,10 @@ class BrowserService:
             raise BrowserError(f"unknown download {download_id!r}")
         if rec.get("status") in {"completed", "failed"}:
             return dict(rec)
-        deadline = time.time() + max(1.0, float(timeout))
+        deadline = time.monotonic() + max(1.0, float(timeout))
         last_size = -1
-        stable_since = time.time()
-        while time.time() < deadline:
+        stable_since = time.monotonic()
+        while time.monotonic() < deadline:
             rec = self._downloads.get(download_id) or rec
             if rec.get("status") in {"completed", "failed"}:
                 return dict(rec)
@@ -4739,7 +4739,7 @@ class BrowserService:
                 size = os.path.getsize(rec.get("path") or "")
             except OSError:
                 size = -1
-            now = time.time()
+            now = time.monotonic()
             if size >= 0 and size == last_size:
                 if now - stable_since >= 2.0:
                     break  # file stopped growing — treat as done

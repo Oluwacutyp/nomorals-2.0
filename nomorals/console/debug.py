@@ -65,7 +65,7 @@ class DebugHub:
     _llm: deque[dict[str, Any]] = deque(maxlen=_LLM_CAPACITY)
     _slow: list[dict[str, Any]] = []  # top-K slowest, sorted desc
     _exceptions: deque[dict[str, Any]] = deque(maxlen=_EXC_CAPACITY)
-    _started_ts = time.time()
+    _started_mono = time.monotonic()
 
     # ── lifecycle ──
 
@@ -106,7 +106,7 @@ class DebugHub:
             cls._llm.clear()
             cls._slow.clear()
             cls._exceptions.clear()
-            cls._started_ts = time.time()
+            cls._started_mono = time.monotonic()
 
     @classmethod
     def installed(cls) -> bool:
@@ -438,7 +438,7 @@ class DebugHub:
                 "llm_calls": len(cls._llm),
                 "slow_ops": len(cls._slow),
                 "exceptions": len(cls._exceptions),
-                "uptime_s": time.time() - cls._started_ts,
+                "uptime_s": time.monotonic() - cls._started_mono,
             }
         # Outside the lock: log_rate() takes it itself (Lock isn't reentrant).
         snap["log_rate_s"] = cls.log_rate()

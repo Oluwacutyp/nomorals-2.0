@@ -5601,8 +5601,8 @@ class Scheduler:
         try:
             job_id = row["id"]
             job_name = row["name"]
-            completed = time.time()
-            seconds = round(completed - started, 2)
+            completed_at = time.time()
+            seconds = round(completed_at - started, 2)
             declared = False
             if "error" in box:
                 ok = False
@@ -5677,7 +5677,7 @@ class Scheduler:
                         "enabled = 1, retry_count = ?, last_result = ?, "
                         "updated_at = ? WHERE id = ? "
                         "AND last_run IS ?",
-                        (completed + delay, retry_count,
+                        (completed_at + delay, retry_count,
                          self._truncate_result(summary), time.time(),
                          job_id, started))
             elif not fenced_out:
@@ -5757,8 +5757,8 @@ class Scheduler:
     def _execute(self, row: dict[str, Any], *,
                  trigger_source: str = "tick",
                  consume: bool | None = None) -> dict[str, Any]:
-        started = time.time()
-        now = started
+        started_at = time.time()
+        now = started_at
         job_id = row["id"]
         job_name = row["name"]
         if consume is None:
@@ -5807,7 +5807,7 @@ class Scheduler:
         try:
             return self._execute_claimed(
                 row, trigger_source=trigger_source, _claim=_claim,
-                started=started, consume=consume, advanced=advanced,
+                started_at=started_at, consume=consume, advanced=advanced,
                 advanced_next=advanced_next)
         finally:
             self._release_claim(job_id, _claim)
@@ -5815,12 +5815,12 @@ class Scheduler:
     def _execute_claimed(self, row: dict[str, Any], *,
                          trigger_source: str = "tick",
                          _claim: str | None = None,
-                         started: float | None = None,
+                         started_at: float | None = None,
                          consume: bool = True,
                          advanced: bool = False,
                          advanced_next: float | None = None,
                          ) -> dict[str, Any]:
-        started = time.time() if started is None else started
+        started_at = time.time() if started_at is None else started_at
         job_id = row["id"]
         job_name = row["name"]
         scheduled_for = row.get("next_run")
@@ -5853,10 +5853,10 @@ class Scheduler:
                             "enabled = 1, updated_at = ? WHERE id = ?",
                             (time.time() + delay, time.time(), job_id))
                     _run_id, _idem = self._begin_attempt(
-                        job_id, started, scheduled_for,
+                        job_id, started_at, scheduled_for,
                         int(row.get("retry_count") or 0), trigger_source)
                     self._finish_attempt(
-                        _run_id, job_id, started, 0.0, False, summary, 0,
+                        _run_id, job_id, started_at, 0.0, False, summary, 0,
                         trigger_source, status="skipped",
                         scheduled_for=scheduled_for,
                         idempotency_key=_idem)
@@ -5871,11 +5871,11 @@ class Scheduler:
                             "idempotency_key": _idem}
                 _detached = True
                 return self._execute_detached(
-                    exec_row, started, trigger_source, attempt=None,
+                    exec_row, started_at, trigger_source, attempt=None,
                     advanced=advanced, consume=consume, reserved=True)
             # Persisted attempt: evidence exists before the payload runs.
             attempt = self._begin_attempt(
-                job_id, started, scheduled_for,
+                job_id, started_at, scheduled_for,
                 int(row.get("retry_count") or 0), trigger_source)
             run_id, idem_key = attempt
             exec_row["_idempotency_key"] = idem_key
@@ -5888,8 +5888,8 @@ class Scheduler:
         finally:
             if not _detached:
                 self._active_dec(job_id)
-        completed = time.time()
-        seconds = round(completed - started, 2)
+        completed_at = time.time()
+        seconds = round(completed_at - started_at, 2)
         # -- retry policy -------------------------------------------------
         # Configured max_retries is honoured exactly (0 = none);
         # retry_floor is the explicit opt-in floor for classified-
@@ -5916,7 +5916,7 @@ class Scheduler:
             # abandoned worker is still alive.
             attempts = retry_count
             if consume and row.get("kind") == "at":
-                next_run = completed + retry_delay
+                next_run = completed_at + retry_delay
                 still_enabled = True
                 refire_owed = True
                 summary = (f"{summary} (refire owed in "
@@ -5930,7 +5930,7 @@ class Scheduler:
                 still_enabled = bool(current.get("enabled", True))
             else:
                 next_run, still_enabled = self._next_after_run(
-                    row, completed)
+                    row, completed_at)
                 if still_enabled:
                     next_run = self._next_non_blackout(row, next_run)
         elif not ok and retry_count < effective_max:
@@ -5940,7 +5940,7 @@ class Scheduler:
                                   max_s=backoff_max_s, jitter=backoff_jitter,
                                   rng=self._rng, min_delay_s=0.0)
             # Retry delay is measured from COMPLETION, not start.
-            next_run = completed + delay
+            next_run = completed_at + delay
             still_enabled = True
             summary = (f"{summary} (retry {retry_count}/{effective_max} "
                        f"in {int(delay)}s, {backoff} backoff)")
@@ -5961,7 +5961,7 @@ class Scheduler:
             still_enabled = bool(current.get("enabled", True))
         else:
             retry_count = 0  # success or exhaustion resets the streak
-            next_run, still_enabled = self._next_after_run(row, completed)
+            next_run, still_enabled = self._next_after_run(row, completed_at)
             if still_enabled:
                 next_run = self._next_non_blackout(row, next_run)
         if will_retry and advanced and advanced_next is not None:
@@ -5986,7 +5986,7 @@ class Scheduler:
                             "last_result = ?, retry_count = ?, "
                             "updated_at = ? WHERE id = ? AND "
                             "firing_claim LIKE ?",
-                            (started, self._truncate_result(summary),
+                            (started_at, self._truncate_result(summary),
                              retry_count, time.time(), job_id,
                              f"{_claim}:%"))
                         if will_retry or refire_owed:
@@ -6004,7 +6004,7 @@ class Scheduler:
                             "enabled = ?, retry_count = ?, "
                             "updated_at = ? WHERE id = ? AND "
                             "firing_claim LIKE ?",
-                            (started, self._truncate_result(summary),
+                            (started_at, self._truncate_result(summary),
                              next_run, 1 if still_enabled else 0,
                              retry_count, time.time(), job_id,
                              f"{_claim}:%"))
@@ -6015,8 +6015,8 @@ class Scheduler:
                         "last_result = ?, retry_count = ?, "
                         "updated_at = ? WHERE id = ? AND "
                         "last_run IS NOT ?",
-                        (started, self._truncate_result(summary),
-                         retry_count, time.time(), job_id, started))
+                        (started_at, self._truncate_result(summary),
+                         retry_count, time.time(), job_id, started_at))
                     if will_retry or refire_owed:
                         self.db.execute(
                             "UPDATE schedule_jobs SET next_run = ?, "
@@ -6028,7 +6028,7 @@ class Scheduler:
                         "UPDATE schedule_jobs SET last_run = ?, "
                         "last_result = ?, next_run = ?, enabled = ?, "
                         "retry_count = ?, updated_at = ? WHERE id = ?",
-                        (started, self._truncate_result(summary),
+                        (started_at, self._truncate_result(summary),
                          next_run, 1 if still_enabled else 0,
                          retry_count, time.time(), job_id))
         except Exception as exc:  # noqa: BLE001
@@ -6069,7 +6069,7 @@ class Scheduler:
                 str(current.get("last_result") or "")[:160], ok,
                 summary[:160], idem_key)
         self._finish_attempt(
-            run_id, job_id, started, seconds, ok, summary,
+            run_id, job_id, started_at, seconds, ok, summary,
             retry_count if will_retry else 0, trigger_source,
             status=("abandoned" if timed_out
                     else "fenced_out" if fenced_out else ""),
@@ -6138,7 +6138,7 @@ class Scheduler:
             alert = False
         if alert:
             alert_meta = {"job": job_name, "ok": ok,
-                          "attempt": f"run:{started:.6f}"}
+                          "attempt": f"run:{started_at:.6f}"}
             try:
                 title = f"{'✅' if ok else '❌'} scheduled: {job_name}"
                 if report_doc is not None:

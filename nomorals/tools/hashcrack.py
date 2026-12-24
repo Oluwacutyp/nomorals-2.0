@@ -407,7 +407,7 @@ class Engine:
         self._stop = threading.Event()
         self._capped = False
         self._interrupted = False
-        self.t0 = time.time()
+        self.t0 = time.monotonic()
         self._tested = 0
         self._load_checkpoint()
 
@@ -599,7 +599,7 @@ class Engine:
         queue is the backpressure (a full queue blocks the generator), so a
         crack found early stops the whole pipeline promptly — including in
         markov/brute phases that would otherwise run away."""
-        self.t0 = time.time()
+        self.t0 = time.monotonic()
         if not self.quiet:
             self._header()
         wq: "queue.Queue" = queue.Queue(maxsize=self.threads * 8)
@@ -629,7 +629,7 @@ class Engine:
         return self._result()
 
     def _result(self) -> CrackResult:
-        elapsed = time.time() - self.t0
+        elapsed = time.monotonic() - self.t0
         return CrackResult(
             targets=sorted(self._targets_orig),
             found=dict(self.found),
@@ -649,8 +649,8 @@ class Engine:
         sample = "BenchmarkString42!"
         for name, fn in ALGORITHMS.items():
             n = 0
-            deadline = time.time() + secs
-            while time.time() < deadline:
+            deadline = time.monotonic() + secs
+            while time.monotonic() < deadline:
                 fn(sample)
                 n += 1
             rows.append((name, int(n / secs), n))
@@ -697,13 +697,13 @@ class Engine:
 """)
 
     def _render(self, width: int = 30) -> None:
-        rate = self._tested / max(time.time() - self.t0, 1e-9)
+        rate = self._tested / max(time.monotonic() - self.t0, 1e-9)
         filled = (self._tested % 10_000) * width // 10_000
         bar = "█" * filled + "░" * (width - filled)
         print(
             f"\r  [{bar}]  {rate:>11,.0f} H/s  tested {self._tested:>11,}  "
             f"cracked {len(self.found)}/{len(self._targets_orig)}  "
-            f"{time.time() - self.t0:>6.1f}s  ",
+            f"{time.monotonic() - self.t0:>6.1f}s  ",
             end="",
         )
 
@@ -711,7 +711,7 @@ class Engine:
         lines = [
             f"  Targets cracked : {len(self.found)} / {len(self._targets_orig)}",
             f"  Candidates tried: {self._tested:,}",
-            f"  Elapsed         : {time.time() - self.t0:.2f}s",
+            f"  Elapsed         : {time.monotonic() - self.t0:.2f}s",
         ]
         if self.found:
             lines.append("\n  ── Cracked ──────────────────────────── ")

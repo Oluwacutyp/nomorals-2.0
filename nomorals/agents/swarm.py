@@ -397,7 +397,7 @@ class SwarmAgent:
                  verifier_for: tuple[str, ...] = (),
                  breaker: bool = False,
                  breaker_for: tuple[str, ...] = ()) -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         remaining = max(20.0, deadline - started)
         brief = subtask
         if self.blackboard is not None and run_id:
@@ -469,7 +469,7 @@ class SwarmAgent:
                 "digest": f"leg failed: {describe_exc(exc)}",
                 "planned_by": "error",
                 "steps": 0,
-                "seconds": round(time.time() - started, 1),
+                "seconds": round(time.monotonic() - started, 1),
             }
         # The result post + the waiting state live in the
         # orchestration (run / _verify_and_rerun), not here: a leg
@@ -726,7 +726,7 @@ class SwarmAgent:
         """Run the swarm. ``on_progress(leg, total_legs, label, status)``
         fires per leg and per Devon step inside each leg, so a chat
         caller can show progress on this long-running path."""
-        started = time.time()
+        started = time.monotonic()
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("swarm needs a goal")
@@ -752,7 +752,7 @@ class SwarmAgent:
                    for i, sub in enumerate(subtasks)]
         for i, future in enumerate(futures):
             try:
-                leg = future.result(timeout=max(10.0, deadline - time.time()))
+                leg = future.result(timeout=max(10.0, deadline - time.monotonic()))
             except Exception as exc:  # noqa: BLE001 - a late leg is a result
                 leg = {
                     "subtask": subtasks[i], "ok": False,
@@ -786,7 +786,7 @@ class SwarmAgent:
             self._save_board(board)
 
         result.synthesis, model_ok = self._synthesize(goal, result.legs)
-        result.seconds = time.time() - started
+        result.seconds = time.monotonic() - started
         self._last_result = result
         _log.info(
             "swarm %s done: %d/%d legs ok, %.0fs (%s planner%s)",
@@ -843,7 +843,7 @@ class SwarmAgent:
         kept = {leg.get("subtask"): leg for leg in (raw.get("legs") or [])
                 if isinstance(leg, dict) and leg.get("ok")}
 
-        started = time.time()
+        started = time.monotonic()
         result = SwarmResult(goal=goal, subtasks=subtasks)
         # Keep the original run id so the blackboard topic stays continuous.
         if raw.get("run_id"):
@@ -861,7 +861,7 @@ class SwarmAgent:
             for future, i in futures.items():
                 try:
                     fresh[i] = future.result(
-                        timeout=max(10.0, deadline - time.time()))
+                        timeout=max(10.0, deadline - time.monotonic()))
                 except Exception as exc:  # noqa: BLE001 - a late leg is a result
                     leg = {"subtask": subtasks[i], "ok": False,
                            "digest": f"leg timed out: {exc}",
@@ -875,7 +875,7 @@ class SwarmAgent:
             "planned_by": "resume", "steps": 0, "seconds": 0}))
             for i, s in enumerate(subtasks)]
         result.synthesis, _ = self._synthesize(goal, result.legs)
-        result.seconds = time.time() - started
+        result.seconds = time.monotonic() - started
         self._last_result = result
         _log.info("swarm %s resumed: %d kept, %d re-run, %d/%d legs ok",
                   result.run_id, len(kept), len(pending),

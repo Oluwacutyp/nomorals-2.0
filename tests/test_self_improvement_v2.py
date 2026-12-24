@@ -641,7 +641,11 @@ class CLIImproveTestCase(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="improvecli_"))
         self.addCleanup(shutil.rmtree, self.home, True)
         (self.home / ".nomorals" / "workspace").mkdir(parents=True)
-        self.env = dict(os.environ, HOME=str(self.home),
+        # NM_HOME (suite campaign env) would relocate the
+        # workspace away from this fixture's HOME layout.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("NM_")}
+        self.env.update(HOME=str(self.home),
                         PYTHONPATH=REPO_ROOT)
 
     def _nm(self, *args):

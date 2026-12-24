@@ -80,7 +80,7 @@ class TwentyFortyEightGame(MultiGame):
         self._spawn(grid, rng)
         return {"grid": grid, "score": 0, "won": False, "lost": False,
                 "size": size, "locked": locked, "variant": variant,
-                "start": time.time(), "done": False,
+                "started_at": time.time(), "done": False,
                 "endless": variant == "endless",
                 "won_announced": False, "tier_bonus": 0}
 
@@ -266,7 +266,7 @@ class TwentyFortyEightGame(MultiGame):
 
     def final_message(self, room, mind):
         s = room.state
-        elapsed = time.time() - s.get("start", time.time())
+        elapsed = time.time() - float(s.get("started_at") or s.get("start") or time.time())
         mm, ss = int(elapsed // 60), int(elapsed % 60)
         size = s.get("size", 4)
         board = f" on the {size}×{size}" if size != 4 else ""

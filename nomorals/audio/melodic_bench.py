@@ -144,8 +144,9 @@ def run_melodic_benchmark(out_dir: str | os.PathLike[str], *,
     out = Path(out_dir)
     (out / "queries").mkdir(parents=True, exist_ok=True)
     (out / "catalog").mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started))
+    started_at = time.time()
+    started = time.monotonic()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))
 
     fdb = FingerprintDB(str(out / "bench_fp.db"))
     mcat = MelodyCatalog(str(out / "bench_melodies.db"))
@@ -288,7 +289,7 @@ def run_melodic_benchmark(out_dir: str | os.PathLike[str], *,
         "negatives": negatives,
         "rows": rows,
         "recording_engine_reference": SR2_SIBLING_REFERENCE,
-        "wall_seconds": round(time.time() - started, 1),
+        "wall_seconds": round(time.monotonic() - started, 1),
     }
     (out / "report.json").write_text(
         json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")

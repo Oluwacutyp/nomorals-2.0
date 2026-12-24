@@ -355,7 +355,7 @@ class VectorIndex:
             self._con.execute("DELETE FROM vec_items")
         self._con.commit()
         n = embedded = cached = 0
-        t0 = time.time()
+        t0 = time.monotonic()
         for i in range(0, len(keys), batch):
             chunk_keys = keys[i:i + batch]
             chunk_texts = texts[i:i + batch]
@@ -394,7 +394,7 @@ class VectorIndex:
             if progress is not None:
                 progress(n, len(keys))
         self._set_meta("built_at", str(time.time()))
-        self._set_meta("build_seconds", f"{time.time() - t0:.1f}")
+        self._set_meta("build_seconds", f"{time.monotonic() - t0:.1f}")
         self._con.commit()
         return {"vectors": n, "embedded": embedded, "cached": cached}
 

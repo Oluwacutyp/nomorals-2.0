@@ -206,7 +206,7 @@ def amplify(template: Template, count: int = 20, *, governor: Governor,
               or "csrftoken" in low or "csrf" in low):
             kinds[name] = "identity"
     spec = Mutation(kinds=kinds, signer="none")
-    started = time.time()
+    started = time.monotonic()
     result = _replay(template.url, dict(template.body), spec, count=count,
                      governor=governor, success=template.success_marker,
                      dupe=template.dupe_marker,
@@ -216,7 +216,7 @@ def amplify(template: Template, count: int = 20, *, governor: Governor,
                      timeout=timeout, progress=progress,
                      extra_headers=dict(template.headers))
     result["platform"] = template.platform
-    result["seconds"] = round(time.time() - started, 1)
+    result["seconds"] = round(time.monotonic() - started, 1)
     return result
 
 

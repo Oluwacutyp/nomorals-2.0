@@ -357,7 +357,7 @@ def train(model: nn.Module, dataloader: DataLoader, cfg: TrainConfig,
 
     step = start_step
     data_iter = iter(dataloader)
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         while step < cfg.steps:
             try:
@@ -395,7 +395,7 @@ def train(model: nn.Module, dataloader: DataLoader, cfg: TrainConfig,
 
             if step % cfg.log_every == 0:
                 rec = {"step": step, "loss": lv,
-                       "elapsed_s": round(time.time() - t0, 1)}
+                       "elapsed_s": round(time.monotonic() - t0, 1)}
                 log_f.write(json.dumps(rec) + "\n")
                 log_f.flush()
 

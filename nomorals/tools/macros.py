@@ -367,7 +367,7 @@ def run_macro(context: Any, registry: Any, name: str, overrides: str = "") -> di
                 raise ToolError(f"override for step {idx} must be an args object")
             override_map[idx] = value
 
-    started = time.time()
+    started = time.monotonic()
     results: list[dict[str, Any]] = []
     failed_at: int | None = None
     for idx, step in enumerate(steps):
@@ -398,7 +398,7 @@ def run_macro(context: Any, registry: Any, name: str, overrides: str = "") -> di
             (time.time(), summary[:500], row["id"]),
         )
     return {"macro": name, "ok": failed_at is None, "steps": results,
-            "summary": summary, "seconds": round(time.time() - started, 2)}
+            "summary": summary, "seconds": round(time.monotonic() - started, 2)}
 
 
 def register(registry: Any) -> None:

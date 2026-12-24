@@ -473,7 +473,7 @@ class BuildSwarm:
                              "without a live model"}
         from .coding import CodingAgent
 
-        remaining = max(30.0, deadline - time.time())
+        remaining = max(30.0, deadline - time.monotonic())
         rung = LANGUAGE_RUNGS[task.language]
         agent = CodingAgent(self.context, root=str(work_dir))
         result = agent.run(
@@ -488,7 +488,7 @@ class BuildSwarm:
                     notes: list[str] | None = None,
                     on_progress: Callable[[int, int, str, str], None] | None = None,
                     index: int = 0, total: int = 1) -> BuildLeg:
-        started = time.time()
+        started = time.monotonic()
         work_dir.mkdir(parents=True, exist_ok=True)
         emit_progress(on_progress, index + 1, total,
                       f"buildswarm {task.name}", "start")
@@ -512,7 +512,7 @@ class BuildSwarm:
             leg.reasons = [f"worker crashed: {describe_exc(exc)}"]
         emit_progress(on_progress, index + 1, total,
                       f"buildswarm {task.name}", "done")
-        leg.seconds = round(time.time() - started, 1)
+        leg.seconds = round(time.monotonic() - started, 1)
         return leg
 
     # ── the verifier ─────────────────────────────────────────────────────
@@ -654,7 +654,7 @@ class BuildSwarm:
         workers = max(1, int(workers))
         if self.max_workers > 0:
             workers = min(workers, self.max_workers)
-        started = time.time()
+        started = time.monotonic()
         deadline = started + self.wall_seconds
 
         tasks, _planner = self.decompose(job, workers)
@@ -675,7 +675,7 @@ class BuildSwarm:
         for i, future in enumerate(futures):
             try:
                 leg = future.result(
-                    timeout=max(10.0, deadline - time.time()))
+                    timeout=max(10.0, deadline - time.monotonic()))
             except Exception as exc:  # noqa: BLE001 - a late leg is a leg
                 leg = BuildLeg(task=tasks[i].task, role=tasks[i].role,
                                language=language, name=tasks[i].name,
@@ -690,7 +690,7 @@ class BuildSwarm:
         for i, leg in enumerate(legs):
             if leg.ok:
                 self._verify_leg(leg, timeout=min(
-                    _TEST_TIMEOUT_S, max(10.0, deadline - time.time())))
+                    _TEST_TIMEOUT_S, max(10.0, deadline - time.monotonic())))
             if leg.accepted:
                 continue
             # Exactly one retry, with the verifier's reasons attached —
@@ -708,14 +708,14 @@ class BuildSwarm:
                 on_progress=on_progress, index=i, total=len(tasks))
             if retry.ok:
                 self._verify_leg(retry, timeout=min(
-                    _TEST_TIMEOUT_S, max(10.0, deadline - time.time())))
+                    _TEST_TIMEOUT_S, max(10.0, deadline - time.monotonic())))
             legs[i] = retry
             _log.info("buildswarm %s leg %s: %s (%s)", result.run_id,
                       retry.name, retry.verdict,
                       "; ".join(retry.reasons[:1]))
 
         result.legs = legs
-        result.seconds = time.time() - started
+        result.seconds = time.monotonic() - started
         # M-15: abandoned legs are logged, never silently dropped —
         # a leg that timed out (its worker thread was abandoned and
         # keeps running) or was rejected after its one retry is named

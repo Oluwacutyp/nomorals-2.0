@@ -1588,7 +1588,7 @@ class Inbox:
             from .department import record_workspace_outcome
             record_workspace_outcome(
                 action, success, status=status, detail=detail[:200],
-                latency_ms=((time.time() - started) * 1000.0
+                latency_ms=((time.monotonic() - started) * 1000.0
                             if started else None))
         except Exception:  # noqa: BLE001 - learning never breaks intake
             pass
@@ -1597,7 +1597,7 @@ class Inbox:
         """Classify + act on one item. Idempotent via _claim()."""
         if not self._claim(item.id):
             return self.get_item(item.id)  # another sweeper is on it
-        started = time.time()
+        started = time.monotonic()
         try:
             intent = self.classify(item)
         except Exception as exc:  # noqa: BLE001 - classification must not kill sweeps
@@ -1634,7 +1634,7 @@ class Inbox:
             return self._fail(item, intent, f"finish: {exc}")
         item._notify_line = redact_secrets(result.notify)  # noqa: SLF001
         log.info("inbox: %s → %s (%s, %.1fs)", item.name, intent,
-                 item.status, time.time() - started)
+                 item.status, time.monotonic() - started)
         if outcome == "needs_input":
             self._learn(f"inbox_{intent}", False, status="denied",
                         detail="needs owner input", started=started)
@@ -1660,7 +1660,7 @@ class Inbox:
         """
         if not self._sweep_lock.acquire(blocking=False):
             return {"swept": False, "reason": "sweep already running"}
-        started = time.time()
+        started = time.monotonic()
         try:
             table = self._items_table()
             if table is not None:
@@ -1765,7 +1765,7 @@ class Inbox:
             return {"swept": True, "pending_found": len(pending),
                     "counts": counts, "intents": intents,
                     "workers": width,
-                    "duration_s": round(time.time() - started, 3)}
+                    "duration_s": round(time.monotonic() - started, 3)}
         finally:
             self._sweep_lock.release()
 

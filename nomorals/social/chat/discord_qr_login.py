@@ -184,8 +184,8 @@ def run_qr_login(*, timeout_s: float = 180.0,
     wst = threading.Thread(target=ws.run_forever, daemon=True)
     wst.start()
 
-    deadline = time.time() + max(1.0, float(timeout_s))
-    while not state["done"] and time.time() < deadline:
+    deadline = time.monotonic() + max(1.0, float(timeout_s))
+    while not state["done"] and time.monotonic() < deadline:
         time.sleep(1)
     ws.close()
 

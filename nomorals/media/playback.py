@@ -1540,8 +1540,8 @@ class PlaybackEngine:
         if getattr(socket, "AF_UNIX", None) is None:
             # Windows: no Unix-domain sockets, so mpv IPC is unavailable.
             return None
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             try:
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.settimeout(0.5)

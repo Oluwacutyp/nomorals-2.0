@@ -393,7 +393,7 @@ class DownloadQueue:
                 "download", success,
                 status=None if success else "errored",
                 detail=detail or job.error[:200],
-                latency_ms=((time.time() - started) * 1000.0
+                latency_ms=((time.monotonic() - started) * 1000.0
                             if started else None))
         except Exception:  # noqa: BLE001 - learning never breaks work
             pass
@@ -417,7 +417,7 @@ class DownloadQueue:
             job.error = ""
             job.updated_at = time.time()
             self._persist()
-        started = time.time()
+        started = time.monotonic()
         try:
             if self.fetcher is not None:
                 outcome = self.fetcher(job.to_dict())

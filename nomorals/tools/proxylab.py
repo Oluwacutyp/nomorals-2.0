@@ -789,7 +789,7 @@ class ProxyScraper:
         by_source: dict[str, int] = {}
         errors: dict[str, str] = {}
         unsupported: dict[str, str] = {}
-        started = time.time()
+        started = time.monotonic()
 
         def _one(source: tuple[str, str, str]) -> tuple[str, list[Proxy], str]:
             name, url, kind = source
@@ -889,7 +889,7 @@ class ProxyScraper:
             "by_source": by_source,
             "errors": errors,
             "unsupported": unsupported,
-            "seconds": round(time.time() - started, 1),
+            "seconds": round(time.monotonic() - started, 1),
             "sources": len(picked),
         }
 

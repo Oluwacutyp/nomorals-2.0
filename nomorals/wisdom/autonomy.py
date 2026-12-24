@@ -257,7 +257,7 @@ class WisdomOrgan:
         Idempotent and resumable: every step records state, so a killed
         tick just continues next time.
         """
-        deadline = time.time() + max(60.0, float(budget_seconds))
+        deadline = time.monotonic() + max(60.0, float(budget_seconds))
         report: dict[str, Any] = {
             "ingested": [], "digested": [], "links": 0,
             "events": 0, "errors": [],
@@ -392,7 +392,7 @@ class WisdomOrgan:
         ingestor = ArchiveIngestor(self.context)
         # Manifest seeds first — the standing corpus commitment.
         for entry in self._pending_manifest():
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             slug = self._ingest_one_manifest(ingestor, entry)
             if slug:
@@ -402,7 +402,7 @@ class WisdomOrgan:
             "SELECT id, url, title, tradition FROM wisdom_ingest_queue"
             " WHERE status = 'queued' ORDER BY queued_at ASC LIMIT 5")
         for row in rows or []:
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             slug = self._ingest_one_queue_row(ingestor, row)
             if slug:
@@ -414,7 +414,7 @@ class WisdomOrgan:
         keeper = self._keeper()
         manifest = getattr(keeper.corpus, "_manifest", {}) or {}
         for slug, entry in manifest.items():
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             if not entry.ingested_at:
                 continue
@@ -584,7 +584,7 @@ class WisdomOrgan:
             })
         made = 0
         for i, a in enumerate(digests):
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             for b in digests[i + 1:]:
                 if a["tradition"] and a["tradition"] == b["tradition"]:

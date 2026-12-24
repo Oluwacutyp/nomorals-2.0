@@ -353,8 +353,13 @@ def _sched_ctx(tmp_path):
     settings = SimpleNamespace(
         resolve=lambda rel: tmp_path / rel,
         home_path=tmp_path, workspace_dir=str(tmp_path))
+    from nomorals.core.policy import CapabilitySet
+
+    # Owner-shaped context: registry grant resolves from
+    # context.capabilities (deny-closed otherwise, wave 66).
     return SimpleNamespace(db=db, settings=settings, extras={},
-                           tools=None)
+                           tools=None,
+                           capabilities=CapabilitySet.all())
 
 
 def test_job_registers_exactly_once_with_exact_payload(tmp_path):

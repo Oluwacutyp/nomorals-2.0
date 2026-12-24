@@ -1050,7 +1050,7 @@ class ToolCallingLoop:
     ) -> ToolLoopResult:
         from ...llm.base import Message
 
-        started = time.time()
+        started = time.monotonic()
         trace: list[ToolLoopTrace] = []
         tools_used: list[str] = []
 
@@ -1080,7 +1080,7 @@ class ToolCallingLoop:
         iteration = 0
         while self.max_iterations <= 0 or iteration < self.max_iterations:
             iteration += 1
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started
             if self.total_timeout_s > 0 and elapsed >= self.total_timeout_s:
                 degraded, degrade_note = True, (
                     f"total budget ({self.total_timeout_s:.0f}s) exhausted "

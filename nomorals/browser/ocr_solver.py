@@ -511,7 +511,7 @@ class LocalOcrBackend(CaptchaBackend):
         return bool(solver.available()[0])
 
     def solve(self, challenge: Any) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         kind = str(getattr(challenge, "kind", "") or "")
         if kind != CaptchaKind.IMAGE_CAPTCHA:
             return SolveResult(
@@ -535,7 +535,7 @@ class LocalOcrBackend(CaptchaBackend):
         return SolveResult(
             ok=read["ok"], kind=kind, backend=self.name,
             text=read["text"] if read["ok"] else "",
-            elapsed_ms=int((time.time() - started) * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
             detail=read["detail"])
 
 

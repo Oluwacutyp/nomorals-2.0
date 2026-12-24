@@ -173,9 +173,9 @@ def _wall_kind(page: Any) -> str:
 
 def _wait_wall(page: Any, *, timeout: float = 90.0) -> None:
     """Block until no wall is present. Raises Wall on timeout."""
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     seen = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         kind = _wall_kind(page)
         if kind:
             seen = kind

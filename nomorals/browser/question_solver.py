@@ -269,7 +269,7 @@ class LocalQuestionBackend(CaptchaBackend):
         return bool(solver.available()[0])
 
     def solve(self, challenge: Any) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         kind = str(getattr(challenge, "kind", "") or "")
         if kind != QUESTION_KIND:
             return SolveResult(
@@ -287,7 +287,7 @@ class LocalQuestionBackend(CaptchaBackend):
         out = solver.solve_tab(session)
         return SolveResult(
             ok=bool(out.get("ok")), kind=kind, backend=self.name,
-            elapsed_ms=int((time.time() - started) * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
             detail=str(out.get("detail") or ""))
 
 

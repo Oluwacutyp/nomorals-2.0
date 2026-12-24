@@ -44,7 +44,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+try:  # Pillow optional at import (wave 66); render raises
+    # an honest unavailable error without it.
+    from PIL import Image
+except ImportError:  # pragma: no cover - audit-test exercised
+    Image = None  # type: ignore[assignment]
 
 from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
@@ -559,6 +563,10 @@ def render_code_scene(scene: dict[str, Any],
     seam for tests; production uses the caption engine's
     faster-whisper seam.
     """
+    if Image is None:
+        raise VideogenError(
+            "Pillow unavailable: code-video frame rendering "
+            "needs PIL")
     if not is_code_scene(scene):
         raise VideogenError(
             "code-video needs a scene spec — an explainer design dict "

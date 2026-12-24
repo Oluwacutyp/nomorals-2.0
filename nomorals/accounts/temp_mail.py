@@ -160,9 +160,9 @@ class TempMailProvider:
                          poll_s: float = 8,
                          sender_hint: str = "",
                          subject_hint: str = "") -> MailMessage | None:
-        deadline = time.time() + timeout_s
+        deadline = time.monotonic() + timeout_s
         seen: set[str] = set()
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 msgs = self.get_messages(addr)
             except Exception as exc:  # noqa: BLE001

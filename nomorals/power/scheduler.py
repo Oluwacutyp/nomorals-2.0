@@ -897,10 +897,10 @@ class PowerAwareScheduler:
             if job is None:
                 return
             p = job.payload or {}
-            enqueued = p.get("enqueued_at")
-            if not enqueued:
+            enqueued_at = p.get("enqueued_at")
+            if not enqueued_at:
                 return
-            duration = max(0.0, time.time() - float(enqueued))
+            duration = max(0.0, time.time() - float(enqueued_at))
             self.energy.record(
                 str(p.get("task_type") or "unknown"), duration,
                 mem_mb=float(p.get("mem_mb") or 0.0))

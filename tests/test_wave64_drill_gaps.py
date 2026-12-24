@@ -18,7 +18,8 @@ from nomorals.anticipation.engine import AnticipationEngine
 def test_gap_ledger_only_clock_remains():
     gapped = {m for m, c in GUARD_CLAIMS.items() if c.gap}
     assert gapped == {"clock_and_expiry_skew"}
-    assert "182" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
+    assert "530" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
+    assert "0 " in GUARD_CLAIMS["clock_and_expiry_skew"].gap
 
 
 # -- deploy: all-components handshake --------------------------------
@@ -116,6 +117,22 @@ def test_deploy_probe_discriminates():
     ("t0 = time.monotonic()", [("monotonic", "monotonic")]),
     ("now = datetime.now()", [("datetime", "wall_datetime")]),
     ("send(time.time())", [("wall", "wall_unshaped")]),
+    # Wave 66: elapsed vs a stored epoch is wall-correct, and
+    # epoch-shaped assignments are not duration anchors.
+    ("elapsed = time.time() - habit.last_completed",
+     [("wall", "wall_timestamp")]),
+    ("duration = max(0.0, time.time() - room.started_at)",
+     [("wall", "wall_timestamp")]),
+    ("age_s = time.time() - Path(p).stat().st_mtime",
+     [("wall", "wall_timestamp")]),
+    ("start_now=time.time() - 7200", [("wall", "wall_timestamp")]),
+    ("_started_ts = time.time()", [("wall", "wall_timestamp")]),
+    ('row["updated_at"] = time.time()',
+     [("wall", "wall_timestamp")]),
+    ("taken = float(now if now is not None else time.time())",
+     [("wall", "wall_timestamp")]),
+    ("(service, username, time.time()),",
+     [("wall", "wall_unshaped")]),
     ("x = 1  # time.time() in a comment", []),
 ])
 def test_classifier_shapes(line, expected):
@@ -146,18 +163,18 @@ def test_inventory_slices_cover_departments():
 
 
 def test_tree_wide_clock_ratchet():
-    """Exact counts measured wave 65 (duration 420 -> 182,
-    unshaped 1,069 -> 1,063 after migrating 299 wall reads in
-    45 files to monotonic).  Shrink by migrating duration
-    sites to monotonic per department; never grow — update
+    """Exact counts measured wave 66 (duration 182 -> 0,
+    unshaped 1,063 -> 530: duration/deadline/elapsed sites
+    migrated to monotonic, epoch-shaped sites renamed/
+    reclassified wall_timestamp).  Never grow — update
     these pins in the same wave that moves them."""
     from nomorals.core.clock import clock_inventory
     inv = clock_inventory()
     cats = inv["by_category"]
     duration = cats.get("duration_anchor", 0) \
         + cats.get("duration_elapsed", 0)
-    assert duration == 182, f"duration-shaped wall sites moved: {duration}"
-    assert cats.get("wall_unshaped", 0) == 1063
+    assert duration == 0, f"duration-shaped wall sites moved: {duration}"
+    assert cats.get("wall_unshaped", 0) == 530
     # Scheduling departments contribute none of the duration count.
     for dept in ("core", "scheduler", "anticipation"):
         bucket = inv["by_department"].get(dept, {})

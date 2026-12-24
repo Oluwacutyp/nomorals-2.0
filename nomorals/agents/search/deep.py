@@ -286,7 +286,7 @@ class DeepResearcher:
             for future in futures:
                 sub = futures[future]
                 try:
-                    results = future.result(timeout=max(5.0, self.wall_seconds - (time.time() - started)))
+                    results = future.result(timeout=max(5.0, self.wall_seconds - (time.monotonic() - started)))
                 except Exception as exc:  # noqa: BLE001
                     _log.debug("fan-out future failed for %r: %s", sub, exc)
                     continue
@@ -337,20 +337,20 @@ class DeepResearcher:
 
     # ── the run ──────────────────────────────────────────────────────────────
     def run(self, query: str, *, scope: str = "auto") -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         query = (query or "").strip()
         if not query:
             raise ValueError("deep research needs a query")
 
         subs = self.expand_queries(query, scope=scope)
         candidates = self.fan_out(subs, started)
-        if time.time() - started > self.wall_seconds:
+        if time.monotonic() - started > self.wall_seconds:
             raise TimeoutError("deep research hit its wall clock before ranking")
         top = self.rank(candidates, query)
 
         pages: list[dict[str, Any]] = []
         for res in top:
-            if time.time() - started > self.wall_seconds:
+            if time.monotonic() - started > self.wall_seconds:
                 break
             page = self.engine.read(res["url"], max_chars=40000)
             if page:
@@ -410,7 +410,7 @@ class DeepResearcher:
             "summary": summary,
             "model_summary": model_ok,
             "error": error,
-            "seconds": round(time.time() - started, 2),
+            "seconds": round(time.monotonic() - started, 2),
         }
         self._journal(report)
         return report
@@ -435,7 +435,7 @@ class DeepResearcher:
         links out of the sources are followed once, as before."""
         frontier: list[dict[str, Any]] = list(pages)
         for hop in range(1, self.max_hops + 1):
-            if time.time() - started > self.wall_seconds:
+            if time.monotonic() - started > self.wall_seconds:
                 break
             # mine only from the newest evidence — each hop digs deeper,
             # not sideways over the same corpus
@@ -443,13 +443,13 @@ class DeepResearcher:
             added: list[dict[str, Any]] = []
             hop_followups: list[str] = []
             for phrase in mined:
-                if time.time() - started > self.wall_seconds:
+                if time.monotonic() - started > self.wall_seconds:
                     break
                 fu = f"{query} {phrase}"
                 followups.append(fu)
                 hop_followups.append(fu)
                 for res in self._search_one(fu):
-                    if time.time() - started > self.wall_seconds:
+                    if time.monotonic() - started > self.wall_seconds:
                         break
                     key = _url_key(res.get("url", ""))
                     if key in self._seen_urls:
@@ -504,7 +504,7 @@ class DeepResearcher:
         scored.sort(key=lambda t: (-t[0], t[1]))
         out: list[dict[str, Any]] = []
         for _score, url, _anchor in scored[: self.follow_links]:
-            if time.time() - started > self.wall_seconds:
+            if time.monotonic() - started > self.wall_seconds:
                 break
             page = self.engine.read(url, max_chars=20000)
             if page:
@@ -549,7 +549,7 @@ class DeepResearcher:
         sections: list[dict[str, Any]],
         started: float,
     ) -> tuple[str, bool, str]:
-        if self.engine._model_available() and time.time() - started < self.wall_seconds - 30:
+        if self.engine._model_available() and time.monotonic() - started < self.wall_seconds - 30:
             try:
                 text = self._model_synth(query, pages, sections)
                 if text:

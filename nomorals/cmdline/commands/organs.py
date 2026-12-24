@@ -173,9 +173,9 @@ def _cmd_scan(dormant_inventory: Any, expose_dormant: Any,
             print(f"  scan progress: {done}/{total} files",
                   file=sys.stderr)
 
-    started = time.time()
+    started = time.monotonic()
     result = dormant_inventory.scan(progress=_progress)
-    seconds = round(time.time() - started, 2)
+    seconds = round(time.monotonic() - started, 2)
     dormant_mods = {d.module for d in result.dormant}
     catalogue = expose_dormant.entries()
     still = [e for e in catalogue if e.module in dormant_mods]

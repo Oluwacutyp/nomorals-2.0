@@ -946,7 +946,7 @@ class EditLoop:
         Returns:
             TestRunResult with pass/fail and errors
         """
-        start = time.time()
+        start = time.monotonic()
         
         try:
             proc = await asyncio.create_subprocess_shell(
@@ -961,7 +961,7 @@ class EditLoop:
             )
             
             output = stdout.decode(errors="ignore") + stderr.decode(errors="ignore")
-            duration = time.time() - start
+            duration = time.monotonic() - start
             
             passed = proc.returncode == 0
             

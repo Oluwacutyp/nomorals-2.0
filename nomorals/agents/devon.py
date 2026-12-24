@@ -432,7 +432,7 @@ class DevonAgent:
         by a later run — parked jobs stay visible in the job registry and
         are never silently dropped.
         """
-        started = time.time()
+        started = time.monotonic()
         run_id = new_short_id("devon")
         self._last_chat_key = chat_key
         # Progress callback for this run (forwarded to nested long-running
@@ -480,7 +480,7 @@ class DevonAgent:
                 if outcome.parked:
                     parked.append((mem_id, len(observations)))
             observations.append(outcome)
-            if time.time() - started > self.step_timeout * max(2, self.max_steps):
+            if time.monotonic() - started > self.step_timeout * max(2, self.max_steps):
                 _log.info("devon wall-clock budget hit after %d steps", idx)
                 break
 
@@ -493,7 +493,7 @@ class DevonAgent:
         total_steps = len(steps_plan)
         for mem_id, pos in parked:
             outcome = observations[pos]
-            remaining = max(0.0, deadline - time.time())
+            remaining = max(0.0, deadline - time.monotonic())
             job = self.jobs.collect(outcome.job_id, timeout=remaining)
             if job is None or not job.done():
                 continue  # still parked; a later run collects it
@@ -512,7 +512,7 @@ class DevonAgent:
             digest=digest,
             planned_by=planned_by,
             model=model,
-            seconds=time.time() - started,
+            seconds=time.monotonic() - started,
             run_id=run_id,
             chat_key=chat_key,
             plan_error=plan_error,

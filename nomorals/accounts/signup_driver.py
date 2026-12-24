@@ -933,9 +933,9 @@ class SignupDriver:
     ) -> bool:
         """Poll the disposable inbox; follow the link or enter the code."""
         cred = email_account.credential
-        deadline = time.time() + self.verify_timeout_s
+        deadline = time.monotonic() + self.verify_timeout_s
         provider = email_account.service.replace("email_", "", 1)
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             messages = self._read_inbox(cred, provider)
             for msg in messages:
                 body = f"{msg.get('subject', '')}\n{msg.get('text', '')}\n" \

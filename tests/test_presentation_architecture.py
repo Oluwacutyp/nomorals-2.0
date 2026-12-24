@@ -42,6 +42,7 @@ from __future__ import annotations
 import ast
 import os
 import random
+import time
 import re
 import tempfile
 import unittest
@@ -131,7 +132,7 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
     ("runtime_group.py", "the console lives in my DM",
      "surface-scoped action: the console opens in DM; a button "
      "here would run it in the group"),
-    ("runtime_group.py", "tap Claim or send /claim",
+    ("runtime_group.py", "tap Claim or send",
      "buttons ride this same reply (the Claim button is "
      "authored in the _card call beside the note); the note is "
      "the typed equivalent for button-degraded surfaces"),
@@ -151,31 +152,12 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
     ("runtime_group.py", "the §16 kit:",
      "syntax documentation for an argument-carrying command "
      "(/tag @member <words>)"),
-    ("runtime_group.py", "type /console g1",
-     "buttons ride this same reply (the console home's group "
-     "buttons are in its _card call); the note names the typed "
-     "equivalent"),
-    ("runtime_group.py", "sensitive replies (/balance)",
-     "settings explanation citing an example command — a "
-     "cross-reference inside a composite settings card"),
     ("runtime_group.py", "cleanup auto on|off",
      "settings REPORT documentation: the knobs and their "
      "current values, inside the composite cleanup card"),
     ("runtime_group.py", "auto-named forum topics get a proper name",
      "settings board documentation prose (feature "
      "descriptions, example commands) in a composite card"),
-    ("runtime_group.py", "into your loadout (/gear)",
-     "descriptive cross-reference in a result sentence, not "
-     "the reply's action"),
-    ("runtime_group.py", "(/flag reviews them)",
-     "one status line inside the composite group-settings "
-     "board; the review queue is /flag's own surface"),
-    ("runtime_group.py", "in-group war (/war declare)",
-     "routing explanation + argument-carrying: declaring "
-     "needs the rival gang named by the user"),
-    ("runtime_group.py", "declare a side first",
-     "argument-carrying: the side is the user's own gang "
-     "choice (<gang>)"),
     ("runtime_live.py", "grounded session is empty",
      "argument-carrying: the action's argument is the user's "
      "own documents to attach"),
@@ -214,10 +196,6 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
      "out-of-chat precondition: the key is set in the bot's "
      "environment first; a button would re-run into the same "
      "wall"),
-    ("runtime_system.py", "is not connected — run /connectors connect",
-     "raised as an exception message through connector "
-     "plumbing and surfaced verbatim by many callers — no "
-     "single reply site exists to declare at"),
     ("runtime_voice.py", "auto-tagging: ON by default for /tts",
      "capability documentation listing argument forms "
      "(/tts auto=off <text>) in a TTS report"),
@@ -230,11 +208,6 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
     # argument-carrying, provenance, or alert-seam notice. No
     # entry covers a hint a button could carry; those were
     # reworded at the source instead.
-    ("runtime.py", "run /update again when ready",
-     "update-recovery owner NOTICE on the alert seam (title/body "
-     "tuple, same family as the 'will not retry' exception), not "
-     "a control reply; re-running /update after a crash is the "
-     "owner's deliberate manual step"),
     ("runtime.py", "a reason is required (/proposals deny",
      "deny takes the owner's own reason text — no button can "
      "invent it; the id + reason travel as typed text"),
@@ -253,13 +226,6 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
     ("runtime_chatops.py", "run /vcf inside a group to export its people",
      "argument-carrying: the group name / person name + number is "
      "the user's own data — no button can invent it"),
-    ("runtime_group.py", "run /flag again for a fresh one",
-     "argument-carrying: a fresh flag needs the user's own "
-     "question — no button can invent it"),
-    ("runtime_group.py", "run /mute again for a fresh one",
-     "argument-carrying: a fresh mute needs the target member — "
-     "the user's own data; a button on a settled card cannot "
-     "name one"),
     ("runtime_live.py", "send /map mark <label>",
      "argument-carrying: the label is the user's own data and "
      "the mark needs their location attached — covers both /map "
@@ -309,7 +275,123 @@ HINT_EXCEPTIONS: list[tuple[str, str, str]] = [
     ("runtime_group.py", "/community sync <g1>",
      "argument-carrying: the group handle is the user's own "
      "choice — no button can name it"),
+    # ── wave 66 batch: hints that accumulated since batch H6.
+    # Same law: argument-carrying, room/surface-scoped,
+    # buttons-ride-beside, usage/documentation, or deliberate
+    # owner resume — no entry covers a hint a button could
+    # carry alone.
+    ("runtime_build.py", "no swarm boards yet",
+     "argument-carrying: the swarm goal is the user's own data"),
+    ("runtime_camwall.py", "/camwall load <config>",
+     "argument-carrying: the wall config is the user's own data"),
+    ("runtime_chatops.py", "run /gstatus in the group itself",
+     "room-scoped: a button here would run it in the wrong room"),
+    ("runtime_cognition.py", "agency shift started in the background",
+     "buttons ride this reply: _render's commands list is mined "
+     "into buttons downstream; the line is the typed equivalent"),
+    ("runtime_expression.py", "/sticker without 'sound'",
+     "cross-surface variant syntax: sound stickers are "
+     "WhatsApp-only, the silent form is the content"),
+    ("runtime_games.py", "usage: /game league",
+     "usage documentation: the syntax board IS the content"),
+    ("runtime_games.py", "folded into the season board",
+     "buttons ride this same reply (Season board button in the "
+     "_actionable_or_text call beside the line)"),
+    ("runtime_games.py", "/duel = quiz duel",
+     "documentation board mapping duel spellings to surfaces"),
+    ("runtime_games.py", "usage: /game hunt found",
+     "usage documentation + argument-carrying proof"),
+    ("runtime_games.py", "/game onboarding shows the order",
+     "prerequisite refusal: the named step is the user's own "
+     "progress; the order board is its own surface"),
+    ("runtime_games.py", "/game hunt confirm {} {}",
+     "argument-carrying: hunt + item ids are the user's data"),
+    ("runtime_group.py", "/fedban belongs to the bot owner",
+     "permission provenance explanation in a refusal"),
+    ("runtime_group.py", "run /balance inside a group",
+     "room-scoped: the full card belongs to the group room"),
+    ("runtime_group.py", "/gsettings economy_limits to check",
+     "settings cross-reference inside a thanks receipt"),
+    ("runtime_group.py", "/party themes shows the ballot",
+     "result cross-reference; the ballot is the party surface"),
+    ("runtime_live.py", "/news original on|off",
+     "settings documentation: on|off is the user's choice"),
+    ("runtime_media.py", "tap below, or type /play {} reverb",
+     "buttons ride this same reply; typed form is the "
+     "button-degraded equivalent, song is argument data"),
+    ("runtime_media.py", "type /play L {}",
+     "argument-carrying: album pick is the user's data"),
+    ("runtime_media.py", "tap a version button on a delivered song",
+     "usage documentation; the buttons ride the delivered "
+     "song message, not this reply"),
+    ("runtime_media.py", "type /play {} {} to fetch",
+     "argument-carrying: song + version are the user's data"),
+    ("runtime_media.py", "type /play {} to fetch it again",
+     "argument-carrying: the song is the user's data "
+     "(covers both fetch-again sites)"),
+    ("runtime_media.py", "tap the 📜 Lyrics button",
+     "usage documentation; button rides the delivered song"),
+    ("runtime_media.py", "tap the 🎬 Lyric video button",
+     "usage documentation; button rides the delivered song"),
+    ("runtime_media.py", "type /play video {} in a chat",
+     "room-scoped + argument-carrying song"),
+    ("runtime_media.py", "run /mix from a chat",
+     "room-scoped: mixes live in the chat they were built in"),
+    ("runtime_media.py", "run /papergraph graph from a chat",
+     "room-scoped: the image must land in a chat"),
+    ("runtime_media.py", "run /trendops apply {} again",
+     "argument-carrying: the trend id is the user's data"),
+    ("runtime_media.py", "re-run /director shoot {}",
+     "argument-carrying: the shoot brief is the user's data"),
+    ("runtime_media.py", "or type /download {} 720p",
+     "buttons ride this same reply; typed form carries the "
+     "download argument"),
+    ("runtime_meta.py", "run /museum send from a chat",
+     "no-chat invocation: send must land in a picked chat"),
+    ("runtime_meta.py", "run /analytics export from a chat",
+     "no-chat invocation: export must land in a picked chat"),
+    ("runtime_meta.py", "run /impossible diagram from a chat",
+     "no-chat invocation: diagram must land in a picked chat"),
+    ("runtime_meta.py", "run /library send from a chat",
+     "no-chat invocation: send must land in a picked chat"),
+    ("runtime_meta.py", "run /scene from a chat",
+     "room-scoped: the image must land in a chat "
+     "(covers both rendered-to sites)"),
+    ("runtime_meta.py", "/scene point or /scene tag",
+     "argument-carrying: the annotation is the user's data"),
+    ("runtime_meta.py", "run /board from a chat",
+     "room-scoped: the file must land in a chat"),
+    ("runtime_meta.py", "run /photo from a chat",
+     "room-scoped: the file must land in a chat"),
+    ("runtime_meta.py", "/storage disk cleanup lists",
+     "low-disk report documentation: cleanup/sparse are "
+     "owner choices with their own surfaces"),
+    ("runtime_provision.py", "run /pair session backup first",
+     "precondition: sealing a session backup is the owner's "
+     "deliberate step before restore"),
+    ("runtime_provision.py", "(/browser run <url>)",
+     "argument-carrying: the URL is the user's data"),
+    ("runtime_provision.py", "re-run /provision to finish",
+     "deliberate owner resume after a stopped provision"),
+    ("runtime_reach.py", "no CDP endpoint recorded",
+     "argument-carrying: browser + endpoint are user data "
+     "(covers both re-attach sites)"),
+    ("runtime_reach.py", "hand her the live tab (/browser give)",
+     "owner hand-over: giving/claiming a profile is a "
+     "deliberate act with argument data"),
+    ("runtime_robot.py", "/robot create [name]",
+     "argument-carrying: the robot name is the user's data"),
+    ("runtime_smarthome.py", "run /smarthome discover to scan",
+     "reply fragment from _smarthome_devices_text, composed "
+     "into the larger smarthome reply"),
+    ("runtime_smarthome.py", "run /smarthome devices discover",
+     "reply fragment, same family as discover above"),
+    ("runtime_system.py", "re-run /hub to finish it",
+     "deliberate owner resume after a stopped hub run"),
+    ("runtime_system.py", "run /connect {} first",
+     "argument-carrying: the provider is the user's choice"),
 ]
+
 
 
 def _docstring_nodes(tree: ast.AST) -> set[int]:
@@ -629,7 +711,10 @@ class RiddleLiveEditTests(_ArchCase):
         self.assertIn("the answer:", edit_text)
         flat = [data for row in (edit_kw["buttons"] or [])
                 for _label, data in row]
-        self.assertEqual(flat, ["riddle"])
+        # Session button first; the adaptive next-step row
+        # (help doors + Home) rides beside it by design.
+        self.assertEqual(flat[0], "riddle")
+        self.assertIn("menu", flat)
 
     def test_another_tap_edits_again_no_new_post(self) -> None:
         adapter, mid = self._open_riddle()
@@ -715,7 +800,8 @@ class RiddleLiveEditTests(_ArchCase):
         self.assertIn("no riddle is open", reply.text)
         flat = [data for row in reply.buttons
                 for _label, data in row]
-        self.assertEqual(flat, ["riddle"])
+        self.assertEqual(flat[0], "riddle")
+        self.assertIn("menu", flat)
 
 
 # ── (b) declared actions on converted handlers ───────────────────
@@ -725,8 +811,13 @@ class DeclaredActionTests(_ArchCase):
         # is_owner is the gateway-stamped owner verdict the
         # runtime's operator test reads (owner tools are
         # owner-only by law).
+        # Owner self-chat shape: a plain WhatsApp DM is a
+        # contact DM, where personal replies correctly route
+        # to the private lane instead of answering in place
+        # (wave 66 — the rig named the wrong surface).
         msg = self._msg(platform, chat_id=chat_id, text=text,
-                        meta={"is_owner": True})
+                        meta={"is_owner": True,
+                              "self_chat": True})
         return self.runtime.handle_control(
             text, msg.chat.key, message=msg)
 
@@ -948,6 +1039,8 @@ class TapPlumbingTests(unittest.TestCase):
 
         adapter = TelegramAdapter.__new__(TelegramAdapter)
         adapter.partner_context = False
+        adapter._last_inbound_was_command = {}
+        adapter._last_command = {}
         adapter.stats = {"received": 0, "sent": 0,
                          "send_errors": 0, "started_at": 0.0}
         received: list = []
@@ -1455,6 +1548,21 @@ class SlotsLiveSessionTests(_ArchCase):
     def _play(self, msg: ChatMessage) -> None:
         self.runtime._process_inner(msg)
 
+    def _settle(self, adapter, after: int = 0):
+        """Wait out the live-edit spin animation (one reel per
+        second, settled result lands as the final edit — wave
+        66: the posted message is frame 0, "spinning…", never
+        the result). Returns (final_text, final_buttons)."""
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            for edit in adapter.edits[after:]:
+                text = edit[1]
+                if "🏁" in text:
+                    kw = edit[2] if len(edit) > 2 else {}
+                    return text, kw.get("buttons")
+            time.sleep(0.1)
+        self.fail(f"slots spin never settled; edits={adapter.edits!r}")
+
     def _commit_for(self, engine, chat_key: str) -> str:
         reveal = engine.last_fair_reveal(chat_key)
         self.assertIsNotNone(reveal)
@@ -1482,8 +1590,8 @@ class SlotsLiveSessionTests(_ArchCase):
         self._play(msg)
         adapter = self.adapters["telegram-bot"]
         self.assertEqual(len(adapter.sent), 1)
-        self.assertEqual(adapter.edits, [])
-        text, buttons = adapter.sent[0]
+        self.assertIn("spinning", adapter.sent[0][0])
+        text, buttons = self._settle(adapter)
         commit = self._commit_for(engine, msg.chat.key)
         self._assert_result_text(text, commit)
         flat = [data for row in (buttons or [])
@@ -1502,13 +1610,16 @@ class SlotsLiveSessionTests(_ArchCase):
         self._play(msg)
         adapter = self.adapters["telegram-bot"]
         self.assertEqual(len(adapter.sent), 1)
+        self._settle(adapter)
+        seen = len(adapter.edits)
         self._play(self._gmsg("telegram-bot", chat_id="777",
                               text="/game slots 20"))
         self.assertEqual(len(adapter.sent), 1,
                          "a replay must not post a second wall")
-        self.assertEqual(len(adapter.edits), 1)
-        edit_mid, edit_text, _kw = adapter.edits[0]
-        self.assertEqual(edit_mid, "m1")
+        edit_text, _buttons = self._settle(adapter, after=seen)
+        self.assertTrue(
+            all(e[0] == "m1" for e in adapter.edits[seen:]),
+            "replay edits the session message")
         commit = self._commit_for(engine, msg.chat.key)
         self._assert_result_text(edit_text, commit)
 
@@ -1564,7 +1675,7 @@ class SlotsLiveSessionTests(_ArchCase):
         self._play(msg)
         adapter = self.adapters["telegram-bot"]
         self.assertEqual(len(adapter.sent), 1)
-        text, buttons = adapter.sent[0]
+        text, buttons = self._settle(adapter)
         commit = self._commit_for(engine, msg.chat.key)
         self._assert_result_text(text, commit)
         flat = [data for row in (buttons or [])
@@ -1583,8 +1694,9 @@ class SlotsLiveSessionTests(_ArchCase):
         self._play(msg)
         adapter = self.adapters["whatsapp"]
         self.assertEqual(len(adapter.sent), 1)
-        text = adapter.sent[0][0]
+        text, _buttons = self._settle(adapter)
         self.assertIn("🏁", text)
+        seen = len(adapter.edits)
         msg2 = self._msg("whatsapp", chat_id="15551234567",
                          text="/slots 20")
         msg2.sender_id = "15551234567"
@@ -1594,9 +1706,10 @@ class SlotsLiveSessionTests(_ArchCase):
         # replay EDITS the live message's text (the original
         # keyboard — Rematch / Fairness / Leaderboard — stays).
         self.assertEqual(len(adapter.sent), 1)
-        self.assertEqual(len(adapter.edits), 1)
-        edit_mid, edit_text = adapter.edits[0]
-        self.assertEqual(edit_mid, "m1")
+        edit_text, _buttons = self._settle(adapter, after=seen)
+        self.assertTrue(
+            all(e[0] == "m1" for e in adapter.edits[seen:]),
+            "replay edits the session message")
         commit = self._commit_for(engine, msg.chat.key)
         self._assert_result_text(edit_text, commit)
 

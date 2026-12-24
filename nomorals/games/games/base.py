@@ -77,7 +77,7 @@ class Room:
     #: Persisted inside the state blob (``_rev``) — no schema change.
     revision: int = 0
     started_at: float = field(default_factory=time.time)
-    turn_started: float = field(default_factory=time.time)
+    turn_started_at: float = field(default_factory=time.time)  # epoch, persisted in blob
     messages: list[str] = field(default_factory=list)  # transcript tail
     seed: int = field(default_factory=lambda: random.randrange(2 ** 31))
     # transient (never persisted): the room's live random stream
@@ -87,6 +87,14 @@ class Room:
     #: timeouts and AI pumps deliberately do NOT touch this — it drives
     #: idle expiry, so only a real player keeps the table alive.
     last_activity: float = field(default_factory=time.time)
+
+    @property
+    def turn_started(self) -> float:  # legacy alias of turn_started_at
+        return self.turn_started_at
+
+    @turn_started.setter
+    def turn_started(self, value: float) -> None:
+        self.turn_started_at = value
 
     #: Per-room re-entrant guard. The engine's global lock protects the
     #: room *tables*; this guard serializes everything that touches one
@@ -146,7 +154,7 @@ class Room:
         game's job (it may remove players from room.players first)."""
         if self.players:
             self.turn = (self.turn + 1) % len(self.players)
-        self.turn_started = time.time()
+        self.turn_started_at = time.time()
 
     def transcript(self, limit: int = 12) -> str:
         return "\n".join(self.messages[-limit:])
@@ -217,7 +225,7 @@ class Room:
         )
         if turn_started is not None:
             try:
-                room.turn_started = float(turn_started)
+                room.turn_started_at = float(turn_started)
             except (TypeError, ValueError):
                 pass
         if last_activity is not None:

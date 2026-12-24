@@ -586,8 +586,9 @@ def run_benchmark(out_dir: str | os.PathLike[str], *,
     """
     out = Path(out_dir)
     (out / "queries").mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started))
+    started_at = time.time()
+    started = time.monotonic()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))
 
     catalog_dir = out / "catalog"
     catalog_dir.mkdir(parents=True, exist_ok=True)
@@ -784,7 +785,7 @@ def run_benchmark(out_dir: str | os.PathLike[str], *,
                 / len(accepted_rows), 4) if accepted_rows else None,
         },
         "rows": rows,
-        "wall_s": round(time.time() - started, 1),
+        "wall_s": round(time.monotonic() - started, 1),
     }
     (out / "report.json").write_text(
         json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")

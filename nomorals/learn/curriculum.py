@@ -1130,14 +1130,14 @@ class ExamSim:
                     break
             paper_minutes = paper_minutes or 30.0
         self.minutes = paper_minutes
-        self._started_at = 0.0
+        self._started_mono = 0.0
         self._answers: list[dict[str, Any]] = []
         self._q_started: list[float] = []
 
     def start(self) -> dict[str, Any]:
-        self._started_at = time.time()
+        self._started_mono = time.monotonic()
         self._answers = []
-        self._q_started = [time.time()] * len(self.questions)
+        self._q_started = [time.monotonic()] * len(self.questions)
         return {"exam": self.exam, "subject": self.subject,
                 "questions": len(self.questions),
                 "minutes": self.minutes,
@@ -1150,8 +1150,8 @@ class ExamSim:
         if not (0 <= index < len(self.questions)):
             raise IndexError(f"question index {index} out of range")
         q = self.questions[index]
-        elapsed = time.time() - (self._q_started[index]
-                                 if index < len(self._q_started) else time.time())
+        elapsed = time.monotonic() - (self._q_started[index]
+                                 if index < len(self._q_started) else time.monotonic())
         verdict, detail = self._grade(q, response)
         # One scored answer per question: re-answering REPLACES the prior
         # attempt (a candidate changing their answer). Appending every
@@ -1219,8 +1219,8 @@ class ExamSim:
                     if m.code.lower() in str(a["code"]).lower():
                         mis_hits.append(m.correction)
                         break
-        elapsed_min = ((time.time() - self._started_at) / 60.0
-                       if self._started_at else 0.0)
+        elapsed_min = ((time.monotonic() - self._started_mono) / 60.0
+                       if self._started_mono else 0.0)
         grade = waec_grade(pct) if self.exam.upper().startswith("WAEC") else ""
         scaled = ""
         if self.exam == "JAMB":

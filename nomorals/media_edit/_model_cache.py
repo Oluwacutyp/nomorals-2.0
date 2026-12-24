@@ -85,8 +85,8 @@ def _download(url: str, path: Path, *, size_mb: float = 0.0,
     lock = _lock_for(path)
     # Best-effort cross-process lock: create the lock dir atomically.
     locked = False
-    deadline = time.time() + 3600.0
-    while time.time() < deadline:
+    deadline = time.monotonic() + 3600.0
+    while time.monotonic() < deadline:
         try:
             os.makedirs(lock)
             locked = True

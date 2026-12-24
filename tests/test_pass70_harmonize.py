@@ -405,10 +405,14 @@ class GraphToolsCodingSurfaceTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.repo, True)
         self.addCleanup(shutil.rmtree, self.home, True)
         registry = ToolRegistry()
+        from nomorals.core.policy import CapabilitySet
+
+        # Owner-shaped context: the scoped registries inherit
+        # the context grant (deny-closed otherwise, wave 66).
         ctx = SimpleNamespace(
             db=None, tools=registry, memory=None, router=None,
             settings=SimpleNamespace(workspace_dir=self.repo),
-            extras={})
+            extras={}, capabilities=CapabilitySet.all())
         # The graph tools capture registry.context at register time.
         registry.context = ctx
         registry.register_builtins()

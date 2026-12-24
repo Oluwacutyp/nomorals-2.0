@@ -21,7 +21,11 @@ import io
 import logging
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+try:  # Pillow optional at import; render entry points raise
+    # an honest unavailable error without it (wave 66).
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - audit-test exercised
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 from ...media.typography import get_service, pil_font_for
 from ..errors import DocumentError
@@ -334,6 +338,10 @@ def render_slide(doc: DeckDocument, index: int, *,
     names everything on the slide the renderer did not draw
     (charts, opaque shapes, animations, gradient/picture fills).
     """
+    if Image is None:
+        raise DocumentError(
+            "Pillow unavailable: slide rendering needs PIL",
+            kind="missing_dependency")
     if width <= 0 or width > 4096:
         raise DocumentError(f"render width {width} out of range "
                             f"(1..4096)", kind="invalid_argument")

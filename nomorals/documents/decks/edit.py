@@ -26,7 +26,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-from PIL import Image as _PILImage
+try:  # Pillow is optional: only add_image's verify needs it;
+    # the deck model/editor must import without it (wave 66 —
+    # a hard import here crashed the whole media cascade via
+    # documents/__init__ when PIL was absent).
+    from PIL import Image as _PILImage
+except ImportError:  # pragma: no cover - exercised by audit test
+    _PILImage = None  # type: ignore[assignment]
 
 from ..errors import DocumentError
 from .model import DeckDocument, DeckRun, DeckSlide
@@ -509,6 +515,10 @@ class DeckEditor:
         """Embed an image (new media part + rel) and place it as a
         picture shape; returns the shape id."""
         slide = self._slide(slide_index)
+        if _PILImage is None:
+            raise DocumentError(
+                "Pillow unavailable: add_image cannot verify the "
+                "image bytes without PIL", kind="missing_dependency")
         try:
             with _PILImage.open(io.BytesIO(image_bytes)) as img:
                 img.verify()

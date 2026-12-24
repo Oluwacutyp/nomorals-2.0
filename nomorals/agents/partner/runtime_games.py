@@ -3571,10 +3571,17 @@ class RuntimeGamesMixin:
                         # it only chose buttons, so the settled
                         # spin waited the tick interval and a stale
                         # frame could overwrite it).
-                        return bool(queue_edit(
-                            chat, message_id, text,
-                            **({"buttons": buttons, "final": True}
-                               if final else {})))
+                        if queue_edit(
+                                chat, message_id, text,
+                                **({"buttons": buttons, "final": True}
+                                   if final else {})):
+                            return True
+                        # Wave 66: a refused queue (the base
+                        # adapter's stub, or a stopped queue)
+                        # falls through to the synchronous edit —
+                        # returning False here left the spin
+                        # unanimated and the settle to a fresh
+                        # send on every queue-less surface.
                     from ...social.chat.live_session import (
                         edit_session_message)
                     return bool(edit_session_message(
@@ -7415,8 +7422,8 @@ class RuntimeGamesMixin:
     def _arena_idle_research_due(self, arena) -> bool:
         """True when an idle-triggered cycle may fire (cooldown elapsed)."""
         import time
-        last = getattr(self, "_arena_idle_last", 0.0)
-        return (time.time() - last) >= self._ARENA_IDLE_COOLDOWN
+        last = getattr(self, "_arena_idle_last_mono", 0.0)
+        return (time.monotonic() - last) >= self._ARENA_IDLE_COOLDOWN
 
     def _arena_idle_research(self, arena, chat) -> None:
         """Run one arena research cycle in background; notify on completion."""
@@ -7442,7 +7449,7 @@ class RuntimeGamesMixin:
             else:
                 _notify(f"arena idle research: {result.get('error', 'no result')}")
 
-        self._arena_idle_last = time.time()
+        self._arena_idle_last_mono = time.monotonic()
         threading.Thread(target=_bg, daemon=True,
                          name="arena-idle-research").start()
 

@@ -307,7 +307,7 @@ class LocalAudioBackend(CaptchaBackend):
         return bool(audio_asr_status()["available"])
 
     def solve(self, challenge: Any) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         kind = str(getattr(challenge, "kind", "") or "")
         if kind != CaptchaKind.AUDIO_CAPTCHA:
             return SolveResult(
@@ -326,7 +326,7 @@ class LocalAudioBackend(CaptchaBackend):
         text = str(res.get("text") or "")
         return SolveResult(
             ok=bool(text), kind=kind, backend=self.name, text=text,
-            elapsed_ms=int((time.time() - started) * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
             detail=("local ASR transcript" if text else
                     "local ASR produced no transcript"))
 

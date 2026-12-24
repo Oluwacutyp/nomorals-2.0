@@ -705,7 +705,7 @@ def build_source(context: Any, root: Path, src: Path, *,
         raise SrcBuildError(f"unknown route {route!r} — "
                             "manual|gradle (or omit to auto-detect)")
     steps: list[dict[str, Any]] = []
-    started = time.time()
+    started = time.monotonic()
     if route == "manual":
         result = _manual_build(context, root, src, steps,
                                alias=alias, use_r8=use_r8)
@@ -729,7 +729,7 @@ def build_source(context: Any, root: Path, src: Path, *,
         "version_name": info.get("version_name", ""),
         "main_activity": info.get("main_activity", ""),
         "built_at": time.time(),
-        "duration_s": round(time.time() - started, 2),
+        "duration_s": round(time.monotonic() - started, 2),
         "steps": steps,
         "artifacts": artifacts,
         "output": primary["path"],

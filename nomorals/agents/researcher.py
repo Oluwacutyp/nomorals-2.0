@@ -404,7 +404,7 @@ class ResearchAgent:
 
     # ── one cycle ────────────────────────────────────────────────────────────
     def run_cycle(self, domain: str | None = None) -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         domains = self._domains()
         dom = domain or self.rng.choice(domains)
         researchers = DOMAINS[dom]
@@ -509,7 +509,7 @@ class ResearchAgent:
                 "status": ("notified-unlogged"
                            if status == "notified" and not journaled
                            else status),
-                "seconds": round(time.time() - started, 1)}
+                "seconds": round(time.monotonic() - started, 1)}
 
     # ── wave 85: the reasoning layer in the research loop ──────────────────
     def _reasoning_critique(self, topic: str, suggestion: str) -> str:

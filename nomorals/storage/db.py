@@ -292,7 +292,15 @@ def connect_hardened(
     else:
         target = Path(path).expanduser()
         if str(target.parent) not in ("", "."):
-            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                # A parent component that is a file (or otherwise
+                # uncreatable) is sqlite's "unable to open", not
+                # a leaked FileExistsError from mkdir (wave 66).
+                raise sqlite3.OperationalError(
+                    f"unable to open database file: {target} "
+                    f"(parent directory unusable: {exc})") from exc
         conn = sqlite3.connect(str(target), **kwargs)
     if row_factory is not None:
         conn.row_factory = row_factory

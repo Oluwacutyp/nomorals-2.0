@@ -519,7 +519,7 @@ class Arena:
                   notify: Callable[[str], None] | None = None,
                   surprise: bool = False,
                   seed: int | None = None) -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         anti_repeat = self._anti_repeat()
         kind = "code"
         verify = ""
@@ -572,7 +572,7 @@ class Arena:
             "ok": True, "topic": topic, "category": cat,
             "kind": kind, "verify": verify,
             "digest": digest, "pages_read": report.get("pages_read", 0),
-            "seconds": round(time.time() - started, 1),
+            "seconds": round(time.monotonic() - started, 1),
         }
         # Builder sub-agent: explicit config + power mode. Research is always
         # allowed; writing code is the power-mode part.

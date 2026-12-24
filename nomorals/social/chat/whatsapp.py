@@ -3677,7 +3677,7 @@ class WhatsAppAdapter(ChatAdapter):
                 reader = threading.Thread(target=self._reader_loop, args=(handler,),
                                           name=f"wa-{self.name}-reader", daemon=True)
                 reader.start()
-                connected_at = time.time()
+                connected_at = time.monotonic()
                 # Backoff resets only after a STABLE connection (below):
                 # resetting on connect made an instantly-dying bridge
                 # flap forever at the minimum delay.
@@ -3715,7 +3715,7 @@ class WhatsAppAdapter(ChatAdapter):
                     self._sock = None
             if self.stopped:
                 return
-            if connected_at and time.time() - connected_at >= 30.0:
+            if connected_at and time.monotonic() - connected_at >= 30.0:
                 attempt = 0  # stable connection earns a fresh ladder
             attempt += 1
             delay = _jittered_backoff(self.reconnect_delay, attempt, cap=60.0)
@@ -3723,13 +3723,13 @@ class WhatsAppAdapter(ChatAdapter):
                          delay, attempt)
             # Interruptible: an owner stop during backoff takes effect
             # now, not after up to 60s of sleep.
-            deadline = time.time() + delay
-            while not self.stopped and time.time() < deadline:
-                time.sleep(min(0.25, max(0.0, deadline - time.time())))
+            deadline = time.monotonic() + delay
+            while not self.stopped and time.monotonic() < deadline:
+                time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
 
     def wait_for_bridge(self, timeout: float = 60.0) -> bool:
-        started = time.time()
-        while time.time() - started < timeout:
+        started = time.monotonic()
+        while time.monotonic() - started < timeout:
             if self.connected.is_set():
                 return True
             if self.stopped:

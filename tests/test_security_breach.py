@@ -350,7 +350,12 @@ class EnsureJobTests(unittest.TestCase):
         job1 = ensure_breach_watch_job(sched)
         job2 = ensure_breach_watch_job(sched)
         self.assertIsNotNone(job1)
-        self.assertEqual(job1, job2)
+        # ensure_job status dict: created, then unchanged on
+        # the same row (identity by id, wave 66).
+        self.assertEqual(job1["status"], "created")
+        self.assertEqual(job2["status"], "unchanged")
+        self.assertTrue(job2["already_scheduled"])
+        self.assertEqual(job1["id"], job2["id"])
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(job1["payload"]["tool"], "__breach_watch_tick__")
 

@@ -68,18 +68,21 @@ class RegistryTests(unittest.TestCase):
         self.registry = ToolRegistry()
 
         # Slice 43: strict mode (CR-7) refuses capability-less
-        # registration. These fixtures are pure-compute stand-ins,
-        # so they take the public-tool spelling (capability="none"
-        # with read_only=True) — the tests below pin registration,
-        # schema inference and calls, not the capability.
+        # registration, and capability="none" is deny-closed at
+        # call time unless allowlisted by name
+        # (PUBLIC_CAPABILITYLESS_ALLOWLIST). These fixtures are
+        # pure-compute stand-ins, so they declare a real
+        # capability and the calls below carry the owner grant —
+        # the tests pin registration, schema inference and calls,
+        # not the capability (wave 66).
         @self.registry.register("add", description="Add two numbers.",
-                                capability="none",
+                                capability="db.write",
                                 annotations={"read_only": True})
         def add(a: int, b: int = 0) -> dict:
             return {"sum": a + b}
 
         @self.registry.register("boom", description="Always fails.",
-                                capability="none",
+                                capability="db.write",
                                 annotations={"read_only": True})
         def boom() -> dict:
             raise ToolError("intentional failure")
@@ -96,7 +99,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(schemas["add"]["description"], "Add two numbers.")
 
     def test_call_returns_the_value(self):
-        outcome = self.registry.call("add", a=2, b=3)
+        outcome = self.registry.call(
+            "add", a=2, b=3, capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value["sum"], 5)
 
@@ -105,7 +109,8 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(outcome.ok)
 
     def test_tool_exceptions_become_error_results(self):
-        outcome = self.registry.call("boom")
+        outcome = self.registry.call(
+            "boom", capabilities=CapabilitySet.all())
         self.assertFalse(outcome.ok)
         self.assertIsNotNone(outcome.error)
 
@@ -117,18 +122,19 @@ class RegistryTests(unittest.TestCase):
         registry = ToolRegistry(duplicate_mode="allow")
 
         @registry.register("add", description="Add two numbers.",
-                           capability="none",
+                           capability="db.write",
                            annotations={"read_only": True})
         def add(a: int, b: int = 0) -> dict:
             return {"sum": a + b}
 
         @registry.register("add", description="replacement",
-                           capability="none",
+                           capability="db.write",
                            annotations={"read_only": True})
         def again(a: int = 5) -> dict:
             return {"sum": a * 10}
 
-        outcome = registry.call("add", a=5)
+        outcome = registry.call(
+            "add", a=5, capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value["sum"], 50)
         descriptions = {s["name"]: s["description"] for s in registry.schemas()}
@@ -139,12 +145,13 @@ class RegistryTests(unittest.TestCase):
         # registry a second registration of the same name does
         # NOT silently overwrite; the first implementation stands.
         @self.registry.register("add", description="replacement",
-                                capability="none",
+                                capability="db.write",
                                 annotations={"read_only": True})
         def again(a: int = 5) -> dict:
             return {"sum": a * 10}
 
-        outcome = self.registry.call("add", a=5)
+        outcome = self.registry.call(
+            "add", a=5, capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value["sum"], 5)
         descriptions = {s["name"]: s["description"]
@@ -165,8 +172,10 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(allowed.ok)
 
     def test_stats_count_calls_and_denials(self):
-        self.registry.call("add", a=1)
-        self.registry.call("boom")
+        self.registry.call("add", a=1,
+                           capabilities=CapabilitySet.all())
+        self.registry.call("boom",
+                           capabilities=CapabilitySet.all())
         self.assertGreaterEqual(self.registry.stats["calls"], 2)
         self.assertGreaterEqual(self.registry.stats["errors"], 1)
 

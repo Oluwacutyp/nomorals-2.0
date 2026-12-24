@@ -135,10 +135,10 @@ class TempSmsProvider:
         driver's KV) holding already-seen message keys — a restarted
         wait resumes instead of re-reading old messages as new.
         """
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         store_key = f"sms_seen:{self.name}:{number.inbox_id or number.number}"
         seen: set[str] = set((seen_store or {}).get(store_key, ()))
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 msgs = self.get_messages(number)
             except Exception as exc:  # noqa: BLE001 - poll never crashes

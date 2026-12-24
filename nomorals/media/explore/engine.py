@@ -126,7 +126,7 @@ class SweepEngine:
         Returns the sweep report (counts + what was capped). A beat
         whose instruments all fail still produces its failed
         observations — the sweep completes and says so."""
-        started = now or time.time()
+        started_at = now or time.time()
         beat_rows = [b for b in beats if (b.get("topic") or "").strip()]
         max_beats = _cap("NM_EXPLORE_MAX_BEATS", MAX_BEATS_PER_SWEEP)
         max_results = _cap("NM_EXPLORE_MAX_RESULTS_PER_BEAT",
@@ -139,7 +139,7 @@ class SweepEngine:
             beat_rows = beat_rows[:max_beats]
         sweep_id = self.store.begin_sweep(
             trigger=trigger,
-            beats=[b["topic"] for b in beat_rows], at=started)
+            beats=[b["topic"] for b in beat_rows], at=started_at)
         totals = {"observations": 0, "failed": 0, "empty": 0, "results": 0}
         new_candidates = 0
         candidates_deferred = 0

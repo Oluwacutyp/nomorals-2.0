@@ -946,7 +946,7 @@ class LocalSliderBackend(CaptchaBackend):
         return bool(vision_status()["available"])
 
     def solve(self, challenge: Any) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         kind = str(getattr(challenge, "kind", "") or "")
         if kind not in (SLIDER_KIND, CaptchaKind.GEETEST):
             return SolveResult(
@@ -970,7 +970,7 @@ class LocalSliderBackend(CaptchaBackend):
                                               f": {exc}")
         return SolveResult(
             ok=out.ok, kind=kind, backend=self.name,
-            elapsed_ms=int((time.time() - started) * 1000),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
             detail=out.detail)
 
 

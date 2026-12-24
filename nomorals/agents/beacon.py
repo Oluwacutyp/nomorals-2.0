@@ -86,11 +86,11 @@ def build_beacon_state(runtime: Any) -> dict[str, Any]:
     line that crashes is worse than none.
     """
     brain = getattr(runtime, "brain", None)
-    started = getattr(runtime, "_started", time.time())
+    started = getattr(runtime, "_started", time.monotonic())
     state: dict[str, Any] = {
         "ts": time.time(),
         "pid": os.getpid(),
-        "uptime_s": round(time.time() - started, 1),
+        "uptime_s": round(time.monotonic() - started, 1),
         "stats": dict(getattr(runtime, "stats", {}) or {}),
         "last_reply": dict(getattr(brain, "_last_reply", {}) or {}),
         "last_error": getattr(brain, "_last_error", "") or "",

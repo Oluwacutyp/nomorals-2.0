@@ -1129,9 +1129,9 @@ class SwarmPool:
         with self._dispatch_lock:
             dispatchers = list(self._dispatchers)
             self._dispatchers = []
-        deadline = time.time() + 5.0
+        deadline = time.monotonic() + 5.0
         for t in dispatchers:
-            t.join(timeout=max(0.0, deadline - time.time()))
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
         try:
             self._executor.shutdown(wait=False)
         except Exception as e:  # noqa: BLE001 — shutdown is best-effort

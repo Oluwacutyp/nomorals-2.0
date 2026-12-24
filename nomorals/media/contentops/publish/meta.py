@@ -197,9 +197,9 @@ class MetaPublisher(InstagramConnector):
         interval_s: float,
     ) -> None:
         """Poll ``status_code`` until FINISHED; raise on ERROR/timeout."""
-        deadline = time.time() + max(30.0, timeout_s)
+        deadline = time.monotonic() + max(30.0, timeout_s)
         last = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             status = self.container_status(creation_id)
             last = status
             if status == "FINISHED":

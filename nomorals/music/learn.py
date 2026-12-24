@@ -372,7 +372,7 @@ def verify_music_skill(skill: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False,
                 "evidence": f"no runnable music recipe for {name!r} "
                             f"(kind {kind!r}) — refusing to claim it"}
-    t0 = time.time()
+    t0 = time.monotonic()
     tmp = Path(tempfile.mkdtemp(prefix="learn-music-verify-"))
     try:
         if kind == "music_variant":
@@ -407,7 +407,7 @@ def verify_music_skill(skill: dict[str, Any]) -> dict[str, Any]:
                 f"({c['detail']})" for c in check["checks"])
             evidence = (
                 f"rendered {key} ({spec.chain}) in "
-                f"{time.time() - t0:.2f}s → {run['output']}; "
+                f"{time.monotonic() - t0:.2f}s → {run['output']}; "
                 f"{detail}")
             if not check["ok"]:
                 evidence += " — REJECTED: DSP check did not pass"
@@ -445,7 +445,7 @@ def verify_music_skill(skill: dict[str, Any]) -> dict[str, Any]:
         lines = len(written.text.splitlines())
         evidence = (
             f"rendered {form} lyrics for {title!r} "
-            f"({lines} lines, {time.time() - t0:.2f}s); "
+            f"({lines} lines, {time.monotonic() - t0:.2f}s); "
             f"structural grade: {detail}")
         if not grade["ok"]:
             evidence += " — REJECTED: form grade did not pass"

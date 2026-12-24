@@ -526,7 +526,7 @@ class RepoAuditor:
     # ── the pass ─────────────────────────────────────────────
     def audit(self, root: Path, *, target_label: str,
               own_asset: bool = False) -> dict[str, Any]:
-        started = time.time()
+        started_at = time.time()
         findings: list[dict[str, Any]] = []
         notes: list[str] = []
         checks: list[str] = []
@@ -550,7 +550,7 @@ class RepoAuditor:
                 "notes": notes, "deps_checked": dep_count,
                 "advisory_source": source,
                 "commits_scanned": commits,
-                "started_at": started, "finished_at": time.time()}
+                "started_at": started_at, "finished_at": time.time()}
 
 
 def _clone(url: str, dest: Path) -> str:

@@ -364,13 +364,13 @@ class RuntimeSearchMixin:
                                   "search"))
         except Exception as exc:  # noqa: BLE001 - progress note is best-effort
             record_failure("runtime_search._control_search", exc)
-        started = time.time()
+        started = time.monotonic()
         try:
             report = SearchEngine(self.context).run(query, mode=mode,
                                                     pages=8 if mode == "deep" else 3)
         except Exception as exc:  # noqa: BLE001
             return f"search failed: {exc}"
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         text = self._format_search_report(report, query, mode, elapsed)
         return self._send_long_checked(
             chat.platform, chat, text,

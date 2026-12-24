@@ -166,9 +166,9 @@ def device_flow_token(
         on_code(info)
     else:
         print(f"Open {verification_uri} and enter code: {user_code}")
-    deadline = time.time() + min(poll_timeout, expires_in)
+    deadline = time.monotonic() + min(poll_timeout, expires_in)
     wait = interval
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         time.sleep(wait)
         token_resp = client.post_form(
             token_url,

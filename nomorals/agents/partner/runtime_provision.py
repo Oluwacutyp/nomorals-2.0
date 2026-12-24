@@ -4460,9 +4460,9 @@ class RuntimeProvisionMixin:
                 svc, target.platform):
             import hashlib
 
-            started = time.time()
+            started_at = time.time()
             digest = hashlib.sha256(target.raw.encode()).hexdigest()[:6]
-            run_id = f"{tool}-{int(started)}-{digest}"
+            run_id = f"{tool}-{int(started_at)}-{digest}"
             reason = (f"{target.platform} is under your "
                       "standing stop — it stays halted until "
                       "you start it again; nothing was done.")
@@ -4471,7 +4471,7 @@ class RuntimeProvisionMixin:
                 "tool": tool, "dry_run": False,
                 "target": target.raw,
                 "platform": target.platform,
-                "started_at": started, "finished_at": started,
+                "started_at": started_at, "finished_at": started_at,
                 "note": reason,
                 "accounts": [
                     {"account": h.id, "offset_s": 0.0, "at": 0.0,

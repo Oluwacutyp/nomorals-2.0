@@ -641,7 +641,7 @@ class ExposureScanner:
 
     # ── the battery ──────────────────────────────────────────
     def scan(self, url: str, *, own_asset: bool = False) -> dict[str, Any]:
-        started = time.time()
+        started_at = time.time()
         notes: list[str] = []
         checks_run: list[str] = []
         findings: list[dict[str, Any]] = []
@@ -663,7 +663,7 @@ class ExposureScanner:
                     "notes": [f"target unreachable: "
                               f"{landing.error or 'no response'}"],
                     "requests_made": self.fetcher.requests_made,
-                    "started_at": started,
+                    "started_at": started_at,
                     "finished_at": time.time()}
         if landing.status >= 400:
             notes.append(
@@ -731,7 +731,7 @@ class ExposureScanner:
                 "checks_run": checks_run, "findings": findings,
                 "notes": notes,
                 "requests_made": self.fetcher.requests_made,
-                "started_at": started, "finished_at": time.time()}
+                "started_at": started_at, "finished_at": time.time()}
 
 
 def scan_url(url: str, *, own_asset: bool = False,

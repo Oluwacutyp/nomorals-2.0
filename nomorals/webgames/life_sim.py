@@ -150,8 +150,8 @@ def capture_payload(account: Account, *, root: Path, slot: int,
                 if req.post_data:
                     hits.append(req.post_data)
         ctx.on("request", on_request)
-        deadline = time.time() + timeout
-        while not hits and time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while not hits and time.monotonic() < deadline:
             page.wait_for_timeout(600)
             try:
                 page.mouse.click(196, 640)     # nudge onboarding

@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-65 working tree
+- **Date:** 2026-12-24, wave-66 working tree
 - **Test files:** 2,942 (`tests/test_*.py`)
 - **Test functions:** 59,795 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,793,308 non-blank, non-comment lines across 7,026 files (1,876,791 lines in `nomorals/` across 4,041 files)
+- **Python in repo :** 2,793,554 non-blank, non-comment lines across 7,026 files (1,876,898 lines in `nomorals/` across 4,041 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-24, wave 65)
+## Campaign — current state (2026-12-24, wave 66)
 
 Status: **NOT GREEN — campaign INCOMPLETE.** Per-wave reports are no
 longer kept in the repo (git history holds them; docs budget gate
@@ -158,44 +158,47 @@ longer kept in the repo (git history holds them; docs budget gate
 the living record; update it in place, never append wave spam.
 
 Frozen-plan campaign (2,279 planned files; post-plan test files not
-yet in plan): **114/156 chunks, 1,664/2,279 files, executed 34,883,
-passed 34,035, failed 550, errors 44, skipped 254** at wave-65 slice
-(base `2a6dca5e`, clean snapshot, parallel 3, deadline 800 s, wall
-1,394 s, exit 2 INCOMPLETE). New chunks (+5): shard3-020 (291
-executed, 1 fail), shard3-021 (298, 1 fail, 11 skipped), shard4-010
-(299, 7 fails; bisected on its wave-64 timeout), shard4-011 (296,
-1 fail, 9 errors), shard5-002 (299, 3 fails); shard4-012 timed out
-at 0 executed and shard0-021 timed out again (295 executed, 1 fail)
-— both still incomplete. Failure nodes 572 -> 594 (22 new, 0 gone).
-Recorded totals carry pre-fix classes until chunks re-run: the
-wave-64 leftovers and all 22 new nodes were root-fixed in the
-wave-65 tree and verified targeted isolated (not yet re-run
-in-campaign): owner proposal approve/deny taps in a DM bypass the
-parity name-the-group remedy when the id exists in an owner queue
-(dual-scope verb; treasury motions from a DM still name the group),
-treasury card pin carries its standing Slots door, WhatsApp /menu
-groups row pin follows the help name font and the plain-words /
-groups-&-communities section keys no longer collide (`list
-plainwords` vs `list groups`), surface manifest lists the
-living-world arena menu group, proxy_rotate test calls carry
-SYS_CONFIG capabilities, abstention-gate rig runs as the owner DM
-(owner-private memories), command-matrix pins assert the parity
-private lane (DM + room pointer) instead of the ephemeral stamp,
-sudoku unlock announcement asserted in the move-return channel,
-music-ask pin carries the adaptive Home door, WhatsApp outbox
-flush stub accepts `reprobe`, renderer ladder pin carries the
-software3d rung and probes a fake rust binary (no rustup download
-in tests), apkforge A5 skips honestly by name when its toolchain
-cannot provision on an isolated host (9 errors -> 9 skips). 42
-chunks remain (shard3-022..025, shard4-012..025, shard5-003..025,
-shard0-021 timeout); next campaign must include post-plan files
-(663) and re-run fixed chunks to clear recorded failures.
+yet in plan): **120/156 chunks, 1,754/2,279 files, executed 36,830,
+passed 35,917, failed 594, errors 44, skipped 275** at wave-66 slice
+(base `c83172ae`, clean snapshot, parallel 3, deadline 800 s, wall
+1,313 s, exit 2 INCOMPLETE). New chunks (+6): shard3-022 (298
+executed, 2 fails), shard3-023 (297, passed, 20 skipped),
+shard3-024 (303, 6 fails), shard3-025 (298, passed), shard5-003
+(304, 19 fails), shard5-004 (299, 1 fail); shard4-012 timed out
+again but its bisected half recorded 148 executed / 16 fails, and
+shard0-021 timed out again (slow leaf `tests/test_infrastructure.py`,
+weight 469, 148 executed in its 484 s leaf). Failure nodes
+594 -> 638 (44 new, 0 gone). Recorded totals carry pre-fix classes
+until chunks re-run: all 44 new nodes were root-fixed in the
+wave-66 tree and verified targeted isolated (not yet re-run
+in-campaign): capability rigs carry the owner grant / real
+capability (media_edit, opportunity_hunt, pass70 graph, test_tools
+fixtures — deny-closed registry is the design, not the bug),
+media/inbox/self-improvement CLI fixtures scrub `NM_*` so the
+campaign `NM_HOME` cannot relocate their workspace, ensure_job
+pins assert created->unchanged status by id, Pillow is optional at
+import in decks edit/render/parity + videogen codegen (honest
+missing-dependency at use; the hard import crashed the media
+cascade), `connect_hardened` reports an unusable DB parent as
+sqlite `OperationalError` not leaked `FileExistsError`,
+presentation rig drives the owner self-chat (contact-DM private
+lane is correct), riddle pins carry the adaptive next-step row,
+schedule replies drop hint text beside declared buttons, hint
+guard registers the accumulated legitimate exceptions and drops
+9 stale ones, tap rig stamps origin attrs, and the slots spin
+animator (plus confirm-live sibling) falls through a refused
+queue verb to the synchronous edit instead of leaving the settle
+to a fresh send. 36 chunks remain (shard4-012..025,
+shard5-005..025, shard0-021 timeout; shard3 complete); next
+campaign must include post-plan files (663) and re-run fixed
+chunks to clear recorded failures.
 
 Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
-0 failed** fake legs (deploy handshake closed wave 64; remaining gap:
-182 duration-shaped + 1,063 unshaped time.time() sites outside
-scheduling departments, ratcheted; wave 65 migrated 299 wall
-reads to monotonic, duration 420 -> 182).
+0 failed** fake legs (deploy handshake closed wave 64; clock:
+duration-shaped time.time() sites tree-wide 420 -> 182 (wave 65)
+-> **0 (wave 66)**, wall-unshaped 1,063 -> 530 ratcheted — mostly
+SQL tuple params with no provable column; remaining gap is those
+530 unshaped sites, not proven).
 
 Docs compaction wave 62: `docs/*.md` 536 files/6.80 MB -> 111/1.049 MB;
 `docs/` 50.96 MB -> 1.354 MB (benchmark videos deleted, history keeps).

@@ -612,9 +612,9 @@ class ResearchLoop:
         whose topics all die is a real failure (``ok`` False) and
         carries its cause in ``error`` (see :meth:`_run_cycle`).
         """
-        started = time.time()
+        started_at = time.time()
         record: dict[str, Any] = {
-            "id": new_id("rlrun"), "started_at": started,
+            "id": new_id("rlrun"), "started_at": started_at,
             "ok": False, "deferred": False, "skipped_reason": "", "topics": [],
             "findings_count": 0, "claims_count": 0,
             "proposals_created": 0, "proposal_ids": [],

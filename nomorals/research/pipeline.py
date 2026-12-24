@@ -92,7 +92,7 @@ class ResearchBudget:
         self._lock = threading.Lock()
         # Optional wall-clock cap: a run that spends forever researching a
         # question is as broken as one that spends infinite money.
-        self._deadline = (time.time() + float(deadline_s)
+        self._deadline = (time.monotonic() + float(deadline_s)
                           if deadline_s is not None else None)
 
     def time_exceeded(self) -> bool:
@@ -100,7 +100,7 @@ class ResearchBudget:
         with self._lock:
             if self._deadline is None:
                 return False
-            if time.time() >= self._deadline:
+            if time.monotonic() >= self._deadline:
                 self.exhausted = True
                 return True
             return False
@@ -110,7 +110,7 @@ class ResearchBudget:
         with self._lock:
             if self._deadline is None:
                 return None
-            return max(0.0, self._deadline - time.time())
+            return max(0.0, self._deadline - time.monotonic())
 
     def charge(self, op: str, amount: float | None = None) -> bool:
         """Debit one operation. False when it would exceed the budget.
@@ -161,7 +161,7 @@ class ResearchBudget:
             # A true-up refund that brings spend back under budget
             # un-latches exhaustion; a deadline latch stays latched.
             if self._spent < self._budget and (
-                    self._deadline is None or time.time() < self._deadline):
+                    self._deadline is None or time.monotonic() < self._deadline):
                 self.exhausted = False
             return self._spent
 

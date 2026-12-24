@@ -29,6 +29,7 @@ from nomorals.media_edit import intent as intent_mod
 from nomorals.media_edit.intent import (
     AmbiguousInstructionError, parse_instruction)
 from nomorals.media_edit import videos
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 
@@ -252,9 +253,12 @@ class ToolLayerTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="mtool_"))
         self.addCleanup(shutil.rmtree, self.root, True)
         _make_image(self.root / "photo.jpg")
+        # Owner-shaped context: the registry resolves its grant
+        # from context.capabilities (deny-closed otherwise).
         context = SimpleNamespace(
             settings=SimpleNamespace(workspace_dir=str(self.root)),
-            db=None, router=None)
+            db=None, router=None,
+            capabilities=CapabilitySet.all())
         self.registry = ToolRegistry(context)
         self.registry.register_builtins()
 
@@ -365,9 +369,12 @@ class VideoJobTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="mvid_"))
         self.addCleanup(shutil.rmtree, self.root, True)
         _make_clip(self.root / "clip.mp4")
+        # Owner-shaped context: the registry resolves its grant
+        # from context.capabilities (deny-closed otherwise).
         context = SimpleNamespace(
             settings=SimpleNamespace(workspace_dir=str(self.root)),
-            db=None, router=None)
+            db=None, router=None,
+            capabilities=CapabilitySet.all())
         self.registry = ToolRegistry(context)
         self.registry.register_builtins()
 
@@ -455,7 +462,12 @@ class CLITests(unittest.TestCase):
         ws.mkdir(parents=True)
         _make_image(ws / "photo.jpg")
         _make_clip(ws / "clip.mp4", duration=6)
-        self.env = dict(os.environ, HOME=str(self.home),
+        # NM_HOME (set by the suite campaign's isolated env)
+        # would relocate the workspace away from the HOME layout
+        # this fixture builds; the CLI must see the fixture home.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("NM_")}
+        self.env.update(HOME=str(self.home),
                         PYTHONPATH=REPO_ROOT)
 
     def _nm(self, *args):

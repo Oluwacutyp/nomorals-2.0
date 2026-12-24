@@ -86,11 +86,12 @@ def min_organ_slice(settings: Any = None) -> float:
                                MIN_ORGAN_SLICE))
 
 
-def _budget_left(started: float, settings: Any = None) -> float:
+def _budget_left(started_mono: float, settings: Any = None) -> float:
+    """Seconds of cycle budget left; ``started_mono`` is monotonic."""
     budget = cycle_budget(settings)
     if budget <= 0:
         return float("inf")  # unlimited
-    return max(0.0, budget - (time.time() - started))
+    return max(0.0, budget - (time.monotonic() - started_mono))
 
 
 class IdleCoordinator:
@@ -296,8 +297,10 @@ class IdleCoordinator:
         if not self._cycle_lock.acquire(blocking=False):
             _log.debug("maintenance cycle already running — skipping")
             return
-        started = time.time()
-        cycle_id = f"cycle-{self._cycles + 1}-{int(started)}"
+        started_at = time.time()  # epoch: cycle id / ticker arg
+        started_mono = time.monotonic()  # budget/elapsed
+        self._cycle_started_mono = started_mono
+        cycle_id = f"cycle-{self._cycles + 1}-{int(started_at)}"
         self._cycles += 1
         stats: dict[str, Any] = {"cycle": cycle_id, "steps": {}}
         try:
@@ -387,7 +390,7 @@ class IdleCoordinator:
                     continue
                 try:
                     step = self._run_tick(
-                        tickers[organ], db, started,
+                        tickers[organ], db, started_at,
                         plan.get(organ,
                                  min_organ_slice(self.settings)))
                 except Exception as exc:  # noqa: BLE001 - isolate organ
@@ -423,7 +426,7 @@ class IdleCoordinator:
                 except Exception:  # noqa: BLE001 - fail-open learning
                     pass
 
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started_mono
             stats["seconds"] = round(elapsed, 1)
             _log.info("idle maintenance cycle done in %.1fs: %s",
                       elapsed, {k: v.get("ok", v.get("skipped"))
@@ -530,30 +533,38 @@ class IdleCoordinator:
     # ── per-organ ticks (each organ drains its own queue) ───────────────
 
     @staticmethod
-    def _run_tick(ticker: Any, db: Any, started: float,
+    def _run_tick(ticker: Any, db: Any, started_at: float,
                   budget: float) -> dict[str, Any]:
-        """Invoke a tick, passing ``budget`` only if it accepts it.
+        """Invoke a tick, passing ``budget``/``started_mono`` only
+        if it accepts them.
 
         Keeps the coordinator compatible with third-party or test tick
-        functions that only take ``(db, started)``.
+        functions that only take ``(db, started_at)`` (epoch).
         """
         try:
             import inspect as _inspect
             params = _inspect.signature(ticker).parameters
+            kwargs: dict[str, Any] = {}
             if "budget" in params:
-                return ticker(db, started, budget=budget)
-            return ticker(db, started)
+                kwargs["budget"] = budget
+            if "started_mono" in params:
+                kwargs["started_mono"] = getattr(
+                    getattr(ticker, "__self__", None),
+                    "_cycle_started_mono", None) or time.monotonic()
+            return ticker(db, started_at, **kwargs)
         except TypeError as exc:
             # Defensive: a tick with an incompatible signature must not
             # kill the whole cycle.
-            if "budget" in str(exc):
-                return ticker(db, started)
+            if "budget" in str(exc) or "started_mono" in str(exc):
+                return ticker(db, started_at)
             raise
 
     def _tick_research(self, db: Any, started: float,
-                       budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                       budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()
@@ -580,9 +591,11 @@ class IdleCoordinator:
         return out
 
     def _tick_wisdom(self, db: Any, started: float,
-                     budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                     budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()
@@ -601,9 +614,11 @@ class IdleCoordinator:
         return out
 
     def _tick_memory(self, db: Any, started: float,
-                     budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                     budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()
@@ -631,9 +646,11 @@ class IdleCoordinator:
         return out
 
     def _tick_presence(self, db: Any, started: float,
-                       budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                       budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()
@@ -657,9 +674,11 @@ class IdleCoordinator:
         return out
 
     def _tick_weakness(self, db: Any, started: float,
-                       budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                       budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()
@@ -677,9 +696,11 @@ class IdleCoordinator:
         return out
 
     def _tick_patterns(self, db: Any, started: float,
-                       budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
+                       budget: float = MIN_ORGAN_SLICE,
+                       started_mono: float | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started, self.settings) <= 0:
+        if not self._idle or _budget_left(started_mono if started_mono is not None
+                             else time.monotonic(), self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.monotonic()

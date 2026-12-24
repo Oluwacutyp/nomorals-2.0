@@ -198,7 +198,7 @@ def run_agent_match(game_name: str, seats: list[AgentSeat],
     from ..games import engine as engine_mod
     from ..games.players import Player
 
-    t0 = time.time()
+    t0 = time.monotonic()
     rng = random.Random(seed)
 
     class _Ctx:
@@ -284,7 +284,7 @@ def run_agent_match(game_name: str, seats: list[AgentSeat],
     _grade_match_decides(seats, winner_obj, game_name)
     return MatchResult(game=game_name, winner=winner_name,
                        transcript=transcript, moves=moves,
-                       duration_s=time.time() - t0)
+                       duration_s=time.monotonic() - t0)
 
 
 def character_seat_decider(store: Any, suggest: SuggestFn | None):

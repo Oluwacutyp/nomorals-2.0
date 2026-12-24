@@ -133,11 +133,11 @@ class UniversalLearner:
         learner never claims an unverifiable skill.  Returns a
         report dict (never raises for a bad area or a dead web).
         """
-        started = time.time()
+        started_at = time.time()
         area = str(area or "").strip()
         report: dict[str, Any] = {
             "id": "", "area": area, "module": module or "",
-            "started_at": started, "finished_at": started,
+            "started_at": started_at, "finished_at": started_at,
             "researched": 0, "extracted": 0, "learned": 0,
             "rejected": 0, "skills": [], "refused": [], "error": "",
         }

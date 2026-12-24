@@ -1339,9 +1339,9 @@ def _cmd_voice_listen(args: argparse.Namespace, context: Any) -> int:
     capture.start()
     vad = EnergyVAD(silence_ms=800)
     chunks: list[bytes] = []
-    deadline = time.time() + max(1.0, args.secs)
+    deadline = time.monotonic() + max(1.0, args.secs)
     try:
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             chunk = capture.poll(timeout=0.1)
             if chunk is None:
                 continue

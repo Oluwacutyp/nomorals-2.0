@@ -129,7 +129,7 @@ def drill(
     work_dir: str | Path | None = None,
 ) -> DrillReport:
     """Run the full restore drill for one generation. Never raises."""
-    started = time.time()
+    started_at = time.time()
     steps: list[DrillStep] = []
     backup_id = "unknown"
 
@@ -144,13 +144,13 @@ def drill(
               f"schema v{manifest.get('schema_version')}")
     except Exception as exc:  # noqa: BLE001 - step failure, not a raise
         _step("manifest_present", False, str(exc)[:300])
-        return DrillReport(backup_id, False, steps, started, time.time())
+        return DrillReport(backup_id, False, steps, started_at, time.time())
 
     blobs = Path(blobs_dir)
     problems = verify_manifest_files(blobs, manifest)
     if not _step("blobs_present_and_hash", not problems,
                  "; ".join(problems) or "all blobs present"):
-        return DrillReport(backup_id, False, steps, started, time.time())
+        return DrillReport(backup_id, False, steps, started_at, time.time())
 
     tmp = Path(work_dir) if work_dir else Path(
         tempfile.mkdtemp(prefix="nm-restore-drill-")
@@ -218,7 +218,7 @@ def drill(
                 _step("memory_backup_verify", False, str(exc)[:300])
                 all_ok = False
         overall = all_ok and all(s.ok for s in steps)
-        return DrillReport(backup_id, overall, steps, started, time.time())
+        return DrillReport(backup_id, overall, steps, started_at, time.time())
     finally:
         if work_dir is None:
             shutil.rmtree(tmp, ignore_errors=True)

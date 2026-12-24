@@ -251,8 +251,8 @@ def authorize(server_url: str, *, resource_metadata_url: str | None = None,
         if open_browser:
             with _suppress():
                 webbrowser.open(auth_url)
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
             if _CallbackHandler.result:
                 break
             time.sleep(0.2)

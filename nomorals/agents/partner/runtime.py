@@ -8126,7 +8126,7 @@ class PartnerRuntime(
             _log.debug("status beacon write failed", exc_info=True)
 
     def run(self, *, duration: float | None = None) -> None:
-        self._started = time.time()
+        self._started = time.monotonic()
         self._beacon_next = 0.0  # write one immediately at startup
         # SIGTERM (supervisor stop, `kill`, phone process kill) must take
         # the same path as Ctrl-C: the loop exits and `finally` runs
@@ -8157,8 +8157,8 @@ class PartnerRuntime(
         _log.info("partner runtime running on: %s (Ctrl-C to stop)", ",".join(started) or "none")
         try:
             if duration is not None:
-                deadline = time.time() + duration
-                while not self._stopped.is_set() and time.time() < deadline:
+                deadline = time.monotonic() + duration
+                while not self._stopped.is_set() and time.monotonic() < deadline:
                     self._tick_beacon()
                     time.sleep(0.5)
             else:
@@ -12773,9 +12773,12 @@ class PartnerRuntime(
                 # first countdown edit); a settled render
                 # (buttons=[]) is the FINAL — due now, and no
                 # stale tick may land after it.
-                return bool(queue_live_edit(
-                    chat, entry["message_id"], text, buttons=buttons,
-                    final=buttons == []))
+                if queue_live_edit(
+                        chat, entry["message_id"], text,
+                        buttons=buttons, final=buttons == []):
+                    return True
+                # Wave 66: refused queue (base stub / stopped)
+                # falls through to the synchronous edit below.
             from ...social.chat.live_session import edit_session_message
 
             return bool(edit_session_message(
@@ -19941,27 +19944,27 @@ class PartnerRuntime(
             return
         typing_on = self._typing_enabled(chat)
         tick = max(0.2, partner_cfg.typing_keepalive_seconds)
-        deadline = time.time() + partner_cfg.typing_keepalive_budget
+        deadline = time.monotonic() + partner_cfg.typing_keepalive_budget
         # One "still thinking" line in a DM when the answer is taking a long
         # time — a cold model rung needs minutes, and silence reads as
         # death (which is exactly when owners reach for Ctrl+C).
         notice_at = partner_cfg.slow_reply_notice_seconds
         noticed = False
-        started_all = time.time()
-        while not stop.is_set() and time.time() < deadline:
+        started_all = time.monotonic()
+        while not stop.is_set() and time.monotonic() < deadline:
             if (not noticed and notice_at > 0
                     and chat.kind != ChatKind.GROUP
-                    and time.time() - started_all >= notice_at):
+                    and time.monotonic() - started_all >= notice_at):
                 noticed = True
                 try:
                     self.gateway.send(chat.platform, chat,
                                       "one sec — still thinking, the model is slow right now")
                 except Exception:  # noqa: BLE001 - the notice must never kill the reply
                     _log.warning("slow-reply notice failed for %s", chat.key)
-            started = time.time()
+            started = time.monotonic()
             if typing_on and not self.gateway.typing(chat.platform, chat, seconds=tick):
                 return  # no adapter / platform down — stop, don't retry blindly
-            stop.wait(max(0.05, tick - (time.time() - started)))
+            stop.wait(max(0.05, tick - (time.monotonic() - started)))
 
     def _note_control_delivery(self) -> None:
         """Record one delivery made during this control dispatch.

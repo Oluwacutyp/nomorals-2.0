@@ -312,14 +312,14 @@ def check_one(spec: SourceSpec,
             headers["If-None-Match"] = prior.etag
         if prior.last_modified:
             headers["If-Modified-Since"] = prior.last_modified
-    started = time.time()
+    started = time.monotonic()
     try:
         result = fetch(spec.url, headers or None)
     except Exception as exc:  # noqa: BLE001 — a fetcher must never kill health
         result = FetchResult(0, b"", {}, error=str(exc)[:300])
     rec.last_checked = now
     rec.http = result.status
-    rec.ms = int((time.time() - started) * 1000)
+    rec.ms = int((time.monotonic() - started) * 1000)
     if result.error and result.status == 0:
         rec.last_error = result.error
     new_etag = result.headers.get("etag", "")

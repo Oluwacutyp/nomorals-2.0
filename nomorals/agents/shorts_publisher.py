@@ -578,7 +578,7 @@ def register(registry: Any) -> None:
                     "total": len(posts)}
         if action == "run":
             db = getattr(context, "db", None)
-            started = time.time()
+            started = time.monotonic()
             outcomes = publish_due_shorts(db=db, limit=int(limit))
             return {
                 "ok": True,
@@ -586,6 +586,6 @@ def register(registry: Any) -> None:
                 "posted": sum(1 for o in outcomes
                               if o["status"] == "posted"),
                 "outcomes": outcomes,
-                "seconds": round(time.time() - started, 2)}
+                "seconds": round(time.monotonic() - started, 2)}
         return {"ok": False,
                 "error": f"unknown action {action!r} (run | status)"}

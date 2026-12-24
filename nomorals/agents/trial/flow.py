@@ -1782,8 +1782,8 @@ class TrialFlow:
             return "no temp number stashed — grab one first: /trial sms [country]"
         number = info.get("masked") or info.get("number") or "?"
         watch_id = new_id()
-        started = time.time()
-        self._register_sms_watch(watch_id, info, chat_key, started, timeout)
+        started_at = time.time()  # epoch: persisted watch deadline
+        self._register_sms_watch(watch_id, info, chat_key, started_at, timeout)
 
         thread = threading.Thread(
             target=self._run_sms_watch,

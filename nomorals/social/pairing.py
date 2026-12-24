@@ -2263,11 +2263,11 @@ class BridgeSupervisor:
 
     def _wait_dead(self, proc: Any, timeout: float) -> bool:
         """Poll until the process exits or the budget runs out."""
-        deadline = time.time() + max(0.0, timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
         while True:
             if self._proc_dead(proc):
                 return True
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
 
@@ -2447,8 +2447,8 @@ class BridgeSupervisor:
                 sock.sendall(line.encode("utf-8"))
                 sock.settimeout(timeout)
                 buf = ""
-                deadline = time.time() + timeout
-                while time.time() < deadline:
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
                     try:
                         chunk = sock.recv(4096)
                     except TimeoutError:

@@ -644,7 +644,7 @@ class UnoGame(MultiGame):
             out.append(f"⏰ {player.name} took too long — the drawn "
                        "card stays in their hand, turn passes.")
             room.turn = self._seat_ahead(room, 1)
-            room.turn_started = time.time()
+            room.turn_started_at = time.time()
             return out
         pending = int(s.get("pending") or 0)
         if pending > 0:
@@ -660,7 +660,7 @@ class UnoGame(MultiGame):
         # no +1 follows a timeout (unlike a move), so the turn goes
         # straight to the next seat in the table direction.
         room.turn = self._seat_ahead(room, 1)
-        room.turn_started = time.time()
+        room.turn_started_at = time.time()
         return out
 
     def on_leave(self, room: Room, player: Player,

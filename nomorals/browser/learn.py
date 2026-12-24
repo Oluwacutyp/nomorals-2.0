@@ -1025,7 +1025,7 @@ def verify_webnav_skill(skill: dict[str, Any]) -> dict[str, Any]:
                 "evidence": f"no runnable webnav recipe for {name!r} "
                             f"(kind {impl.get('kind')!r}) — refusing "
                             "to claim it"}
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         recipe = Recipe.from_dict(dict(impl.get("recipe") or {}))
     except Exception as exc:  # noqa: BLE001 - a bad record refuses
@@ -1112,7 +1112,7 @@ def verify_webnav_skill(skill: dict[str, Any]) -> dict[str, Any]:
                                 f"{type(exc).__name__}: {exc}"}
         ok, detail = _judge(recipe, result,
                             expect_stop=expect_stop or None)
-        secs = time.time() - t0
+        secs = time.monotonic() - t0
         if mode == "live":
             evidence = (
                 f"LIVE replay of {recipe.name!r} in {secs:.1f}s: "

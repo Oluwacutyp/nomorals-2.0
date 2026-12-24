@@ -152,11 +152,11 @@ def backend_name() -> str:
 
 def build_report() -> dict[str, Any]:
     """What the doctor prints about the native layer."""
-    started = time.time()
+    started = time.monotonic()
     ok = available()
     return {
         "native": "c" if ok else "python",
         "verified": ok,
         "fast_algos": list(FAST_ALGOS) if ok else [],
-        "seconds": round(time.time() - started, 2),
+        "seconds": round(time.monotonic() - started, 2),
     }

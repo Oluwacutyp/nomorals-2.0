@@ -1817,7 +1817,7 @@ def _scrape_engines(client: HttpClient, image_url: str, *,
     registry this is the pre-#92 function, exactly."""
     results: dict[str, list[str]] = {}
     for name in ordered_image_engines(registry):
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             urls, kind, error_class = _scrape_one(
                 name, client, image_url, registry=registry)
@@ -1825,7 +1825,7 @@ def _scrape_engines(client: HttpClient, image_url: str, *,
             _log.debug("reverse image scrape failed for %s", name, exc_info=True)
             urls, kind, error_class = [], "failure", "network_failure"
         _record_image_outcome(registry, name, kind,
-                              time.time() - t0, error_class=error_class)
+                              time.monotonic() - t0, error_class=error_class)
         results[name] = urls or []
     return results
 

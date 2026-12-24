@@ -524,7 +524,7 @@ class SolanaRPC:
     def _report(self, ok: bool, t0: float, error_class: str = "") -> None:
         if self.on_outcome is not None:
             try:
-                self.on_outcome(ok, time.time() - t0, error_class)
+                self.on_outcome(ok, time.monotonic() - t0, error_class)
             except Exception as exc:  # noqa: BLE001 - reporting never sinks a call
                 record_failure("chain.SolanaRPC._report", exc)
 
@@ -535,7 +535,7 @@ class SolanaRPC:
     RATE_LIMIT_RETRIES = 3
 
     def call(self, method: str, params: list) -> Any:
-        t0 = time.time()
+        t0 = time.monotonic()
         attempt = 0
         try:
             while True:
@@ -593,7 +593,7 @@ class SolanaRPC:
                     self._report(False, t0, type(exc).__name__)
                     raise RPCError(f"{method}: {exc}") from exc
         finally:
-            self._budget_spent += time.time() - t0
+            self._budget_spent += time.monotonic() - t0
         if isinstance(data, dict) and data.get("error"):
             detail = _provider_error(json.dumps(data).encode())
             if detail is not None:

@@ -163,10 +163,10 @@ def get_engine(market: str = "crypto", profile: str = "default") -> Any:
         raise SentinelError(
             f"could not import the Sentinel engine ({exc}); "
             f"{_MISSING_DEPS_HINT}") from exc
-    started = time.time()
+    started = time.monotonic()
     engine = QuantumEngine(str(config_path))
     _log.info("sentinel engine ready: market=%s profile=%s (%.1fs)",
-              market, profile, time.time() - started)
+              market, profile, time.monotonic() - started)
     return engine
 
 

@@ -136,13 +136,14 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "(scheduling departments zero duration-shaped wall sites)",
        "core",
        "inventory complete and classified (core/clock.py "
-       "clock_inventory, wave 65: 8,528 sites — 3,459 monotonic, "
-       "3,637 wall-timestamp, 187 wall-datetime, 182 "
-       "duration-shaped and 1,063 wall-unshaped across 31 "
-       "non-scheduling departments); scheduling departments "
-       "(core/scheduler/anticipation) proven zero duration-shaped, "
-       "but duration-shaped time.time() sites outside them remain "
-       "skew-sensitive until migrated per department — ratcheted, "
+       "clock_inventory, wave 66: 8,537 sites — 3,686 monotonic, "
+       "4,134 wall-timestamp, 187 wall-datetime, 0 "
+       "duration-shaped tree-wide and 530 wall-unshaped); "
+       "duration/deadline/elapsed sites migrated to monotonic "
+       "or proven epoch-shaped (persisted started_at/expiry/"
+       "mtime comparisons stay wall), but 530 wall-unshaped "
+       "reads (mostly SQL tuple parameters whose column the "
+       "line shape cannot prove) remain unproven — ratcheted, "
        "not proven"),
     _c("resource_exhaustion", "bounded_queue",
        "nomorals.core.lanes",
@@ -626,8 +627,8 @@ def _p_clock() -> ProbeResult:
         classify_clock_line("t0 = time.monotonic()") == \
         [("monotonic", "monotonic")]
     # Scheduling departments: zero duration-shaped wall sites in
-    # the real tree (the remaining tree-wide duration sites are
-    # the named gap, ratcheted in tests).
+    # the real tree (wave 66: zero tree-wide; the remaining
+    # wall-unshaped reads are the named gap, ratcheted in tests).
     inv = clock_inventory(departments=SCHEDULING_DEPARTMENTS)
     duration = sum(c for cat, c in inv["by_category"].items()
                    if cat.startswith("duration_"))

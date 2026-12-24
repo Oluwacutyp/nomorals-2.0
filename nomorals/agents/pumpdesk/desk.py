@@ -164,12 +164,12 @@ class PumpDesk:
                     f"frontend source budget exhausted "
                     f"({budget:.0f}s this cycle) — the source "
                     f"degrades, the desk fails over")
-            t0 = time.time()
+            t0 = time.monotonic()
             try:
                 return _firehose._urllib_get(
                     url, headers, timeout=max(1.0, left))
             finally:
-                spent["s"] += time.time() - t0
+                spent["s"] += time.monotonic() - t0
 
         return _get
 

@@ -127,7 +127,7 @@ class EvalRunner:
 
     # ------------------------------------------------------------ running
     def run_case(self, case: dict[str, Any]) -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         messages = self.messages_for(case)
         params = SamplingParams(
             temperature=self.temperature,
@@ -174,7 +174,7 @@ class EvalRunner:
             row["score"] = round(score, 4)
             row["passed"] = passed
             row["detail"] = (row["detail"] + "; " if row["detail"] else "") + detail
-        row["seconds"] = round(time.time() - started, 2)
+        row["seconds"] = round(time.monotonic() - started, 2)
         return row
 
     def run(self, cases: list[dict[str, Any]],
