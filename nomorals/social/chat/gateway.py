@@ -2392,8 +2392,19 @@ class ChatGateway:
             adapter = self._adapter_for(chat.platform)
             verb = getattr(adapter, "send_ephemeral", None)
             if callable(verb):
+                # Wave 63: authored HTML must parse (or strip),
+                # never render raw tags in the ephemeral card.
+                eparse = "HTML" if "<" in str(text or "") else ""
                 try:
-                    out = verb(chat, actor, text)
+                    out = verb(chat, actor, text,
+                               parse_mode=eparse)
+                except TypeError:
+                    from .platforms import strip_html
+
+                    try:
+                        out = verb(chat, actor, strip_html(text))
+                    except Exception:  # noqa: BLE001 - fall to DM
+                        out = None
                 except Exception:  # noqa: BLE001 - fall to DM
                     out = None
                 if isinstance(out, dict) and out.get("ok"):

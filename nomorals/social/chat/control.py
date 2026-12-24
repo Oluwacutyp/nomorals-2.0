@@ -1133,7 +1133,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "skill": (0, 3),       # /skill [learn|upgrade <name>] — battle skills
     "title": (0, 3),       # /title [set <name>] — earnable titles
     "stats": (0, 2),       # /stats [<attr> [points]] — RPG attributes
-    "daily": (0, 0),       # /daily — today's double-XP hunt
+    "daily": (0, 2),       # /daily — today's double-XP hunt
     "mastery": (0, 1),     # /mastery [game] — per-game mastery tiers
     "gift": (0, 4),         # /gift @name <coins|gear|item> — gifting (2-step confirm)
     # easy
@@ -1713,10 +1713,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "repclear": (0, None),    # /repclear <member id> — lift a reputation restriction in this group (§32)
     "repdismiss": (0, None),  # /repdismiss <record id> — dismiss a reputation record's warnings for this group (§32)
     "gsettings": (0, None),   # /gsettings [welcome|goodbye|clean on|off|rules add|clear|flood <n>|links ...] — group settings (admins; P1)
-    "balance": (0, 0),        # /balance — your sparks + the group treasury (P2 economy)
+    "balance": (0, 2),        # /balance — your sparks + the group treasury (P2 economy)
     "tokens": (0, None),      # /tokens [transfer @member <n>|treasury <n>|reverse <entry>|verify|flags [member]|clear <member>] — the TokenEconomy transfer/admin surface (dead-things revival D-4)
-    "mine": (0, 0),           # /mine — claim mined sparks at the decaying rate (P2)
-    "work": (0, 0),           # /work — a cooldown-bound shift; pay follows engagement + level (P2)
+    "mine": (0, 2),           # /mine — claim mined sparks at the decaying rate (P2)
+    "work": (0, 2),           # /work — a cooldown-bound shift; pay follows engagement + level (P2)
     "thanks": (0, None),      # /thanks @member — thank a helpful answer; it pays +15 sparks (games-economy)
     "pay": (0, None),         # /pay @member <amount> — transfer sparks; the tax % feeds the treasury (P2)
     "gshop": (0, None),       # /gshop [buy <item>] — the group status shop (P2; 'shop' is the shop GAME)
@@ -4513,7 +4513,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, board game, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>.",
+    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, board game, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>. Not to confuse: /game arena = combat arena (the arena game), a different table from /arena.",
               "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
               "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
               "related": "/arena_home · /features /research · /game arena · /pvp"},

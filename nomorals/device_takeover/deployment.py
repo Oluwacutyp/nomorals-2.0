@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -200,7 +200,9 @@ def deploy_fanout(targets: Sequence[dict[str, Any]], *,
             tools)
 
     t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=lanes) as pool:
+    with FarmThreadPoolExecutor(max_workers=lanes,
+                                department="device_takeover",
+                                work_kind="io") as pool:
         results = list(pool.map(one, targets))
     return {"results": results, "lanes": lanes,
             "wall_ms": round((time.perf_counter() - t0) * 1000, 3),

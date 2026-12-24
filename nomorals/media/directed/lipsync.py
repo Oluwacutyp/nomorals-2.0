@@ -1,6 +1,6 @@
 """Lip sync — audio-driven lip movement on video/photo subjects.
 
-Backends (mined, see LIPSYNC_MINING.md):
+Backends (mined, see docs/MINING_INDEX.md):
 - Wav2Lip (Rudrabha/Wav2Lip fork of zdh6090/Wav2Lip): video ->
   lip-synced video. Runs on CPU (~25 fps) — no GPU needed.
   Research license (non-commercial) — noted in status.

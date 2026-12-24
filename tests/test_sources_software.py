@@ -372,7 +372,10 @@ def test_brain_tool_registered():
     reg = ToolRegistry()
     reg.register_builtins()
     assert "software_alternatives" in reg._tools
+    from nomorals.core.policy import CapabilitySet
+
     outcome = reg.call("software_alternatives", actor="test",
+                       capabilities=CapabilitySet.all(),
                        software="Adobe Photoshop",
                        license_tier="free", limit=3)
     assert outcome.ok, outcome.error

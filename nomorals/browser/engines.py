@@ -26,7 +26,7 @@ a session switch to it is refused honestly instead of
 pretending.
 
 Vendor endpoints (verified against vendor docs / official SDK
-docs, 2026-12-10; see BROWSER_MINING_NOTES.md for the full
+docs, 2026-12-10; see docs/MINING_INDEX.md for the full
 survey with sources):
 
 - AdsPower (#1 — cheapest API entry, $9/mo): local API

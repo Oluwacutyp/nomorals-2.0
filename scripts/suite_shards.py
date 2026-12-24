@@ -100,6 +100,15 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+#: Explicit weight override for meta-suites whose real cost is the
+#: nested suites they spawn, not their own def count
+#: (tests/test_infrastructure.py: 2 defs, ~467 nested tests — at
+#: weight 2 it landed in a full chunk and its bisect leaf got the
+#: 120s floor, timing out every campaign unnamed-by-budget).
+SUITE_WEIGHT_RE = re.compile(r"^#\s*nm-suite-weight:\s*(\d+)\s*$",
+                             re.MULTILINE)
+
+
 def file_weight(path: Path) -> int:
     """Weight = number of ``def test_`` in the file, minimum 1.
 
@@ -107,12 +116,18 @@ def file_weight(path: Path) -> int:
     known, bounded imbalance (recorded weights make it auditable) and far
     better than balancing raw file count. Unreadable files weigh 1 and
     will surface as collection errors in their chunk, not vanish here.
+    A ``# nm-suite-weight: N`` marker raises (never lowers) the weight
+    for meta-suites that spawn nested suites in subprocesses.
     """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return 1
-    return max(1, len(TEST_DEF_RE.findall(text)))
+    weight = max(1, len(TEST_DEF_RE.findall(text)))
+    marker = SUITE_WEIGHT_RE.search(text)
+    if marker:
+        weight = max(weight, int(marker.group(1)))
+    return weight
 
 
 def discover_files(root: Path, tests_dir: str = "tests") -> list[str]:
@@ -629,7 +644,20 @@ def run_chunk_managed(plan: Plan, chunk: ChunkPlan, out: Path,
     A fresh timeout bisects in the same invocation (deadline
     permitting). Recursion ends at single-file leaves, which
     time out by name in ``slow_files``.
+
+    Finished subchunks are resumed, not re-run (wave 63): the
+    top-level worker already reuses finished chunks, but bisected
+    leaves were re-executed on every resume — shard0-chunk021
+    burned ~340s per campaign re-running its 14 passed files to
+    reach the one timeout leaf. Same trust rule as the top level:
+    recorded passed/failed with matching files/weight only.
     """
+    if resume:
+        resumed = load_resumed(out, chunk)
+        if resumed is not None:
+            print(f"[resume] {chunk.slug}: {resumed.status} "
+                  f"executed={resumed.executed}", flush=True)
+            return resumed
     prior = _prior_status(out, chunk) if resume else ""
     if bisect_timeouts and len(chunk.files) > 1 and \
             prior in ("timeout", "error"):

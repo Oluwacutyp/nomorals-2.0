@@ -78,6 +78,7 @@ __all__ = [
     "is_group_chat_id",
     "platform_family",
     "destination_scope",
+    "group_scope_token",
     "is_own_account_surface",
     "is_bot_surface",
     "redact_phones",
@@ -471,6 +472,17 @@ def destination_scope(platform: Any, chat_id: Any) -> str:
             "@s.whatsapp.net"):
         cid = cid[: -len("@s.whatsapp.net")].split(":", 1)[0]
     return f"{family}:{cid}" if family else cid
+
+
+def group_scope_token(group_key: Any) -> str:
+    """Compact group scope for claim-button actions:
+    ``#<8 hex of sha256(group_key)>``.  A full group key in a
+    callback busts Telegram's 47-byte payload budget on long
+    quest ids / WhatsApp JIDs (wave 63); the handler resolves
+    the token against stored rooms the tapper belongs to, so
+    the token alone grants nothing."""
+    return "#" + hashlib.sha256(
+        str(group_key or "").encode()).hexdigest()[:8]
 
 
 def _normalize_event_lines(event_lines: Any) -> list[dict[str, Any]]:

@@ -207,15 +207,15 @@ def test_economy_notifications_exactly_once_aggregate(tmp_path):
     assert "Helpful Hands" in dms[0]["text"]
     assert "/daily" in dms[0]["text"]
     assert "/mine" in dms[0]["text"]
-    # plus at most ONE aggregate group summary, counts only
+    # wave 63: personally reached -> no aggregate echo
     group = [m for m in send.sent if m["chat"].endswith("-100111")]
-    assert len(group) == 1 and "Ada" not in group[0]["text"]
+    assert group == []
     # second pass (another surface/process sharing the ledger):
     # stamps + ledger agree — nothing re-sends
     second = run_economy_claim_tick_once(
         surface=surface, now=NOW + 60, send=send,
         notification_ledger=ledger)
-    assert second["auto_claimed"] == 0 and len(send.sent) == 2
+    assert second["auto_claimed"] == 0 and len(send.sent) == 1
 
 
 def test_economy_event_delivered_elsewhere_drops_out(tmp_path):
@@ -223,8 +223,12 @@ def test_economy_event_delivered_elsewhere_drops_out(tmp_path):
     ledger = NotificationLedger(None)
     person = surface.economy_claimants(G)[0]
     # Another surface already delivered today's daily nudge.
+    from nomorals.community.economy_jobs import claim_person_key
+
     claim = ledger.claim(
-        person=f"economy:telegram:-100111:{person['person_key']}",
+        person=("economy:telegram:-100111:"
+                + claim_person_key("telegram-bot",
+                                   person["dm_id"])),
         event_key=(f"id:economy:telegram:-100111:nudge:daily:"
                    f"{time.strftime('%Y-%m-%d', time.gmtime(NOW))}"),
         notification_class="sparks", surface="telegram-personal",
@@ -255,11 +259,12 @@ def test_economy_failed_dm_opens_one_failover(tmp_path):
     second = run_economy_claim_tick_once(
         surface=surface, now=NOW + 60, send=good,
         notification_ledger=ledger)
-    assert second["dm_nudged"] == 1 and len(good.sent) == 2
+    # failover DM delivered; aggregate suppressed (covered)
+    assert second["dm_nudged"] == 1 and len(good.sent) == 1
     third = run_economy_claim_tick_once(
         surface=surface, now=NOW + 120, send=good,
         notification_ledger=ledger)
-    assert third["dm_nudged"] == 0 and len(good.sent) == 2
+    assert third["dm_nudged"] == 0 and len(good.sent) == 1
 
 
 def test_economy_no_phone_bot_self_spam(tmp_path):

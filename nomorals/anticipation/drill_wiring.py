@@ -517,6 +517,9 @@ def _p_stale_state() -> ProbeResult:
 def _lane_executor(**kw):
     from ..core.lanes import PriorityLaneExecutor
     kw.setdefault("farm", False)
+    # Drill probes are generic callables: honest unknown, declared
+    # at the passthrough door (wave-22 census shape).
+    kw.setdefault("work_kind", "unknown")
     kw.setdefault("workers", 2)
     kw.setdefault("interactive_reserve", 1)
     return PriorityLaneExecutor(**kw)

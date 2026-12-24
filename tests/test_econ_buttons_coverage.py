@@ -498,8 +498,15 @@ def test_quests_empty_list_carries_my_balance_only(tmp_path):
                            text="hi")
     out = rt._control_quests("", _msg())
     assert not isinstance(out, str), out
-    assert _cmds(out) == ["quests claim welcome_say_hello",
-                          "balance"], out
+    # wave 63: claim/balance actions carry the group scope
+    # token so they also claim from DM/ephemeral cards
+    from nomorals.social.chat.notification_ledger import (
+        group_scope_token)
+
+    token = group_scope_token(KEY)
+    assert _cmds(out) == [
+        f"quests claim welcome_say_hello {token}",
+        f"balance {token}"], out
 
 
 def test_quests_complete_carries_claim_button(tmp_path):
@@ -509,7 +516,8 @@ def test_quests_complete_carries_claim_button(tmp_path):
     surface.economy.record_activity(KEY, "55", "invite_joined")
     out = rt._control_quests("", _msg())
     assert not isinstance(out, str), out
-    assert "quests claim invite_1" in _cmds(out), out
+    assert any(c.startswith("quests claim invite_1 #")
+               for c in _cmds(out)), out
     assert "🎁 Claim: Bring a Friend" in _labels(out), out
 
 

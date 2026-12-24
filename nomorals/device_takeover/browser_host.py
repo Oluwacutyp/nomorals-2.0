@@ -63,7 +63,7 @@ import re
 import secrets as _secrets
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -1514,7 +1514,9 @@ class BrowserHost:
 
         workers = min(self.sizing["parallel_workers"],
                       max(1, len(by_tab)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with FarmThreadPoolExecutor(max_workers=workers,
+                                    department="device_takeover",
+                                    work_kind="io") as pool:
             list(pool.map(lambda kv: run_tab(kv[0], kv[1]),
                            by_tab.items()))
         return [r or {"ok": False, "error": "not run"}

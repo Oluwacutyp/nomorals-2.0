@@ -3521,7 +3521,12 @@ class Arena:
             member = str(intent.get("member") or "group")
             scope = str(intent.get("tenant") or tenant or "")
             person = f"{scope}:{member}" if scope else member
-            raw_key = str(intent.get("event_key") or "")
+            # Wave 63 sibling audit: some producers name the
+            # event identity "key" (market news) — ignoring it
+            # claimed every such notice under event_key="" and
+            # distinct events were dropped after the first.
+            raw_key = str(intent.get("event_key")
+                          or intent.get("key") or "")
             event_key = (f"{scope}:{raw_key}"
                          if scope and raw_key else raw_key)
             claim = ledger.claim(

@@ -549,6 +549,16 @@ def register(registry: Any) -> None:
             "enable | disable | proposals."
         ),
         capability=Capability.NET_OUT,
+        # Only tick mines the network. Status/proposals/survey read
+        # local state; ensure/enable/disable write the job ledger —
+        # a read must never demand the network grant.
+        action_capabilities={"tick": Capability.NET_OUT,
+                             "status": Capability.FS_READ,
+                             "proposals": Capability.FS_READ,
+                             "survey": Capability.FS_READ,
+                             "ensure": Capability.SCHED_WRITE,
+                             "enable": Capability.SCHED_WRITE,
+                             "disable": Capability.SCHED_WRITE},
         parameters={
             "action": "str — tick | status | survey | ensure | enable | "
                       "disable | proposals (default status)",

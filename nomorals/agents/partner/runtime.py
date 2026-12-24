@@ -13678,8 +13678,27 @@ class PartnerRuntime(
                         or {}).get(message.chat.platform)
             _verb = getattr(_adapter, "send_ephemeral", None)
             if _uid and callable(_verb):
+                # Wave 63: parse authored HTML + carry buttons;
+                # a verb that cannot take them gets stripped
+                # text + action lines, never raw tags.
                 try:
-                    _out = _verb(message.chat, _uid, text)
+                    _out = _verb(message.chat, _uid, text,
+                                 parse_mode=parse_mode,
+                                 buttons=btn_rows)
+                except TypeError:
+                    from ...social.chat.platforms import (
+                        strip_html)
+                    from ...social.chat.tgbot_buttons import (
+                        append_action_lines)
+
+                    try:
+                        _out = _verb(
+                            message.chat, _uid,
+                            append_action_lines(
+                                strip_html(text), btn_rows,
+                                message.chat.platform))
+                    except Exception:  # noqa: BLE001
+                        _out = None
                 except Exception:  # noqa: BLE001 - fall to DM
                     _out = None
                 if isinstance(_out, dict) and _out.get("ok"):
@@ -16014,13 +16033,13 @@ class PartnerRuntime(
             # Sensitive public kind: the central private-reply stamp
             # above (private_reply_required) already marked a group
             # ask for ephemeral/DM delivery — never silently public.
-            return self._control_balance(message)
+            return self._control_balance(message, command.tail)
 
         if kind == "mine":
-            return self._control_mine(message)
+            return self._control_mine(message, command.tail)
 
         if kind == "work":
-            return self._control_work(message)
+            return self._control_work(message, command.tail)
 
         if kind == "thanks":
             return self._control_thanks(command.tail, message)
@@ -16087,9 +16106,15 @@ class PartnerRuntime(
         # treasury approvals); everywhere else the existing
         # owners of those names (arena daily, game slots,
         # proposal approvals) keep them — fall through untouched.
-        if kind == "daily" \
-                and self._group_key_or_none(message) is not None:
-            return self._control_group_daily(message)
+        if kind == "daily" and (
+                self._group_key_or_none(message) is not None
+                or self._scoped_group_tail(command.tail)[1]):
+            # Bare /daily in a group is the economy faucet; a
+            # group-scoped /daily tapped in DM claims that
+            # group's daily (wave 63) instead of falling to
+            # the arena hunt.
+            return self._control_group_daily(
+                message, command.tail)
 
         if kind == "rob":
             return self._control_rob(command.tail, message)

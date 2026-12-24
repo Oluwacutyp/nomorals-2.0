@@ -104,23 +104,33 @@ def bridge_binary_name(os_name: str | None = None) -> str:
 
 def bridge_binary_path(repo_root: str | Path | None = None,
                        os_name: str | None = None) -> Path:
-    """``<repo>/bridge/bin/<binary>`` — the Go bridge ships as
-    ONE self-contained program per platform, committed in the
-    repo: no Node, no npm, no install step, nothing to resolve
-    at runtime beyond "the file is there and it runs"."""
+    """``<repo>/bridge/bin/<binary>`` — the Go bridge is ONE
+    self-contained program per platform.  Wave 63: it is no
+    longer committed to git (~64 MB of binaries); Devon provisions
+    it into this same path from the sha256-pinned GitHub Release
+    artifact or by building from source
+    (``nomorals.bridge_artifacts``)."""
     root = Path(repo_root) if repo_root is not None else Path(
         __file__).resolve().parents[2]
     return root / "bridge" / "bin" / bridge_binary_name(os_name)
 
 
-def _binary_missing_message(binary: str | Path) -> str:
+def _binary_missing_message(binary: str | Path,
+                            attempts: list[str] | None = None) -> str:
+    tried = ""
+    if attempts:
+        tried = (" Devon already tried to provision it: "
+                 + "; ".join(attempts) + ".")
     return (
         "WhatsApp pairing is unavailable on this machine: the "
-        f"bridge program is missing ({binary}) — it ships "
-        "inside Devon as one self-contained file (no Node.js, "
-        "no npm, nothing to install). Restore bridge/bin/ "
-        "(re-pull the repo) and run /pair again. Telegram "
-        "pairing does not need the bridge and still works.")
+        f"bridge program is missing ({binary}). It is one "
+        "self-contained file, provisioned from the pinned "
+        "release artifact or built from source — it no longer "
+        "ships inside the git repo, so re-pulling will not "
+        f"restore it.{tried} One command on this host: "
+        "bridge/fetch.sh (Windows: bridge\\fetch.bat), then "
+        "/pair again. Telegram pairing does not need the "
+        "bridge and still works.")
 
 
 def _binary_probe_failed_message(binary: str | Path,
@@ -129,9 +139,10 @@ def _binary_probe_failed_message(binary: str | Path,
         "WhatsApp pairing is unavailable on this machine: the "
         f"bridge program exists but does not run here "
         f"({detail}) — {binary}. It is one self-contained file; "
-        "if it was damaged in transit, re-pull the repo and run "
-        "/pair again. Telegram pairing does not need the bridge "
-        "and still works.")
+        "if it was damaged, delete it and run bridge/fetch.sh "
+        "(Windows: bridge\\fetch.bat) to fetch the verified "
+        "release artifact, then /pair again. Telegram pairing "
+        "does not need the bridge and still works.")
 
 
 def _default_probe_runner(binary: str) -> tuple[int, str]:
@@ -1342,6 +1353,8 @@ class BridgeSupervisor:
                  engine: str | None = None,
                  binary_resolver: Callable[[], str | None] | None
                  = None,
+                 artifact_provisioner: Callable[[], Any] | None
+                 = None,
                  probe_runner: Callable[..., tuple[int, str]]
                  | None = None,
                  process_inspector: Any = None) -> None:
@@ -1394,6 +1407,16 @@ class BridgeSupervisor:
         # message from then on.
         self._provision_tried = False
         self._provision_attempts: list[str] = []
+        # Wave 63: the Go binary is a release artifact, not a
+        # committed file.  One provisioning attempt (fetch the
+        # sha256-pinned artifact, else build) per supervisor per
+        # missing state — the same contract as node provisioning.
+        # An injected artifact_provisioner opts in explicitly (the
+        # test seam); production is default spawn + default
+        # binary resolution.
+        self._artifact_provisioner = artifact_provisioner
+        self._artifact_tried = False
+        self._artifact_attempts: list[str] = []
 
     # ── node + launch preflight ─────────────────────────────────────
     def _provisioning_applies(self) -> bool:
@@ -1475,18 +1498,54 @@ class BridgeSupervisor:
             "leaving a node Devon can find"]
 
     # ── go rung: the bridge program ──────────────────────────────
+    def _provision_bridge_artifact(self) -> None:
+        """Wave 63: missing Go binary → Devon provisions it once
+        (pinned release fetch → build from source → setup card
+        attempts recorded for the failure message).  Never over
+        an injected binary_resolver (that stages the machine);
+        an injected artifact_provisioner opts in explicitly."""
+        if self._artifact_tried:
+            return
+        if self._artifact_provisioner is None and not (
+                self._spawn_is_default
+                and self._binary_resolver is None):
+            return
+        self._artifact_tried = True
+        try:
+            if self._artifact_provisioner is not None:
+                report = self._artifact_provisioner()
+            else:
+                from ..bridge_artifacts import ensure_artifact
+                report = ensure_artifact("whatsapp")
+            steps = getattr(report, "steps", None) or []
+            self._artifact_attempts = [str(s) for s in steps] or [
+                f"{getattr(report, 'action', 'provision')}: "
+                f"{getattr(report, 'detail', '')}"]
+        except Exception as exc:  # noqa: BLE001 - recorded, not raised
+            self._artifact_attempts = [
+                f"artifact provisioning failed "
+                f"({type(exc).__name__}: {exc})"]
+
     def resolve_bridge_binary(self) -> str | None:
         """The bridge program launches will use — re-checked on
         every call while missing (restoring bridge/bin/ fixes
         /pair without restarting Devon), cached once found:
-        the same resolution contract the node ladder has."""
+        the same resolution contract the node ladder has.
+        Wave 63: a miss first triggers one self-provisioning
+        attempt (release fetch / build) before giving up."""
         if self._binary_cache:
             return self._binary_cache
         if self._binary_resolver is not None:
             found = self._binary_resolver()
+            if not found and self._artifact_provisioner is not None:
+                self._provision_bridge_artifact()
+                found = self._binary_resolver()
         else:
             path = bridge_binary_path()
             found = str(path) if path.is_file() else None
+            if not found:
+                self._provision_bridge_artifact()
+                found = str(path) if path.is_file() else None
         if found:
             self._binary_cache = str(found)
             return self._binary_cache
@@ -1515,9 +1574,9 @@ class BridgeSupervisor:
     def _require_launchable_go(self) -> str:
         """The bridge program argv[0] for a Go launch, or
         PairingUnavailable naming the true blocker: the program
-        is missing, or it exists but does not run here.  No
-        install step exists to attempt — the binary IS the
-        provisioning.  With an injected spawn and no binary
+        is missing (after one wave-63 self-provisioning attempt:
+        pinned release fetch, else build), or it exists but does
+        not run here.  With an injected spawn and no binary
         resolver the caller owns the process layer (the test
         seam): the staged bridge_path stands in as argv[0]."""
         binary = self.resolve_bridge_binary()
@@ -1525,12 +1584,12 @@ class BridgeSupervisor:
             if not self._spawn_is_default \
                     and self._binary_resolver is None:
                 return str(self.bridge_path)
-            raise PairingUnavailable(
-                _binary_missing_message(bridge_binary_path()))
+            raise PairingUnavailable(_binary_missing_message(
+                bridge_binary_path(), self._artifact_attempts))
         if self._spawn_is_default \
                 and not Path(binary).is_file():
-            raise PairingUnavailable(
-                _binary_missing_message(binary))
+            raise PairingUnavailable(_binary_missing_message(
+                binary, self._artifact_attempts))
         if not self._probe_binary(binary):
             raise PairingUnavailable(_binary_probe_failed_message(
                 binary, self._binary_probe_detail))

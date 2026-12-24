@@ -13,7 +13,7 @@ import json
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor
 from typing import Any, Callable, Optional, Sequence
 
 from .devices import (CAPABILITIES, DeviceKind, OSKind,
@@ -170,7 +170,10 @@ def parallel_map(items: Sequence[Any], fn: Callable[[Any], Any], *,
     if not items:
         return []
     lanes = max(2, min(sizing_for(kind, profile).lanes, len(items)))
-    with ThreadPoolExecutor(max_workers=lanes) as pool:
+    # Generic door: caller-supplied fn, physics unknowable here.
+    with FarmThreadPoolExecutor(max_workers=lanes,
+                                department="device_takeover",
+                                work_kind="unknown") as pool:
         return list(pool.map(fn, items))
 
 

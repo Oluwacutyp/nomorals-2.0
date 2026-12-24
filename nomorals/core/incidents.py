@@ -4,7 +4,7 @@ Every failure is recorded with a *structural* signature — (exception type,
 subsystem, code location) — never the message text. Two incidents with the
 same signature are the same incident wearing different clothes.
 
-Three mined rules govern this module (see ERROR_MINING.md):
+Three mined rules govern this module (see docs/MINING_INDEX.md):
 
 1. Index failures by structure, not vocabulary.
 2. Filter memory at recall, not at write — record everything, rank on read.

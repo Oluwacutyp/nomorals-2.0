@@ -589,7 +589,10 @@ class AmbitiousGamesTests(unittest.TestCase):
     def test_world_town_grows_and_persists(self):
         self.engine.start("telegram:1", "world", ADA)
         msgs: list[str] = []
-        for action in ("farm", "mine", "build shed", "farm", "rest"):
+        # Build first: starting resources always afford the shed;
+        # farm/mine first lets a random early event drain gold/food
+        # below cost and the town never grows (flaky by seed).
+        for action in ("build shed", "farm", "mine", "farm", "rest"):
             msgs.extend(self.engine.move("telegram:1", action, ADA))
         room = self.engine.live("telegram:1")
         self.assertIsNotNone(room, "the town never ends")

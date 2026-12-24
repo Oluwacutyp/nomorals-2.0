@@ -633,8 +633,8 @@ def style_block(prompt_budget_tokens: int = 0) -> dict[str, Any]:
 # ── mined style system: dynamic, per-chat, no tone presets ─────────────────
 # Replaces the old VOICE_THEMES preset table (removed 2026-10-17: named
 # tone presets are invented voice, not mined voice). Everything below is
-# derived from three real sources — see STYLE_MINING.md at the repo root
-# for the full mining log with counts and citations:
+# derived from three real sources — see docs/MINING_INDEX.md
+# for the full mining log in git history, with counts and citations:
 #
 # 1. Devon's OWN code (nomorals/social/chat/style.py, tgbot_buttons.py,
 #    action_footers.py, telegram_menu.py): emoji section headers, <code>

@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-62 working tree
-- **Test files:** 2,937 (`tests/test_*.py`)
-- **Test functions:** 59,733 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-63 working tree
+- **Test files:** 2,939 (`tests/test_*.py`)
+- **Test functions:** 59,764 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,789,397 non-blank, non-comment lines across 7,018 files (1,874,227 lines in `nomorals/` across 4,038 files)
+- **Python in repo :** 2,791,227 non-blank, non-comment lines across 7,021 files (1,875,316 lines in `nomorals/` across 4,039 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-24, wave 62)
+## Campaign — current state (2026-12-24, wave 63)
 
 Status: **NOT GREEN — campaign INCOMPLETE.** Per-wave reports are no
 longer kept in the repo (git history holds them; docs budget gate
@@ -158,16 +158,29 @@ longer kept in the repo (git history holds them; docs budget gate
 the living record; update it in place, never append wave spam.
 
 Frozen-plan campaign (2,279 planned files; post-plan test files not
-yet in plan): **99/156 chunks, 1,443/2,279 files, executed 30,420,
-passed 29,681, failed 506, errors 28, skipped 205** at wave-62 slice
-(base `fa29211b`, wall 763 s, 0 new chunks — slice re-ran 3 failed
-chunks clean + timeout bisect; 38 failures cleared in-record, 0 new).
-Recorded totals carry pre-fix classes until chunks re-run: wave-61
-queue of 22 root-fixed in wave-62 tree (speedtest SSRF/tmp, phone
-osint optional-stack, routing stub, narration/games pins, WA group
-help). 57 chunks remain incl. `test_infrastructure.py` timeout leaf
-(0 executed alone); next campaign must include post-plan files and
-budget the timeout leaf + slow shard3 chunks or advance 0 again.
+yet in plan): **104/156 chunks, 1,518/2,279 files, executed 31,886,
+passed 31,139, failed 507, errors 28, skipped 212** at wave-63 slice
+(base `8a8ac559`, parallel 3, deadline 600 s, wall 833 s, exit 2
+INCOMPLETE). New chunks: shard3-016/017, shard4-006/007,
+shard5-000 (+5); shard4-005 re-ran on weight drift (16 fails -> 1);
+shard0-021 timed out again on the `test_infrastructure.py` leaf.
+Recorded totals carry pre-fix classes until chunks re-run: the 17
+failures in this slice's chunks were root-fixed in the wave-63 tree
+and verified targeted (not yet re-run in-campaign): provider-key
+missing boots model-less instead of bricking (strict mode still
+hard-fails), arena_researcher per-action capabilities, owner-grant
+fixtures for deny-closed registry, WA group rig verified-absent
+stamp + redirect wording, work-kind declarations for
+anticipation/browser_fleet/device_takeover pools, `/game arena`
+named in arena help, town build-first RNG flake, studio CR-10 Err
+pins. Runner root-fixes: finished bisect subchunks resume instead
+of re-running (~340 s/campaign on shard0-021 alone), and
+`# nm-suite-weight:` marker so the infrastructure meta-suite
+(2 defs, ~467 nested tests) carries honest weight instead of
+hiding in a chunk at the 120 s leaf floor. 52 chunks remain
+(shard3-018..025, shard4-008..025, shard5-001..025, shard0-021
+timeout); next campaign must include post-plan files (~658) and
+re-run this slice's fixed chunks to clear their recorded failures.
 
 Drill guards: 27 mechanisms, **25 proven / 2 proven-with-gap /
 0 failed** fake legs (gaps: clock call-site inventory, all-components
@@ -181,7 +194,7 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,733 test functions / 2,937 test files; commands 1015
+Census 59,764 test functions / 2,939 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

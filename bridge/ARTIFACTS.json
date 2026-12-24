@@ -1,0 +1,42 @@
+{
+  "artifacts": {
+    "desktop-bridge-linux": {
+      "arch": "amd64",
+      "bridge": "desktop",
+      "platform": "linux",
+      "sha256": "4e5edba50678c43f90984d9b8a3be3910517a6fb067fc028741b04b10a346f13",
+      "size": 5561363
+    },
+    "desktop-bridge.exe": {
+      "arch": "amd64",
+      "bridge": "desktop",
+      "platform": "windows",
+      "sha256": "b1ac4151dfdd986f144343c5159f3ea8e6a571449bcccabc00538acc9a46d370",
+      "size": 4963328
+    },
+    "whatsapp-bridge-linux": {
+      "arch": "amd64",
+      "bridge": "whatsapp",
+      "platform": "linux",
+      "sha256": "fb54f6ea3f7ac9169c99b92aa1ef31fd00aa38b8b901e761d39e372f363c47cf",
+      "size": 27827771
+    },
+    "whatsapp-bridge.exe": {
+      "arch": "amd64",
+      "bridge": "whatsapp",
+      "platform": "windows",
+      "sha256": "e9c9fa1ac74cca108092a288df8deb8bfaee5650cb80946787ff1aefe6827e3f",
+      "size": 27980800
+    }
+  },
+  "notes": "Wave 63: pins for the last git-committed bridge binaries, so the first GitHub Release can carry exactly these bytes and owner hosts fetch-verify them. The WhatsApp pair is STALE (built 2026-11-23, commit 99fb54ce, no wave-49 source stamp) - prefer rebuild + repin before publishing; publish these only as a labelled continuity release. Binaries are no longer tracked in git; see docs/BRIDGE_RELEASE_ARTIFACTS.md.",
+  "repo": "Oluwacutyp/nomorals-2.0",
+  "schema": 1,
+  "sources_hash_at_pin": {
+    "desktop": "69a9e30c3fce0b932172803c421e34018391dd7361f59a1ab0391bf90f4d25f9",
+    "whatsapp": "03dbe691003dbef2e76fa49a10614be568de4b7dca1a071b37ff9b8857e320eb"
+  },
+  "stale_pin": true,
+  "status": "unpublished",
+  "tag": "bridge-2026.12.24.1"
+}

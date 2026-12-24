@@ -119,12 +119,12 @@ SPARSE_EXCLUDES: tuple[str, ...] = (
     "docs", "tests", "examples", "evidence", "training",
 )
 #: Sparse-checkout patterns (non-cone): root files + every runtime
-#: tree, minus the excludes above and root mining notes / videos.
+#: tree, minus the excludes above and videos. (Root mining
+#: notes no longer exist; see docs/MINING_INDEX.md.)
 SPARSE_INCLUDES: tuple[str, ...] = (
     "/*",
     "!/docs/", "!/tests/", "!/examples/", "!/evidence/",
     "!/training/",
-    "!/*_MINING.md", "!/*_MINING_NOTES.md",
     "!/**/*.mp4", "!/**/*.mov", "!/**/*.webm",
 )
 

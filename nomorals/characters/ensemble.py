@@ -4,7 +4,7 @@ Podcast episodes, room discussions, roundtables. Characters talk to
 each other (not just the brain), react, disagree, build on each other's
 points. The brain can host, participate, or just direct.
 
-Mining gold (see CHARACTERS_SWEEP_MINING.md):
+Mining gold (see docs/MINING_INDEX.md):
 - Façade (Mateas & Stern): the DRAMA MANAGER — an invisible agent that
   watches the scene's energy and proactively steers beats. Scenes here
   used to be pure round-robin; now a DramaDirector watches energy,

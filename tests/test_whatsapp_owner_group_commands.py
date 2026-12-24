@@ -274,6 +274,13 @@ def rig():
             return SimpleNamespace(ok=True)
 
     runtime = PartnerRuntime(context, gateway=_Gateway())
+    # Unclaimed room, bot VERIFIED absent (the probe's stamp): with
+    # presence unproven, command arbitration defers 8s waiting for
+    # a bot answer that cannot come (exactly-once law) — this rig
+    # models the room after the probe, where the owner-account
+    # surface handles at once.
+    runtime._group_surface().note_bot_presence(
+        f"whatsapp:{GROUP_JID}", False)
     yield runtime, sends, bridge
     try:
         runtime.stop()
@@ -353,7 +360,7 @@ def test_stranger_owner_only_command_in_unclaimed_group_redirects(rig):
     runtime, sends, bridge = rig
     runtime._process_inner(_member_msg("/status"))
     assert len(sends) == 1
-    assert "owner-only" in sends[0]
+    assert "just for the owner" in sends[0]
     # no moderation verb executed (a roster read by the group
     # surface while observing the room is not an execution)
     assert bridge.by_cmd("group_members_update") == []

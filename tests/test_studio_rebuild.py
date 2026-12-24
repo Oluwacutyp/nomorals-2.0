@@ -89,8 +89,13 @@ class TestStudioToolsRegistered:
     def test_studio_tools_in_registry(self):
         from nomorals.tools.registry import ToolRegistry
 
+        from nomorals.core.policy import CapabilitySet
+
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
+            # Owner grant, as production carries: a bare registry
+            # with no capabilities is deny-closed by design.
+            capabilities = CapabilitySet.all()
 
         reg = ToolRegistry(context=FakeContext()).register_builtins()
         expected = [
@@ -109,8 +114,13 @@ class TestStudioToolsRegistered:
     def test_timeline_new(self):
         from nomorals.tools.registry import ToolRegistry
 
+        from nomorals.core.policy import CapabilitySet
+
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
+            # Owner grant, as production carries: a bare registry
+            # with no capabilities is deny-closed by design.
+            capabilities = CapabilitySet.all()
 
         reg = ToolRegistry(context=FakeContext()).register_builtins()
         out = reg.call("studio_timeline_new", name="test")
@@ -122,25 +132,37 @@ class TestStudioToolsRegistered:
     def test_keyframe_tool_bad_key(self):
         from nomorals.tools.registry import ToolRegistry
 
+        from nomorals.core.policy import CapabilitySet
+
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
+            # Owner grant, as production carries: a bare registry
+            # with no capabilities is deny-closed by design.
+            capabilities = CapabilitySet.all()
 
         reg = ToolRegistry(context=FakeContext()).register_builtins()
         out = reg.call("studio_keyframe", clip_id="c", effect="e",
                        param="p", keys=["badkey"])
-        assert out.ok
-        assert out.value["ok"] is False
+        # CR-10 dict protocol: {"ok": False, "reason": ...} becomes
+        # a typed Err carrying the reason, never a wrapped success.
+        assert not out.ok
+        assert "bad key" in str(out.error)
 
     def test_look_unknown(self):
         from nomorals.tools.registry import ToolRegistry
 
+        from nomorals.core.policy import CapabilitySet
+
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
+            # Owner grant, as production carries: a bare registry
+            # with no capabilities is deny-closed by design.
+            capabilities = CapabilitySet.all()
 
         reg = ToolRegistry(context=FakeContext()).register_builtins()
         out = reg.call("studio_look", path="/nonexistent.mp4", look="nope")
-        assert out.ok
-        assert out.value["ok"] is False
+        assert not out.ok
+        assert "unknown look" in str(out.error)
 
 
 class TestColorLooks:

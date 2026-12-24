@@ -10,6 +10,12 @@ concurrently (bounded workers; failure report stays in SUITES
 order) — serially this meta-suite alone ate a whole suite-campaign
 chunk budget and timed out unnamed (wave 49).
 """
+# nm-suite-weight: 469
+# ^ Campaign weight (scripts/suite_shards.py): this file has 2 defs
+# but spawns the 26 suites below (~467 nested tests). At weight 2
+# it hid in a full chunk and its bisect leaf got the 120s floor,
+# timing out every campaign (wave 63). Keep >= nested def count;
+# test_every_suite_file_exists pins that.
 from __future__ import annotations
 
 import os
@@ -62,6 +68,24 @@ class TestInfrastructureMeta(unittest.TestCase):
         missing = [name for name in SUITES
                    if not os.path.isfile(os.path.join(here, name))]
         self.assertEqual(missing, [], f"meta-suite lists missing files: {missing}")
+        # The campaign weight marker must cover the nested suites'
+        # real def count, or this file hides in a chunk again.
+        import re
+
+        nested = 0
+        for name in SUITES:
+            with open(os.path.join(here, name),
+                      encoding="utf-8", errors="replace") as fh:
+                nested += len(re.findall(
+                    r"^\s*(?:async\s+)?def\s+test_", fh.read(),
+                    re.MULTILINE))
+        with open(os.path.abspath(__file__), encoding="utf-8") as fh:
+            marker = re.search(r"^#\s*nm-suite-weight:\s*(\d+)\s*$",
+                               fh.read(), re.MULTILINE)
+        self.assertIsNotNone(marker, "nm-suite-weight marker missing")
+        self.assertGreaterEqual(
+            int(marker.group(1)), nested,
+            f"nm-suite-weight {marker.group(1)} < nested defs {nested}")
 
     def test_all_infrastructure_suites_pass(self):
         from concurrent.futures import ThreadPoolExecutor

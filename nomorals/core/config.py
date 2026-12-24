@@ -4128,6 +4128,29 @@ def _warn_no_provider_mock() -> None:
     print(_NO_PROVIDER_MOCK_WARNING, file=sys.stderr, flush=True)
 
 
+_PROVIDER_KEY_WARNED: set[str] = set()
+
+
+def _warn_provider_key_missing(provider: str, key_attr: str) -> None:
+    """Loud warning for a configured provider with no credential.
+
+    Once per provider per process, on stderr (same channel/reason as
+    :func:`_warn_no_provider_mock`): Devon boots model-less — the
+    chain builder skips this provider — instead of bricking on a
+    missing key or silently serving the scripted mock.
+    """
+    if provider in _PROVIDER_KEY_WARNED:
+        return
+    _PROVIDER_KEY_WARNED.add(provider)
+    print(
+        f"WARNING: llm.provider {provider!r} is configured but "
+        f"llm.{key_attr} is empty — that provider is skipped and Devon "
+        "boots model-less (no silent mock; set the key, or "
+        "llm.allow_mock_fallback=1 for the scripted mock, or "
+        "NM_LLM_REQUIRE_PROVIDER=1 to make startup fail instead).",
+        file=sys.stderr, flush=True)
+
+
 def _flatten_leaves(node: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in node.items():
@@ -4539,7 +4562,14 @@ def _validate(settings: Settings) -> None:
         if (fb or "").strip().lower() not in _KNOWN_PROVIDERS:
             problems.append(f"llm.fallback_chain contains unknown provider {fb!r}")
     # Provider-key cross-check: a non-local, non-mock provider with no
-    # credential fails validation instead of booting model-less / mock.
+    # credential is a hard error ONLY in strict mode
+    # (llm.require_provider), mirroring the empty-provider rule above.
+    # Otherwise Devon still boots model-less: the chain builder skips
+    # the credential-less provider (it could only fail at call time),
+    # and the scripted mock serves only on explicit opt-in
+    # (llm.allow_mock_fallback) — never silently, and a missing key
+    # never bricks the whole system (games/commands/group systems
+    # need no model).
     _provider_key = {
         "groq": "groq_api_key",
         "openrouter": "openrouter_api_key",
@@ -4556,9 +4586,14 @@ def _validate(settings: Settings) -> None:
     }
     _key_attr = _provider_key.get(provider)
     if _key_attr and not (getattr(settings.llm, _key_attr, "") or "").strip():
-        problems.append(
-            f"llm.provider {provider!r} requires "
-            f"llm.{_key_attr} to be set (non-empty)")
+        if settings.llm.require_provider:
+            problems.append(
+                f"llm.provider {provider!r} requires "
+                f"llm.{_key_attr} to be set (non-empty) "
+                "(NM_LLM_REQUIRE_PROVIDER=1 is set; unset it to boot "
+                "model-less instead)")
+        else:
+            _warn_provider_key_missing(provider, _key_attr)
     if settings.llm.timeout <= 0:
         problems.append("llm.timeout must be > 0")
     if settings.chat.webhook_port < 0 or settings.chat.webhook_port > 65535:

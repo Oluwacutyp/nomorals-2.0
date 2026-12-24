@@ -13,7 +13,7 @@ on every route except ``/``, ``/health`` and ``/ready``
 bind a non-loopback address, failing fast at startup instead of exposing
 an unauthenticated mesh to a LAN.
 
-Mined design notes (see ``HUB_SWEEP_MINING.md``):
+Mined design notes (see ``docs/MINING_INDEX.md``):
 
 * Long-polling (CouchDB ``_changes?feed=longpoll``, Matrix ``/sync``):
   ``POST /mesh/poll`` accepts ``wait`` and ``GET /sync/pull`` accepts

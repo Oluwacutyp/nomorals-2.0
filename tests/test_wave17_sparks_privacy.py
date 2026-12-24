@@ -135,15 +135,10 @@ def test_screenshot_shape_one_summary_no_phones(tmp_path):
     assert summary["ready_members"] == 12
     assert summary["dm_nudged"] == 12
     assert summary["dm_failed"] == 0
-    # ONE group message: count + claim commands, no roster
-    assert len(send.group) == 1
-    group_text = send.group[0]["text"]
-    assert "12 members have sparks ready" in group_text
-    assert "/daily" in group_text and "/mine" in group_text
-    for leaked in ("Precious", "Adaeze", "Devon", "Xauusd",
-                   "SMD", "@lid", "@s.whatsapp"):
-        assert leaked not in group_text
-    assert not PHONE_RE.search(group_text)
+    # wave 63: everyone reached by DM, so NO group echo at all
+    # (the aggregate is the fallback door for the unreached)
+    assert send.group == []
+    assert summary["summary_suppressed"] == 1
     # personal details: one DM per canonical person, with
     # their own faucets; Precious gets exactly one
     assert len(send.dms) == 12
@@ -159,7 +154,7 @@ def test_screenshot_shape_one_summary_no_phones(tmp_path):
     again = run_economy_claim_tick_once(
         surface=surface, now=NOW + 60, send=send)
     assert again["dm_nudged"] == 0
-    assert len(send.group) == 1
+    assert send.group == []
     assert len(send.dms) == 12
 
 
@@ -175,9 +170,8 @@ def test_modes_off_nudge_auto_and_audience(tmp_path):
     # mining auto-claims once per canonical person (not per
     # identity, never for bots/self)
     assert summary["auto_claimed"] == 12
-    assert len(send.group) == 1
-    assert "auto-claimed" in send.group[0]["text"]
-    assert not PHONE_RE.search(send.group[0]["text"])
+    # receipts delivered personally: no group echo (wave 63)
+    assert send.group == []
     assert len(send.dms) == 12  # receipts, personal
     assert all("mining +" in d["text"] for d in send.dms)
     # ledger idempotency: a second pass pays nobody twice
@@ -233,8 +227,7 @@ def test_canonical_claim_state_across_identities(tmp_path):
         surface=surface, now=NOW + 60, send=send)
     assert summary["ready_members"] == 11  # not Precious
     assert not any("Precious" in d["text"] for d in send.dms)
-    assert "11 members have sparks ready" \
-        in send.group[0]["text"]
+    assert len(send.dms) == 11 and send.group == []
 
 
 def test_dm_failure_holds_stamp_and_summary_caps(tmp_path):

@@ -545,6 +545,13 @@ MODULE_PINS: dict[str, int] = {
     # organs and sourcehealth pins (2026-12-10) predate it.
     "nomorals.autonomy.knobs": 1,
     "nomorals.museum_failures": 1,   # leaf (core only)
+    # Wave 63: bridge release-artifact provisioning — stdlib +
+    # core (L1) at module level, but its build legs lazily compose
+    # the L4 builders (social.chat whatsapp rebuild, computer
+    # provision), and its importers are those same L4 organs plus
+    # social pairing; max_imported 4 <= L <= min_importer 4, so L4
+    # is its true layer.
+    "nomorals.bridge_artifacts": 4,  # L4 composition (build legs)
     "nomorals.version": 1,           # leaf (imports nothing)
     "nomorals.compat": 1,            # leaf (imports nothing)
     "nomorals.organs_bus": 0,        # shared leaf (imported by __init__)
@@ -3937,8 +3944,8 @@ class TestLayering(unittest.TestCase):
         on spec "0" through remove_job_by_name), and
         run_economy_claim_tick_once with a context gateway and no
         send builds its sender through group_rhythm._default_sender
-        and delivers the batched nudge card — an import failure
-        would leave send None and the card undelivered instead.
+        and delivers the personal nudge card exactly once (wave63,
+        no summary echo) — else send None, card undelivered.
         """
         self.assertEqual(layer_of_dotted(
             "nomorals.community.economy_jobs"), 5)
@@ -4043,9 +4050,11 @@ class TestLayering(unittest.TestCase):
         summary = run_economy_claim_tick_once(
             context=ctx, surface=surface, now=now)
         self.assertEqual(summary["auto_claimed"], 1)
-        # Wave17 privacy: personal claim detail DM + at most one
-        # concise group summary (never a member list in group).
-        self.assertEqual(len(gateway.sent), 2)
+        # Wave17 privacy + wave63 exactly-once: the personal claim
+        # detail DM is the one visible notice; the group summary
+        # is suppressed as an echo when every ready person was
+        # reached personally (never a member list in group).
+        self.assertEqual(len(gateway.sent), 1)
         joined = "\n".join(m["text"] for m in gateway.sent)
         self.assertIn("Helpful Hands", joined)
         self.assertIn("/daily", joined)

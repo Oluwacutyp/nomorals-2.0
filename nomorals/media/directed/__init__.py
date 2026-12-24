@@ -1,6 +1,6 @@
 """Directed video animation: pose/motion control + camera emulation.
 
-Pipeline (from DIRECTED_MINING.md):
+Pipeline (from docs/MINING_INDEX.md):
 
     action text -> pose program (parametric rig) -> pose video (skeleton)
                                                        |

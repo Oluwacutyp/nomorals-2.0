@@ -2,9 +2,11 @@
 
 Whatever the host is missing is Devon's job to fix, never a
 command handed to the owner: the desktop bridge binary is FOUND
-in the repo's bridge/bin, and if it is absent it is BUILT from the
-in-repo Go source with the host's Go toolchain, then verified by
-running it. A virtual display (Xvfb) is found, or installed via
+in the repo's bridge/bin, and if it is absent it is FETCHED as a
+sha256-pinned GitHub Release artifact (wave 63 — binaries are no
+longer committed to git; ``nomorals.bridge_artifacts``) or BUILT
+from the in-repo Go source with the host's Go toolchain, then
+verified by running it. A virtual display (Xvfb) is found, or installed via
 the system package manager when Devon has the rights, or reported
 in plain words when every route fails. Nothing here instructs the
 owner to install anything, ever.
@@ -120,7 +122,7 @@ def build_bridge(into: Path | None = None) -> Path:
 @dataclass
 class BridgeProvision:
     path: Path
-    how: str  # "found" | "built"
+    how: str  # "found" | "fetched" | "built"
     detail: str = ""
 
 
@@ -142,10 +144,41 @@ def ensure_bridge() -> BridgeProvision:
     return run_inflight("provision:desktop-bridge", _build_bridge)
 
 
+def _fetch_bridge_artifact(path: Path) -> BridgeProvision | None:
+    """Wave-63 fetch leg: the sha256-pinned release artifact,
+    installed at the same bridge/bin path every locator already
+    resolves.  Only for the repo's own bridge/bin — a custom
+    target is a build target, never a download target.  ``None``
+    when no verified artifact landed (build leg follows)."""
+    try:
+        path.resolve().relative_to(repo_root().resolve())
+    except (ValueError, OSError):
+        return None
+    try:
+        from ..bridge_artifacts import ensure_artifact
+        report = ensure_artifact("desktop", repo_root(), dest=path,
+                                 allow_build=False)
+    except Exception as exc:  # noqa: BLE001 - build leg follows
+        failures.record_failure("provision fetch_bridge", exc)
+        return None
+    if report.ok and report.action == "fetched":
+        return BridgeProvision(path, "fetched", report.detail)
+    if report.action == "owner-stop":
+        # The owner's stop halts build too — never route around it.
+        raise ProvisionError(
+            "desktop bridge provisioning is halted by the owner "
+            "stop (NM_BRIDGE_PROVISION_STOP); no fetch, no build.")
+    return None
+
+
 def _build_bridge() -> BridgeProvision:
-    """Build the desktop bridge once, as a flight callable: its
-    result — or its ProvisionError — is the outcome every
+    """Provision the desktop bridge once, as a flight callable:
+    fetch the pinned release artifact, else build from source.
+    Its result — or its ProvisionError — is the outcome every
     attached caller shares."""
+    fetched = _fetch_bridge_artifact(bridge_binary_path())
+    if fetched is not None:
+        return fetched
     try:
         built = build_bridge()
     except ProvisionError:

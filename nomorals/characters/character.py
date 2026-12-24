@@ -5,7 +5,7 @@ memory, mood, goals, and relationships. Characters can converse with
 the brain, with the owner, with each other, sit at game tables as
 players, host podcasts, and join rooms. They persist across sessions.
 
-Mining gold merged here (see CHARACTERS_SWEEP_MINING.md):
+Mining gold merged here (see docs/MINING_INDEX.md):
 - Stanford Generative Agents: reflection (periodic synthesis — ablation
   showed it's *critical* for believability), three-factor retrieval
   (recency × importance × relevance), reflections feeding recall.

@@ -118,7 +118,7 @@ def mimicmotion_status() -> dict:
             "MimicMotion needs torch+CUDA and the repo weights. "
             f"Install: git clone {MIMIC_REPO} {repo} && "
             "download MimicMotion_1-1.pth + DWPose onnx files into "
-            f"{MIMIC_MODELS_DIR} (see DIRECTED_MINING.md §5)."
+            f"{MIMIC_MODELS_DIR} (see docs/MINING_INDEX.md; §5 in git history)."
         ),
     }
 
@@ -180,7 +180,8 @@ def mimicmotion_animate(image: str, track: PoseTrack, *,
 # - DWPose is preprocessing only (DWPose/skeleton_extraction.py):
 #   inference never touches it. Both backends' preprocessing reads
 #   the SAME two onnx files (dw-ll_ucoco_384.onnx + yolox_l.onnx —
-#   the MimicMotion weights in DIRECTED_MINING.md §5 are byte-identical
+#   the MimicMotion weights in the mined notes (docs/MINING_INDEX.md,
+#   §5 in git history) are byte-identical
 #   names), so the provisioner provisions them ONCE and both backends
 #   resolve to the same files (see stableanimator_dwpose_dir).
 STABLEANIMATOR_REPO = "https://github.com/Francis-Rings/StableAnimator"

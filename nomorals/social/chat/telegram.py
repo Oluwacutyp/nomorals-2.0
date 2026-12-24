@@ -5502,7 +5502,9 @@ class TelegramAdapter(ChatAdapter):
 
     def send_ephemeral(self, chat: ChatRef, user_id: str,
                        text: str, *,
-                       reply_to_message_id: str = ""
+                       reply_to_message_id: str = "",
+                       parse_mode: str = "",
+                       buttons: Any = None
                        ) -> dict[str, Any]:
         """Ephemeral answers are a Bot API 10.2 affordance; a
         userbot message is visible to the whole room."""
@@ -10826,7 +10828,9 @@ class TelegramBotAdapter(ChatAdapter):
 
     def send_ephemeral(self, chat: ChatRef, user_id: str,
                        text: str, *,
-                       reply_to_message_id: str = ""
+                       reply_to_message_id: str = "",
+                       parse_mode: str = "",
+                       buttons: Any = None
                        ) -> dict[str, Any]:
         """Bot API 10.2 ephemeral answers (§16): the message
         is visible only to ``user_id`` and the bot inside the
@@ -10843,6 +10847,19 @@ class TelegramBotAdapter(ChatAdapter):
             "text": str(text or ""),
             "ephemeral_message_parameters": json.dumps(
                 {"receiver_user_id": int(user_id)})}
+        # Wave 63 live: no parse_mode rendered raw HTML tags in
+        # the only-visible sparks card, and no keyboard made it
+        # non-actionable.  Thread both like send()/edit do.
+        if parse_mode in ("HTML", "Markdown", "MarkdownV2"):
+            params["parse_mode"] = parse_mode
+        elif "<" in str(text or ""):
+            # Caller forgot the mode on authored HTML: parse it
+            # rather than showing tags (same inference send uses
+            # for system cards).
+            params["parse_mode"] = "HTML"
+        markup = self._inline_markup(buttons)
+        if markup:
+            params["reply_markup"] = markup
         if reply_to_message_id:
             params["reply_parameters"] = json.dumps(
                 {"message_id": int(reply_to_message_id)})

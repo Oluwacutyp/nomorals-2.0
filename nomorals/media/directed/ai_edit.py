@@ -18,7 +18,7 @@
   approximation, never claimed to be neural reenactment.
 
 Every op returns (image, backend_label) — never fakes the method.
-From EXPANSION_MINING.md §3.
+From docs/MINING_INDEX.md §3.
 """
 
 from __future__ import annotations

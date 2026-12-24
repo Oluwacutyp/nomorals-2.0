@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
@@ -230,7 +230,10 @@ def run_parallel(jobs: Sequence[dict[str, Any]], *,
             return loop.run(job["spec"], job["planner"])
 
     t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=lanes) as pool:
+    # Generic job door: planner/spec physics unknowable here.
+    with FarmThreadPoolExecutor(max_workers=lanes,
+                                department="device_takeover",
+                                work_kind="unknown") as pool:
         results = list(pool.map(one, ordered))
     return {"results": [r.to_dict() for r in results],
             "lanes": lanes,

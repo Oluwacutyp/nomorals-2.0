@@ -241,8 +241,11 @@ CHANNEL_DEFAULTS: dict[str, Any] = {
 #: 2026-12-23 group screenshot: a "sparks ready" card listing
 #: every ledger identity — bots, Devon herself, one person
 #: twice, raw phone numbers): personal claim details go to
-#: the person by DM, and the group sees at most ONE concise
-#: summary (a count + the claim commands, never a roster).
+#: the person by DM/ephemeral, and the group sees at most ONE
+#: concise summary (a count + claim commands, never a roster)
+#: ONLY as the door for people not personally reached — wave
+#: 63: an aggregate echoing delivered personal cards was the
+#: live triple-notice defect.
 #: ``audience`` picks ``dm+summary`` (default) | ``dm`` |
 #: ``summary``; there is deliberately no per-person group
 #: list mode to configure back into existence.

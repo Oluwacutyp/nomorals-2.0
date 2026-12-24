@@ -106,3 +106,13 @@ MagicMock/
 !/dj_mixes/README.md
 
 !nomorals/arena/vaults.py
+
+# Bridge binaries — release artifacts, never committed (wave 63).
+# ~64MB of Go binaries were re-committed on every rebuild and
+# bloated every clone/pull (owner RDP disk-full). They now live in
+# GitHub Releases, sha256-pinned in bridge/ARTIFACTS.json, fetched
+# or built by nomorals.bridge_artifacts (bridge/fetch.sh|.bat).
+# History is NOT rewritten (owner approval pending) — old packs
+# still carry old blobs; this stops the growth going forward.
+bridge/bin/*
+!bridge/bin/.gitkeep

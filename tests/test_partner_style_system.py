@@ -1,6 +1,6 @@
 """Mined style system: dynamic per-chat style, no hardcoded tone presets.
 
-Every assertion below cites its mining source (see STYLE_MINING.md):
+Every assertion below cites its mining source (see docs/MINING_INDEX.md):
 
 * Markers / structure — Devon's OWN output code:
   ``nomorals/social/chat/style.py`` (emoji section headers, <code>
@@ -17,7 +17,7 @@ Every assertion below cites its mining source (see STYLE_MINING.md):
   claimed: with no observed sample the profile falls back to
   audience + platform defaults.
 
-Honest gaps (also in STYLE_MINING.md): the first-edition repo
+Honest gaps (also in docs/MINING_INDEX.md): the first-edition repo
 (Oluwacutyp/No-morals-ai) was unreachable read-only (GitHub API 404
 unauthenticated), so no first-edition conventions were copied.
 """
@@ -166,7 +166,7 @@ class PurposefulEmojiTest(unittest.TestCase):
 
     def test_markers_are_the_mined_vocabulary(self) -> None:
         # Every marker in the table is an emoji actually used in Devon's
-        # own output code (see STYLE_MINING.md counts).
+        # own output code (see docs/MINING_INDEX.md counts).
         self.assertEqual(MINED_SECTION_MARKERS["games"], "🎮")
         self.assertEqual(MINED_SECTION_MARKERS["done"], "✅")
         self.assertEqual(MINED_SECTION_MARKERS["failed"], "❌")

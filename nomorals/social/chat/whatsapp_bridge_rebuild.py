@@ -41,8 +41,11 @@ The contract this module owns:
   and manifest.
 
 Devon calls :func:`ensure_bridge_current` (self-provisioning: stale
-→ rebuild; toolchain missing → a named, honest refusal, never a
-silent stale serve).  Humans / scripts use the CLI::
+→ rebuild; toolchain missing → wave-63 release-artifact fetch
+(``nomorals.bridge_artifacts``, sha256-pinned in
+``bridge/ARTIFACTS.json`` — the binaries are no longer committed
+to git), then a named, honest refusal, never a silent stale
+serve).  Humans / scripts use the CLI::
 
     python -m nomorals.social.chat.whatsapp_bridge_rebuild [--check]
         [--dry-run] [--rollback] [--install-deps] [--repo PATH]
@@ -251,7 +254,9 @@ def assess_bridge(repo: Path | None = None, *,
                            binary=str(binary),
                            manifest=_read_manifest(bin_dir))
     if not binary.is_file():
-        out.reasons.append("binary missing — rebuild required")
+        out.reasons.append(
+            "binary missing — fetch the pinned release artifact "
+            "(bridge/fetch.sh) or rebuild from source")
         return out
     code, text = runner([str(binary), "--version"], None,
                         env or os.environ, 10.0)
@@ -380,6 +385,33 @@ def _git_commit(root: Path, runner: Runner,
     return commit or "dev"
 
 
+def _fetch_release_artifact(root: Path, *, fetcher: Any = None,
+                            ) -> tuple[bool, str] | None:
+    """Wave-63 fetch leg for the no-toolchain path.  ``None`` when
+    the present binary already matches the pin (fetching the same
+    bytes cannot fix staleness) or provisioning is owner-stopped."""
+    try:
+        from ...bridge_artifacts import (fetch_artifact,
+                                         load_manifest,
+                                         owner_stopped)
+        if owner_stopped():
+            return False, ("owner stop (NM_BRIDGE_PROVISION_STOP) "
+                           "— fetch halted")
+        manifest = load_manifest(root)
+        dest = root / "bridge" / "bin" / bridge_binary_name()
+        pin = (manifest.get("artifacts") or {}).get(dest.name) or {}
+        if dest.is_file() and pin.get("sha256") and \
+                _file_sha256(dest) == str(pin["sha256"]).lower():
+            return None
+        kwargs: dict[str, Any] = {}
+        if fetcher is not None:
+            kwargs["fetcher"] = fetcher
+        return fetch_artifact("whatsapp", root, dest, manifest,
+                              **kwargs)
+    except Exception as exc:  # noqa: BLE001 - named, never raised
+        return False, f"{type(exc).__name__}: {exc}"
+
+
 def rebuild_bridge(repo: Path | None = None, *,
                    runner: Runner = _default_runner,
                    env: Mapping[str, str] | None = None,
@@ -387,6 +419,8 @@ def rebuild_bridge(repo: Path | None = None, *,
                    dry_run: bool = False,
                    install_deps: bool = False,
                    targets: Sequence[tuple[str, str, str]] | None = None,
+                   fetch_fallback: bool = True,
+                   fetcher: Any = None,
                    ) -> RebuildReport:
     """Rebuild both Go binaries and atomically swap them in.
 
@@ -410,11 +444,33 @@ def rebuild_bridge(repo: Path | None = None, *,
                  f"node={tools['node_version'] or 'MISSING'} "
                  f"node_deps={'yes' if tools['node_deps'] else 'no'}")
     if not tools["go"]:
+        # Wave 63: no toolchain is no longer a dead end — fetch the
+        # sha256-pinned release artifact (binaries left git) when
+        # the on-disk binary is missing or differs from the pin,
+        # then re-assess: fetched-but-still-stale stays refused.
+        if fetch_fallback and not dry_run:
+            fetched = _fetch_release_artifact(root, fetcher=fetcher)
+            if fetched is not None:
+                ok, detail = fetched
+                steps.append(f"release artifact: {detail}")
+                if ok:
+                    again = assess_bridge(root, runner=runner,
+                                          env=environ)
+                    if again.current:
+                        return RebuildReport(
+                            True, "fetched",
+                            "no Go toolchain here; pinned release "
+                            "artifact fetched, verified and current",
+                            steps + again.reasons, again)
+                    steps += again.reasons
         return RebuildReport(
             False, "refused",
             "no Go toolchain on this machine — Devon cannot "
-            "rebuild the Go bridge here; the stale binary stays "
-            "named, never silently served as current",
+            "rebuild the Go bridge here and no current pinned "
+            "release artifact landed; the stale/missing binary "
+            "stays named, never silently served as current "
+            "(one command: bridge/fetch.sh | bridge\\fetch.bat; "
+            "docs/BRIDGE_RELEASE_ARTIFACTS.md)",
             steps + tools["problems"], assessment)
     expected = assessment.expected_source_hash
     commit = _git_commit(root, runner, environ)
@@ -591,8 +647,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rollback", action="store_true")
     parser.add_argument("--install-deps", action="store_true",
                         help="npm ci when Node deps are absent")
+    parser.add_argument("--fetch", action="store_true",
+                        help="wave 63: fetch the sha256-pinned "
+                             "release artifact instead of building")
     args = parser.parse_args(argv)
     root = Path(args.repo) if args.repo else repo_root_default()
+    if args.fetch:
+        from ...bridge_artifacts import ensure_artifact
+        artifact = ensure_artifact("whatsapp", root,
+                                   allow_build=False)
+        print(artifact.render())
+        if artifact.ok:
+            print(assess_bridge(root).render())
+        return 0 if artifact.ok else 2
     if args.rollback:
         report = rollback_bridge(root)
         print(report.render())

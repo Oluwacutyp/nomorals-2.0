@@ -20,7 +20,7 @@ Two fill modes:
 - rule-based structural assembly (offline, deterministic) — always works
 - LLM expansion hook (the brain fills sections — best quality)
 
-From EXPANSION_MINING.md §1.
+From docs/MINING_INDEX.md §1.
 """
 
 from __future__ import annotations

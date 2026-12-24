@@ -914,6 +914,37 @@ def deliver_arena_notifications(
     rows = [dict(i) for i in (intents or [])]
     if not rows:
         return {"delivered": [], "pending": []}
+    # Wave 63 sibling audit: personal + group intents for one
+    # event (world decree) are two notices only while their
+    # destinations differ.  In a DM-shaped tenant both resolve
+    # to the same chat — keep the personal (detailed) one, drop
+    # the group echo for that event/destination.
+    _personal: set[tuple[str, str]] = set()
+    for _row in rows:
+        _member = str(_row.get("member") or "group")
+        if _member in ("", "group"):
+            continue
+        _dest = notify_destination(
+            str(_row.get("tenant") or ""), _member)
+        _event = str(_row.get("event_key")
+                     or _row.get("key") or "")
+        if _dest and _event:
+            _personal.add((_dest[1], _event))
+    if _personal:
+        _kept = []
+        for _row in rows:
+            _member = str(_row.get("member") or "group")
+            if _member in ("", "group"):
+                _dest = notify_destination(
+                    str(_row.get("tenant") or ""), _member)
+                _event = str(_row.get("event_key")
+                             or _row.get("key") or "")
+                _base = _event[:-len(":group")] \
+                    if _event.endswith(":group") else _event
+                if _dest and (_dest[1], _base) in _personal:
+                    continue
+            _kept.append(_row)
+        rows = _kept
     ledger = _resolve_ledger(context, ledger)
     if transport is None:
         gw = _resolve_gateway(context, gateway)

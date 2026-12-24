@@ -78,6 +78,10 @@ NAMED_REMAINDER = collections.Counter({
     # passthrough factories: kwargs.setdefault("work_kind", ...)
     ("nomorals/agents/runtime_vcpu.py", "thread_pool",
      "FarmThreadPoolExecutor"): 1,
+    # anticipation drill probes: kw.setdefault("work_kind",
+    # "unknown") at the passthrough door (wave 63)
+    ("nomorals/anticipation/drill_wiring.py", "_lane_executor",
+     "PriorityLaneExecutor"): 1,
     ("nomorals/agents/runtime_vcpu.py", "department_pool",
      "PriorityLaneExecutor"): 1,
     # attribute-labelled leaf/remote pools (work_kind = "...")

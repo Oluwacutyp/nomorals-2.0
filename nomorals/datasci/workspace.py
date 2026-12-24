@@ -123,7 +123,7 @@ EXPORT_FORMATS = ("csv", "json", "jsonl", "xlsx")
 # Read-only SQL: only SELECT / WITH statements may run against a dataset.
 _SQL_READONLY = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
-# ydata-profiling-style alert thresholds (see DATASCI_SWEEP_MINING.md).
+# ydata-profiling-style alert thresholds (see docs/MINING_INDEX.md).
 _ALERT_MISSING_PCT = 20.0
 _ALERT_ZEROS_PCT = 50.0
 _ALERT_SKEW = 1.0

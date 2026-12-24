@@ -136,7 +136,7 @@ NOTEBOOK_MIN_TARGET_ROWS = 100
 
 #: The vetted QLoRA recipe — consensus from the QLoRA ablations, the
 #: 50-config community benchmark corpus, and the trl docs (mined
-#: 2026-10-10; see TRAINING_SWEEP_MINING.md §8):
+#: 2026-10-10; see docs/MINING_INDEX.md §8):
 #:
 #: * rank 16–32, **alpha ≈ 2× rank** (not r/4 — that under-scales updates);
 #: * LR ~2e-4 with 10% warmup + cosine decay;

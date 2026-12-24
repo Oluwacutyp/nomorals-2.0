@@ -224,3 +224,95 @@ def test_fresh_crash_bisects_in_same_invocation(tmp_path):
     assert campaign["totals"]["passed"] == 3
     assert campaign["slow_files"][0]["file"] == "tests/test_crash.py"
     assert campaign["slow_files"][0]["status"] == "error"
+
+
+def test_file_weight_marker_raises_never_lowers(tmp_path):
+    """Wave 63: a meta-suite's nested cost is its weight. The
+    marker raises the def-count weight, never lowers it."""
+    meta = tmp_path / "test_meta.py"
+    meta.write_text("# nm-suite-weight: 469\n"
+                    "def test_a():\n    assert True\n"
+                    "def test_b():\n    assert True\n",
+                    encoding="utf-8")
+    assert suite_shards.file_weight(meta) == 469
+    small = tmp_path / "test_small.py"
+    small.write_text("# nm-suite-weight: 1\n"
+                     + "".join(f"def test_{i}():\n    assert True\n"
+                               for i in range(5)),
+                     encoding="utf-8")
+    assert suite_shards.file_weight(small) == 5
+    plain = tmp_path / "test_plain.py"
+    plain.write_text("def test_a():\n    assert True\n",
+                     encoding="utf-8")
+    assert suite_shards.file_weight(plain) == 1
+
+
+def test_resume_reuses_finished_subchunks(tmp_path, monkeypatch):
+    """Wave 63: bisected leaves that already passed are resumed,
+    not re-executed — only the timeout leaf runs again."""
+    root = _fake_tree(tmp_path / "repo", {
+        "test_a.py": 2, "test_b.py": 2,
+        "test_c.py": 2, "test_hung.py": 2})
+    out = tmp_path / "campaign"
+    out.mkdir()
+    plan = suite_shards.build_plan(root, shards=1, chunk_files=0)
+    chunk = plan.chunks[0]
+    (out / "plan.json").write_text(
+        json.dumps(plan.to_json(), indent=1) + "\n", encoding="utf-8")
+
+    def summary(slug, files, weight, status, executed):
+        (out / f"{slug}.summary.json").write_text(json.dumps({
+            "slug": slug, "shard": 0, "chunk": 0,
+            "files": files, "weight": weight, "status": status,
+            "exit_code": 0 if status == "passed" else None,
+            "wall_seconds": 1.0, "collected": executed,
+            "executed": executed, "passed": executed, "failed": 0,
+            "errors": 0, "skipped": 0, "log": "l", "junit": "j",
+            "failing_nodes": []}), encoding="utf-8")
+
+    summary(chunk.slug, len(chunk.files), chunk.weight, "timeout", 6)
+    # Record the bisection tree a prior campaign left: every leaf
+    # passed except the hung one. Bisect shape is deterministic.
+    left, right = suite_shards.bisect_files(chunk.files, plan.weights)
+
+    def record(files, slug):
+        weight = sum(plan.weights[f] for f in files)
+        if files == ["tests/test_hung.py"]:
+            summary(slug, 1, weight, "timeout", 0)
+        elif len(files) == 1:
+            summary(slug, 1, weight, "passed", weight)
+        else:
+            summary(slug, len(files), weight,
+                    "timeout" if "tests/test_hung.py" in files
+                    else "passed",
+                    sum(plan.weights[f] for f in files
+                        if f != "tests/test_hung.py"))
+            a, b = suite_shards.bisect_files(files, plan.weights)
+            record(a, f"{slug}.b0")
+            if b:
+                record(b, f"{slug}.b1")
+
+    record(left, f"{chunk.slug}.b0")
+    record(right, f"{chunk.slug}.b1")
+
+    ran = []
+
+    def spy(plan_, chunk_, out_, python, extra, timeout):
+        ran.append(chunk_.files)
+        return suite_shards.ChunkResult(
+            slug=chunk_.slug, shard=0, chunk=0,
+            files=len(chunk_.files), weight=chunk_.weight,
+            status="timeout", exit_code=None,
+            wall_seconds=timeout or 0, collected=None, executed=0,
+            passed=0, failed=0, errors=0, skipped=0, log="l",
+            junit="j", slow_files=list(chunk_.files))
+
+    monkeypatch.setattr(suite_shards, "run_chunk", spy)
+    campaign = suite_shards.run_campaign(
+        plan, out, Path(sys.executable), parallel=1, extra_args=[],
+        chunk_timeout=700, deadline_seconds=None, resume=True)
+    # Only the hung leaf re-ran; passed leaves were resumed.
+    assert ran == [["tests/test_hung.py"]]
+    assert campaign["totals"]["executed"] == 6
+    assert campaign["totals"]["passed"] == 6
+    assert campaign["complete"] is False

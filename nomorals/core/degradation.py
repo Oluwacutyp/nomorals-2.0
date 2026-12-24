@@ -11,7 +11,7 @@ Every rung carries:
 - honesty clause: the user-visible message (users forgive slower, not silent)
 - probe: how to detect the primary has healed (auto-recovery)
 
-Mined from agent-reliability ADRs (see ERROR_MINING.md).
+Mined from agent-reliability ADRs (see docs/MINING_INDEX.md).
 Pure stdlib.
 """
 

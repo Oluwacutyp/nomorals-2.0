@@ -104,14 +104,15 @@ def test_three_telegram_surfaces_one_copy_each(tmp_path):
         surface=surface, now=NOW, send=send)
     assert summary["ledger"] is True
     assert len(send.dms) == 2
-    assert len(send.group) == 1
+    # wave 63: both reached personally, aggregate echo suppressed
+    assert send.group == []
     # sends are marked as system notifications for the gateway
     assert all(s["kw"].get("system_notification")
                for s in send.sent)
     # second tick same minute: nothing re-sends
     again = run_economy_claim_tick_once(
         surface=surface, now=NOW + 30, send=send)
-    assert again["dm_nudged"] == 0 and len(send.sent) == 3
+    assert again["dm_nudged"] == 0 and len(send.sent) == 2
 
 
 def test_cross_process_ledger_file_elects_one(tmp_path):
@@ -163,7 +164,7 @@ def test_concurrent_ticks_elect_one(tmp_path):
     t.join(5)
     assert results["fast"]["tick_suppressed"] == 1
     assert fast.sent == []
-    assert len(slow.dms) == 2 and len(slow.group) == 1
+    assert len(slow.dms) == 2 and slow.group == []
 
 
 # ── userbot never bulk-DMs; pending + aggregate + deep link ──
@@ -260,7 +261,11 @@ def test_ephemeral_in_group_is_legit_private_route(tmp_path):
     assert summary["dm_ephemeral"] == 2
     assert send.dms == []
     assert {u for _, u, _ in ephemeral} == {"111", "222"}
-    assert len(send.group) == 1
+    # wave 63: ephemeral covered everyone; no aggregate echo,
+    # and the legacy adapter got tag-stripped text (no raw HTML)
+    assert send.group == []
+    assert all("<b>" not in t and "<code>" not in t
+               for _, _, t in ephemeral)
 
 
 def test_dm_opt_out_is_absolute(tmp_path):

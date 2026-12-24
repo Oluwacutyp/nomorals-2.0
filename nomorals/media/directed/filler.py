@@ -15,7 +15,7 @@
 - fill_video_gap(video, t0, t1): repair a dropped segment by
   synthesizing bridge frames.
 
-From EXPANSION_MINING.md §2.
+From docs/MINING_INDEX.md §2.
 """
 
 from __future__ import annotations

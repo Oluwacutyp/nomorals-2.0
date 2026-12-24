@@ -30,7 +30,19 @@ registrar + tick, shaped like the group-rhythm clock:
   The group sees at most ONE concise summary: how many
   members have sparks ready plus the claim commands.  No
   roster, no names, no phone numbers or raw ids in the
-  group, ever (the 2026-12-23 screenshot defect);
+  group, ever (the 2026-12-23 screenshot defect).  Wave 63:
+  the aggregate is a door/fallback, never an echo — when every
+  ready person was reached personally (ephemeral/DM, or the
+  same event already delivered on another route) the summary
+  is suppressed, so one claim event is one visible actionable
+  notice per person across bot/userbot/ephemeral/DM; it posts
+  only for people not personally reached (pending start-bot,
+  opt-out, DM failure) or a summary-only audience.  A
+  DM-shaped store entry is not a group and never ticks (the
+  2026-12-24 DM screenshot: personal card + circular aggregate
+  both landed in the DM, claim buttons dead there); personal
+  claim buttons carry their group scope (``mine in <key>``)
+  so they claim from DM/ephemeral exactly as in the group;
 - dedupe stamps in the group's extras, keyed by a hashed
   canonical person key: a daily nudge fires once per person
   per day, a quest nudge once per quest period, a mining
@@ -108,6 +120,62 @@ def _group_scope(key: str) -> str:
 def _event_id(key: str, *parts: Any) -> str:
     return "economy:" + _group_scope(key) + ":" + ":".join(
         str(part) for part in parts)
+
+
+def _is_dm_shaped_key(key: str, entry: Any = None) -> bool:
+    """True when a store key names a DM, not a group.
+
+    The group store also carries DM tenants (a member talking
+    to the bot privately materialises an entry); on a bot
+    platform such an entry reads "claimed" and economy defaults
+    on, so the tick treated the DM as a one-member group: the
+    personal card AND the aggregate ("1 member — details in
+    your DMs") both landed in that DM.  Shape decides where
+    shape can: Telegram DM ids are positive, WhatsApp DM JIDs
+    are not group JIDs.  Ambiguous platforms (Discord channel
+    vs DM ids share a shape) keep ticking unless the entry
+    itself records a DM kind."""
+    platform, _, chat = str(key).partition(":")
+    platform = platform.strip().lower()
+    chat = chat.strip()
+    extras = (entry or {}).get("extras") or {} \
+        if isinstance(entry, dict) else {}
+    kind = str(extras.get("kind") or extras.get("chat_kind")
+               or "").strip().lower()
+    if kind in ("dm", "private", "direct"):
+        return True
+    if platform.startswith("telegram") or platform in (
+            "tg", "userbot"):
+        return chat.isdigit()
+    if platform in ("wa", "whatsapp") or platform.startswith(
+            ("wa-", "whatsapp-")):
+        return not chat.lower().endswith(
+            ("@g.us", "@newsletter", "@broadcast"))
+    return False
+
+
+def _scoped(action: str, key: str) -> str:
+    """A claim action carrying its group scope token:
+    ``mine #<token>`` (typed text lines carry the readable
+    ``/mine in <key>`` form; both resolve in the handler,
+    which validates membership — a bare ``mine`` in a DM met
+    "that's a group command", 2026-12-24 live)."""
+    from ..social.chat.notification_ledger import (
+        group_scope_token)
+
+    return f"{action} {group_scope_token(key)}"
+
+
+def claim_person_key(platform: str, dm_id: Any) -> str:
+    """Stable cross-route person identity for ledger claims:
+    a hash of the canonical DM destination (see _claim_person
+    in the tick).  Exported so other producers claiming the
+    same economy event use the SAME identity."""
+    from ..social.chat.notification_ledger import (
+        destination_scope)
+
+    dest = destination_scope(platform, dm_id)
+    return hashlib.sha256(dest.encode()).hexdigest()[:16]
 
 
 _PHONE_RUN = re.compile(r"\+?\d[\d\s\-.()]{6,}\d")
@@ -208,7 +276,8 @@ def ensure_economy_claim_jobs(scheduler: Any, *,
 
 
 def _dedupe_buttons(
-        buttons: list[tuple[str, str]]
+        buttons: list[tuple[str, str]],
+        home_action: str = "quests",
 ) -> list[list[tuple[str, str]]]:
     """Identical buttons collapse (many faucets, one daily
     button); Home rides every card; two per row."""
@@ -218,8 +287,8 @@ def _dedupe_buttons(
         if action not in seen:
             seen.add(action)
             flat.append((label, action))
-    if "quests" not in seen:
-        flat.append(("🏠 Home", "quests"))
+    if home_action not in seen and "quests" not in seen:
+        flat.append(("🏠 Home", home_action))
     return [flat[i:i + 2] for i in range(0, len(flat), 2)]
 
 
@@ -237,8 +306,10 @@ def _render_person_card(surface: Any, key: str,
     if nudge_lines:
         card.block_lines(nudge_lines, title="Ready to claim")
     card.note(
-        "tap a button, or copy a command: " + cmd("/daily")
-        + " · " + cmd("/mine") + " · " + cmd("/quests"))
+        "tap a button, or copy a command: "
+        + cmd(f"/daily in {key}") + " · "
+        + cmd(f"/mine in {key}") + " · "
+        + cmd(f"/quests in {key}"))
     from ..social.chat.notification_ledger import redact_phones
 
     return redact_phones(surface._card_render(key, card))
@@ -275,8 +346,8 @@ def _render_summary_card(surface: Any, key: str, *,
     shown = [cmd(commands[f]) for f in
              ("daily", "mining", "quest") if f in faucets]
     if shown:
-        lines.append("Claim yours: " + " · ".join(shown)
-                     + " — your details are in your DMs.")
+        lines.append("Claim yours here: " + " · ".join(shown)
+                     + " — tap a button below.")
     if pending_members:
         # Wave 29: members who never started the bot are NOT
         # bulk-DM'd from the userbot; their card is queued and
@@ -346,7 +417,8 @@ def run_economy_claim_tick_once(
         "dm_nudged": 0, "dm_failed": 0, "dm_suppressed": 0,
         "dm_pending": 0, "dm_ephemeral": 0, "dm_capped": 0,
         "dm_opted_out": 0, "tick_suppressed": 0,
-        "summary_suppressed": 0, "ready_members": 0,
+        "summary_suppressed": 0, "dm_skipped": 0,
+        "ready_members": 0,
         "cap_blocked": 0, "held": 0,
         "skipped": 0, "failed": []}
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -361,6 +433,13 @@ def run_economy_claim_tick_once(
             continue
         try:
             if surface.is_channel(key):
+                continue
+            if _is_dm_shaped_key(
+                    key, surface.store.data.get(key)):
+                # A DM tenant is not a group: ticking it sent
+                # the personal card + circular aggregate both
+                # into the DM (wave 63 live screenshot).
+                summary["dm_skipped"] += 1
                 continue
             if not surface.claim_state(key)["claimed"]:
                 summary["skipped"] += 1
@@ -473,6 +552,7 @@ def _tick_group(surface: Any, key: str, platform: str,
         ids = list(person["ids"])
         auto_lines: list[str] = []
         auto_events: list[str] = []
+        mining_event = ""
         nudge_lines: list[str] = []
         buttons: list[tuple[str, str]] = []
         pending: dict[str, Any] = {}
@@ -564,10 +644,12 @@ def _tick_group(surface: Any, key: str, platform: str,
                             f"**{quest['name']}** is complete "
                             f"but the earn cap blocks the "
                             f"payout; it stays claimable: "
-                            + cmd(f"/quests claim {quest_id}"))
+                            + cmd(f"/quests claim {quest_id} in {key}"))
                         buttons.append((
                             f"🏅 Claim {quest['name']}",
-                            f"quests claim {quest_id}"))
+                            _scoped(
+                                f"quests claim {quest_id}",
+                                key)))
                         new_activity = True
                 else:  # nudge
                     stamp_key = (f"nudge:quest:{pkey}:"
@@ -579,10 +661,11 @@ def _tick_group(surface: Any, key: str, platform: str,
                         f"🏅 {label} — quest "
                         f"**{quest['name']}** complete "
                         f"(+{int(quest['reward'])}): "
-                        + cmd(f"/quests claim {quest_id}"))
+                        + cmd(f"/quests claim {quest_id} in {key}"))
                     buttons.append((
                         f"🏅 Claim {quest['name']}",
-                        f"quests claim {quest_id}"))
+                        _scoped(f"quests claim {quest_id}",
+                                key)))
                     new_activity = True
         # ── daily ───────────────────────────────────────
         if cfg["daily"] != "off":
@@ -623,9 +706,10 @@ def _tick_group(surface: Any, key: str, platform: str,
                                 f"🧢 {label} — daily is ready "
                                 f"but the earn cap blocks it; "
                                 f"claim when it lifts: "
-                                + cmd("/daily"))
-                            buttons.append(
-                                ("🌅 Claim daily", "daily"))
+                                + cmd(f"/daily in {key}"))
+                            buttons.append((
+                                "🌅 Claim daily",
+                                _scoped("daily", key)))
                             new_activity = True
                 else:
                     stamp_key = f"nudge:daily:{pkey}:{today}"
@@ -638,9 +722,10 @@ def _tick_group(surface: Any, key: str, platform: str,
                             f"🌅 {label} — daily unclaimed"
                             + (f" (streak {streak} at risk)"
                                if streak else "")
-                            + ": " + cmd("/daily"))
-                        buttons.append(
-                            ("🌅 Claim daily", "daily"))
+                            + ": " + cmd(f"/daily in {key}"))
+                        buttons.append((
+                            "🌅 Claim daily",
+                            _scoped("daily", key)))
                         new_activity = True
         # ── mining ──────────────────────────────────────
         if cfg["mining"] != "off":
@@ -653,6 +738,16 @@ def _tick_group(surface: Any, key: str, platform: str,
             if all(m["ready"] for m in mstatuses):
                 person_ready = True
                 ready_faucets.add("mining")
+                # Wave 63: the mining claim event is this ready
+                # period (keyed by the last claim), not an
+                # epoch-aligned cooldown bucket — bot at 11:59
+                # and userbot at 12:00 minted two events for one
+                # ready period at every bucket boundary.  A new
+                # claim starts a new period = a distinct event.
+                mining_event = _event_id(
+                    key, "nudge", "mining",
+                    int(max(float(m.get("last_claim") or 0)
+                            for m in mstatuses)))
                 rate = max(int(m["rate"]) for m in mstatuses)
                 if cfg["mining"] == "auto":
                     if not econ.is_verified(key, rep):
@@ -684,8 +779,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                             nudge_lines.append(
                                 f"🧢 {label} — mining is ready "
                                 f"but the earn cap blocks it: "
-                                + cmd("/mine"))
-                            buttons.append(("⛏️ Mine", "mine"))
+                                + cmd(f"/mine in {key}"))
+                            buttons.append(("⛏️ Mine", _scoped("mine", key)))
                             new_activity = True
                 else:
                     cooldown = float(
@@ -700,8 +795,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                         _stamp(stamp_key)
                         nudge_lines.append(
                             f"⛏️ {label} — mining ready "
-                            f"(+{rate}): " + cmd("/mine"))
-                        buttons.append(("⛏️ Mine", "mine"))
+                            f"(+{rate}): " + cmd(f"/mine in {key}"))
+                        buttons.append(("⛏️ Mine", _scoped("mine", key)))
                         new_activity = True
 
         if person_ready:
@@ -710,6 +805,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             people_out.append({
                 "person": person, "auto_lines": auto_lines,
                 "auto_events": auto_events,
+                "mining_event": mining_event,
                 "nudge_lines": nudge_lines, "buttons": buttons,
                 "pending": pending})
 
@@ -759,22 +855,42 @@ def _tick_group(surface: Any, key: str, platform: str,
     dm_delivered = 0
     dm_attempts = 0
     pending_members = 0
+    # Wave 63 coverage: the aggregate posts only for people NOT
+    # personally reached.  ``uncovered`` counts pending/opt-out/
+    # failed people; ``summary_event_ids`` is the single delivery
+    # identity of the aggregate — the underlying claim events,
+    # never volatile counts (bot auto-claimed quests, the
+    # userbot pass then rendered different counts and minted a
+    # second aggregate for the same events, live triple).
+    uncovered_members = 0
+    uncovered_auto = 0
+    summary_event_ids: list[str] = []
+    personal_destinations: set[str] = set()
 
-    def _nudge_event(stamp_key: str) -> str:
+    def _nudge_event(stamp_key: str, out: Any = None) -> str:
         """Canonical event id for one nudge/cap stamp: the stamp
         minus the person segment (the ledger person scope
-        carries identity), mining nudges bucketed by their
-        cooldown window so a later ready period is a new event
-        while every surface in this window claims the same one."""
+        carries identity).  Mining uses the ready-period event
+        recorded on the person row (wave 63, no bucket
+        boundary); other faucets are period-stamped already."""
+        if out is not None and out.get("mining_event") and (
+                stamp_key.startswith("nudge:mining:")
+                or stamp_key.startswith("cap:mining:")):
+            return str(out["mining_event"])
         parts = stamp_key.split(":")
         if len(parts) >= 3:
             parts = parts[:2] + parts[3:]
-        event = _event_id(key, *parts)
-        if stamp_key.startswith("nudge:mining:"):
-            window = float(cfg.get("nudge_cooldown_s") or 0) \
-                or 900.0
-            event += f":{int(now // window)}"
-        return event
+        return _event_id(key, *parts)
+
+    def _claim_person(person: dict[str, Any]) -> str:
+        """Stable cross-route person identity for ledger claims:
+        a hash of the canonical DM destination.  ``person_key``
+        hashes identity signals (username vs id vs phone) that
+        differ between the bot and userbot views of one room, so
+        the same person's event claimed under two person scopes
+        and delivered twice; the DM destination is the same on
+        every route.  Hashed — no raw id/phone in the ledger."""
+        return claim_person_key(platform, person["dm_id"])
 
     def _claim(person: dict[str, Any], event_id: str) -> Any:
         """Claim one DM event in the shared ledger (None when
@@ -783,7 +899,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             return None
         return ledger.claim(
             person=(f"economy:{_group_scope(key)}:"
-                    f"{person['person_key']}"),
+                    f"{_claim_person(person)}"),
             event_key=f"id:{event_id}",
             notification_class=("mining" if ":mining:" in event_id
                                 else "sparks"),
@@ -831,7 +947,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             for i, line in enumerate(out["nudge_lines"]):
                 stamp_key = (stamp_keys[i]
                              if i < len(stamp_keys) else "")
-                claim = _claim(person, _nudge_event(stamp_key)) \
+                claim = _claim(person, _nudge_event(stamp_key, out)) \
                     if stamp_key else None
                 if claim is not None and not claim.claimed:
                     summary["dm_suppressed"] += 1
@@ -853,13 +969,24 @@ def _tick_group(surface: Any, key: str, platform: str,
             event_lines.append({
                 "event_key": "",
                 "line": ("tap a button, or copy a command: "
-                         "`/daily` · `/mine` · `/quests`"),
-                "buttons": [("🏠 Home", "quests")]})
+                         f"`/daily in {key}` · "
+                         f"`/mine in {key}` · "
+                         f"`/quests in {key}`"),
+                "buttons": [("🏠 Home", _scoped("quests", key))]})
+            summary_event_ids.extend(
+                f"{_claim_person(person)}:{eid}" for eid in (
+                    list(out.get("auto_events") or []) + [
+                        _nudge_event(sk, out)
+                        for sk in stamp_keys]))
             if not auto_keep and not nudge_keep:
-                continue  # every event already delivered once
+                # Every event already delivered once on another
+                # route: covered — no personal copy, and this
+                # person does not make the aggregate post.
+                continue
             text = _render_person_card(
                 surface, key, auto_keep, nudge_keep)
-            button_rows = _dedupe_buttons(buttons_keep)
+            button_rows = _dedupe_buttons(
+                buttons_keep, home_action=_scoped("quests", key))
             event_keys = [
                 c.event_key for c in claims if c is not None]
             from ..social.chat.notification_ledger import (
@@ -875,7 +1002,9 @@ def _tick_group(surface: Any, key: str, platform: str,
                 if ledger is None:
                     return False
                 pid = ledger.queue_pending(
-                    person_key=person["person_key"],
+                    # claim identity, so bot-start delivery claims
+                    # the same (person,event) this pass claimed
+                    person_key=_claim_person(person),
                     dm_id=str(person["dm_id"]),
                     group_scope=_group_scope(key),
                     event_keys=event_keys, text=text,
@@ -899,9 +1028,19 @@ def _tick_group(surface: Any, key: str, platform: str,
                 dm_delivered += 1
                 summary["dm_nudged"] += 1
                 delivered_stamps.update(out["pending"])
+                from ..social.chat.notification_ledger import (
+                    destination_scope)
+
+                personal_destinations.add(destination_scope(
+                    platform, person["dm_id"]))
                 for claim in claims:
                     ledger.mark_delivered(
                         claim, surface=basis, now=now)
+
+            def _uncovered() -> None:
+                nonlocal uncovered_members, uncovered_auto
+                uncovered_members += 1
+                uncovered_auto += len(auto_keep)
 
             # Opt-out is absolute: no personal card on any
             # surface, no pending queue.  Group aggregate only.
@@ -914,6 +1053,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                     or member.get("dm_opt_out") \
                     or member.get("sparks_dm_opt_out"):
                 summary["dm_opted_out"] += 1
+                _uncovered()
                 delivered_stamps.update(out["pending"])
                 for claim in claims:
                     ledger.mark_delivered(
@@ -925,6 +1065,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             if dm_attempts >= int(cfg.get("dm_max_per_pass")
                                   or 30):
                 summary["dm_capped"] += 1
+                _uncovered()
                 if not _queue_pending("dm-cap"):
                     for claim in claims:
                         ledger.release_claim(claim)
@@ -936,6 +1077,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             # opt-in is the only way back, under the cap+audit.
             if is_own_account_surface(platform) \
                     and not cfg.get("allow_userbot_dm"):
+                _uncovered()
                 if not _queue_pending("userbot-no-opt-in"):
                     for claim in claims:
                         ledger.release_claim(claim)
@@ -952,10 +1094,32 @@ def _tick_group(surface: Any, key: str, platform: str,
             if cfg.get("ephemeral_dm") \
                     and is_bot_surface(platform) \
                     and callable(ephemeral):
+                # Wave 63 live: the ephemeral card rendered raw
+                # HTML tags — it was sent with no parse_mode and
+                # no buttons.  Thread both; an adapter that
+                # cannot take them gets tag-stripped text plus
+                # tappable action lines, never raw markup.
+                eparse = ("HTML" if platform.startswith(
+                    "telegram") and "<" in text else "")
                 try:
                     eres = ephemeral(
                         chat_ref.parse(key, kind="group"),
-                        str(person["dm_id"]), text)
+                        str(person["dm_id"]), text,
+                        parse_mode=eparse, buttons=button_rows)
+                except TypeError:
+                    from ..social.chat.platforms import strip_html
+                    from ..social.chat.tgbot_buttons import (
+                        append_action_lines)
+
+                    try:
+                        eres = ephemeral(
+                            chat_ref.parse(key, kind="group"),
+                            str(person["dm_id"]),
+                            append_action_lines(
+                                strip_html(text), button_rows,
+                                platform))
+                    except Exception:  # noqa: BLE001
+                        eres = None
                 except Exception:  # noqa: BLE001
                     eres = None
                 eok = eres if isinstance(eres, bool) else bool(
@@ -981,11 +1145,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                 # Never started / blocked: queue pending, do
                 # NOT mark failed — a failover mark is exactly
                 # how the userbot surface got the copy.
+                _uncovered()
                 if not _queue_pending("bot-not-started"):
                     for claim in claims:
                         ledger.release_claim(claim)
             else:
                 summary["dm_failed"] += 1
+                _uncovered()
                 # Real failure: mark each event failed, opening
                 # the ledger's ONE failover (next pass/surface);
                 # stamps stay uncommitted so the retry is real.
@@ -995,7 +1161,25 @@ def _tick_group(surface: Any, key: str, platform: str,
                         now=now)
 
     summary_sent = False
-    if want_summary and new_activity:
+    # Wave 63: aggregate = door/fallback only.  Everyone reached
+    # personally (or already delivered on another route) means
+    # the summary would be a second visible notice for the same
+    # claim events — suppress it.  It posts for uncovered people
+    # (pending/opt-out/failed) or a summary-only audience, and
+    # never into a destination that already got a personal card
+    # (the circular DM aggregate).
+    from ..social.chat.notification_ledger import (
+        destination_scope as _dest_scope)
+
+    _summary_dest = _dest_scope(
+        platform, str(key).partition(":")[2] or key)
+    _summary_needed = bool(
+        want_summary and new_activity
+        and (not want_dm or uncovered_members > 0)
+        and _summary_dest not in personal_destinations)
+    if want_summary and new_activity and not _summary_needed:
+        summary["summary_suppressed"] += 1
+    if _summary_needed:
         cooldown = float(cfg.get("summary_cooldown_s") or 0)
         last_summary = float(
             extras.get("economy_claim_summary_at") or 0)
@@ -1006,16 +1190,18 @@ def _tick_group(surface: Any, key: str, platform: str,
         # only delivery, and its stamps already stop repeats
         # until something new is ready.
         if not want_dm \
-                or auto_count and announce_auto \
+                or uncovered_auto and announce_auto \
                 or not cooldown \
                 or now - last_summary >= cooldown:
             group_buttons: list[tuple[str, str]] = []
             if "daily" in ready_faucets:
-                group_buttons.append(("🌅 Claim daily", "daily"))
+                group_buttons.append((
+                    "🌅 Claim daily", _scoped("daily", key)))
             if "mining" in ready_faucets:
-                group_buttons.append(("⛏️ Mine", "mine"))
+                group_buttons.append(("⛏️ Mine", _scoped("mine", key)))
             if "quest" in ready_faucets:
-                group_buttons.append(("🏅 Quests", "quests"))
+                group_buttons.append((
+                    "🏅 Quests", _scoped("quests", key)))
             bot_username = _public_bot_username(cfg, adapters)
             if pending_members and bot_username:
                 # Deep-link Start button: tapping it starts the
@@ -1024,8 +1210,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                     "📩 Start bot",
                     f"https://t.me/{bot_username}?start=sparks"))
             text = _render_summary_card(
-                surface, key, ready_members=ready_members,
-                auto_count=auto_count if announce_auto else 0,
+                surface, key,
+                ready_members=(uncovered_members if want_dm
+                               else ready_members),
+                auto_count=(uncovered_auto
+                            if want_dm and announce_auto
+                            else auto_count if announce_auto
+                            else 0),
                 auto_sparks=auto_sparks if announce_auto else 0,
                 cap_blocked=cap_count,
                 faucets=sorted(ready_faucets),
@@ -1037,27 +1228,39 @@ def _tick_group(surface: Any, key: str, platform: str,
             # The ONE aggregate summary, claimed in the shared
             # ledger under the group scope: bot/userbot/public
             # views of this room post it once between them.
-            # Identity = cooldown bucket + the counts it
-            # announces, so a changed summary is a new event
-            # and an identical re-fire is not.
+            # Identity = the underlying claim-event set (wave
+            # 63): counts/rendering differ per route (auto vs
+            # nudge, covered vs pending) and a count digest
+            # minted a second aggregate for the same events —
+            # the live bot+userbot duplicate.  A genuinely new
+            # claim event changes the set and posts; the same
+            # set never posts twice.  Summary-only audience has
+            # no personal claims, so its identity is built from
+            # the same per-person event ids directly.
             summary_claim = None
             if ledger is not None:
-                window = cooldown or 900.0
+                event_ids = list(summary_event_ids)
+                if not event_ids:
+                    for out in people_out:
+                        person = out["person"]
+                        stamp_keys = list(
+                            out["pending"].keys())
+                        event_ids.extend(
+                            f"{_claim_person(person)}:{eid}"
+                            for eid in (
+                                list(out.get("auto_events")
+                                     or [])
+                                + [_nudge_event(sk, out)
+                                   for sk in stamp_keys]))
                 digest = hashlib.sha256(
-                    f"{ready_members}|{auto_count}|{cap_count}|"
-                    f"{','.join(sorted(ready_faucets))}"
-                    .encode()).hexdigest()[:12]
+                    "|".join(sorted(set(event_ids)))
+                    .encode()).hexdigest()[:16]
                 summary_claim = ledger.claim_group_summary(
                     group_key=key,
                     event_key="id:" + _event_id(
-                        key, "summary", int(now // window),
-                        digest),
+                        key, "summary", digest),
                     notification_class="economy",
                     surface=platform, now=now)
-                # (claim_group_summary lease is the ledger
-                # default; summary identity includes its
-                # cooldown bucket, so a takeover re-post is
-                # the same event, suppressed once delivered.)
                 if not summary_claim.claimed:
                     summary["summary_suppressed"] += 1
                     if not want_dm:
@@ -1069,7 +1272,9 @@ def _tick_group(surface: Any, key: str, platform: str,
             if summary_claim is None or summary_claim.claimed:
                 summary_sent, _serr = _deliver(
                     chat_ref.parse(key, kind="group"), text,
-                    _dedupe_buttons(group_buttons))
+                    _dedupe_buttons(
+                        group_buttons,
+                        home_action=_scoped("quests", key)))
                 if summary_claim is not None:
                     if summary_sent:
                         ledger.mark_delivered(

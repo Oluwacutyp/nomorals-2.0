@@ -2,7 +2,7 @@
 
 HONEST FRAMING — read before using:
 Every concept here is a renamed classical idea (see the Rosetta Stone in
-FOREX_TA_MINING.md). Order blocks are supply/demand zones; fair value gaps
+the mined notes, docs/MINING_INDEX.md). Order blocks are supply/demand zones; fair value gaps
 are price imbalances; liquidity sweeps are stop hunts. The SMC vocabulary
 is useful because it is systematic, not because it reveals secret
 institutional knowledge — a chart cannot prove who traded or why.

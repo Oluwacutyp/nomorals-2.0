@@ -17,7 +17,9 @@ from __future__ import annotations
 import itertools
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
+
+from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass, field
 
 PROFILES = {
@@ -76,9 +78,12 @@ class Job:
 class FleetScheduler:
     def __init__(self, sizing: FleetSizing | None = None):
         self.sizing = sizing or FleetSizing.for_profile("standard")
-        self._executor = ThreadPoolExecutor(
+        # Browser jobs wait on pages/network: io work, declared so
+        # the farm routes it off the interactive lanes.
+        self._executor = FarmThreadPoolExecutor(
             max_workers=self.sizing.max_parallel,
-            thread_name_prefix="browser-fleet")
+            thread_name_prefix="browser-fleet",
+            department="browser_fleet", work_kind="io")
         self._lock = threading.Lock()
         self._seq = itertools.count()
         self._queues: dict = {}       # account_id -> [Job] FIFO lane

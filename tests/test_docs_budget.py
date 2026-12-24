@@ -15,6 +15,15 @@ wave report belongs in the commit message / git history, and any
 contract a report establishes must be folded into the living doc
 that owns it (as the probe contracts were folded into
 docs/LIVE_PROOF_CAMPAIGN.md).
+
+Wave 63 compaction applied the same rule to the repo root: 98
+root ``*MINING*.md`` research notes (1,133,746 bytes of 109 root
+.md files / 1,272,693 bytes) were deleted, their distilled facts
+already inline in the citing code, full text preserved in git
+history and indexed in docs/MINING_INDEX.md with per-file
+recovery commands. The 11 living root docs stayed. This gate now
+also bans root mining files outright and budgets root markdown,
+so research notes land in the living department doc instead.
 """
 
 from __future__ import annotations
@@ -32,6 +41,16 @@ DOCS = REPO / "docs"
 MAX_DOC_MD_FILES = 130
 MAX_DOC_MD_BYTES = 1_350_000
 MAX_DOCS_TOTAL_BYTES = 1_750_000
+
+# Living root docs after wave 63 compaction: 11 files, 138,947
+# bytes. Same headroom logic as docs/ above.
+MAX_ROOT_MD_FILES = 16
+MAX_ROOT_MD_BYTES = 200_000
+
+#: Root mining notes are banned outright (wave 63): the 98 deleted
+#: notes are indexed in docs/MINING_INDEX.md and recoverable from
+#: git history; new research folds into the living department doc.
+ROOT_MINING_NAME = re.compile(r"MINING.*\.md$", re.IGNORECASE)
 
 #: Report-class filenames: per-wave, caps-sweep/slice, duplicate
 #: census, dated audit/sweep/mining reports. Living censuses that
@@ -62,6 +81,7 @@ PINNED_DOCS = (
     "COMMUNITY_TRUTH_MATRIX.md",
     "PERSONAL_BOT_COMMANDS.md",
     "PLUGINS_SKILLS.md",
+    "MINING_INDEX.md",
 )
 
 
@@ -102,6 +122,25 @@ class TestDocsBudget(unittest.TestCase):
             media, [],
             "benchmark media does not belong in docs/: "
             + ", ".join(media))
+
+    def test_no_root_mining_and_root_md_within_budget(self):
+        md = sorted(REPO.glob("*.md"))
+        offenders = [p.name for p in md
+                     if ROOT_MINING_NAME.search(p.name)]
+        self.assertEqual(
+            offenders, [],
+            "root mining notes belong in git history, indexed in "
+            "docs/MINING_INDEX.md: " + ", ".join(offenders))
+        total = sum(p.stat().st_size for p in md)
+        self.assertLessEqual(
+            len(md), MAX_ROOT_MD_FILES,
+            f"root *.md count {len(md)} exceeds budget "
+            f"{MAX_ROOT_MD_FILES}; fold into a living doc or "
+            "raise the budget deliberately")
+        self.assertLessEqual(
+            total, MAX_ROOT_MD_BYTES,
+            f"root *.md bytes {total:,} exceeds budget "
+            f"{MAX_ROOT_MD_BYTES:,}")
 
     def test_pinned_living_docs_exist(self):
         missing = [name for name in PINNED_DOCS

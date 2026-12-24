@@ -21770,14 +21770,81 @@ class RuntimeGroupMixin:
         return self._admin_reply(message, "purge", "🧹 gone.")
 
     # ---- economy commands (P2) --------------------------------------
-    def _economy_gate(self, message):  # type: ignore[no-untyped-def]
-        """Shared gate for economy commands: in-group + economy
-        on + ledger healthy.  Returns (key, None) or (None, reply)
-        — the reply is an ActionableMessage with a Settings
-        button when the systems simply aren't running here."""
-        key = self._group_key_or_none(message)
+    @staticmethod
+    def _scoped_group_tail(tail):  # type: ignore[no-untyped-def]
+        """``<rest> in <group_key>`` -> (rest, group_key|None).
+
+        Wave 63: personal claim cards (DM/ephemeral) carry
+        group-scoped actions (``mine in telegram-bot:-100…``)
+        so the button claims the group it names from wherever
+        it is tapped; a bare action in a DM met "that's a group
+        command" and the notice was non-actionable."""
+        text = str(tail or "").strip()
+        head, sep, key = text.rpartition(" in ")
+        if sep and ":" in key and " " not in key:
+            return head.strip(), key.strip()
+        if text.startswith("in ") and ":" in text[3:] \
+                and " " not in text[3:]:
+            return "", text[3:].strip()
+        head, sep, token = text.rpartition(" #")
+        if sep and len(token) == 8 and all(
+                c in "0123456789abcdef" for c in token):
+            return head.strip(), "#" + token
+        if text.startswith("#") and len(text) == 9:
+            return "", text
+        return text, None
+
+    @staticmethod
+    def _scoped_action(action, key):  # type: ignore[no-untyped-def]
+        from ...social.chat.notification_ledger import (
+            group_scope_token)
+
+        return f"{action} {group_scope_token(key)}"
+
+    def _economy_gate(self, message, tail=""):  # type: ignore[no-untyped-def]
+        """Shared gate for economy commands: in-group (or a
+        group-scoped action tapped in DM/ephemeral, membership
+        validated) + economy on + ledger healthy.  Returns
+        (key, None) or (None, reply) — the reply is an
+        ActionableMessage with a Settings button when the
+        systems simply aren't running here."""
+        _rest, scoped = self._scoped_group_tail(tail)
+        if scoped and scoped.startswith("#"):
+            # Resolve the scope token against stored rooms the
+            # tapper belongs to (membership check below is the
+            # authority; the token alone grants nothing).
+            from ...social.chat.notification_ledger import (
+                group_scope_token)
+
+            surface_t = self._group_surface()
+            user_t = str(message.sender_id
+                         or message.sender or "")
+            matches = [
+                k for k in surface_t.store.data
+                if group_scope_token(k) == scoped
+                and user_t in (surface_t.members(k) or {})]
+            scoped = matches[0] if len(matches) == 1 else scoped
+        key = scoped if scoped and not scoped.startswith("#") \
+            else self._group_key_or_none(message)
+        if scoped and scoped.startswith("#"):
+            return None, ("that claim belongs to a group "
+                          "you're not in — nothing moved.")
         if key is None:
             return None, "that's a group command — run it inside the group."
+        if scoped:
+            # Tenant isolation: a scoped action only ever acts
+            # in a group the tapper actually belongs to, on a
+            # real stored room — never a phantom tenant minted
+            # by naming a key.
+            surface0 = self._group_surface()
+            user0 = str(message.sender_id
+                        or message.sender or "")
+            members0 = {}
+            if key in surface0.store.data:
+                members0 = surface0.members(key) or {}
+            if user0 not in members0:
+                return None, ("that claim belongs to a group "
+                              "you're not in — nothing moved.")
         surface = self._group_surface()
         if not surface.system_output_allowed(
                 key, via_platform=str(
@@ -21821,8 +21888,8 @@ class RuntimeGroupMixin:
             return res.member.user_id, ""
         return None, res.exhaustion_text()
 
-    def _control_balance(self, message):  # type: ignore[no-untyped-def]
-        key, err = self._economy_gate(message)
+    def _control_balance(self, message, tail=""):  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message, tail)
         if err:
             if self._group_key_or_none(message) is None:
                 # B-3: a DM /balance is a read-only listing, not a
@@ -21902,8 +21969,10 @@ class RuntimeGroupMixin:
         disclaimer = str(stmt.get("disclaimer") or "")
         if disclaimer:
             card.flavor(disclaimer)
-        buttons = [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")],
-                   [("🗺️ Quests", "quests"), ("🛒 Shop", "gshop")],
+        buttons = [[("⛏️ Mine", self._scoped_action("mine", key)),
+                    ("🛠️ Work", self._scoped_action("work", key))],
+                   [("🗺️ Quests", self._scoped_action("quests", key)),
+                    ("🛒 Shop", "gshop")],
                    [("🏘️ Property", "property"),
                     ("💎 Rent", "rent")]]
         vault_row = []
@@ -22143,8 +22212,8 @@ class RuntimeGroupMixin:
 
         return _usage()
 
-    def _control_mine(self, message):  # type: ignore[no-untyped-def]
-        key, err = self._economy_gate(message)
+    def _control_mine(self, message, tail=""):  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message, tail)
         if err:
             return err
         from ...social.chat.tgbot_buttons import actionable
@@ -22154,7 +22223,8 @@ class RuntimeGroupMixin:
             return actionable(
                 "🔒 no mining from jail — " + cmd("/bail") + " first.",
                 [[("🔓 Pay bail", "bail")]])
-        buttons = [[("🛠️ Work", "work"), ("🪙 My balance", "balance")]]
+        buttons = [[("🛠️ Work", self._scoped_action("work", key)),
+                    ("🪙 My balance", self._scoped_action("balance", key))]]
         entry = surface.economy.mining_claim(key, user_id)
         if entry is None:
             rate = surface.economy.claim_rate(key, user_id)
@@ -22177,8 +22247,8 @@ class RuntimeGroupMixin:
                   "week")
         return self._card(message, card, buttons)
 
-    def _control_work(self, message):  # type: ignore[no-untyped-def]
-        key, err = self._economy_gate(message)
+    def _control_work(self, message, tail=""):  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message, tail)
         if err:
             return err
         surface = self._group_surface()
@@ -22209,7 +22279,8 @@ class RuntimeGroupMixin:
                      _design_amount(result["balance"], " sparks"), True)])
         return self._card(
             message, card,
-            [[("⛏️ Mine", "mine"), ("🪙 My balance", "balance")]])
+            [[("⛏️ Mine", self._scoped_action("mine", key)),
+              ("🪙 My balance", self._scoped_action("balance", key))]])
 
     def _control_thanks(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """`/thanks @member` — the earn table's helpful_answer (+15
@@ -22647,12 +22718,12 @@ class RuntimeGroupMixin:
         return self._card(message, card, buttons)
 
     def _control_quests(self, tail, message) -> str:  # type: ignore[no-untyped-def]
-        key, err = self._economy_gate(message)
+        key, err = self._economy_gate(message, tail)
         if err:
             return err
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
-        text = str(tail or "").strip()
+        text, _scoped = self._scoped_group_tail(tail)
         if text.lower().startswith("claim "):
             quest_id = text[6:].strip().lower()
             entry = surface.economy.claim_quest(key, user_id, quest_id)
@@ -22669,8 +22740,8 @@ class RuntimeGroupMixin:
                              key, user_id)), True)])
             return self._card(
                 message, card,
-                [[("🪙 My balance", "balance"),
-                  ("🗺️ Quests", "quests")]])
+                [[("🪙 My balance", self._scoped_action("balance", key)),
+                  ("🗺️ Quests", self._scoped_action("quests", key))]])
         from ...social.chat.typography import Card
 
         progress = surface.economy.quest_progress(key, user_id)
@@ -22690,7 +22761,8 @@ class RuntimeGroupMixin:
             # same progress state the list renders.
             if quest["complete"] and not quest["claimed"]:
                 buttons.append([(f"🎁 Claim: {quest['name']}",
-                                  f"quests claim {quest_id}")])
+                                  self._scoped_action(
+                                      f"quests claim {quest_id}", key))])
         card.block_lines(mine)
         # Group quests: the COLLECTIVE board — everyone's
         # activity counts; completion pays the treasury.
@@ -22714,7 +22786,7 @@ class RuntimeGroupMixin:
                             f"treasury bonus {quest['bonus']}")
         card.block_lines(together,
                          title="Group quests — everyone together")
-        buttons.append([("🪙 My balance", "balance")])
+        buttons.append([("🪙 My balance", self._scoped_action("balance", key))])
         return self._card(message, card, buttons)
 
     # ---- growth: welcome quests / referrals / directory / MOTW ----
@@ -23595,8 +23667,8 @@ class RuntimeGroupMixin:
             "sparks → coins · " + cmd("/convert max"),
             [[("🔄 Rates", "convert")]])
 
-    def _control_group_daily(self, message):  # type: ignore[no-untyped-def]
-        key, err = self._economy_gate(message)
+    def _control_group_daily(self, message, tail=""):  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message, tail)
         if err:
             return err
         surface = self._group_surface()
@@ -23621,7 +23693,8 @@ class RuntimeGroupMixin:
                      _design_amount(result["balance"], " sparks"), True)])
         return self._card(
             message, card,
-            [[("🪙 My balance", "balance"), ("🛠️ Work", "work")]])
+            [[("🪙 My balance", self._scoped_action("balance", key)),
+              ("🛠️ Work", self._scoped_action("work", key))]])
 
     def _rob_target(self, surface, key, tail, message):  # type: ignore[no-untyped-def]
         """Who gets robbed (§29): the replied-to author, or the

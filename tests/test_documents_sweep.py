@@ -1,4 +1,4 @@
-"""Sweep tests for the documents module upgrade (DOCUMENTS_SWEEP_MINING.md).
+"""Sweep tests for the documents module upgrade (docs/MINING_INDEX.md).
 
 Covers the mined-then-built features: model provenance/chunking/identity,
 ruling-line table recovery + confidence scoring, JSON/XML parsers, RTF

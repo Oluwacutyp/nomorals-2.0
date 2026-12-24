@@ -39,7 +39,12 @@ def _ctx(db=None, home=None):
     partner = SimpleNamespace(proactive_enabled=True, quiet_start=22,
                               quiet_end=8)
     settings = SimpleNamespace(partner=partner, home=home)
-    return SimpleNamespace(db=db, settings=settings)
+    from nomorals.core.policy import CapabilitySet
+
+    # Owner grant, as production carries: a bare registry with no
+    # capabilities is deny-closed by design.
+    return SimpleNamespace(db=db, settings=settings,
+                           capabilities=CapabilitySet.all())
 
 
 def _live_registry(ctx):
