@@ -33,7 +33,7 @@ def test_further_ten_registered_honest_partial():
         assert rows[fid].status.value == "partial"
         assert "further_partial" in rows[fid].evidence
     assert counts()["by_status"] == {
-        "implemented": 82, "partial": 95, "gap": 0,
+        "implemented": 96, "partial": 81, "gap": 0,
         "platform-limited": 4, "unverified": 0}  # wave-39
     assert verify_evidence(Path(__file__).parent.parent) == []
     svc = build_gap_services()

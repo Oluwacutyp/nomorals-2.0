@@ -511,6 +511,7 @@ class FormatSweepRegistryTests(unittest.TestCase):
         "nomorals/agents/partner/runtime_workflow.py": "designed-surface",
         "nomorals/goals/surface.py": "designed-surface",
         # import design somewhere; replies not all verified
+        "nomorals/agents/partner/runtime_cognition.py": "spot-check",
         "nomorals/agents/partner/runtime_games.py": "spot-check",
         "nomorals/agents/partner/runtime_group.py": "spot-check",
         # cannot ride the command frame by design — see INVENTORY.md
@@ -522,6 +523,11 @@ class FormatSweepRegistryTests(unittest.TestCase):
         "nomorals/social/chat/living_cards.py": "cannot-wear-frame",
         "nomorals/social/chat/packs.py": "cannot-wear-frame",
         "nomorals/social/chat/typography.py": "cannot-wear-frame",
+        "nomorals/community/economy_jobs.py": "cannot-wear-frame",
+        # plain-known backlog (wave-40 census): funnel frames their
+        # multi-line replies; no surface asserted yet
+        "nomorals/agents/partner/runtime_hardware_mesh.py": "plain-known",
+        "nomorals/agents/partner/runtime_storage.py": "plain-known",
     }
 
     def test_audited_surfaces_wear_the_design(self):
@@ -564,11 +570,11 @@ class FormatSweepRegistryTests(unittest.TestCase):
             if "test" in path.parts:
                 continue
             try:
-                text = path.read_text(encoding="utf-8",
-                                      errors="replace")
+                data = path.read_bytes()
             except OSError:
                 continue
-            if _re.search(r"\bCard\(", text):
+            if b"Card(" in data and _re.search(
+                    rb"\bCard\(", data):
                 producers.add(str(path.relative_to(root)))
         missing = sorted(producers - set(self.PRODUCER_VERDICTS))
         self.assertEqual(
@@ -659,26 +665,26 @@ class RefusalFrameTests(unittest.TestCase):
     def test_single_line_refusal_gets_the_frame(self):
         from nomorals.social.chat.design import divider
         from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header
 
         out = frame_refusal(
             "stacks can't include games — send one game command per "
             "message. Nothing ran.", "game")
         self.assertEqual(
             out,
-            f"{design_header('game')}\n{divider()}\n"
+            f"{surface_header('game', 'game')}\n{divider()}\n"
             "stacks can't include games — send one game command per "
             "message. Nothing ran.")
 
     def test_multi_line_refusal_gets_the_same_frame(self):
         from nomorals.social.chat.design import divider
         from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header
 
         out = frame_refusal("first line\nsecond line", "status")
         self.assertEqual(
             out,
-            f"{design_header('status')}\n{divider()}\n"
+            f"{surface_header('status', 'status')}\n{divider()}\n"
             "first line\nsecond line")
 
     def test_refusal_frame_passes_through_without_a_title(self):
@@ -704,9 +710,9 @@ class RefusalFrameTests(unittest.TestCase):
     def test_refusal_frame_is_never_applied_twice(self):
         from nomorals.social.chat.design import divider
         from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header
 
-        headed = (f"{design_header('status')}\n{divider()}\n"
+        headed = (f"{surface_header('status', 'status')}\n{divider()}\n"
                   "that one's owner-only.")
         self.assertEqual(frame_refusal(headed, "status"), headed)
 
@@ -719,12 +725,12 @@ class RefusalFrameTests(unittest.TestCase):
         from nomorals.social.chat.design import divider
         from nomorals.social.chat.design import frame_command_reply
         from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header
 
         self.assertEqual(frame_command_reply("muted.", "mute"), "muted.")
         self.assertEqual(
             frame_refusal("muted.", "mute"),
-            f"{design_header('mute')}\n{divider()}\nmuted.")
+            f"{surface_header('mute', 'mute')}\n{divider()}\nmuted.")
 
 
 class _FrameFakeAdapter:
@@ -955,6 +961,14 @@ FRAMED_SURFACES = [
      None),
     ("nomorals/agents/partner/runtime_voice.py", "/voice", "voice", None),
     ("nomorals/agents/partner/runtime_wisdom.py", "/wisdom", "wisdom", None),
+    # wave-40: brain note / expanded usage made these multi-line
+    # framed reports (they wear the frame; verified live above)
+    ("nomorals/agents/partner/runtime_mission.py", "/mission list",
+     "mission", None),
+    ("nomorals/agents/partner/runtime_schedule.py", "/task list",
+     "task", None),
+    ("nomorals/agents/partner/runtime_workflow.py", "/workflow list",
+     "workflow", None),
 ]
 
 ALREADY_DESIGNED_SURFACES = [
@@ -965,10 +979,11 @@ ALREADY_DESIGNED_SURFACES = [
     ("nomorals/agents/partner/runtime_mock_screens.py", "/mock",
      "📱 <b>Mock screens"),
     ("nomorals/goals/surface.py", "/goals", "🏆 <b>Goals</b>"),
+    # /py usage refusal wears the refusal frame (ERROR head)
+    ("nomorals/agents/partner/runtime_build.py", "/py", "🅔🅡🅡🅞🅡"),
 ]
 
 SINGLE_LINE_SURFACES = [
-    ("nomorals/agents/partner/runtime_build.py", "/py"),
     ("nomorals/agents/partner/runtime_chatops.py", "/gstatus"),
     ("nomorals/agents/partner/runtime_expression.py", "/emoji"),
     ("nomorals/agents/partner/runtime_fun.py", "/riddle"),
@@ -976,12 +991,9 @@ SINGLE_LINE_SURFACES = [
      "/grill-me finish the treehouse"),
     ("nomorals/agents/partner/runtime_live.py", "/tz list"),
     ("nomorals/agents/partner/runtime_makers.py", "/qr hello"),
-    ("nomorals/agents/partner/runtime_mission.py", "/mission list"),
     ("nomorals/agents/partner/runtime_mocap.py", "/mocap status"),
-    ("nomorals/agents/partner/runtime_schedule.py", "/task list"),
     ("nomorals/agents/partner/runtime_search.py", "/searchhist"),
     ("nomorals/agents/partner/runtime_smarthome.py", "/smarthome list"),
-    ("nomorals/agents/partner/runtime_workflow.py", "/workflow list"),
 ]
 
 
@@ -1211,6 +1223,14 @@ BYPASS_VERDICTS = {
         "cannot-wear",
     ("nomorals/agents/partner/runtime_search.py", "_control_novel"):
         "cannot-wear",
+    ("nomorals/agents/partner/runtime_search.py",
+     "_novel_engine_chapter_reply"): "cannot-wear",
+    ("nomorals/agents/partner/runtime_search.py",
+     "_novel_write_background"): "cannot-wear",
+    ("nomorals/agents/partner/runtime_search.py",
+     "_control_novel_engine"): "cannot-wear",
+    ("nomorals/agents/partner/runtime_search.py",
+     "_control_novel_house"): "cannot-wear",
     ("nomorals/agents/partner/runtime_system.py", "_control_proxy"):
         "framed",
     ("nomorals/agents/partner/runtime_system.py", "_control_macro"):

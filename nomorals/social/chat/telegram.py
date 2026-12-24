@@ -7629,7 +7629,8 @@ class TelegramBotAdapter(ChatAdapter):
                                                      "chat_boost",
                                                      "business_connection",
                                                      "removed_chat_boost",
-                                                     "pre_checkout_query"])
+                                                     "pre_checkout_query",
+                                                     "shipping_query"])
             except Exception as exc:  # noqa: BLE001 - transient, back off a little
                 # A persistent failure (revoked token, dead DNS) must not
                 # hot-spin the poll loop every 5s — back off exponentially,
@@ -7702,6 +7703,18 @@ class TelegramBotAdapter(ChatAdapter):
             # approval — unanswered, the payment fails.  The
             # handler answers immediately; it is a payment
             # handshake, never conversation.
+            # Shipping queries (wave 40, fiat invoices): Telegram
+            # waits for shipping options before checkout can
+            # complete — answered immediately, never conversation.
+            if "shipping_query" in update:
+                query = update["shipping_query"]
+                if not isinstance(query, dict):
+                    _log.warning("telegram-bot: dropping non-dict "
+                                 "shipping_query %r",
+                                 type(query).__name__)
+                    return
+                self._handle_shipping_query(query)
+                return
             if "pre_checkout_query" in update:
                 query = update["pre_checkout_query"]
                 if not isinstance(query, dict):
@@ -11339,7 +11352,8 @@ class TelegramBotAdapter(ChatAdapter):
             "short_description", short)
 
     def _invoice_params(self, title: str, description: str,
-                        amount_stars: int, payload: str
+                        amount_stars: int, payload: str,
+                        subscription_period: int = 0
                         ) -> dict[str, Any]:
         """The shared sendInvoice/createInvoiceLink body —
         or the shape refusal, in the same verdict shape.
@@ -11352,7 +11366,12 @@ class TelegramBotAdapter(ChatAdapter):
                                     amount_stars)
         if error:
             return {"ok": False, "error": error}
-        return {
+        # Bot API: the only subscription period is 2592000 (30d).
+        if subscription_period not in (0, 2592000):
+            return {"ok": False,
+                    "error": "subscription_period must be 2592000 "
+                             "(30 days) or 0 for one-off"}
+        params: dict[str, Any] = {
             "title": str(title).strip(),
             "description": str(description).strip(),
             "payload": (str(payload or "").strip()
@@ -11360,18 +11379,24 @@ class TelegramBotAdapter(ChatAdapter):
             "currency": "XTR",
             "prices": [{"label": str(title).strip(),
                         "amount": int(amount_stars)}]}
+        if subscription_period:
+            params["subscription_period"] = int(subscription_period)
+        return params
 
     def send_invoice(self, chat: ChatRef, title: str,
                      description: str, amount_stars: int, *,
-                     payload: str = "") -> dict[str, Any]:
+                     payload: str = "",
+                     subscription_period: int = 0
+                     ) -> dict[str, Any]:
         """sendInvoice into one chat.  The invoice lands as
         a message with a Pay button; Telegram runs the
         checkout and a paid invoice returns to this adapter
         as a successful_payment service message (answered
         upstream by the pre-checkout handler — without that
         answer no payment can complete)."""
-        params = self._invoice_params(title, description,
-                                      amount_stars, payload)
+        params = self._invoice_params(
+            title, description, amount_stars, payload,
+            subscription_period=subscription_period)
         if "error" in params:
             return params
         try:
@@ -11389,11 +11414,14 @@ class TelegramBotAdapter(ChatAdapter):
     def create_invoice_link(self, title: str,
                             description: str,
                             amount_stars: int, *,
-                            payload: str = "") -> dict[str, Any]:
+                            payload: str = "",
+                            subscription_period: int = 0
+                            ) -> dict[str, Any]:
         """createInvoiceLink — the same invoice as a t.me
         link, for sharing outside any one chat."""
-        params = self._invoice_params(title, description,
-                                      amount_stars, payload)
+        params = self._invoice_params(
+            title, description, amount_stars, payload,
+            subscription_period=subscription_period)
         if "error" in params:
             return params
         out = self._bot_self("createInvoiceLink", **params)
@@ -11433,6 +11461,199 @@ class TelegramBotAdapter(ChatAdapter):
         except Exception as exc:  # noqa: BLE001 - poll loop survives
             _log.warning("telegram-bot: pre-checkout %s answer "
                          "failed: %s", query_id, exc)
+
+    # ── wave 40: Stars subscriptions/refunds + fiat payments ──
+    # tg.stars_payments / tg.payments_fiat partial -> implemented:
+    # subscription_period invoices above, refund + transaction
+    # history + subscription edit here; fiat provider-token
+    # invoices with shipping-query handshake beside Stars.
+
+    def refund_star_payment(self, user_id: int,
+                            telegram_payment_charge_id: str
+                            ) -> dict[str, Any]:
+        """refundStarPayment — refund one Stars charge."""
+        charge = str(telegram_payment_charge_id or "").strip()
+        if not charge:
+            return {"ok": False,
+                    "error": "telegram_payment_charge_id required"}
+        return self._bot_self(
+            "refundStarPayment", user_id=int(user_id),
+            telegram_payment_charge_id=charge)
+
+    def get_star_transactions(self, *, offset: int = 0,
+                              limit: int = 100) -> dict[str, Any]:
+        """getStarTransactions — the bot's Stars ledger page."""
+        if not 1 <= int(limit) <= 100:
+            return {"ok": False, "error": "limit must be 1..100"}
+        out = self._bot_self("getStarTransactions",
+                             offset=int(offset), limit=int(limit))
+        if not out["ok"]:
+            return out
+        result = out["result"] if isinstance(out["result"], dict) \
+            else {}
+        txs = result.get("transactions") or []
+        return {"ok": True,
+                "transactions": txs if isinstance(txs, list) else []}
+
+    def edit_user_star_subscription(
+            self, user_id: int, telegram_payment_charge_id: str,
+            *, is_canceled: bool) -> dict[str, Any]:
+        """editUserStarSubscription — cancel/uncancel a Stars
+        subscription by its charge id."""
+        charge = str(telegram_payment_charge_id or "").strip()
+        if not charge:
+            return {"ok": False,
+                    "error": "telegram_payment_charge_id required"}
+        return self._bot_self(
+            "editUserStarSubscription", user_id=int(user_id),
+            telegram_payment_charge_id=charge,
+            is_canceled=bool(is_canceled))
+
+    def _fiat_invoice_params(
+            self, title: str, description: str, payload: str,
+            provider_token: str, currency: str,
+            prices: list[tuple[str, int]], *,
+            need_name: bool = False, need_phone_number: bool = False,
+            need_email: bool = False,
+            need_shipping_address: bool = False,
+            is_flexible: bool = False) -> dict[str, Any]:
+        """Fiat sendInvoice body or shape refusal. The provider
+        token is a credential: it rides the API call only, never
+        a verdict, log line, or record."""
+        if not str(title or "").strip() or len(str(title)) > 32:
+            return {"ok": False, "error": "title must be 1..32 chars"}
+        if not str(description or "").strip() \
+                or len(str(description)) > 255:
+            return {"ok": False,
+                    "error": "description must be 1..255 chars"}
+        if not str(payload or "").strip() or len(str(payload)) > 128:
+            return {"ok": False, "error": "payload must be 1..128 "
+                                          "chars"}
+        if not str(provider_token or "").strip():
+            return {"ok": False,
+                    "error": "provider_token required for fiat "
+                             "invoices (Stars needs none)"}
+        cur = str(currency or "").strip().upper()
+        if len(cur) != 3 or cur == "XTR":
+            return {"ok": False,
+                    "error": "fiat currency must be a 3-letter ISO "
+                             "code other than XTR"}
+        if not prices:
+            return {"ok": False, "error": "prices required"}
+        built = []
+        for label, amount in prices:
+            if not str(label or "").strip() or int(amount) <= 0:
+                return {"ok": False,
+                        "error": "each price needs a label and a "
+                                 "positive amount (minor units)"}
+            built.append({"label": str(label).strip(),
+                          "amount": int(amount)})
+        params: dict[str, Any] = {
+            "title": str(title).strip(),
+            "description": str(description).strip(),
+            "payload": str(payload).strip(),
+            "provider_token": str(provider_token).strip(),
+            "currency": cur, "prices": built}
+        for flag, value in (
+                ("need_name", need_name),
+                ("need_phone_number", need_phone_number),
+                ("need_email", need_email),
+                ("need_shipping_address", need_shipping_address),
+                ("is_flexible", is_flexible)):
+            if value:
+                params[flag] = True
+        return params
+
+    def send_fiat_invoice(self, chat: ChatRef, title: str,
+                          description: str, payload: str,
+                          provider_token: str, currency: str,
+                          prices: list[tuple[str, int]], **kw: Any
+                          ) -> dict[str, Any]:
+        """sendInvoice on the fiat rail (provider token)."""
+        params = self._fiat_invoice_params(
+            title, description, payload, provider_token, currency,
+            prices, **kw)
+        if "error" in params:
+            return params
+        try:
+            result = self._api("sendInvoice",
+                               chat_id=int(chat.chat_id), **params)
+        except Exception as exc:  # noqa: BLE001 - honest error
+            return {"ok": False, "error": str(exc)[:200]}
+        message_id = ""
+        if isinstance(result, dict):
+            message_id = str(result.get("message_id") or "")
+        return {"ok": True, "message_id": message_id,
+                "currency": params["currency"],
+                "total": sum(p["amount"] for p in params["prices"])}
+
+    def create_fiat_invoice_link(self, title: str, description: str,
+                                 payload: str, provider_token: str,
+                                 currency: str,
+                                 prices: list[tuple[str, int]],
+                                 **kw: Any) -> dict[str, Any]:
+        """createInvoiceLink on the fiat rail."""
+        params = self._fiat_invoice_params(
+            title, description, payload, provider_token, currency,
+            prices, **kw)
+        if "error" in params:
+            return params
+        out = self._bot_self("createInvoiceLink", **params)
+        if not out["ok"]:
+            return out
+        return {"ok": True, "link": str(out["result"] or ""),
+                "currency": params["currency"]}
+
+    #: Shipping options the shipping-query handler offers.
+    #: Deployment sets real options; the default is one free
+    #: option so a flexible invoice can complete checkout.
+    shipping_options: tuple = (("standard", "Standard", 0),)
+
+    def _handle_shipping_query(self, query: dict[str, Any]) -> None:
+        """Answer one shipping_query with the configured options.
+
+        Telegram gives the bot 10 seconds; unanswered, checkout
+        fails. Options come from ``shipping_options`` —
+        (id, title, price minor units) — never invented prices
+        beyond the configured free default."""
+        query_id = str(query.get("id") or "")
+        if not query_id:
+            _log.warning("telegram-bot: shipping query without "
+                         "an id — cannot answer it")
+            return
+        options = [{"id": str(o[0]), "title": str(o[1]),
+                    "prices": [{"label": str(o[1]),
+                                "amount": int(o[2])}]}
+                   for o in (self.shipping_options or ())]
+        try:
+            self._api("answerShippingQuery",
+                      shipping_query_id=query_id, ok=True,
+                      shipping_options=options)
+        except Exception as exc:  # noqa: BLE001 - poll survives
+            _log.warning("telegram-bot: shipping answer failed: %s",
+                         exc)
+
+    @staticmethod
+    def parse_successful_payment(msg: dict[str, Any]
+                                 ) -> dict[str, Any] | None:
+        """SuccessfulPayment receipt fields, or None."""
+        payment = (msg or {}).get("successful_payment")
+        if not isinstance(payment, dict):
+            return None
+        return {
+            "currency": str(payment.get("currency") or ""),
+            "total_amount": payment.get("total_amount"),
+            "invoice_payload": str(
+                payment.get("invoice_payload") or ""),
+            "telegram_payment_charge_id": str(
+                payment.get("telegram_payment_charge_id") or ""),
+            "provider_payment_charge_id": str(
+                payment.get("provider_payment_charge_id") or ""),
+            "subscription_expiration_date": payment.get(
+                "subscription_expiration_date"),
+            "is_recurring": bool(payment.get("is_recurring")),
+            "is_first_recurring": bool(
+                payment.get("is_first_recurring"))}
 
     def health(self) -> dict[str, Any]:
         info = super().health()

@@ -99,7 +99,8 @@ class CodeGraphTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="code_graph_home_")
         # Keep the store out of the real Devon home.
         self._env = mock.patch.dict(
-            os.environ, {"NM_HOME": self.tmp})
+            os.environ, {"NM_HOME": self.tmp,
+                         "NM_CODE_GRAPH_PARSER": "ast"})
         self._env.start()
         self.addCleanup(self._env.stop)
         self.addCleanup(shutil.rmtree, self.root, True)
@@ -290,7 +291,8 @@ class RegistryTests(unittest.TestCase):
         self.root = make_repo(FILES)
         self.tmp = tempfile.mkdtemp(prefix="code_graph_home_")
         self._env = mock.patch.dict(
-            os.environ, {"NM_HOME": self.tmp})
+            os.environ, {"NM_HOME": self.tmp,
+                         "NM_CODE_GRAPH_PARSER": "ast"})
         self._env.start()
         self.addCleanup(self._env.stop)
         self.addCleanup(shutil.rmtree, self.root, True)
@@ -333,7 +335,8 @@ class CliTests(unittest.TestCase):
         self.root = make_repo(FILES)
         self.tmp = tempfile.mkdtemp(prefix="code_graph_home_")
         self._env = mock.patch.dict(
-            os.environ, {"NM_HOME": self.tmp})
+            os.environ, {"NM_HOME": self.tmp,
+                         "NM_CODE_GRAPH_PARSER": "ast"})
         self._env.start()
         self.addCleanup(self._env.stop)
         self.addCleanup(shutil.rmtree, self.root, True)

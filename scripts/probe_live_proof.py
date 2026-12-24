@@ -31,7 +31,10 @@ round-trips, recorded as ``surface`` records), ``sparks-exactly-once``,
 buttons live test Stephanie runs from her phone -- see
 ``docs/WAVE30_LIVE_PROOF.md``), and ``arena-living-day`` and ``whatsapp-poll-hd`` (wave-39: the
 living-day claim exactly-once and the unverified-rows bridge
-legs), and ``goldenswing-doctor`` (checklist
+legs), ``arena-claim-payout`` and ``platform-implemented``
+(wave-40: claim payout into the canonical economy exactly
+once, and the Discord-bot/Telegram-payments rows promoted
+partial -> implemented), and ``goldenswing-doctor`` (checklist
 only -- GoldenSwing is a separate repo and its doctor runs on the RDP
 next to MT5; this script refuses to fake it).
 
@@ -529,6 +532,103 @@ PROBES: dict[str, dict[str, Any]] = {
                   "job -- probe the real bridge payload shape "
                   "and update the department, do not fake an "
                   "emoji reaction and call it a sticker.",
+    },
+    "arena-claim-payout": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that "
+                 "group and her wallet balance on her phone",
+        "summary": "Wave-40 claim payout binding: /arena_claim "
+                   "pays the capped living-day coins into the "
+                   "canonical GroupEconomy wallet exactly once "
+                   "(balance delta == coins, payout_status=paid, "
+                   "op arena:claim:<key>), and a redelivered "
+                   "claim replays with balance delta 0. A spec "
+                   "that never reaches the wallet, or reaches "
+                   "it twice, fails by name.",
+        "steps": [
+            "POST {probe, phase:'balance_before'}: ack "
+            "balance_before (integer) for Stephanie's member id.",
+            "POST {probe, phase:'claim'}: ack claimed=true, "
+            "payout_status='paid', coins, balance_after; require "
+            "balance_after - balance_before == coins.",
+            "POST {probe, phase:'claim'} again: ack "
+            "replayed=true, payout_status='paid', balance_after "
+            "unchanged -- exactly-once across redelivery and "
+            "across the claim/economy ledger pair.",
+            "Stephanie corroborates: one claim reply naming the "
+            "paid balance, /arena_wallet agrees on her phone.",
+        ],
+        "sends": "three POSTs to the deployment probe endpoint, "
+                 "which sends the claim replies into the one "
+                 "test group",
+        "env_required": ["LIVE_PROOF_ARENA_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_ARENA_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_ARENA_SURFACE (default: "
+                         "whatsapp)",
+                         "LIVE_PROOF_ARENA_ACCOUNT_LABEL "
+                         "(default: devon-arena-test)"],
+        "unlocks": "surface proof for the arena surface (fresh "
+                   "6h); the claim-payout exactly-once claim",
+        "remedy": "Balance delta 0 with payout_status=pending: "
+                  "earn cap or unbound economy -- check group "
+                  "earn limits and that claim_and_pay (not the "
+                  "wave-39 spec-only claim) is wired. Delta "
+                  "2x coins: op-id dedupe broken -- check "
+                  "payout_op_id is arena:claim:<key> on both "
+                  "attempts and one claim_ledger.json is shared. "
+                  "Paid but wallet disagrees: two economies -- "
+                  "the arena must pay its own GroupEconomy.",
+    },
+    "platform-implemented": {
+        "kind": "surface",
+        "where": "Devon deployment with the provisioned Discord "
+                 "bot account in ONE designated test guild and "
+                 "the Telegram bot in ONE test chat; Stephanie "
+                 "watches both on her phone",
+        "summary": "Wave-40 partial -> implemented rows, leg by "
+                   "leg: Discord bot slash+component round-trip, "
+                   "pin/webhook/automod/audit/role/event/forum "
+                   "lifecycle acks, and Telegram Stars "
+                   "subscription invoice + fiat provider-token "
+                   "invoice with shipping handshake. Each leg "
+                   "acks separately; a refused leg keeps its row "
+                   "honest and fails this probe by name.",
+        "steps": [
+            "POST {probe, phase:'discord'}: deployment syncs "
+            "one slash command, sends one component message, "
+            "pins/unpins, creates+deletes a webhook and an "
+            "automod rule, reads audit log, creates+deletes a "
+            "role and a scheduled event, posts to a forum "
+            "channel; ack flags per leg, all true required.",
+            "POST {probe, phase:'telegram_payments'}: "
+            "deployment sends one Stars subscription invoice "
+            "(subscription_period=2592000) and one fiat "
+            "invoice link; ack stars_invoice=true, "
+            "fiat_link=true, shipping_answered=true.",
+            "Stephanie corroborates: slash command answers in "
+            "the guild, component tap returns, invoices render "
+            "in the test chat (no payment required to prove "
+            "the send legs; a paid leg is its own ack).",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, "
+                 "which drives the Discord bot route and the "
+                 "Telegram bot in the designated test spaces",
+        "env_required": ["LIVE_PROOF_PLATFORM_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_PLATFORM_BEARER (only if "
+                         "the endpoint needs auth)",
+                         "LIVE_PROOF_PLATFORM_ACCOUNT_LABEL "
+                         "(default: devon-platform-test)"],
+        "unlocks": "surface proof (fresh 6h); live evidence for "
+                   "the 14 wave-40 implemented rows",
+        "remedy": "Discord leg refused: bot account/permissions "
+                  "in the test guild -- the row stays "
+                  "code-complete, live-owed, never faked. "
+                  "Stars invoice refused: monetization not "
+                  "enabled for the bot. Fiat refused: provider "
+                  "token/currency config. Shipping unanswered: "
+                  "shipping_query not in allowed_updates.",
     },
     "goldenswing-doctor": {
         "kind": None,
@@ -1182,6 +1282,110 @@ def _live_whatsapp_poll_hd(env: Mapping[str, str],
                     "corroborate on the phone")
 
 
+def _live_arena_claim_payout(env: Mapping[str, str],
+                             transport: Transport
+                             ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_ARENA_PROBE_URL",
+                   "LIVE_PROOF_ARENA_BEARER")
+    before, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-claim-payout", "phase": "balance_before"},
+        transport, "arena-claim-payout")
+    balance_before = _ack_int(before, "balance_before",
+                              "arena-claim-payout")
+    first, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-claim-payout", "phase": "claim"},
+        transport, "arena-claim-payout")
+    if first.get("claimed") is not True \
+            or first.get("payout_status") != "paid":
+        raise ProbeFailure(
+            "first claim did not pay (claimed=true, "
+            "payout_status='paid' required) -- pending/unbound "
+            "is not proof")
+    coins = _ack_int(first, "coins", "arena-claim-payout")
+    if not 0 < coins <= 250:
+        raise ProbeFailure(f"coins {coins} outside the capped "
+                           "spec (1..250)")
+    balance_after = _ack_int(first, "balance_after",
+                             "arena-claim-payout")
+    if balance_after - balance_before != coins:
+        raise ProbeFailure(
+            f"balance delta {balance_after - balance_before} "
+            f"!= coins {coins} -- payout binding is not "
+            "exactly-once into the wallet")
+    second, raw3, lat3 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-claim-payout", "phase": "claim"},
+        transport, "arena-claim-payout")
+    if second.get("replayed") is not True \
+            or second.get("payout_status") != "paid":
+        raise ProbeFailure("second claim did not replay as "
+                           "paid -- exactly-once not proven")
+    if _ack_int(second, "balance_after",
+                "arena-claim-payout") != balance_after:
+        raise ProbeFailure("replayed claim moved the balance "
+                           "again -- double-pay across ledgers")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2 + raw3,
+        latency_ms=round(lat1 + lat2 + lat3, 1),
+        surface=(env.get("LIVE_PROOF_ARENA_SURFACE")
+                 or "whatsapp"),
+        account_label=(env.get("LIVE_PROOF_ARENA_ACCOUNT_LABEL")
+                       or "devon-arena-test"),
+        probe="arena-claim-payout",
+        round_trip_command="/arena_claim x2 + wallet balance",
+        round_trip_target="test group")
+    return record, (f"claim paid {coins} coins into the wallet "
+                    f"exactly once (balance {balance_before} -> "
+                    f"{balance_after}, replay delta 0); "
+                    "corroborate in the group on the phone")
+
+
+def _live_platform_implemented(env: Mapping[str, str],
+                               transport: Transport
+                               ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_PLATFORM_PROBE_URL",
+                   "LIVE_PROOF_PLATFORM_BEARER")
+    discord, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "platform-implemented", "phase": "discord"},
+        transport, "platform-implemented")
+    legs = ("slash_synced", "component_round_trip", "pin_unpin",
+            "webhook_lifecycle", "automod_lifecycle",
+            "audit_read", "role_lifecycle", "event_lifecycle",
+            "forum_post")
+    missing = [leg for leg in legs if discord.get(leg) is not True]
+    if missing:
+        raise ProbeFailure(
+            f"discord legs not proven: {', '.join(missing)} -- "
+            "those rows stay code-complete, live-owed")
+    tg, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "platform-implemented",
+         "phase": "telegram_payments"},
+        transport, "platform-implemented")
+    for leg in ("stars_invoice", "fiat_link",
+                "shipping_answered"):
+        if tg.get(leg) is not True:
+            raise ProbeFailure(
+                f"telegram leg {leg} not proven -- row stays "
+                "code-complete, live-owed")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(lat1 + lat2, 1),
+        surface="discord",
+        account_label=(
+            env.get("LIVE_PROOF_PLATFORM_ACCOUNT_LABEL")
+            or "devon-platform-test"),
+        probe="platform-implemented",
+        round_trip_command="discord bot lifecycle + tg invoices",
+        round_trip_target="test guild + test chat")
+    return record, ("discord bot lifecycle legs and telegram "
+                    "Stars/fiat invoice legs acked; corroborate "
+                    "in the guild and chat on the phone")
+
+
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "provider": _live_provider,
     "deployment": _live_deployment,
@@ -1193,6 +1397,8 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "sparks-start-bot": _live_sparks_start_bot,
     "arena-living-day": _live_arena_living_day,
     "whatsapp-poll-hd": _live_whatsapp_poll_hd,
+    "arena-claim-payout": _live_arena_claim_payout,
+    "platform-implemented": _live_platform_implemented,
 }
 
 

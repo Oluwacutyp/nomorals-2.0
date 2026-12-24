@@ -393,7 +393,7 @@ def test_parity_counts_after_wave26():
     # (partial 86 / gap 11); wave33 lifted the last 11, so the live
     # catalog now reads partial 97 / gap 0 (see
     # test_wave33_platform.py for the wave-33 assertion).
-    assert c["by_status"] == {"implemented": 82, "partial": 95, "gap": 0,
+    assert c["by_status"] == {"implemented": 96, "partial": 81, "gap": 0,
                               "platform-limited": 4, "unverified": 0}
     assert c["by_platform"]["whatsapp"]["gap"] == 0
     assert c["by_platform"]["telegram"]["gap"] == 0
@@ -403,15 +403,21 @@ def test_parity_counts_after_wave26():
 
 def test_upgraded_rows_partial_with_matching_probes():
     rows = {r.id: r for r in CATALOG}
+    # wave40 promoted the 12 dc.* rows below to implemented
+    # (code-complete, live-proof owed in remedy)
+    promoted40 = {f for f in UPGRADED if f.startswith("dc.")}
     for fid in UPGRADED:
         row = rows[fid]
-        assert row.status.value == "partial", fid   # code-side, not live
+        if fid in promoted40:
+            assert row.status.value == "implemented", fid
+            assert "live-proof owed" in row.remedy, fid
+        else:
+            assert row.status.value == "partial", fid
         assert "platform_gaps" in row.evidence, fid
-        # wave26: "not live-wired"; wave27 wired the transport seam
-        # code-side -- either way the row stays partial, live owed.
         assert "not live-wired" in row.remedy or \
             "wired code-side" in row.remedy or \
-            "fallback" in row.remedy, fid
+            "fallback" in row.remedy or \
+            "live-proof owed" in row.remedy, fid
         hits = [f for f in row.files()
                 if re.search(row.probe, (ROOT / f).read_text())]
         assert hits, f"{fid}: probe {row.probe!r} matches no probe file"

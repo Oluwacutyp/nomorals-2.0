@@ -20,7 +20,14 @@ audits before anyone sees it.
   corrupt state refuses by name instead of resetting to
   amnesia (which would double-pay).  A claim is a payout
   *spec* for the arena economy ledger; this module moves no
-  money itself and says so in every packet.
+  money itself and says so in every packet.  Wave 40 binds
+  the spec to the canonical economy (``tick_hooks``
+  ``EconomyBinding.pay_claim``): the claim record is written
+  first (``payout_status="pending"``), the economy award
+  rides the deterministic ``arena:claim:<key>`` op id the
+  ledger dedupes on, and only then is the claim marked
+  ``paid`` — a crash anywhere replays into the same op id,
+  never a second mint.
 * :func:`generate_journey` -- a walk across the world map:
   Dijkstra shortest route home -> spotlight -> finale
   district by travel minutes, a generated beat per stop,
@@ -278,6 +285,8 @@ class ClaimLedger:
                "title": packet["title"],
                "paid_by": "arena-ledger",
                "moves_money_here": False,
+               "payout_status": "pending",
+               "payout_op_id": f"arena:claim:{key}",
                "claimed_at": time.time()}
         self._claims[key] = rec
         self._save()
@@ -288,6 +297,46 @@ class ClaimLedger:
                 "plain": f"🎁 Claimed {coins} coins — "
                          f"{packet['title']} in "
                          f"{packet['festival_name']}."}
+
+    def mark_payout(self, key: str, *, status: str,
+                    balance_after: int | None = None,
+                    reason: str = "") -> dict[str, Any]:
+        """Record the economy payout verdict on one claim.
+
+        ``paid`` is written only after the economy award
+        returned its receipt; ``pending`` (earn cap, pseudo
+        member) keeps the claim reserved and retryable with
+        the same op id. Unknown keys refuse by name.
+        """
+        rec = self._claims.get(str(key or ""))
+        if rec is None:
+            return {"ok": False, "reason": "unknown_claim",
+                    "detail": f"no claim {key!r} in this ledger"}
+        if status not in ("paid", "pending"):
+            return {"ok": False, "reason": "bad_payout_status",
+                    "detail": "status is paid or pending"}
+        rec["payout_status"] = status
+        rec.setdefault("payout_op_id",
+                       f"arena:claim:{rec['key']}")
+        if balance_after is not None:
+            rec["balance_after"] = int(balance_after)
+        if reason:
+            rec["payout_reason"] = str(reason)[:200]
+        if status == "paid":
+            rec["paid_at"] = time.time()
+            rec.pop("payout_reason", None)
+        self._save()
+        return {"ok": True, "claim": dict(rec),
+                "persistent": self.persistent}
+
+    def pending_payouts(self, tenant: str = ""
+                        ) -> list[dict[str, Any]]:
+        """Claims reserved but not yet paid (retry surface)."""
+        rows = [dict(c) for c in self._claims.values()
+                if c.get("payout_status", "pending") != "paid"
+                and (not tenant or c["tenant"] == _tenant(tenant))]
+        rows.sort(key=lambda c: (c["day"], c["member"]))
+        return rows
 
     def member_history(self, tenant: str, member: str
                        ) -> dict[str, Any]:
@@ -300,6 +349,13 @@ class ClaimLedger:
                 "claims": rows,
                 "total_coins": sum(int(c["coins"])
                                    for c in rows),
+                "paid_coins": sum(
+                    int(c["coins"]) for c in rows
+                    if c.get("payout_status") == "paid"),
+                "pending_coins": sum(
+                    int(c["coins"]) for c in rows
+                    if c.get("payout_status", "pending")
+                    != "paid"),
                 "persistent": self.persistent}
 
 

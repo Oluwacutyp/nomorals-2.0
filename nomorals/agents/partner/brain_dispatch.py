@@ -693,7 +693,10 @@ def classify_command(kind: str, handler: Any | None = None, *,
                                     registry=registry)
         decision.kind = kind
         return decision
-    decision = classify_handler(handler, registry=registry)
+    # Cached per (handler, registry): classification walks the
+    # handler call graph (~seconds cold, wave-40 profile) and the
+    # owner lane must not repay it on every dispatch of a kind.
+    decision = _classify_handler_cached(handler, registry=registry)
     decision.kind = kind
     return decision
 
@@ -844,7 +847,7 @@ def intent_command_kind(intent: Any) -> str | None:
     return None
 
 
-#: Per-handler classification cache (registry=None path only).
+#: Per-handler classification cache (wave-40: consult path too).
 #: ``_fn_model_backed`` walks the handler's call graph the first time
 #: it sees a handler (~seconds for a big handler) and caches inside
 #: the registry module afterwards — but the survey classifies ~480
@@ -859,14 +862,201 @@ def intent_command_kind(intent: Any) -> str | None:
 _CLASSIFY_CACHE: dict[Any, BrainGateDecision] = {}
 
 
-def _classify_handler_cached(handler: Any) -> BrainGateDecision:
-    cached = _CLASSIFY_CACHE.get(handler)
+def _copy_decision(decision: BrainGateDecision) -> BrainGateDecision:
+    return BrainGateDecision(
+        kind=decision.kind, mode=decision.mode,
+        brain_available=decision.brain_available,
+        reason=decision.reason, handler=decision.handler,
+        hold=decision.hold, notes=list(decision.notes))
+
+
+# ── per-handler disk cache (wave 40) ─────────────────────────────
+# Cold classification walks a handler's call graph (~seconds for
+# big handlers; 28 surface dispatches measured 47s, most of it
+# first-touch classification). The verdict is a pure function of
+# the handler's source (rules 1-2) plus, for rule 3, the live
+# registry — so the base verdict is cached on disk under
+# $NM_HOME/cache keyed by (module, qualname, source sha256): an
+# edited handler misses and reclassifies, a warm process (or the
+# next suite chunk in the same shard home) never repays the
+# walk. Rule 3 is rechecked live on every registry-backed call
+# from the handler's tool-call names, so a registry change can
+# never hide behind the disk cache.
+_HANDLER_CACHE_VERSION = 1
+_HANDLER_DISK: dict[str, Any] | None = None
+_HANDLER_DISK_MTIME: float | None = None
+
+
+def _handler_cache_path() -> Any | None:
+    raw = os.environ.get("NM_BRAIN_GATE_HANDLER_CACHE", "")
+    if raw.strip().lower() in ("off", "false", "0", "no"):
+        return None
+    if raw.strip():
+        return pathlib.Path(raw.strip()).expanduser()
+    home = os.environ.get("NM_HOME", "") \
+        or str(pathlib.Path.home() / ".nomorals")
+    return pathlib.Path(home) / "cache" / \
+        "brain_gate_handlers_v1.json"
+
+
+def _handler_source_key(handler: Any) -> tuple[str, str] | None:
+    import hashlib
+    module = getattr(handler, "__module__", "") or ""
+    qualname = getattr(handler, "__qualname__", "") or ""
+    if not module or not qualname:
+        return None
+    try:
+        src = inspect.getsource(handler)
+    except (OSError, TypeError):
+        return None
+    digest = hashlib.sha256(
+        src.encode("utf-8", "replace")).hexdigest()
+    return f"{module}:{qualname}", digest
+
+
+def _load_handler_disk() -> dict[str, Any]:
+    global _HANDLER_DISK, _HANDLER_DISK_MTIME
+    path = _handler_cache_path()
+    if path is None:
+        return {}
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return _HANDLER_DISK or {}
+    if _HANDLER_DISK is not None and mtime == _HANDLER_DISK_MTIME:
+        return _HANDLER_DISK
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) \
+            or raw.get("version") != _HANDLER_CACHE_VERSION \
+            or not isinstance(raw.get("handlers"), dict):
+        return {}
+    _HANDLER_DISK = raw["handlers"]
+    _HANDLER_DISK_MTIME = mtime
+    return _HANDLER_DISK
+
+
+def _save_handler_disk(handlers: dict[str, Any]) -> None:
+    global _HANDLER_DISK, _HANDLER_DISK_MTIME
+    path = _handler_cache_path()
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import tempfile
+        fd, tmp = tempfile.mkstemp(
+            dir=str(path.parent), prefix=path.name + ".",
+            suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"version": _HANDLER_CACHE_VERSION,
+                       "handlers": handlers}, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        _HANDLER_DISK = handlers
+        _HANDLER_DISK_MTIME = path.stat().st_mtime
+    except OSError:  # noqa: S110 -- cache is an optimisation
+        pass
+
+
+def _disk_base_decision(handler: Any) -> BrainGateDecision | None:
+    """Rules 1-2 verdict from disk, or None on miss/edit."""
+    key = _handler_source_key(handler)
+    if key is None:
+        return None
+    entry = _load_handler_disk().get(key[0])
+    if not isinstance(entry, dict) \
+            or entry.get("sha256") != key[1] \
+            or entry.get("mode") not in ("standalone",
+                                         "needs_brain"):
+        return None
+    return BrainGateDecision(
+        kind="", mode=entry["mode"],
+        reason=str(entry.get("reason") or ""),
+        handler=str(entry.get("handler") or ""))
+
+
+def _store_disk_base(handler: Any,
+                     decision: BrainGateDecision) -> None:
+    key = _handler_source_key(handler)
+    if key is None or decision.mode not in ("standalone",
+                                            "needs_brain"):
+        return
+    handlers = dict(_load_handler_disk())
+    handlers[key[0]] = {"sha256": key[1], "mode": decision.mode,
+                        "reason": decision.reason,
+                        "handler": decision.handler}
+    if len(handlers) > 2000:
+        handlers = {key[0]: handlers[key[0]]}
+    _save_handler_disk(handlers)
+
+
+def _rule3_recheck(handler: Any, registry: Any,
+                   base: BrainGateDecision) -> BrainGateDecision:
+    """Live rule-3 over a disk-cached standalone base."""
+    if registry is None or base.mode != "standalone":
+        return base
+    try:
+        from ...tools.registry import (
+            _cached_ast, _tool_call_names_in_tree)
+        tree = _cached_ast(handler)
+        if tree is None:
+            return BrainGateDecision(
+                kind="", mode="needs_brain",
+                handler=base.handler,
+                reason="handler source unavailable/unparseable "
+                       "— fail-closed to needs_brain")
+        for name in sorted(_tool_call_names_in_tree(tree)):
+            try:
+                if registry.derived_needs_brain(name):
+                    return BrainGateDecision(
+                        kind="", mode="needs_brain",
+                        handler=base.handler,
+                        reason=f"handler invokes needs-brain "
+                               f"tool {name!r}")
+            except Exception:  # noqa: BLE001 - one bad tool
+                continue
+    except Exception:  # noqa: BLE001 - fall back to full walk
+        return classify_handler(handler, registry=registry)
+    return base
+
+
+def _classify_handler_cached(handler: Any, *,
+                             registry: Any | None = None
+                             ) -> BrainGateDecision:
+    """One classification per (handler, registry), copy on return.
+
+    Callers mutate the decision (kind, mode promotion, notes,
+    brain_available), so the cache stores a template and every
+    caller gets its own copy — a shared decision would leak one
+    turn's promotion into every later turn. Registry-backed
+    verdicts key on the registry object itself (rule 3 depends on
+    it); an unhashable registry simply bypasses the cache.
+    """
+    try:
+        key = (handler, registry)
+        hash(key)
+    except TypeError:
+        return classify_handler(handler, registry=registry)
+    cached = _CLASSIFY_CACHE.get(key)
     if cached is not None:
-        return cached
-    decision = classify_handler(handler, registry=None)
+        return _copy_decision(cached)
+    base = _disk_base_decision(handler)
+    if base is not None:
+        decision = _rule3_recheck(handler, registry, base)
+    else:
+        decision = classify_handler(handler, registry=registry)
+        # Store the rules 1-2 base: a registry-backed needs_brain
+        # from rule 3 alone must not poison the base verdict.
+        if registry is None:
+            _store_disk_base(handler, decision)
+        elif decision.mode == "standalone":
+            _store_disk_base(handler, decision)
     if len(_CLASSIFY_CACHE) > 2000:
         _CLASSIFY_CACHE.clear()
-    _CLASSIFY_CACHE[handler] = decision
+    _CLASSIFY_CACHE[key] = _copy_decision(decision)
     return decision
 
 

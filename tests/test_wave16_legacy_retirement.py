@@ -59,8 +59,21 @@ LEGACY_CALLS = {"register_action", "schedule_cron", "schedule_once",
 
 def _imports_legacy(path: Path) -> bool:
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8",
-                                        errors="ignore"))
+        data = path.read_bytes()
+    except OSError:
+        return False
+    # Prefilter: a legacy import must mention the module or one of
+    # its names; AST-parsing all ~4k production files cost ~70s
+    # (wave-40 timeout bisect) for a census most files cannot join.
+    # A legacy import is an import statement naming scheduler;
+    # the word alone (comments, strings, canonical scheduler
+    # references) cannot join the census.
+    import re as _re
+    if not _re.search(
+            rb"(?m)^\s*(?:from|import)\s+[\w.]*scheduler\b", data):
+        return False
+    try:
+        tree = ast.parse(data.decode("utf-8", errors="ignore"))
     except SyntaxError:
         return False
     for node in ast.walk(tree):

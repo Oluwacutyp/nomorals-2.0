@@ -39,12 +39,12 @@ fresh together.
 Where: any checkout. Who: whoever is about to run the campaign.
 
 ```bash
-for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot arena-living-day whatsapp-poll-hd goldenswing-doctor; do
+for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot arena-living-day whatsapp-poll-hd arena-claim-payout platform-implemented goldenswing-doctor; do
   python scripts/probe_live_proof.py $p
 done
 ```
 
-Expected: eleven `DRY-RUN plan:` blocks naming where each runs, its steps,
+Expected: thirteen `DRY-RUN plan:` blocks naming where each runs, its steps,
 traffic, required env var *names*, claim tier unlocked, and remedy.
 No network, no credential reads. If a plan surprises you, stop here —
 that is what this step is for.
@@ -138,6 +138,17 @@ tallies a two-option vote, HD photo arrives at recipient long
 edge ≥ 2048, sticker-reaction shape accepted or refused by
 name). Full contracts: `docs/WAVE39_LIVE_PROOF.md`. Deployment
 probe endpoints owed before either can run live.
+
+### Steps 3g–3h — Arena claim payout, platform implemented (wave 40)
+
+`arena-claim-payout` (claim pays into the canonical wallet
+exactly once: balance delta == coins, replay delta 0,
+payout_status paid) and `platform-implemented` (Discord bot
+lifecycle legs + Telegram Stars/fiat invoice legs acked per
+leg). Full contracts: `docs/WAVE40_LIVE_PROOF.md`. Deployment
+probe endpoints owed before either can run live; preparation
+is not proof and no claim ceiling moves until Stephanie
+corroborates on her phone.
 
 ### Step 4 — Provider proof, last (deployment host)
 

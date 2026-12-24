@@ -94,6 +94,7 @@ from .departments import (DEPARTMENT_INTENTS, LIFE_INTENTS,
                           resolve_department_command,
                           resolve_departments)
 from .tick_hooks import (ArenaDepartments, EconomyBinding,
+                         claim_and_pay,
                          build_departments, career_slice,
                          departments_for, life_snapshot_path,
                          load_life_snapshot, quest_slice,
@@ -150,4 +151,6 @@ __all__ = [
     "LIVING_DAY_COMMAND_INTENTS", "living_day_packet",
     "ClaimLedger", "generate_journey", "poster_packet",
     "contrast_ratio",
+    # wave 40: claim payout binding
+    "claim_and_pay",
 ]

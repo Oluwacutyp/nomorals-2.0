@@ -65,7 +65,8 @@ from ..community.group_economy import (
 from ..community.tenancy import tenant_id_of
 
 __all__ = [
-    "EconomyBinding", "ArenaDepartments", "build_departments",
+    "EconomyBinding", "claim_and_pay", "ArenaDepartments",
+    "build_departments",
     "departments_for", "run_department_ticks",
     "world_season_reset_hook", "career_slice", "quest_slice",
     "tick_base_op",
@@ -132,6 +133,51 @@ class EconomyBinding:
             ref=str(ref or "arena"), now=float(now),
             op_id=op) is not None
 
+    # ── living-day claim payout (wave 40) ────────────────────────
+    def pay_claim(self, claim: dict[str, Any]) -> dict[str, Any]:
+        """Pay one ClaimLedger spec into the canonical economy.
+
+        Exactly-once across the two ledgers: the claim record
+        already exists (pending) before this runs, the award
+        rides ``arena:claim:<key>`` — the op id GroupEconomy
+        dedupes on, returning the original receipt on retry —
+        and the caller marks the claim paid only on a receipt.
+        Crash before the award: replay pays. Crash after the
+        award, before the mark: replay gets the same receipt,
+        balance moves once. Earn-cap refusal is ``pending``,
+        never a lost claim and never a silent mint around the
+        group's own cap.
+        """
+        tenant = str(claim.get("tenant") or "")
+        key = canonical_member_key(claim.get("member") or "")
+        coins = int(claim.get("coins") or 0)
+        op = str(claim.get("payout_op_id")
+                 or f"arena:claim:{claim.get('key') or ''}")
+        if not tenant or not key or coins <= 0 \
+                or self.economy.is_pseudo_member(key):
+            return {"ok": False, "payout_status": "pending",
+                    "reason": "bad_claim",
+                    "detail": "claim needs tenant, real member, "
+                              "positive coins",
+                    "payout_op_id": op}
+        self._ensure_verified(tenant, key)
+        entry = self.economy.award(
+            tenant, key, coins,
+            f"arena living-day claim {claim.get('day') or ''} "
+            f"{claim.get('title') or ''}".strip(),
+            ref="arena:claim", op_id=op)
+        if entry is None:
+            return {"ok": False, "payout_status": "pending",
+                    "reason": "earn_cap",
+                    "detail": "group earn cap reached; claim "
+                              "stays reserved and retryable",
+                    "payout_op_id": op,
+                    "balance": self.balance(tenant, key)}
+        return {"ok": True, "payout_status": "paid",
+                "payout_op_id": op, "coins": coins,
+                "balance": self.balance(tenant, key),
+                "receipt_op_id": getattr(entry, "op_id", op)}
+
     # ── signed-delta ledger: markets / casino ────────────────────
     def ledger_delta(self, dept: str) -> Callable[..., bool]:
         """``ledger(tenant, member, delta, op_id, reason)`` for
@@ -193,6 +239,59 @@ class EconomyBinding:
 
         return {"debit": debit, "credit": credit,
                 "balance": self.balance}
+
+
+def claim_and_pay(arena: Any, ledger: Any, tenant: str,
+                  member: str, *, day: Any = None
+                  ) -> dict[str, Any]:
+    """Claim today's living-day reward AND pay it, exactly once.
+
+    The one composition the command surface calls: ClaimLedger
+    reserves (or replays) the spec, EconomyBinding pays it into
+    the arena's canonical GroupEconomy, the ledger marks the
+    verdict. A replay of an already-paid claim pays nothing
+    again; a replay of a pending claim retries the same op id.
+    An arena without an economy (frozen fake) keeps the wave-39
+    spec-only behaviour and says ``payout_status="unbound"``.
+    """
+    result = ledger.claim(tenant, member, day=day)
+    if not result.get("ok"):
+        return result
+    claim = dict(result["claim"])
+    economy = getattr(arena, "economy", None)
+    if economy is None:
+        return {**result, "payout_status": "unbound",
+                "plain": result.get("plain", "") +
+                " (payout unbound: no economy on this arena)"}
+    if claim.get("payout_status") == "paid":
+        balance = EconomyBinding(economy).balance(
+            claim["tenant"], claim["member"])
+        return {**result, "payout_status": "paid",
+                "balance": balance,
+                "plain": f"🎁 Already claimed and paid today: "
+                         f"{claim['coins']} coins "
+                         f"(balance {balance})."}
+    payout = EconomyBinding(economy).pay_claim(claim)
+    marked = ledger.mark_payout(
+        claim["key"], status=payout["payout_status"],
+        balance_after=payout.get("balance"),
+        reason=payout.get("reason", ""))
+    if marked.get("ok"):
+        claim = marked["claim"]
+    if payout["ok"]:
+        plain = (f"🎁 Claimed {claim['coins']} coins — "
+                 f"{claim['title']}. Paid into your wallet "
+                 f"(balance {payout['balance']}).")
+    else:
+        plain = (f"🎁 Claim reserved: {claim['coins']} coins — "
+                 f"{claim['title']}. Payout pending "
+                 f"({payout.get('reason')}); it pays on retry, "
+                 f"never twice.")
+    return {**result, "claim": claim,
+            "payout_status": payout["payout_status"],
+            "payout_op_id": payout["payout_op_id"],
+            "balance": payout.get("balance"),
+            "plain": plain}
 
 
 @dataclass

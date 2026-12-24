@@ -67,7 +67,7 @@ Nothing here is live-proofed.
 from .common import Call, FakeTransport, GapError, GapTransport, redact
 from .discord_bot import (CHANNEL_TYPES, PERMISSIONS, CommandOption,
                           ComponentRow, DiscordBotRoute, SlashCommand,
-                          button, compute_permissions, modal,
+                          button, compute_permissions, entity_select_menu, modal,
                           permission_bits, select_menu)
 from .telegram import (Checklist, DeepLink, LinkPreviewOptions,
                        TelegramGapService, build_deep_link,

@@ -392,10 +392,15 @@ def test_next_ten_honest_partial_registry():
     assert all(why and owed for why, owed in NEXT_FEATURES.values())
     by_id = {row.id: row for row in CATALOG}
     for fid in NEXT_FEATURES:
-        # catalog untouched by this wave: still honestly partial
-        assert by_id[fid].status is ParityStatus.PARTIAL, fid
-    assert counts()["by_status"]["partial"] == 95
-    assert counts()["by_status"]["implemented"] == 82
+        # wave36 left them partial; wave40 promoted the two
+        # telegram payment rows (code-complete, live owed)
+        if fid in ("tg.stars_payments", "tg.payments_fiat"):
+            assert by_id[fid].status is ParityStatus.IMPLEMENTED, fid
+            assert "live-proof owed" in by_id[fid].remedy, fid
+        else:
+            assert by_id[fid].status is ParityStatus.PARTIAL, fid
+    assert counts()["by_status"]["partial"] == 81
+    assert counts()["by_status"]["implemented"] == 96
 
 
 def test_build_next_services_fake_and_pool():

@@ -373,7 +373,7 @@ def test_catalog_counts_and_promoted_rows():
     c = counts()
     assert c["total"] == 181
     # before (wave33): implemented 72, partial 97
-    assert c["by_status"] == {"implemented": 82, "partial": 95,
+    assert c["by_status"] == {"implemented": 96, "partial": 81,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     rows = {r.id: r for r in CATALOG}

@@ -119,6 +119,8 @@ class Capability:
     SYS_CONFIG = "sys.config"
     SYS_BACKUP = "sys.backup"
     SYS_SHUTDOWN = "sys.shutdown"
+    # Research (advanced tools earned via progression unlocks)
+    RESEARCH_ADVANCED = "research.advanced"
     # Scheduling (Devon's own jobs/reminders)
     SCHED_READ = "sched.read"
     SCHED_WRITE = "sched.write"
@@ -133,7 +135,7 @@ class Capability:
         SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK,
         SYS_CONFIG, SYS_BACKUP, SYS_SHUTDOWN,
         SCHED_READ, SCHED_WRITE,
-        MEDIA,
+        MEDIA, RESEARCH_ADVANCED,
     )
 
     #: Capabilities that require an explicit operator confirmation token.
@@ -410,6 +412,9 @@ PROGRESSION_GRANTABLE: frozenset[str] = frozenset({
     Capability.MEDIA,         # media generation for game rewards
     Capability.MEM_READ,
     Capability.MODEL_CALL,
+    # Earned by case_expert / sudoku_hard (games/achievements.py):
+    # deeper research tools, no fs/exec/db/social reach.
+    Capability.RESEARCH_ADVANCED,
 })
 
 

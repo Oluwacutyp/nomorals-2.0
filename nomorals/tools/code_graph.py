@@ -217,7 +217,13 @@ def ensure_parser(*, provision: bool = True) -> tuple[str, str]:
     then re-imports. Any failure — missing pip, no network, bad
     version — falls back to the stdlib ``ast`` parser with an honest
     reason; the graph builds either way. Never raises.
+    ``NM_CODE_GRAPH_PARSER=ast|tree-sitter`` forces a parser
+    (owner control; deterministic tests on boxes where
+    tree-sitter happens to be installed).
     """
+    forced = os.environ.get("NM_CODE_GRAPH_PARSER", "").strip().lower()
+    if forced == "ast":
+        return ("ast", "forced by NM_CODE_GRAPH_PARSER=ast")
     try:
         import tree_sitter  # noqa: F401
         import tree_sitter_python  # noqa: F401
@@ -791,8 +797,27 @@ class CodeGraph:
             else _parse_ast
         parses: dict[str, _FileParse] = {}
         changed: list[str] = []
+        root_prefix = str(self.root).rstrip("/") + "/"
         for path in files:
-            rel = path.relative_to(self.root).as_posix()
+            # String slice, not Path.relative_to (wave-40 profile:
+            # 13.7k relative_to calls per build).
+            rel = str(path)[len(root_prefix):] \
+                if str(path).startswith(root_prefix) \
+                else path.relative_to(self.root).as_posix()
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            old = None if force else known.get(rel)
+            # Stat fast path: unchanged (mtime_ns, size) skips the
+            # read+sha256 of every file on every build. A content
+            # change that preserves both is the accepted blind
+            # spot of every incremental builder; force=True and
+            # any stat drift re-hash and compare sha256 below.
+            if old is not None and old[0] == st.st_mtime_ns \
+                    and old[1] == st.st_size:
+                stats.skipped += 1
+                continue
             try:
                 data = path.read_bytes()
             except OSError:
@@ -801,10 +826,16 @@ class CodeGraph:
                 stats.skipped += 1
                 continue
             digest = hashlib.sha256(data).hexdigest()
-            st = path.stat()
-            old = None if force else known.get(rel)
-            if old is not None and old == (st.st_mtime_ns, st.st_size,
-                                           digest):
+            if old is not None and old[2] == digest:
+                # Same content, new stat: refresh the fingerprint
+                # so the next build takes the fast path.
+                with db.transaction():
+                    db.execute(
+                        "INSERT OR REPLACE INTO graph_files"
+                        " (path, mtime_ns, size, sha256, parsed_at)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (rel, st.st_mtime_ns, st.st_size, digest,
+                         time.time()))
                 stats.skipped += 1
                 continue
             parsed = parse_fn(rel, data)
@@ -834,7 +865,10 @@ class CodeGraph:
                            (rel,))
             stats.parsed += 1
         # Files deleted since the last build drop out of the graph.
-        on_disk = {p.relative_to(self.root).as_posix() for p in files}
+        on_disk = {str(p)[len(root_prefix):]
+                   if str(p).startswith(root_prefix)
+                   else p.relative_to(self.root).as_posix()
+                   for p in files}
         for rel in sorted(set(known) - on_disk):
             with db.transaction():
                 db.execute("DELETE FROM graph_files WHERE path = ?",
@@ -1022,10 +1056,20 @@ class CodeGraph:
             elif q in doc:
                 score = 40.0
             else:
-                import difflib
-                ratio = difflib.SequenceMatcher(None, q, name).ratio()
-                if ratio > 0.6:
-                    score = 30.0 * ratio
+                # Exact-preserving prefilters (wave-40): ratio>0.6
+                # is impossible when lengths differ too much, and
+                # quick_ratio() bounds ratio() from above — so a
+                # candidate failing either cannot score. Without
+                # this, every search difflib'd all ~36k node names
+                # (71k ratio calls per /plan survey).
+                total = len(q) + len(name)
+                if total and 2 * min(len(q), len(name)) / total > 0.6:
+                    import difflib
+                    matcher = difflib.SequenceMatcher(None, q, name)
+                    if matcher.quick_ratio() > 0.6:
+                        ratio = matcher.ratio()
+                        if ratio > 0.6:
+                            score = 30.0 * ratio
             if score > 0:
                 scored.append((score, {
                     "qualified": row["qualified"], "kind": row["kind"],

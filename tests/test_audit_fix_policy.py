@@ -298,7 +298,8 @@ class TestProgressionWhitelist(unittest.TestCase):
         self.assertFalse(p.check("social.bulk", actor="player").allowed)
         self.assertEqual(PROGRESSION_GRANTABLE,
                          frozenset({"social.play", "media.gen",
-                                    "mem.read", "model.call"}))
+                                    "mem.read", "model.call",
+                                    "research.advanced"}))
 
 
 class TestRolePresetsEnumerated(unittest.TestCase):

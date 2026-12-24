@@ -1101,8 +1101,11 @@ def _claim_ledger(arena):
 
 
 def _claim(arena, tenant, member, argv, **kw):
-    result = _claim_ledger(arena).claim(
-        tenant, member, day=_fun_day(kw))
+    # Wave 40: claim + payout binding — the spec pays into the
+    # canonical economy exactly once (see tick_hooks.claim_and_pay).
+    from .tick_hooks import claim_and_pay
+    result = claim_and_pay(arena, _claim_ledger(arena),
+                           tenant, member, day=_fun_day(kw))
     return {**result,
             "reply_text": result.get("plain")
             or result.get("detail") or "Claim refused."}
