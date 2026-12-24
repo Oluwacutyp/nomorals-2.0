@@ -131,7 +131,7 @@ class RegistryShape(unittest.TestCase):
         self.assertEqual(set(provider.capabilities),
                          set(spec.capabilities))
         self.assertEqual(set(provider.capabilities),
-                         {"chat", "complete", "embed", "vision"})
+                         {"chat", "complete", "embed", "vision", "stream", "tools"})
 
     def test_roster_resolves_offline(self):
         spec = get_provider_spec("venice")
@@ -382,6 +382,7 @@ class SettingsChain(unittest.TestCase):
         from nomorals.core.events import EventBus
 
         settings = self._settings(provider="mock",
+                                  allow_mock_fallback=True,
                                   fallback_chain=["venice"])
         with controlled_env():
             router = build_router(settings, EventBus())

@@ -8150,6 +8150,34 @@ class PartnerRuntime(
                 names.append(_spec.name)
         except Exception as exc:  # noqa: BLE001 idle never breaks boot
             record_failure("runtime.PartnerRuntime.idle_wave19", exc)
+        # Wave38: evolution loop production binding -- persistent
+        # journal/state, real ladder-ledger velocity, one gated
+        # self-evolution cycle per idle interval.  Boot failure
+        # here never breaks chat; it is recorded by name.
+        try:
+            from pathlib import Path
+            from .evolution_binding import (
+                bind_production_evolution)
+            _evo_state = (os.environ.get("NM_HOME", "").strip()
+                          or root or str(Path.home() / ".nomorals"))
+            _evo = bind_production_evolution(
+                Path(_evo_state) / "state",
+                nm_home=_evo_state)
+            for _spec in _evo.idle_schedule():
+                registry.register(
+                    _spec.name, category=_spec.category,
+                    factory=_spec.make_work,
+                    interval_s=max(interval_s, _spec.interval_s),
+                    label=_spec.label)
+                names.append(_spec.name)
+            self._evolution_loop = _evo
+            try:
+                self.context.extras["evolution_loop"] = _evo
+            except Exception as exc:  # noqa: BLE001 publish best-effort
+                record_failure(
+                    "runtime.PartnerRuntime.evolution_publish", exc)
+        except Exception as exc:  # noqa: BLE001 idle never breaks boot
+            record_failure("runtime.PartnerRuntime.idle_wave38", exc)
         if not names:
             from ...core.lanes import release_shared_farm
 
@@ -17807,6 +17835,9 @@ class PartnerRuntime(
                     "arena_theme", "arena_fun_event",
                     "arena_season_arc", "arena_coop",
                     "arena_duel", "arena_fonts",
+                    # wave 38: festival primaries
+                    "arena_festival", "arena_chronicle",
+                    "arena_world_map", "arena_design_audit",
                     # wave 30: 58 department primaries
                     "arena_quest", "arena_quickstart", "arena_register",
                     "arena_paycheck", "arena_promotion", "arena_depart",

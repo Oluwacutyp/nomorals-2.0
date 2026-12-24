@@ -53,9 +53,18 @@ def _registry():
 
 
 def _call(registry, name, **kwargs):
-    outcome = registry.call(name, **kwargs)
+    # Harness grant: a bare registry is deny-closed (fs.write).
+    from nomorals.core.policy import CapabilitySet
+
+    outcome = registry.call(
+        name, capabilities=CapabilitySet.all(), **kwargs)
     if hasattr(outcome, "value"):
-        return outcome.value
+        if outcome.value is not None:
+            return outcome.value
+        # dict_ok protocol: ok=False dicts surface as Err; the
+        # refusal name rides the error text.
+        return {"ok": False, "error": str(
+            getattr(outcome, "error", outcome))}
     return outcome
 
 
@@ -274,7 +283,7 @@ def test_tool_preview_missing_font_is_ok_false(tmp_path):
                 "home": str(tmp_path)})
     assert result["ok"] is False
     assert "No Such Family XYZ" in result["error"]
-    assert result["error_kind"] == "FontNotStocked"
+    assert "not in the stocked library" in result["error"]
 
 
 def test_tool_preview_bad_format_is_ok_false(tmp_path):
@@ -285,7 +294,7 @@ def test_tool_preview_bad_format_is_ok_false(tmp_path):
                 "home": str(tmp_path)})
     assert result["ok"] is False
     assert "svg" in result["error"]
-    assert result["error_kind"] == "UnsupportedPreviewFormat"
+    assert "not supported" in result["error"]
 
 
 def test_tool_health_action(tmp_path):

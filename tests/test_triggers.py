@@ -261,23 +261,22 @@ class ScheduleWiringTests(unittest.TestCase):
     def setUp(self):
         self.eng = _engine()
 
-    def _cron_rows(self):
-        return self.eng.db.query(
-            "SELECT c.task_id, c.cron_expr, t.action "
-            "FROM cron_jobs c JOIN scheduled_tasks t "
-            "ON c.task_id = t.task_id")
+    def _jobs(self, eng=None):
+        # Canonical scheduler (wave 16): jobs live in schedule_jobs
+        # via list_jobs, not the retired cron_jobs/scheduled_tasks.
+        return (eng or self.eng)._ensure_scheduler().list_jobs()
 
     def test_cron_wired_into_scheduler(self):
         t = self.eng.add("morn", "schedule", {"cron": "0 9 * * *"},
                          "notify", {"title": "gm"})
-        rows = self._cron_rows()
+        rows = self._jobs()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["task_id"], f"trigger:{t.id}")
-        self.assertEqual(rows[0]["cron_expr"], "0 9 * * *")
-        self.assertEqual(rows[0]["action"], "__trigger_fire__")
-        # handler registered
-        self.assertIn("__trigger_fire__",
-                      self.eng._ensure_scheduler()._action_handlers)
+        self.assertEqual(rows[0]["name"], f"trigger:{t.id}")
+        self.assertEqual(rows[0]["spec"], "cron 0 9 * * *")
+        self.assertEqual(rows[0]["payload_kind"], "tool")
+        # firing tool registered on the scheduler context registry
+        tools = self.eng._ensure_scheduler().context.tools
+        self.assertIn("__trigger_fire__", tools._tools)
 
     def test_scheduler_fire_fires_trigger(self):
         fired = []
@@ -296,8 +295,8 @@ class ScheduleWiringTests(unittest.TestCase):
         eng.set_enabled(t.id, False)
         # scheduler rows cleared on disable
         self.assertEqual(
-            eng.db.query("SELECT * FROM cron_jobs WHERE task_id = ?",
-                         (f"trigger:{t.id}",)), [])
+            [j for j in self._jobs(eng)
+             if j["name"] == f"trigger:{t.id}"], [])
         # and even a stale queued fire is refused at fire time
         result = eng._fire_by_id(t.id, {"source": "schedule"})
         self.assertFalse(result["fired"])
@@ -311,10 +310,10 @@ class ScheduleWiringTests(unittest.TestCase):
                     "notify", {"title": "gm"})
         eng.set_enabled(t.id, False)
         eng.set_enabled(t.id, True)
-        rows = eng.db.query(
-            "SELECT cron_expr FROM cron_jobs WHERE task_id = ?",
-            (f"trigger:{t.id}",))
-        self.assertEqual(rows[0]["cron_expr"], "0 */1 * * *")
+        rows = [j for j in self._jobs(eng)
+                if j["name"] == f"trigger:{t.id}"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("*/1", rows[0]["spec"])
 
     def test_remove_unwires(self):
         eng = _engine()
@@ -322,17 +321,16 @@ class ScheduleWiringTests(unittest.TestCase):
                     "notify", {})
         eng.remove(t.id)
         self.assertEqual(
-            eng.db.query("SELECT * FROM scheduled_tasks WHERE task_id = ?",
-                         (f"trigger:{t.id}",)), [])
+            [j for j in self._jobs(eng)
+             if j["name"] == f"trigger:{t.id}"], [])
 
     def test_once_wired(self):
         t = self.eng.add("once", "schedule",
                          {"once": time.time() + 7200}, "notify", {})
-        rows = self.eng.db.query(
-            "SELECT task_id, action FROM scheduled_tasks WHERE task_id = ?",
-            (f"trigger:{t.id}",))
+        rows = [j for j in self._jobs()
+                if j["name"] == f"trigger:{t.id}"]
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["action"], "__trigger_fire__")
+        self.assertEqual(rows[0]["payload_kind"], "tool")
 
 
 class FileSourceTests(unittest.TestCase):

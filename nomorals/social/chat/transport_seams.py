@@ -807,7 +807,9 @@ def wa_gap_bridge_cmd(method: str,
                                "text": str(p.get("text") or "")}
         for key in ("saved_reply", "automation",
                     "broadcast_fanout", "transcript_of",
-                    "reply_to"):
+                    "reply_to", "interactive",
+                    "interactive_fallback_for", "reminder_id",
+                    "ai_summary_of"):
             if p.get(key):
                 cmd[key] = p[key]
         return cmd
@@ -1830,6 +1832,43 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               ("POST /channels/{id}/messages",),
               live_owed="join-triggered welcome + buttons "
                         "live guild"),
+    # Wave-38 rows (platform_gaps/further_partial.py): the last
+    # ten department-less partials, honest partials.
+    GapWiring("wa.list_messages", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="list rendering + tap return per "
+                        "bridge/account"),
+    GapWiring("wa.buttons", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="quick-reply + CTA rendering per account"),
+    GapWiring("wa.reminders", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="native remind probe; Devon reminder "
+                        "fire live"),
+    GapWiring("wa.ai_summary_translate", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="inline Devon summary/translate live"),
+    GapWiring("tg.voice_transcription", "telegram",
+              ("tg-bot",), ("sendMessage", "editMessageText"),
+              live_owed="inline Devon transcript on receipt"),
+    GapWiring("tg.profile", "telegram", ("tg-bot", "tg-userbot"),
+              ("getMe", "setMyName", "setMyDescription",
+               "setMyShortDescription"),
+              live_owed="userbot own-profile set proof"),
+    GapWiring("tg.privacy", "telegram", ("tg-userbot",), (),
+              live_owed="privacy read/write per category on "
+                        "userbot route"),
+    GapWiring("tg.giveaways", "telegram", ("tg-bot",),
+              ("sendMessage",),
+              live_owed="native giveaway create/results intake"),
+    GapWiring("tg.collectible_usernames", "telegram",
+              ("tg-userbot",), (),
+              live_owed="read-only valuation/watch live; bid "
+                        "owner-gated"),
+    GapWiring("dc.markdown_spoiler_silent", "discord",
+              ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              live_owed="spoiler + silent send in a live guild"),
 )
 
 
@@ -1859,6 +1898,9 @@ class GapServices:
     whatsapp_deeper: Any = None     # wave-37 deeper-ten partials
     telegram_deeper: Any = None
     discord_deeper: Any = None
+    whatsapp_further: Any = None    # wave-38 further-ten partials
+    telegram_further: Any = None
+    discord_further: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1905,7 +1947,10 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                                   TelegramDeeperService,
                                   TelegramNextService,
                                   WhatsAppDeeperService,
-                                  WhatsAppNextService)
+                                  WhatsAppNextService,
+                                  DiscordFurtherService,
+                                  TelegramFurtherService,
+                                  WhatsAppFurtherService)
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -1993,6 +2038,15 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
             pool.gap_transport("telegram"))
             if "telegram" in present else None),
         discord_deeper=(DiscordDeeperService(
+            pool.gap_transport("discord"))
+            if "discord" in present else None),
+        whatsapp_further=(WhatsAppFurtherService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_further=(TelegramFurtherService(
+            pool.gap_transport("telegram"))
+            if "telegram" in present else None),
+        discord_further=(DiscordFurtherService(
             pool.gap_transport("discord"))
             if "discord" in present else None),
         missing_platforms=missing)

@@ -95,7 +95,8 @@ class VeniceProvider(OpenAICompatProvider):
     """Venice's chat models over their OpenAI-compatible endpoint."""
 
     name = "venice"
-    declared_capabilities = frozenset({"chat", "complete", "stream", "tools"})
+    declared_capabilities = frozenset({
+        "chat", "complete", "embed", "vision", "stream", "tools"})
 
     def __init__(
         self,

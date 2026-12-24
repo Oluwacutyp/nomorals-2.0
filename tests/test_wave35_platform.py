@@ -414,7 +414,7 @@ def test_gap_services_wired_over_fake_pool():
     assert svc.discord_top.send_embed(
         G, Embed(title="t"))["ok"] is True
     wiring = {w.feature_id: w for w in GAP_WIRING}
-    assert len(GAP_WIRING) == 86  # +10 wave-36 +10 wave-37     # 56 + 10 wave-35
+    assert len(GAP_WIRING) == 96  # +10 wave-36 +10 wave-37 +10 wave-38     # 56 + 10 wave-35
     for fid in PROMOTED_FEATURES:
         assert wiring[fid].status == "implemented", fid
         assert wiring[fid].live_owed, fid

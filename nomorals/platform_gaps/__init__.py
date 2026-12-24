@@ -49,6 +49,12 @@ law, tenant-sealed ledgers/guards, and registers both wave-36
 and wave-37 rows in the transport-seams ``GAP_WIRING`` pool with
 bridge-verb translation for the new ``wa.*`` verbs.
 
+Wave 38 adds ``further_partial``: the last ten department-less
+partial rows (interactive lists/buttons with ack learning,
+reminders, AI summary/translate; voice transcription, profile,
+privacy split, giveaways, collectible watch; spoiler/silent
+markdown), same honest-partial law, registered in GAP_WIRING.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -108,6 +114,16 @@ from .deeper_partial import (DEEPER_FEATURES, DEEPER_WIRING,
                              parse_received_gift,
                              parse_voice_message,
                              validate_sticker_pack, welcome_copy)
+from .further_partial import (FURTHER_FEATURES, FURTHER_WIRING,
+                              DiscordFurtherService,
+                              FurtherServices,
+                              TelegramFurtherService,
+                              WhatsAppFurtherService,
+                              build_further_services,
+                              compose_discord_markdown,
+                              parse_collectible, parse_giveaway,
+                              parse_privacy_rules, validate_buttons,
+                              validate_list_message)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

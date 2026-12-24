@@ -46,6 +46,22 @@ from nomorals.media.music import (
 )
 
 
+def _compose(creator, topic, **kw):
+    """Compose without the full audio/score/vocal render.
+
+    ``compose`` defaults render WAV + score PDF + vocals; the
+    tests using this helper assert MIDI/lyrics/arrangement only,
+    and paying a full render per compose (~40 of them, incl. all
+    24 styles) made this file the suite's chunk-timeout root
+    (wave-38 bisect: 227s alone).  The full pipeline stays
+    covered by ``test_compose_action_end_to_end``.
+    """
+    kw.setdefault("with_audio", False)
+    kw.setdefault("with_score", False)
+    kw.setdefault("with_vocals", False)
+    return creator.compose(topic, **kw)
+
+
 def _context() -> SimpleNamespace:
     root = tempfile.mkdtemp(prefix="music_composer_")
     return SimpleNamespace(settings=SimpleNamespace(workspace_dir=root),
@@ -477,7 +493,7 @@ class ComposeTests(unittest.TestCase):
     def test_every_style_produces_real_midi(self) -> None:
         for key in sorted(STYLES):
             with self.subTest(style=key):
-                song = self.creator.compose("midnight city", style=key,
+                song = _compose(self.creator, "midnight city", style=key,
                                             seed=123, with_midi=True)
                 self.assertTrue(song.midi_path, key)
                 data = Path(song.midi_path).read_bytes()
@@ -491,9 +507,9 @@ class ComposeTests(unittest.TestCase):
                     self.assertTrue(s.chords, f"{key}/{s.name}")
 
     def test_compose_is_seed_deterministic(self) -> None:
-        a = self.creator.compose("ocean drive", style="pop", seed=99,
+        a = _compose(self.creator, "ocean drive", style="pop", seed=99,
                                  with_midi=True)
-        b = self.creator.compose("ocean drive", style="pop", seed=99,
+        b = _compose(self.creator, "ocean drive", style="pop", seed=99,
                                  with_midi=True)
         self.assertEqual(
             [ln for s in a.sections for ln in s.lyrics],
@@ -504,7 +520,7 @@ class ComposeTests(unittest.TestCase):
     def test_verse_follows_rhyme_scheme(self) -> None:
         from nomorals.media import music as mu
         groups = {w: g for g in mu._RHYME_GROUPS for w in g}
-        song = self.creator.compose("city lights", style="pop", seed=7,
+        song = _compose(self.creator, "city lights", style="pop", seed=7,
                                     with_midi=False)
         verse = next(s for s in song.sections if s.name == "verse")
         self.assertEqual(len(verse.lyrics), 8)
@@ -533,7 +549,7 @@ class ComposeTests(unittest.TestCase):
         vocab = {w for g in mu._RHYME_GROUPS for w in g}
         for key in ("pop", "hiphop", "jazz", "rock", "country", "choir",
                     "afrobeats", "dancehall", "rnb"):
-            song = self.creator.compose("midnight city", style=key, seed=21,
+            song = _compose(self.creator, "midnight city", style=key, seed=21,
                                         with_midi=False)
             for s in song.sections:
                 if not s.lyrics or s.name == "verse":
@@ -547,14 +563,14 @@ class ComposeTests(unittest.TestCase):
                                   f"{key}/{s.name}: bad tail in {ln!r}")
 
     def test_chorus_repeats_the_hook(self) -> None:
-        song = self.creator.compose("fire", style="pop", seed=5,
+        song = _compose(self.creator, "fire", style="pop", seed=5,
                                     with_midi=False)
         chorus = next(s for s in song.sections if s.name == "chorus")
         self.assertEqual(chorus.lyrics[2], chorus.lyrics[0])
 
     def test_tag_sections(self) -> None:
         for key in ("pop", "gospel", "rnb", "country", "choir"):
-            song = self.creator.compose("home", style=key, seed=3,
+            song = _compose(self.creator, "home", style=key, seed=3,
                                         with_midi=False)
             tag = next(s for s in song.sections if s.name == "tag")
             self.assertEqual(len(tag.lyrics), 2)
@@ -562,7 +578,7 @@ class ComposeTests(unittest.TestCase):
 
     def test_meter_compliance(self) -> None:
         from nomorals.media import music as mu
-        song = self.creator.compose("neon rain", style="hiphop", seed=13,
+        song = _compose(self.creator, "neon rain", style="hiphop", seed=13,
                                     with_midi=False)
         lo, hi = mu._METER["hiphop"]
         for s in song.sections:
@@ -572,7 +588,7 @@ class ComposeTests(unittest.TestCase):
                 self.assertGreaterEqual(n, lo - 3, ln)
 
     def test_to_dict_and_markdown_roundtrip(self) -> None:
-        song = self.creator.compose("dawn", style="lofi", seed=4,
+        song = _compose(self.creator, "dawn", style="lofi", seed=4,
                                     with_midi=False)
         d = song.to_dict()
         self.assertEqual(d["style"], "lofi")
@@ -594,7 +610,7 @@ class ArrangementTests(unittest.TestCase):
 
     def _arrange(self, style: str, seed: int = 11):
         from nomorals.media import music as mu
-        song = self.creator.compose("test", style=style, seed=seed,
+        song = _compose(self.creator, "test", style=style, seed=seed,
                                     with_midi=False)
         spec = resolve_style(style)
         return song, mu.MusicCreator._arrange(

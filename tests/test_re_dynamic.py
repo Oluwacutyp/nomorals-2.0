@@ -443,6 +443,10 @@ class SandboxEnforcementTest(unittest.TestCase):
                     dynamic.run_dynamic(binary, root=root, rung="gdb")
                 self.assertIn("sandbox", str(ctx.exception).lower())
 
+    @unittest.skipUnless(
+        _sandbox_ready()
+        and dynamic.dynamic_state()["rung"] == "gdb",
+        "gdb rung not ready on this machine")
     def test_dynamic_runs_a_copy_never_the_original(self):
         with _TmpRoot() as root:
             binary = _compile_target(str(root))

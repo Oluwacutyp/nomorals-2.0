@@ -39,6 +39,25 @@ def _measure_tests() -> int:
     return total
 
 
+def _measure_modules() -> list[Path]:
+    """Module files under nomorals/ (docs-render verifier API)."""
+    return [p for p in PKG.rglob("*.py") if p.is_file()
+            and "__pycache__" not in p.parts]
+
+
+def _measure_lines(modules) -> int:
+    """Non-blank, non-comment lines — the census definition the
+    README claim uses."""
+    total = 0
+    for p in modules:
+        for line in p.read_text(encoding="utf-8",
+                                errors="ignore").splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                total += 1
+    return total
+
+
 def _measure_lines_and_files() -> tuple[int, int, int]:
     """(total lines, total files, nomorals files) — count_lines.py."""
     total_lines = total_files = nom_files = 0

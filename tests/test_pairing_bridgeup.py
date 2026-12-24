@@ -52,6 +52,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.designux.typography import plain
+
 from nomorals.agents.partner.failures import clear_failures, \
     recent_failures
 from nomorals.agents.partner.runtime import PartnerRuntime
@@ -369,7 +371,7 @@ def test_start_platform_whatsapp_revives_pool_stopped_account(
 def test_platforms_renders_bridge_down_when_never_attached(tmp_path):
     rt, sup, registry, spawns = boot_runtime(tmp_path)
     try:
-        reply = rt.handle_control("/platforms", "local:owner")
+        reply = plain(rt.handle_control("/platforms", "local:owner"))
         assert ("whatsapp: bridge down — the bridge process is "
                 "not running") in reply
         assert "whatsapp: running" not in reply
@@ -391,7 +393,7 @@ def test_platforms_renders_bridge_down_when_adapter_stranded(
         rt._sync_whatsapp_surface()
         assert "whatsapp" in rt.gateway.adapters
         spawns[0][2].terminate()
-        reply = rt.handle_control("/platforms", "local:owner")
+        reply = plain(rt.handle_control("/platforms", "local:owner"))
         assert "whatsapp: bridge down — " in reply
         assert "whatsapp: running" not in reply
     finally:
@@ -405,7 +407,7 @@ def test_platforms_renders_running_when_bridge_serves(tmp_path):
         rec = sup.pair_whatsapp("2348012345678")
         registry.set_status(rec.id, "linked")
         rt._sync_whatsapp_surface()
-        reply = rt.handle_control("/platforms", "local:owner")
+        reply = plain(rt.handle_control("/platforms", "local:owner"))
         assert "whatsapp: running" in reply
         assert "bridge down" not in reply
     finally:

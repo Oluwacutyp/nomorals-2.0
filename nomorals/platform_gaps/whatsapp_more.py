@@ -40,7 +40,7 @@ from .common import (FakeTransport, GapError, GapTransport, require_id,
                      require_text, response_id)
 
 __all__ = ["WhatsAppExtendedGapService", "Annotation", "CollagePlan",
-           "ChannelTier", "Subscription", "FlowMessage", "FormField",
+           "ChannelTier", "WhatsAppChannelSubscription", "FlowMessage", "FormField",
            "FormSession", "CtwaReferral", "parse_ctwa_referral",
            "parse_flow_response", "FakeTransport"]
 
@@ -207,7 +207,7 @@ class ChannelTier:
 
 
 @dataclass
-class Subscription:
+class WhatsAppChannelSubscription:
     member_id: str
     channel_id: str
     tier_name: str
@@ -447,7 +447,7 @@ class WhatsAppExtendedGapService:
     def __init__(self, transport: Optional[GapTransport] = None) -> None:
         self.transport = transport or FakeTransport()
         self.tiers: dict[tuple[str, str], ChannelTier] = {}
-        self.subscriptions: dict[tuple[str, str], Subscription] = {}
+        self.subscriptions: dict[tuple[str, str], WhatsAppChannelSubscription] = {}
         self.forms: dict[str, FormSession] = {}
         self.attribution: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, dict[str, Any]] = {}
@@ -561,7 +561,7 @@ class WhatsAppExtendedGapService:
     def grant_subscription(self, member_id: str, channel_id: str,
                            tier_name: str, *,
                            payment_evidence_ref: str,
-                           now: Optional[float] = None) -> Subscription:
+                           now: Optional[float] = None) -> WhatsAppChannelSubscription:
         """Grant entitlement against external payment evidence.
 
         Devon never charges here: the caller names the receipt /
@@ -578,7 +578,7 @@ class WhatsAppExtendedGapService:
         existing = self.subscriptions.get(key)
         base = max(now, existing.expires_at) \
             if existing and existing.active(now) else now
-        sub = Subscription(
+        sub = WhatsAppChannelSubscription(
             member_id=key[0], channel_id=channel_id,
             tier_name=tier_name, started_at=now,
             expires_at=base + tier.period_days * 86400,
@@ -615,7 +615,7 @@ class WhatsAppExtendedGapService:
         return True
 
     def expiring(self, *, within_s: float = 3 * 86400,
-                 now: Optional[float] = None) -> list[Subscription]:
+                 now: Optional[float] = None) -> list[WhatsAppChannelSubscription]:
         now = time.time() if now is None else now
         return sorted(
             (s for s in self.subscriptions.values()
@@ -756,3 +756,7 @@ class WhatsAppExtendedGapService:
             "attribution": {k: dict(v)
                             for k, v in self.attribution.items()},
             "locked_chats": sorted(self._locks)}
+
+
+#: Compatibility alias (slice-8 duplicate-name guard).
+Subscription = WhatsAppChannelSubscription

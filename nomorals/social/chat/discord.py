@@ -202,7 +202,10 @@ class DiscordAdapter(ChatAdapter):
         if not message_id:
             return
         now = time.time()
-        self._sent_ids[message_id] = now
+        sent_ids = getattr(self, "_sent_ids", None)
+        if sent_ids is None:
+            sent_ids = self._sent_ids = {}
+        sent_ids[message_id] = now
         if len(self._sent_ids) > 512:
             stale = [k for k, ts in self._sent_ids.items()
                      if now - ts > 600.0]

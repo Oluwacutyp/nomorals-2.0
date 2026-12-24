@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["Action", "Routine", "RoutineEngine", "Scene", "Trigger"]
+__all__ = ["Action", "Routine", "RoutineEngine", "Scene", "SceneTrigger"]
 
 Controller = Callable[[str, str, dict[str, Any]], dict[str, Any]]
 
@@ -107,7 +107,7 @@ class Scene:
 
 
 @dataclass
-class Trigger:
+class SceneTrigger:
     kind: str  # manual|time|sun|presence|state
     at: str = ""  # "HH:MM" for time
     event: str = ""  # sunrise|sunset|arrive|depart
@@ -138,7 +138,7 @@ class Trigger:
 @dataclass
 class Routine:
     name: str
-    triggers: list[Trigger] = field(default_factory=list)
+    triggers: list[SceneTrigger] = field(default_factory=list)
     actions: list[Action] = field(default_factory=list)
     conditions: list[dict[str, Any]] = field(default_factory=list)
     mode: str = "single"  # single|restart|queued|parallel (HA parity)
@@ -272,3 +272,7 @@ class RoutineEngine:
                               "preauthorized": r.preauthorized}
                              for r in self.routines.values()],
                 "history_tail": self.history[-10:]}
+
+
+#: Compatibility alias (slice-8 duplicate-name guard).
+Trigger = SceneTrigger

@@ -439,7 +439,7 @@ def test_partial_rows_still_emit_radar_signals():
 def test_gap_wiring_covers_wave33_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert set(REMAINING_FEATURES) <= set(wiring)
-    assert len(GAP_WIRING) == 86  # +10 wave-36 +10 wave-37  # +10 wave-35 implemented  # 24 + 21 wave-32 + 11 wave-33
+    assert len(GAP_WIRING) == 96  # +10 wave-36 +10 wave-37 +10 wave-38  # +10 wave-35 implemented  # 24 + 21 wave-32 + 11 wave-33
     for fid in REMAINING_FEATURES:
         assert wiring[fid].status == "partial"
         assert wiring[fid].live_owed

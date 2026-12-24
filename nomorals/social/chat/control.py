@@ -231,6 +231,7 @@ ARENA_COMMANDS: tuple[str, ...] = (
     "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
     # wave 37: fun (wave 36) + deeper intents, integrator-wired
     "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
+    "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
 )
 
 #: Wave-30: the 58 wave-29 department primaries (quests/careers,
@@ -998,6 +999,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_coop": (0, None),  # /arena_coop [member...] · /arena coop [member...]
     "arena_duel": (0, None),  # /arena_duel [member] · /arena duel [member]
     "arena_fonts": (0, None),  # /arena_fonts [text] · /arena fonts [text]
+    "arena_festival": (0, None),  # /arena_festival [month] · /arena festival [month]
+    "arena_chronicle": (0, None),  # /arena_chronicle · /arena chronicle
+    "arena_world_map": (0, None),  # /arena_world_map · /arena world_map
+    "arena_design_audit": (0, None),  # /arena_design_audit [text] · /arena design_audit [text]
     # wave 30: 58 department primaries (DepartmentHub dispatch;
     # arity 0..n — dispatch owns usage/implicit ids)
     'arena_quest': (0, None),  # /arena_quest [claim|daily|reset] · /arena quest
@@ -4675,6 +4680,22 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_fonts [text]· /arena fonts [text]',
                 "example": "/arena fonts",
                 "related": "/arena_home · /arena_fun · /arena"},
+    "arena_festival": {"what": "Generated festival month calendar. Living-world arena, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_festival [month]· /arena festival [month]',
+                "example": "/arena festival",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_chronicle": {"what": "Generated world chronicle: legends are roles, never people. Living-world arena, per-tenant generated world.",
+                "usage": '/arena_chronicle· /arena chronicle',
+                "example": "/arena chronicle",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_world_map": {"what": "Generated districts and routes, connectivity proven. Living-world arena, per-tenant generated world.",
+                "usage": '/arena_world_map· /arena world_map',
+                "example": "/arena world_map",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_design_audit": {"what": "Design audit of today's arena packet against the design laws. Living-world arena, per-tenant generated world.",
+                "usage": '/arena_design_audit [text]· /arena design_audit [text]',
+                "example": "/arena design_audit",
+                "related": "/arena_home · /arena_fun · /arena"},
     'arena_quest': {"what": "Starter/daily quest progress and claim buttons. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_quest [claim|daily|reset]· /arena quest [claim|daily|reset]',
                 "example": '/arena quest',
@@ -7903,6 +7924,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
       "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
       "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
+    "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
       'arena_quest', 'arena_quickstart', 'arena_register',
       'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
       'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
@@ -8158,6 +8180,10 @@ LIST_ONELINERS: dict[str, str] = {
     "arena_coop": 'Group co-op quest: everyone holds a clue — /arena_coop',
     "arena_duel": 'Head-to-head duel bracket — /arena_duel',
     "arena_fonts": 'Generated font pairing specimen — /arena_fonts',
+    "arena_festival": 'Generated festival month — /arena_festival',
+    "arena_chronicle": 'Your world generated history — /arena_chronicle',
+    "arena_world_map": 'Districts and routes — /arena_world_map',
+    "arena_design_audit": 'Design audit of today packet — /arena_design_audit',
     'arena_quest': 'Starter/daily quest progress and claim buttons — /arena_quest',
     'arena_quickstart': 'One-tap onboarding: register, welcome bonus, starter quest, first-shift menu — /arena_quickstart',
     'arena_register': 'Register as a citizen of a state/region (welcome bonus, balanced assignment) — /arena_register',

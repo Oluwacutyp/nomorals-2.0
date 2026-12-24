@@ -424,6 +424,9 @@ def _connector_vault(context: Any):
     :func:`nomorals.accounts.vault.open_vault`."""
     from ...accounts.vault import VaultLockedError, open_vault
 
+    if context is None or getattr(context, "db", None) is None:
+        raise _ConnectorCliError(
+            "vault locked — no context/database to unlock it with")
     try:
         return open_vault(context.db, context=context,
                           actor="connectors-cli")

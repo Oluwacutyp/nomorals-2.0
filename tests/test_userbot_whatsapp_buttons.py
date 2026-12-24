@@ -132,7 +132,8 @@ class _FakeCallbackEvent:
 def _msg(chat, text):
     return SimpleNamespace(chat=chat, text=text, sender_id=UB_CHAT_ID,
                            sender="owner", sender_username="",
-                           message_id="10", meta={}, reply_to="")
+                           message_id="10",
+                           meta={"is_owner": True}, reply_to="")
 
 
 def _payload_buttons(kwargs):
@@ -225,6 +226,8 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
     def tearDown(self):
         with contextlib.suppress(Exception):
             self.wa._live_edit.stop()
+        with contextlib.suppress(Exception):
+            self.ub._live_edit.stop()
         if self._saved_telethon is None:
             sys.modules.pop("telethon", None)
         else:
@@ -305,8 +308,11 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
         msg = _msg(self.ub_chat, "/status")
         state = self._arm_progress(msg)
         state["message_id"] = "99"
+        msg.meta["command_progress_id"] = "99"
         self.rt._send_control_reply(msg, STATUS_TEXT,
                                     command_kind="status")
+        self.assertTrue(self.ub._live_edit.flush(timeout=5),
+                        "live-edit queue did not drain")
         self.assertEqual(len(self.client.sends), 0)
         self.assertEqual(len(self.client.edits), 1)
         _assert_userbot_action_lines(
@@ -372,6 +378,7 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
         msg = _msg(self.wa_chat, "/status")
         state = self._arm_progress(msg)
         state["message_id"] = "wamid.99"
+        msg.meta["command_progress_id"] = "wamid.99"
         self.rt._send_control_reply(msg, STATUS_TEXT,
                                     command_kind="status")
         self.assertTrue(self.wa._live_edit.flush(timeout=5),

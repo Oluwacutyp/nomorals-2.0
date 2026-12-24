@@ -333,10 +333,10 @@ def run_frida(target: str | Path, *, root: Any = None,
     the target cannot be staged, or the driver produced no
     report — a failed trace is never dressed up as an empty one.
     """
+    sb = _require_sandbox(root)  # security gate first, as gdb
     state = provision.frida_state(root)
     if not state["available"]:
         raise DynamicError("frida rung unavailable: " + state["detail"])
-    sb = _require_sandbox(root)
     if not sb["proc_confined"]:
         raise DynamicError(
             "frida rung unavailable: Frida resolves the target pid "
@@ -600,10 +600,12 @@ def run_gdb(target: str | Path, *, root: Any = None,
     rung is unavailable or the session produced no parseable log
     — a failed session is never dressed up as an empty one.
     """
+    # Sandbox gate first: a missing namespace sandbox is the
+    # security refusal and must never be masked by engine state.
+    _require_sandbox(root)
     state = provision.gdb_state(root)
     if not state["available"]:
         raise DynamicError("gdb rung unavailable: " + state["detail"])
-    _require_sandbox(root)
     sb = sandbox_state(root)
     if not _engine_visible(state["path"], sb["backend"]):
         raise DynamicError(
@@ -693,6 +695,7 @@ def run_dynamic(target: str | Path, *, root: Any = None,
                     + "; sandbox — " + state["sandbox"]["detail"])
         wanted = state["rung"]
     elif wanted == "frida":
+        _require_sandbox(root)  # security gate before engine state
         if not provision.frida_state(root)["available"]:
             if provision_missing:
                 provision.provision_engine("frida", root=root)
@@ -702,6 +705,7 @@ def run_dynamic(target: str | Path, *, root: Any = None,
                     + provision.frida_state(root)["detail"])
         _require_sandbox(root)
     else:
+        _require_sandbox(root)  # security gate before engine state
         if not provision.gdb_state(root)["available"]:
             if provision_missing:
                 provision.provision_engine("gdb", root=root)

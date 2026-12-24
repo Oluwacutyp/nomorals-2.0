@@ -41,7 +41,7 @@ _PREFIX_RE = re.compile(r"^[./!]?([A-Za-z]+)\b\s*(.*)$", re.DOTALL)
 
 
 @dataclass
-class Intent:
+class StickerIntent:
     action: str
     params: dict[str, Any] = field(default_factory=dict)
     lang: str = "en"
@@ -54,7 +54,7 @@ class Intent:
 @dataclass
 class CommandResult:
     ok: bool
-    intent: Intent | None
+    intent: StickerIntent | None
     reply: str
 
 
@@ -92,7 +92,7 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
                 name = arg
             else:
                 tags.append(arg)
-        return CommandResult(True, Intent(action, {
+        return CommandResult(True, StickerIntent(action, {
             "name": name, "pack": pack, "tags": tags}, lang),
             _reply(lang, "saving sticker…", "salvando figurinha…"))
 
@@ -101,7 +101,7 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
         pack = None
         if query and query.lower().startswith("pack:"):
             pack, query = query[5:], None
-        return CommandResult(True, Intent(action, {
+        return CommandResult(True, StickerIntent(action, {
             "pack": pack, "query": query}, lang), "")
 
     if action == "delete_sticker":
@@ -109,7 +109,7 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
             return CommandResult(False, None, _reply(
                 lang, "usage: delsticker <id|name>",
                 "uso: delsticker <id|nome>"))
-        return CommandResult(True, Intent(action, {"ref": args[0]}, lang),
+        return CommandResult(True, StickerIntent(action, {"ref": args[0]}, lang),
                              _reply(lang, "deleting sticker…",
                                     "apagando figurinha…"))
 
@@ -138,7 +138,7 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
                 pack = arg[5:]
             elif name is None:
                 name = arg
-        return CommandResult(True, Intent(action, {
+        return CommandResult(True, StickerIntent(action, {
             "count": count, "pack": pack, "name": name,
             "capped": capped}, lang),
             _reply(lang, f"reacting with {count} sticker(s)…",
@@ -150,6 +150,10 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
         return CommandResult(False, None, _reply(
             lang, "usage: reactmsg [count] <emoji...>",
             "uso: reactmsg [quantidade] <emoji...>"))
-    return CommandResult(True, Intent(action, {
+    return CommandResult(True, StickerIntent(action, {
         "count": count, "emojis": emojis, "capped": capped}, lang),
         _reply(lang, f"reacting {count}×…", f"reagindo {count}×…"))
+
+
+#: Compatibility alias (slice-8 duplicate-name guard).
+Intent = StickerIntent

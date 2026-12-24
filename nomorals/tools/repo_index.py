@@ -833,15 +833,57 @@ def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
     Runs on repos of a few hundred files in well under 5 seconds.
     """
     started = time.perf_counter()
-    idx = get_repo_index(root)
-    all_rels = sorted(idx._files)
+    root_path = Path(root).expanduser().resolve()
+    if not root_path.is_dir():
+        raise FileNotFoundError(f"not a directory: {root}")
+    # Bounded by construction: walk names for the total, parse
+    # ONLY the shown files.  Building the full AST index (every
+    # file in the tree) to render a max_files map made the map
+    # cost scale with the whole repo, not the bound.
+    all_rels = []
+    for dirpath, dirnames, filenames in os.walk(root_path):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIRS and not d.startswith("."))
+        for fname in sorted(filenames):
+            all_rels.append(
+                (Path(dirpath) / fname).relative_to(
+                    root_path).as_posix())
+    all_rels.sort()
     total_files = len(all_rels)
     shown = all_rels[:max_files]
     truncated = total_files > max_files
+    entries: dict[str, FileEntry] = {}
+    jobs = []
+    for rel in shown:
+        abs_path = root_path / rel
+        try:
+            size = abs_path.stat().st_size
+        except OSError:
+            size = 0
+        is_python = rel.endswith(PYTHON_SUFFIX)
+        entries[rel] = FileEntry(path=rel, purpose="",
+                                 is_python=is_python, size=size)
+        if is_python:
+            try:
+                src = abs_path.read_text(
+                    encoding="utf-8", errors="ignore")
+            except OSError:
+                src = ""
+            if src:
+                jobs.append((rel, src))
+    for rel, purpose, top, _methods, _dotted in _pmap(
+            _parse_job, jobs):
+        entries[rel].purpose = purpose
+        entries[rel].symbols = top
 
+    class _Idx:  # minimal shape the renderer below reads
+        root = root_path
+        _files = entries
+    idx = _Idx()
     tree, tree_capped = _build_tree(shown, idx.root.name)
     truncated = truncated or tree_capped
-    purposes = {rel: idx._files[rel].purpose for rel in shown}
+    purposes = {rel: entries[rel].purpose for rel in shown}
 
     def annotate(node: dict[str, Any], prefix: str) -> None:
         if node["type"] == "file":
@@ -855,7 +897,7 @@ def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
 
     annotate(tree, "")
 
-    files = [idx._files[rel] for rel in shown]
+    files = [entries[rel] for rel in shown]
     total_symbols = sum(len(f.symbols) for f in files)
     elapsed = time.perf_counter() - started
     _log.info("repo map for %s: %d files, %d symbols in %.2fs",

@@ -115,7 +115,7 @@ __all__ = [
     "DEFAULT_TICK_BUDGET",
 ]
 
-#: The 53 catalog primaries, in catalog order.  Pinned against
+#: The 57 catalog primaries, in catalog order.  Pinned against
 #: ``commands.catalog_entries()`` at import: a new intent that
 #: is not routed here (or a routed kind with no intent) fails
 #: loudly at boot, not silently in a group.
@@ -123,7 +123,7 @@ ARENA_KINDS: tuple[str, ...] = tuple(
     e["name"] for e in catalog_entries())
 ARENA_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in catalog_entries())
-assert len(ARENA_KINDS) == 53, ARENA_KINDS
+assert len(ARENA_KINDS) == 57, ARENA_KINDS
 
 #: Wave-30: the 58 wave-29 department primaries (quests/
 #: careers, land, combat, justice/vaults, markets/casino,

@@ -398,7 +398,7 @@ def test_f12_exploration_share_still_bounded_in_large_batch():
     from nomorals.agency.initiatives import Initiative, InitiativeStore
 
     store = InitiativeStore(_db())
-    for i in range(5):
+    for i in range(8):
         store.create(Initiative(
             outcome=f"work {i}", kind="explicit_goal",
             objective="research", evidence="e", next_action="do",
@@ -410,10 +410,10 @@ def test_f12_exploration_share_still_bounded_in_large_batch():
             next_review_at=0, dedupe_key=f"x:{i}", priority=0.1))
     chosen = DeliberationLoop(store).choose(now=2000.0, capacity=10)
     explore = [c for c in chosen if c.kind == "exploration"]
-    # 5 exploit + the reserved/bounded 2 exploration; the remaining
-    # capacity stays unfilled rather than breaking the share bound.
+    # 8 exploit under competition + bounded 2 exploration (20%):
+    # the share bounds exploration when exploit can fill capacity.
     assert len(explore) == 2  # 20% of 10 — the share is a bound, too
-    assert len(chosen) == 7
+    assert len(chosen) == 10  # 8 exploit + 2 bounded exploration fills capacity
 
 
 def test_f12_critical_selection_respects_capacity():

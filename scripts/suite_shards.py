@@ -190,11 +190,41 @@ class Plan:
         }
 
 
+def load_duration_weights(path: Path) -> dict[str, int]:
+    """Measured per-file seconds from a prior campaign's
+    ``slow_files.json`` as LPT weights (wave 38).
+
+    Def-count weight is blind to render-heavy files: the wave-37
+    chunk timeout bisected to test_music_composer (66 defs,
+    227s alone) sitting in a 301-weight chunk.  A measured
+    duration is the truer weight, so the next campaign balances
+    by seconds where it has them and def-count elsewhere.
+    Malformed rows are skipped, never guessed.
+    """
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, int] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        f, seconds = row.get("file"), row.get("seconds")
+        if isinstance(f, str) and isinstance(seconds, (int, float)) \
+                and not isinstance(seconds, bool) and seconds > 0:
+            out[f] = max(1, int(seconds + 0.999))
+    return out
+
+
 def build_plan(root: Path, shards: int, chunk_files: int,
                files: list[str] | None = None,
-               tests_dir: str = "tests") -> Plan:
+               tests_dir: str = "tests",
+               duration_weights: dict[str, int] | None = None
+               ) -> Plan:
     files = files if files is not None else discover_files(root, tests_dir)
-    weights = {f: file_weight(root / f) for f in files}
+    measured = duration_weights or {}
+    weights = {f: max(file_weight(root / f), measured.get(f, 0))
+               for f in files}
     shard_lists = assign_lpt(files, weights, shards)
     chunks: list[ChunkPlan] = []
     for shard_idx, shard_files in enumerate(shard_lists):
@@ -924,6 +954,11 @@ def main(argv: list[str] | None = None) -> int:
                          "artifacts in --out, then exit")
     ap.add_argument("--plan-only", action="store_true",
                     help="write plan.json and exit")
+    ap.add_argument("--durations-from", default=None,
+                    help="prior campaign slow_files.json: measured "
+                         "per-file seconds become LPT weights "
+                         "(max with def-count), so render-heavy "
+                         "files stop hiding in light chunks")
     ap.add_argument("--files-from", default=None,
                     help="file with one repo-relative test path per line "
                          "(default: discover tests/test_*.py)")
@@ -941,7 +976,11 @@ def main(argv: list[str] | None = None) -> int:
         files = [ln.strip() for ln in
                  Path(args.files_from).read_text(encoding="utf-8").splitlines()
                  if ln.strip()]
-    plan = build_plan(root, args.shards, args.chunk_files, files)
+    duration_weights = (load_duration_weights(
+        Path(args.durations_from).expanduser())
+        if args.durations_from else None)
+    plan = build_plan(root, args.shards, args.chunk_files, files,
+                      duration_weights=duration_weights)
     out = Path(args.out).expanduser()
     if args.recompute_summaries:
         print(f"recomputed {recompute_summaries(plan, out)} summaries")

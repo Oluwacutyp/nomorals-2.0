@@ -108,8 +108,9 @@ class FakeManager:
 
 def _tmp_home(testcase):
     import tempfile
-    tmp = tempfile.mkdtemp(dir=str(
-        Path.home() / "workspace" / "workflow-verify"))
+    parent = Path.home() / "workspace" / "workflow-verify"
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.mkdtemp(dir=str(parent))
     testcase.addCleanup(lambda: __import__("shutil").rmtree(tmp, True))
     return Path(tmp)
 
@@ -673,7 +674,12 @@ class RunnerTests(unittest.TestCase):
         sched = FakeScheduler()
         first = ensure_workflow_job(sched)
         second = ensure_workflow_job(sched)
-        self.assertEqual(first, second)
+        # Idempotent: same job, second ensure reports unchanged
+        # rather than creating a duplicate.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "unchanged")
+        self.assertTrue(second["already_scheduled"])
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(first["name"], WORKFLOW_JOB)
         self.assertEqual(first["payload"]["tool"], WORKFLOW_TOOL)

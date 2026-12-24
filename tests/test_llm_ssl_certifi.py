@@ -39,10 +39,11 @@ def test_http_client_uses_certifi_bundle():
     assert client._tls_context.check_hostname is True
 
 
-def test_http_client_verify_false_has_no_verifying_context():
-    client = HttpClient(verify_tls=False)
-    assert client.tls_cafile is None
-    assert client._tls_context is None
+def test_http_client_verify_false_is_removed():
+    # TLS verification cannot be disabled; pin a fingerprint for
+    # self-signed local services instead.
+    with pytest.raises(ValueError, match="verify_tls=False"):
+        HttpClient(verify_tls=False)
 
 
 def test_ssl_cert_file_env_wins(tmp_path, monkeypatch):

@@ -280,8 +280,10 @@ class GamesOnlyGateTest(ChatmodeCommandTest):
         self.assertTrue(
             self.runtime._passes_games_only(_msg("/play some song")))
 
-    def test_arena_blocked_for_non_owner(self) -> None:
-        self.assertFalse(
+    def test_arena_passes_for_non_owner(self) -> None:
+        # Living-world arena is public multi-tenant (wave 28+):
+        # /arena is a game surface, so it passes games-only.
+        self.assertTrue(
             self.runtime._passes_games_only(_msg("/arena status")))
         self.assertTrue(
             self.runtime._passes_games_only(

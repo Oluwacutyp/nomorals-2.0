@@ -37,7 +37,7 @@ _COMMANDS = {"theme", "bubblecolor", "wallpaper", "themecheck"}
 
 
 @dataclass
-class Intent:
+class ThemeIntent:
     action: str
     params: dict[str, Any] = field(default_factory=dict)
 
@@ -49,7 +49,7 @@ class Intent:
 @dataclass
 class CommandResult:
     ok: bool
-    intent: Intent | None
+    intent: ThemeIntent | None
     reply: str
 
 
@@ -102,7 +102,7 @@ def parse_command(text: str) -> CommandResult:
 
 def _dispatch(word: str, args: list[str]) -> CommandResult:
     if word == "themecheck":
-        return CommandResult(True, Intent("check_theme"), "")
+        return CommandResult(True, ThemeIntent("check_theme"), "")
 
     if word == "bubblecolor":
         if not args:
@@ -111,30 +111,30 @@ def _dispatch(word: str, args: list[str]) -> CommandResult:
         preset = find_preset(" ".join(args)) or find_preset(args[0])
         if preset:
             return CommandResult(
-                True, Intent("set_bubble_color",
+                True, ThemeIntent("set_bubble_color",
                              {"color_scheme_id": preset.color_scheme_id}),
                 f"setting bubble colour to {preset.name}…")
         colour = Argb.parse(args[0])  # raises with a clear message
         return CommandResult(
-            True, Intent("set_bubble_color", {"argb": colour.value}),
+            True, ThemeIntent("set_bubble_color", {"argb": colour.value}),
             f"setting bubble colour to {colour.rgb_hex}…")
 
     if word == "wallpaper":
         if not args:
             return CommandResult(
-                True, Intent("set_wallpaper_image",
+                True, ThemeIntent("set_wallpaper_image",
                              {"requires_attachment": True, "dim": None}),
                 "setting wallpaper from the attached image…")
         head, tail = args[0].lower(), args[1:]
         if head in ("clear", "reset", "default"):
-            return CommandResult(True, Intent("clear_theme"),
+            return CommandResult(True, ThemeIntent("clear_theme"),
                                  "clearing the chat theme…")
         if head == "dim":
             if not tail:
                 return _fail("usage: .wallpaper dim <0..1|NN%>")
             dim = _parse_dim_token(tail[0])
             return CommandResult(
-                True, Intent("set_wallpaper_dim", {"dim": dim}),
+                True, ThemeIntent("set_wallpaper_dim", {"dim": dim}),
                 f"setting wallpaper dim to {dim:.0%}…")
         if head in ("stock", "animated"):
             if not tail:
@@ -143,29 +143,29 @@ def _dispatch(word: str, args: list[str]) -> CommandResult:
             action = ("set_wallpaper_stock" if head == "stock"
                       else "set_wallpaper_animated")
             return CommandResult(
-                True, Intent(action, {"id": tail[0], "dim": dim}),
+                True, ThemeIntent(action, {"id": tail[0], "dim": dim}),
                 f"setting {head} wallpaper {tail[0]}…")
         return _fail("usage: .wallpaper [dim <0..1>] [stock <id>] "
                      "[animated <id>] [clear]  (attach an image to set it)")
 
     # word == "theme"
     if not args or args[0].lower() == "list":
-        return CommandResult(True, Intent("list_presets"),
+        return CommandResult(True, ThemeIntent("list_presets"),
                              _preset_list_reply())
     head = args[0].lower()
     if head in ("clear", "reset", "default"):
-        return CommandResult(True, Intent("clear_theme"),
+        return CommandResult(True, ThemeIntent("clear_theme"),
                              "clearing the chat theme…")
     if head == "undo":
-        return CommandResult(True, Intent("undo_theme"),
+        return CommandResult(True, ThemeIntent("undo_theme"),
                              "undoing the last theme change…")
     if head in ("check", "status", "current"):
-        return CommandResult(True, Intent("check_theme"), "")
+        return CommandResult(True, ThemeIntent("check_theme"), "")
     doodle, rest_args = _doodle_flag(args)
     preset = find_preset(" ".join(rest_args))
     if preset and len(rest_args) <= 3:
         return CommandResult(
-            True, Intent("set_preset",
+            True, ThemeIntent("set_preset",
                          {"color_scheme_id": preset.color_scheme_id,
                           "doodle": doodle}),
             f"setting theme to {preset.name}…")
@@ -175,9 +175,13 @@ def _dispatch(word: str, args: list[str]) -> CommandResult:
         light = Argb.parse(colours[0])
         dark = Argb.parse(colours[1]) if len(colours) == 2 else None
         return CommandResult(
-            True, Intent("set_solid",
+            True, ThemeIntent("set_solid",
                          {"light": light.value,
                           "dark": dark.value if dark else None,
                           "doodle": doodle}),
             f"setting solid background {light.rgb_hex}…")
     return _fail(f"unknown theme {args[0]!r}\n" + _preset_list_reply())
+
+
+#: Compatibility alias (slice-8 duplicate-name guard).
+Intent = ThemeIntent

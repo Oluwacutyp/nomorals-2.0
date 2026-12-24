@@ -1,4 +1,4 @@
-"""Command catalog surface: all 53 arena intents, dispatched.
+"""Command catalog surface: all 57 arena intents, dispatched.
 
 Wave 27 (builder A).  Wave 26 declared ``menus.COMMAND_INTENTS``
 (43) and left wiring to an integrator who owns the shared
@@ -53,12 +53,17 @@ from .fun import (FUN_COMMAND_INTENTS, ArenaFunEngine,
 from .fun_deeper import (DEEPER_COMMAND_INTENTS, CoopQuest,
                          font_specimen, generate_coop_quest,
                          generate_duel, generate_season)
+from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
+                       generate_festival_month, generate_world_map,
+                       world_chronicle)
 from .menus import COMMAND_INTENTS, MENUS
 
-#: Wave 36/37 fun intents join the catalog (integrator wiring):
-#: 43 living-world + 6 fun + 4 deeper = 53 dispatched intents.
+#: Wave 36/37/38 fun intents join the catalog (integrator
+#: wiring): 43 living-world + 6 fun + 4 deeper + 4 festival
+#: = 57 dispatched intents.
 ALL_INTENTS = tuple(COMMAND_INTENTS) + tuple(FUN_COMMAND_INTENTS) \
-    + tuple(DEEPER_COMMAND_INTENTS)
+    + tuple(DEEPER_COMMAND_INTENTS) \
+    + tuple(FESTIVAL_COMMAND_INTENTS)
 
 __all__ = [
     "catalog_entries", "resolve_command", "parse_command_text",
@@ -71,7 +76,8 @@ _READ_ONLY = {
     "arena_wallet", "arena_jobs", "arena_markets",
     "arena_portfolio", "arena_season", "arena_offices",
     "arena_tax", "arena_streak", "arena_theme", "arena_fonts",
-    "arena_season_arc",
+    "arena_season_arc", "arena_festival", "arena_chronicle",
+    "arena_world_map", "arena_design_audit",
 }
 # menu-opening intents (also mutating: they set the menu session)
 _MENU_FOR = {
@@ -97,7 +103,7 @@ def _arity(args: str) -> tuple[int, int | None]:
 
 
 def catalog_entries() -> list[dict[str, Any]]:
-    """All 53 intents as integrator-ready catalog data."""
+    """All 57 intents as integrator-ready catalog data."""
     entries = []
     for intent in ALL_INTENTS:
         name = intent["name"]
@@ -366,7 +372,7 @@ def _reply(entry: dict[str, Any] | None,
     return "\n".join(lines)
 
 
-# ── handlers (one per intent; HANDLERS proves 53/53) ───────────
+# ── handlers (one per intent; HANDLERS proves 57/57) ───────────
 
 def _menu(menu_id: str):
     def handler(arena, tenant, member, argv, **kw):
@@ -1019,6 +1025,55 @@ def _fun_fonts(arena, tenant, member, argv, **kw):
 
 
 
+def _festival_month(arena, tenant, member, argv, **kw):
+    day = _fun_day(kw)
+    month = day.month
+    if argv:
+        try:
+            month = int(argv[0])
+        except ValueError:
+            return {"ok": False, "reason": "bad_month",
+                    "detail": "month must be 1..12"}
+        if not 1 <= month <= 12:
+            return {"ok": False, "reason": "bad_month",
+                    "detail": "month must be 1..12"}
+    festival = generate_festival_month(
+        tenant, year=day.year, month=month)
+    lines = [f"🎪 {festival['name']}"]
+    lines += [f"{d['day']} {d['title']} ({d['theme']})"
+              for d in festival["days"][:7]]
+    lines.append(f"…{festival['day_count']} days, "
+                 f"{festival['rest_days']} rest, "
+                 f"{festival['comeback_doors']} comeback doors")
+    return {"ok": True, "festival": festival,
+            "reply_text": "\n".join(lines)}
+
+
+def _chronicle(arena, tenant, member, argv, **kw):
+    chronicle = world_chronicle(tenant, day=_fun_day(kw))
+    lines = ["📜 Chronicle"]
+    lines += [f"Year {e['era_year']}: {e['text']}"
+              for e in chronicle["entries"][:5]]
+    return {"ok": True, "chronicle": chronicle,
+            "reply_text": "\n".join(lines)}
+
+
+def _world_map(arena, tenant, member, argv, **kw):
+    world_map = generate_world_map(tenant, day=_fun_day(kw))
+    lines = ["🗺️ World map"]
+    lines += [f"{d['name']} ({d['kind']})"
+              for d in world_map["districts"]]
+    return {"ok": True, "world_map": world_map,
+            "reply_text": "\n".join(lines)}
+
+
+def _design_audit(arena, tenant, member, argv, **kw):
+    audit = design_audit(tenant, text=" ".join(argv) or "The Arena",
+                         day=_fun_day(kw))
+    return {"ok": audit["ok"], "audit": audit,
+            "reply_text": f"🎨 {audit['plain']}"}
+
+
 HANDLERS: dict[str, Any] = {
     "arena_home": _menu("home"),
     "arena_checkin": _simple("checkin"),
@@ -1075,10 +1130,14 @@ HANDLERS: dict[str, Any] = {
     "arena_coop": _fun_coop,
     "arena_duel": _fun_duel,
     "arena_fonts": _fun_fonts,
+    "arena_festival": _festival_month,
+    "arena_chronicle": _chronicle,
+    "arena_world_map": _world_map,
+    "arena_design_audit": _design_audit,
 }
 
 # import-time proof: every declared intent has a handler, and no
-# handler exists without a declared intent (53/53, both ways)
+# handler exists without a declared intent (57/57, both ways)
 assert set(HANDLERS) == {c["name"] for c in ALL_INTENTS}, \
     "arena command handlers must cover COMMAND_INTENTS exactly"
 assert all(a.command in HANDLERS

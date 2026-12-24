@@ -53,7 +53,7 @@ class Principal:
 
 
 @dataclass
-class Session:
+class AudioStickerSession:
     id: str
     principal: Principal
     state: SessionState
@@ -129,8 +129,8 @@ class SessionStore:
             (default_name, default_author)
 
     # -- lifecycle -----------------------------------------------------------
-    def _row_to_session(self, row: sqlite3.Row) -> Session:
-        return Session(
+    def _row_to_session(self, row: sqlite3.Row) -> AudioStickerSession:
+        return AudioStickerSession(
             id=row["id"],
             principal=Principal(row["tenant_id"], row["user_id"], row["chat_id"]),
             state=SessionState(row["state"]), created_at=row["created_at"],
@@ -139,7 +139,7 @@ class SessionStore:
             pack_name=row["pack_name"], pack_author=row["pack_author"],
             result_ref=row["result_ref"], error=row["error"])
 
-    def active(self, principal: Principal) -> Optional[Session]:
+    def active(self, principal: Principal) -> Optional[AudioStickerSession]:
         self.expire_due()
         row = self._db.execute(
             "SELECT * FROM audiosticker_sessions WHERE tenant_id=? AND "
@@ -147,20 +147,20 @@ class SessionStore:
             "ORDER BY created_at DESC LIMIT 1", principal.key()).fetchone()
         return self._row_to_session(row) if row else None
 
-    def get(self, session_id: str) -> Optional[Session]:
+    def get(self, session_id: str) -> Optional[AudioStickerSession]:
         row = self._db.execute("SELECT * FROM audiosticker_sessions WHERE id=?",
                                (session_id,)).fetchone()
         return self._row_to_session(row) if row else None
 
     def arm(self, principal: Principal, pack_name: str = "",
-            pack_author: str = "") -> Session:
+            pack_author: str = "") -> AudioStickerSession:
         """Start (or restart) a session; any prior active one is cancelled."""
         now = self.clock()
         name, author = (pack_name, pack_author) if pack_name else \
             self.pack_config(principal.tenant_id)
         if pack_name and not pack_author:
             author = self.pack_config(principal.tenant_id)[1]
-        session = Session(id=uuid.uuid4().hex, principal=principal,
+        session = AudioStickerSession(id=uuid.uuid4().hex, principal=principal,
                           state=SessionState.ARMED, created_at=now,
                           deadline=now + ARMED_WINDOW_S,
                           pack_name=name, pack_author=author)
@@ -178,7 +178,7 @@ class SessionStore:
         return session
 
     def _transition(self, session_id: str, from_states: tuple[SessionState, ...],
-                    to_state: SessionState, **fields) -> Optional[Session]:
+                    to_state: SessionState, **fields) -> Optional[AudioStickerSession]:
         """Compare-and-swap transition; None if someone else won the race."""
         sets = ", ".join(["state=?"] + [f"{k}=?" for k in fields])
         placeholders = ",".join("?" * len(from_states))
@@ -192,7 +192,7 @@ class SessionStore:
                 return None
         return self.get(session_id)
 
-    def submit_photo(self, principal: Principal, image_ref: str) -> Session:
+    def submit_photo(self, principal: Principal, image_ref: str) -> AudioStickerSession:
         session = self.active(principal)
         if session is None or session.state is not SessionState.ARMED:
             raise SessionError("no armed audio-sticker session for this "
@@ -204,7 +204,7 @@ class SessionStore:
             raise SessionError("session changed concurrently; retry")
         return updated
 
-    def submit_audio(self, principal: Principal, audio_ref: str) -> Session:
+    def submit_audio(self, principal: Principal, audio_ref: str) -> AudioStickerSession:
         """Photo->audio completion claim.  Exactly one caller gets READY."""
         session = self.active(principal)
         if session is None:
@@ -223,7 +223,7 @@ class SessionStore:
                                "audio ignored")
         return updated
 
-    def submit_video(self, principal: Principal, video_ref: str) -> Session:
+    def submit_video(self, principal: Principal, video_ref: str) -> AudioStickerSession:
         """Video auto path: one input, straight to READY (build claimed)."""
         session = self.active(principal)
         if session is None:
@@ -235,7 +235,7 @@ class SessionStore:
             raise SessionError("already completed exactly once")
         return updated
 
-    def complete(self, session_id: str, result_ref: str) -> Session:
+    def complete(self, session_id: str, result_ref: str) -> AudioStickerSession:
         updated = self._transition(session_id, (SessionState.READY,),
                                    SessionState.COMPLETED,
                                    result_ref=result_ref)
@@ -243,7 +243,7 @@ class SessionStore:
             raise SessionError("session is not in READY state")
         return updated
 
-    def fail(self, session_id: str, error: str) -> Optional[Session]:
+    def fail(self, session_id: str, error: str) -> Optional[AudioStickerSession]:
         return self._transition(
             session_id,
             (SessionState.ARMED, SessionState.AWAITING_AUDIO, SessionState.READY),
@@ -264,3 +264,7 @@ class SessionStore:
                 "state IN ('armed','awaiting_audio') AND deadline < ?",
                 (self.clock(),))
             return cur.rowcount
+
+
+#: Compatibility alias (slice-8 duplicate-name guard).
+Session = AudioStickerSession

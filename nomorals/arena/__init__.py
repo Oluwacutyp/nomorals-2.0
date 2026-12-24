@@ -28,7 +28,7 @@ Wave 27 closes the declared-but-unwired gaps arena-side:
 
 Wave 28 binds both seams into the boot path: ``.binding``
 registers the tick tool body (known-tenant enumeration,
-persisted fairness, ledger notify), routes the 53 primaries +
+persisted fairness, ledger notify), routes the 57 primaries +
 ``/arena <living-verb>`` + menu replies with tenant/member/
 role/message-id exactly-once, and preserves the PvP/content
 ``/arena`` verbs untouched.
@@ -63,6 +63,9 @@ from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
                       handle_arena_command, handle_arena_menu_text,
                       is_arena_kind, notify_destination,
                       resolve_arena, run_arena_tick_tool)
+from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
+                       generate_festival_month, generate_world_map,
+                       world_chronicle)
 from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
                          ARENA_TICK_TOOL, catch_up_plan,
                          dry_run_plan, ensure_arena_tick_jobs,
@@ -137,4 +140,7 @@ __all__ = [
     "handle_arena_menu_text", "resolve_arena",
     "deliver_arena_notifications", "notify_destination",
     "run_arena_tick_tool", "ensure_arena_tick_jobs_at_boot",
+    # wave 38: festival living world + design audit
+    "FESTIVAL_COMMAND_INTENTS", "generate_festival_month",
+    "world_chronicle", "generate_world_map", "design_audit",
 ]

@@ -333,12 +333,24 @@ class DocsRenderVerifier:
             try:
                 text = readme.read_text(encoding="utf-8")
                 modules, lines, tests = self._measure(root)
-                self._check_within("test count", r"~([\d,]+)\s+tests",
-                                   tests, text, tolerance, problems)
-                self._check_within("line count", r"([\d,]+)\s+lines of Python",
-                                   lines, text, tolerance, problems)
-                self._check_within("module count", r"(\d+)\+\s+modules",
-                                   len(modules), text, tolerance, problems)
+                # README claims are exact census figures now:
+                # "58,335 test functions", "1,799,160 lines in
+                # `nomorals/` across 3,968 files".
+                self._check_within(
+                    "test count",
+                    (r"([\d,]+)\s+test functions",
+                     r"~([\d,]+)\s+tests"),
+                    tests, text, tolerance, problems)
+                self._check_within(
+                    "line count",
+                    (r"([\d,]+)\s+lines in `nomorals/`",
+                     r"([\d,]+)\s+lines of Python"),
+                    lines, text, tolerance, problems)
+                self._check_within(
+                    "module count",
+                    (r"lines in `nomorals/` across ([\d,]+) files",
+                     r"(\d+)\+\s+modules"),
+                    len(modules), text, tolerance, problems)
                 for stale in ("/home/hatch",):
                     if stale in text:
                         problems.append(
@@ -365,12 +377,19 @@ class DocsRenderVerifier:
         return modules, _local_measure_lines(modules), _local_measure_tests(root)
 
     @staticmethod
-    def _check_within(label: str, pattern: str, measured: int, text: str,
+    def _check_within(label: str, pattern, measured: int, text: str,
                       tolerance: float, problems: list[str]) -> None:
-        try:
-            claimed = _local_parse_int(text, pattern, label)
-        except ValueError as exc:
-            problems.append(str(exc))
+        patterns = (pattern,) if isinstance(pattern, str) else pattern
+        claimed = None
+        for pat in patterns:
+            try:
+                claimed = _local_parse_int(text, pat, label)
+                break
+            except ValueError:
+                continue
+        if claimed is None:
+            problems.append(
+                f"README.md has no parseable {label} claim")
             return
         ratio = measured / claimed if claimed else float("inf")
         drift = abs(1.0 - ratio)
