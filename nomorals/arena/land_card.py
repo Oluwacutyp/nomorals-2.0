@@ -60,15 +60,21 @@ trust dies.
   (image header + buttons/list), Telegram (photo + inline
   keyboard) and numbered text from the one arena menu model, with
   an action map binding short button tokens back to the quote.
-  SVG needs rasterizing for WA/TG photo routes — the packet says
-  so (``needs_rasterize``) instead of pretending otherwise.
+  The photo leg is the Card Atelier packet (wave 50/51): a real
+  PNG when Pillow is present (``raster_status: png_ready``), an
+  explicit ``raster_unavailable`` SVG+text packet when it is not
+  — the old ``needs_rasterize`` flag is replaced by an actual
+  render or an honest absence, never a pretend photo.  The
+  caption stays this card's own, so the duty/bank-split
+  disclosure law rides the photo leg unchanged.
   :class:`FakeLandCardTransport` records delivery legs with
   quote-scoped dedupe for tests; real transports and the actual
   purchase (which must charge this card's duty, not land.py's flat
   rate) are the integrator's seam.
 
-No shared registry is edited and nothing here sends, persists or
-charges.  Fake legs only in tests; no network anywhere.
+Nothing here sends, persists or charges.  Fake legs only in
+tests; no network anywhere.  ``arena_land_card`` dispatch lives
+in departments (wave 51 card wiring).
 """
 from __future__ import annotations
 
@@ -83,6 +89,8 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Iterable, Sequence
 
+from ..designux.card_atelier import (build_card_packet,
+                                      land_card_art)
 from ..designux.identity import (SEASONS, repair_contrast, season_for,
                                  theme_family, theme_for_day,
                                  theme_palette)
@@ -643,8 +651,10 @@ def district_header_svg(*, tenant: str, district_id: str,
         "filename": f"land-{_slug(district_id)}-{fam.name}-"
                     f"{season}-{digest[:10]}.svg",
         "mime": "image/svg+xml",
-        "needs_rasterize": True,
-        "raster_hint": f"png {_HEADER_W}x{_HEADER_H}",
+        "format": "svg",
+        # The header alone is SVG; the card packet's photo leg
+        # is the atelier render (PNG or labelled absence).
+        "raster_status": "svg_header_card_packet_rasterizes",
         "data_uri": "data:image/svg+xml;base64,"
                     + base64.b64encode(svg.encode()).decode(),
     }
@@ -803,10 +813,39 @@ def land_card_quote(*, tenant: str, member: str,
         money=money)
     menu = Menu(id=f"land_card_{quote_id}", title=caption,
                 actions=actions)
-    image_spec = {k: header[k] for k in (
-        "filename", "mime", "sha256", "width", "height",
-        "alt_text", "needs_rasterize", "raster_hint")}
-    image_spec["svg"] = header["svg"]
+    # Card Atelier photo leg (wave 51): same district/scarcity/
+    # price facts as the caption, rendered PNG when Pillow is
+    # present.  Buttons are this card's own action ids, so a tap
+    # on the photo resolves against the quote session.
+    duty_note = ""
+    if pricing:
+        duty_note = (f"{pricing['effective_pct']:.1f}% stamp duty"
+                     + (" (anti-monopoly)" if pricing["escalated"]
+                        else " (list rate)"))
+    card_art = build_card_packet(land_card_art(
+        {"name": district_name,
+         "tier": str(district.get("tier") or "emerging"),
+         "plots_total": supply,
+         "plots_sold": supply - available,
+         "list_price": pricing["list_total"] if pricing else None,
+         "your_price": pricing["you_total"] if pricing else None,
+         "duty_note": duty_note,
+         "owner_note": (f"you hold {holdings_in_district}/"
+                        f"{supply} here")},
+        tenant=tenant, theme=fam.name, season=season, dark=dark,
+        buttons=[(a.id, a.label) for a in actions]))
+    image_spec = dict(card_art["image"])
+    image_spec.update({
+        "mime": "image/png" if image_spec["format"] == "png"
+                else "image/svg+xml",
+        "filename": f"land-{_slug(district_id)}-{fam.name}-"
+                    f"{season}-{image_spec['sha256'][:10]}."
+                    f"{image_spec['format']}",
+        "raster_status": card_art["raster_status"],
+        "fingerprint": card_art["fingerprint"],
+        "data_uri": f"data:{'image/png' if image_spec['format'] == 'png' else 'image/svg+xml'};base64,"
+                    + image_spec["b64"],
+    })
     numbered = caption + "\n" + "\n".join(
         [f"{i}. {a.label}" for i, a in enumerate(actions, 1)]
         + ["Reply with a number, or tap a button."])
@@ -824,6 +863,9 @@ def land_card_quote(*, tenant: str, member: str,
         "scarcity": scar, "pricing": pricing, "payment": payment,
         "disclosures": disclosures,
         "header": header, "caption": caption, "plain_text": plain,
+        "card_art": card_art,
+        "raster_status": card_art["raster_status"],
+        "image": image_spec,
         "buttons": [{"id": a.id, "label": a.label,
                      "command": a.command, "hint": a.hint}
                     for a in actions],
@@ -1235,6 +1277,16 @@ def audit_land_card(card: dict[str, Any]) -> dict[str, Any]:
     checks["packets_all_surfaces"] = set(
         (card.get("packets") or {})) == {
             "whatsapp", "telegram", "numbered"}
+    # honest raster: png_ready only with a real PNG image spec,
+    # otherwise the absence is labelled — never needs_rasterize
+    image = card.get("image") or {}
+    checks["raster_honest"] = bool(
+        "needs_rasterize" not in image
+        and "needs_rasterize" not in (card.get("header") or {})
+        and ((card.get("raster_status") == "png_ready"
+              and image.get("format") == "png")
+             or str(card.get("raster_status") or "")
+             .startswith("raster_unavailable")))
     return {"ok": all(checks.values()), "checks": checks,
             "quote_id": card.get("quote_id"),
             "status": card.get("status")}

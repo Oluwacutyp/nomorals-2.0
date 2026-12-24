@@ -13,12 +13,20 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.social.chat.base import ChatKind
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+
+def _fold(text):
+    """NFKC-fold decorative-script card names back to plain text
+    (the wave-49 decorative-heading class): the dossier styles the
+    display name, the pin asserts its content."""
+    return unicodedata.normalize("NFKC", text)
+
 
 KEY = "telegram-bot:-100123"
 KEY_B = "telegram-bot:-100456"
@@ -420,7 +428,7 @@ class RebuildRuntimeTests(unittest.TestCase):
                                     "username": "stranger_x",
                                     "name": "Stranger X"}})
         out = self._lookup("5478650254", "@stranger_x")
-        assert "Stranger X" in out
+        assert "Stranger X" in _fold(out)
         assert "Bot session bio" in out
         assert "77" in out
         assert "no record of @stranger_x" not in out.lower()
@@ -431,7 +439,7 @@ class RebuildRuntimeTests(unittest.TestCase):
                       "username": "seen_user",
                       "first_name": "Seen", "last_name": "User"})
         out = self._lookup("5478650254", "424242")
-        assert "Seen User" in out
+        assert "Seen User" in _fold(out)
         assert "seen_user" in out
         assert "no record of 424242" not in out.lower()
 
@@ -441,7 +449,7 @@ class RebuildRuntimeTests(unittest.TestCase):
             "bio": "Star bio", "photo_url": "https://cdn.example/x.jpg",
             "subscribers": "12 000"}
         out = self._lookup("5478650254", "@public_star")
-        assert "Public Star" in out
+        assert "Public Star" in _fold(out)
         assert "Star bio" in out
         assert "no record" not in out.lower()
 
@@ -450,7 +458,7 @@ class RebuildRuntimeTests(unittest.TestCase):
             resolve_phone={"id": "77", "username": "num_user",
                            "name": "Num User"})
         out = self._lookup("5478650254", "+2348012345678")
-        assert "Num User" in out
+        assert "Num User" in _fold(out)
         assert "77" in out
         assert "no record of +2348012345678" not in out.lower()
 

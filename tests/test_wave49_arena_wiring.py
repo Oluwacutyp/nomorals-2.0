@@ -8,7 +8,7 @@ across departments/binding/control/parity/WA/runtime so a
 declared intent that is not routed everywhere fails here, not
 silently in a group.  Shared census/README counts are the
 integrator's — these tests pin this wave's own surfaces
-(19 empire primaries; arena total 132 -> 151).
+(19 empire primaries; arena total 132 -> 151 -> 162 (w51)).
 """
 from __future__ import annotations
 
@@ -98,14 +98,14 @@ class CatalogPinningTests(_ArenaCase):
             self.assertEqual(entry["blurb"],
                              blurbs[entry["name"]])
             self.assertTrue(entry["fake_payment"])
-        # arena totals: 132 before -> 151 after (+19)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 151)
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 151)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 151)
+        # arena totals: 151 after w49 -> 162 after w51 (+11)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 162)
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 162)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 162)
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 151)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 162)
         self.assertEqual(
-            len(departments.all_catalog_entries()), 151)
+            len(departments.all_catalog_entries()), 162)
         # every empire reply is menu-opening, everywhere
         for kind in kinds:
             self.assertIn(kind, binding.ARENA_MENU_KINDS)

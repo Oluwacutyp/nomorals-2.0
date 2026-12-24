@@ -52,10 +52,12 @@ the card.  This module is that department, standalone:
   legs).  :func:`deliver_rich_list_packet` sends through an injected
   transport only; no transport = ``pending`` labelled, a raising
   transport = ``failed`` labelled, an optional ledger claim makes
-  redelivery exactly-once.  Nothing is ever faked sent.  The SVG
-  is labelled ``rasterization_required_for_live``: WA/TG photo
-  routes want raster, and claiming otherwise would be a lie the
-  live tap would expose.
+  redelivery exactly-once.  Nothing is ever faked sent.  The photo
+  leg is the Card Atelier packet (wave 50/51): a real PNG when
+  Pillow is present (``raster_status: png_ready``), an explicit
+  ``raster_unavailable`` when it is not, and ``no_entries_no_card``
+  on an empty board — the old ``rasterization_required_for_live``
+  flag is replaced by an actual render or an honest absence.
 * **Privacy** — display names only.  Phone numbers, JIDs and member
   keys are used internally for dedupe/movement matching and then
   dropped: they never reach the SVG, caption, packets or rows.
@@ -64,8 +66,9 @@ the card.  This module is that department, standalone:
   never a digit-derived label (a phone number exposed in a
   quote is the failure this guards).
 
-No shared registries are edited and nothing is pushed from here;
-the integrator plugs :func:`rich_list_integrator_bundle` in.
+``arena_rich_list_card`` dispatch lives in departments (wave 51
+card wiring); :func:`rich_list_integrator_bundle` stays the
+declared surface for this department.
 """
 from __future__ import annotations
 
@@ -79,6 +82,8 @@ from typing import Any, Callable
 from xml.sax.saxutils import escape as _xml_escape
 
 from ..community.group_economy import canonical_member_key
+from ..designux.card_atelier import (build_card_packet,
+                                      rich_list_card_art)
 from ..designux.identity import theme_family
 from .menus import Menu, MenuAction, render_numbered, render_telegram, \
     render_whatsapp
@@ -813,15 +818,50 @@ def build_rich_list_packet(source: Any, *, tenant: str = "",
     caption = rich_list_caption(rows, fx=fx_norm, edition=edition,
                              world_name=world_name)
     payloads = rich_list_menu_payloads(caption)
-    image = {"kind": "image", "format": "svg",
-             "mime": "image/svg+xml",
-             "filename": f"rich_list-{fam.name}-edition-{edition}.svg",
-             "width": _CARD_W, "height": height,
-             "sha256": digest, "bytes": len(svg.encode()),
-             "rasterization_required_for_live": True}
-    if include_data_uri:
-        image["data_uri"] = ("data:image/svg+xml;base64,"
-                             + base64.b64encode(svg.encode()).decode())
+    # Card Atelier photo leg (wave 51): podium/badges/wealth bars
+    # from the same ranked public rows; movement is the rank
+    # delta (None = NEW, never an invented arrow).  An empty
+    # board has no card to render — labelled, not faked.
+    card_art = None
+    if rows:
+        card_art = build_card_packet(rich_list_card_art(
+            [{"name": r["display_name"],
+              "net_worth": r["net_worth"],
+              "land_count": r["land_count"],
+              "badges": [b["code"] for b in r["badges"]],
+              "movement": r["rank_delta"]} for r in rows],
+            title=f"{world_name} Rich List",
+            tenant=tenant or "default", theme=fam.name,
+            fx_note=fx_norm["label"],
+            buttons=[(a["id"], a["label"])
+                     for a in RICH_LIST_ACTIONS]))
+    if card_art is not None:
+        image = {"kind": "image", **card_art["image"],
+                 "mime": "image/png"
+                         if card_art["image"]["format"] == "png"
+                         else "image/svg+xml",
+                 "filename": f"rich_list-{fam.name}-edition-"
+                             f"{edition}."
+                             f"{card_art['image']['format']}",
+                 "raster_status": card_art["raster_status"],
+                 "fingerprint": card_art["fingerprint"],
+                 "svg_sha256": digest}
+        if include_data_uri:
+            image["data_uri"] = (
+                f"data:{image['mime']};base64," + image["b64"])
+    else:
+        image = {"kind": "image", "format": "svg",
+                 "mime": "image/svg+xml",
+                 "filename": f"rich_list-{fam.name}-edition-"
+                             f"{edition}.svg",
+                 "width": _CARD_W, "height": height,
+                 "sha256": digest, "bytes": len(svg.encode()),
+                 "raster_status": "no_entries_no_card: empty "
+                                  "board, SVG + text only"}
+        if include_data_uri:
+            image["data_uri"] = ("data:image/svg+xml;base64,"
+                                 + base64.b64encode(
+                                     svg.encode()).decode())
     packet_id = hashlib.sha256(
         f"{tenant}|{edition}|{digest}".encode()).hexdigest()[:24]
     return {
@@ -830,6 +870,8 @@ def build_rich_list_packet(source: Any, *, tenant: str = "",
         "edition": edition, "theme": fam.name,
         "theme_display": fam.display, "fx": fx_norm,
         "rows": rows, "svg": svg, "image": image,
+        "card_art": card_art,
+        "raster_status": image["raster_status"],
         "caption": caption, "plain": caption,
         "totals": {
             "ranked": len(rows),
@@ -933,8 +975,8 @@ def rich_list_parity_cells() -> list[dict[str, Any]]:
             "status": "works" if surface == "numbered" else "degraded",
             "note": ("numbered leaderboard + picks"
                      if surface == "numbered" else
-                     "generated SVG card + buttons rendered; "
-                     "rasterize + live tap/photo not yet probed")})
+                     "atelier PNG card + buttons rendered; "
+                     "live tap/photo not yet probed")})
     return cells
 
 
@@ -964,8 +1006,9 @@ def audit_rich_list() -> dict[str, Any]:
                            for a in RICH_LIST_ACTIONS},
         "fx_default_labelled": packet["fx"]["source"] == "default",
         "phone_never_rendered": "10000000000" not in blob,
-        "rasterization_required_for_live": True,
-        "live_proof": "owed: rasterized card photo + button taps "
+        "raster_status": packet["raster_status"],
+        "card_art_wired": packet["card_art"] is not None,
+        "live_proof": "owed: card photo + button taps "
                       "on WA/TG with Stephanie",
         "shared_registries_edited": False,
     }

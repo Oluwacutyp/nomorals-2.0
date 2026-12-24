@@ -202,7 +202,10 @@ def test_svg_is_valid_xml_with_badge_plot_map_and_alt():
     assert "Left 3/12" in header["svg"]
     assert "Victoria Island" in header["alt_text"]
     assert "Left 3/12" in header["alt_text"]
-    assert header["needs_rasterize"]  # honest about WA/TG photos
+    # wave 51: header is SVG, card packet rasterizes (atelier)
+    assert "needs_rasterize" not in header
+    assert header["raster_status"] == \
+        "svg_header_card_packet_rasterizes"
     assert header["data_uri"].startswith(
         "data:image/svg+xml;base64,")
     # plot map: 9 sold cells filled + 3 available outlined
@@ -292,7 +295,11 @@ def test_packets_all_surfaces_buttons_within_budgets():
                         c["packets"]["telegram"],
                         c["packets"]["numbered"])
     assert wa["kind"] == "image_buttons"
-    assert wa["image"]["sha256"] == c["header"]["sha256"]
+    # wave 51: photo leg is the atelier render, header SVG apart
+    assert wa["image"]["sha256"] == c["image"]["sha256"]
+    assert wa["image"]["fingerprint"] == \
+        c["card_art"]["fingerprint"]
+    assert "needs_rasterize" not in wa["image"]
     assert wa["buttons"]["kind"] in ("buttons", "list")
     assert len(c["buttons"]) <= 3  # WA reply-button budget
     buy = c["buttons"][0]

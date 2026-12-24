@@ -212,10 +212,21 @@ def test_card_each_theme(theme, display):
                    "Sportsbook", display):
         assert needle in svg, needle
     image = packet["image"]
-    assert image["sha256"] == hashlib.sha256(svg.encode()).hexdigest()
-    assert image["rasterization_required_for_live"] is True
-    assert base64.b64decode(
-        image["data_uri"].split(",", 1)[1]).decode() == svg
+    # wave 51: photo leg is the atelier render, flag replaced
+    assert "rasterization_required_for_live" not in image
+    assert packet["raster_status"] == image["raster_status"]
+    assert image["svg_sha256"] == hashlib.sha256(
+        svg.encode()).hexdigest()
+    if image["format"] == "png":
+        assert packet["raster_status"] == "png_ready"
+        raw = base64.b64decode(image["b64"])
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+        assert image["sha256"] == hashlib.sha256(raw).hexdigest()
+        assert base64.b64decode(
+            image["data_uri"].split(",", 1)[1]) == raw
+    else:
+        assert packet["raster_status"].startswith(
+            "raster_unavailable")
 
 
 def test_card_deterministic_and_empty_board():

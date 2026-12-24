@@ -115,6 +115,10 @@ __all__ = [
     "ARENA_WA_COMMANDS", "ARENA_WA_MENU_COMMANDS",
     "ARENA_WA_DEPARTMENT_COMMANDS", "ARENA_WA_ALL_COMMANDS",
     "ARENA_WA_EMPIRE_COMMANDS",
+    "ARENA_WA_TOURNAMENT_COMMANDS",
+    "arena_wa_tournament_cells",
+    "ARENA_WA_CARD_COMMANDS",
+    "arena_wa_card_cells",
     "arena_wa_route", "arena_wa_cells",
     "arena_wa_department_cells", "arena_wa_all_cells",
     # wave 28 native interactive buttons
@@ -1507,9 +1511,29 @@ ARENA_WA_EMPIRE_COMMANDS: tuple[str, ...] = (
     'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
     'arena_empire_bail',
 )
+#: Wave-51 Championship primaries on WhatsApp (pinned
+#: against arena.departments TOURNAMENT_KINDS + control
+#: ARENA_TOURNAMENT_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback; live tap not probed.
+ARENA_WA_TOURNAMENT_COMMANDS: tuple[str, ...] = (
+    'arena_tournament', 'arena_tournament_enter',
+    'arena_tournament_withdraw', 'arena_tournament_bet',
+    'arena_tournament_tactic', 'arena_tournament_bracket',
+    'arena_tournament_honours', 'arena_tournament_advance',
+)
+#: Wave-51 Card Atelier primaries on WhatsApp (pinned
+#: against arena.departments CARD_KINDS + control
+#: ARENA_CARD_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback with the card photo
+#: packet in the result; live photo/tap not probed.
+ARENA_WA_CARD_COMMANDS: tuple[str, ...] = (
+    'arena_land_card', 'arena_rich_list_card',
+    'arena_tournament_card',
+)
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
-    + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS
+    + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
+    + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
@@ -1528,7 +1552,11 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
     'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
     # wave 49: every Empire reply opens its menu
-    *ARENA_WA_EMPIRE_COMMANDS})
+    *ARENA_WA_EMPIRE_COMMANDS,
+    # wave 51: every Championship reply opens its menu
+    *ARENA_WA_TOURNAMENT_COMMANDS,
+    # wave 51: every Card Atelier reply opens its card menu
+    *ARENA_WA_CARD_COMMANDS})
 
 
 def arena_wa_route(command: str, *, chat_kind: str = "group",
@@ -1657,6 +1685,16 @@ def arena_wa_life_cells() -> tuple[dict[str, Any], ...]:
 def arena_wa_empire_cells() -> tuple[dict[str, Any], ...]:
     """19 Empire commands x WA routes, same cell law."""
     return _arena_wa_cells_for(ARENA_WA_EMPIRE_COMMANDS)
+
+
+def arena_wa_tournament_cells() -> tuple[dict[str, Any], ...]:
+    """8 Championship commands x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_TOURNAMENT_COMMANDS)
+
+
+def arena_wa_card_cells() -> tuple[dict[str, Any], ...]:
+    """3 Card Atelier commands x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_CARD_COMMANDS)
 
 
 def design_wa_cells() -> tuple[dict[str, Any], ...]:

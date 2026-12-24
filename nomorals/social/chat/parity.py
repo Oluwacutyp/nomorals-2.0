@@ -101,7 +101,9 @@ __all__ = [
     # wave 20: remedies wired into dispatch/send
     "ARENA_KINDS", "ARENA_MENU_KINDS",
     "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
-    "ARENA_LIFE_KINDS", "ARENA_EMPIRE_KINDS", "DESIGN_KINDS", "DESIGN_MENU_KINDS",
+    "ARENA_LIFE_KINDS", "ARENA_EMPIRE_KINDS",
+    "ARENA_TOURNAMENT_KINDS", "ARENA_CARD_KINDS",
+    "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -379,13 +381,21 @@ ARENA_LIFE_KINDS: frozenset[str] = frozenset(
 #: Wave-49 Empire primaries (every reply menu-opening).
 ARENA_EMPIRE_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_EMPIRE_COMMANDS", ()))
+#: Wave-51 Championship primaries (every reply menu-opening).
+ARENA_TOURNAMENT_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_TOURNAMENT_COMMANDS", ()))
+#: Wave-51 Card Atelier primaries (every reply menu-opening,
+#: photo packet code-rendered; live photo/tap not probed).
+ARENA_CARD_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_CARD_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_MENU_COMMANDS", ()))
 ARENA_ALL_KINDS: frozenset[str] = \
     ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
-    | ARENA_EMPIRE_KINDS
+    | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
+    | ARENA_CARD_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",
@@ -421,6 +431,9 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("arena")
     if kind in ARENA_MENU_KINDS:
         tags.add("arena_menu")
+    if kind in ARENA_CARD_KINDS:
+        tags.add("arena_card")
+        tags.add("visual")
     if kind in DESIGN_KINDS:
         tags.add("design")
         tags.add("visual")
@@ -745,6 +758,17 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "compose rides a fake sender until live proof",
             "numbered text body always — every action "
             "reachable by tap or number; live send owed")
+    if "arena_card" in tags and sid in (
+            "whatsapp-group", "whatsapp-dm",
+            "telegram-public", "telegram-personal"):
+        return cell(
+            Verdict.DEGRADED,
+            "Card Atelier PNG packet + buttons are code-"
+            "rendered; the live photo send/tap on this surface "
+            "is not yet probed with Stephanie",
+            "caption + numbered picks always ride and dispatch "
+            "the same leaf; live photo proof owed, never faked "
+            "as sent")
     if "arena_menu" in tags and sid in ("whatsapp-group",
                                         "whatsapp-dm"):
         return cell(
@@ -1024,6 +1048,12 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("arena_ticket", "whatsapp-self", Verdict.WORKS),
     ("arena_casino", "telegram-public", Verdict.WORKS),
     ("arena_world", "whatsapp-group", Verdict.DEGRADED),
+    # wave 51: Card Atelier reaches the public surfaces
+    # (degraded floor: live photo/tap not yet probed)
+    ("arena_land_card", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_rich_list_card", "telegram-public",
+     Verdict.DEGRADED),
+    ("arena_tournament_card", "whatsapp-self", Verdict.WORKS),
 )
 
 

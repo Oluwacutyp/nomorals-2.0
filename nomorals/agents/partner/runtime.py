@@ -18002,6 +18002,17 @@ class PartnerRuntime(
                     "arena_empire_bunker", "arena_empire_safe",
                     "arena_empire_council", "arena_empire_decree",
                     "arena_empire_bail",
+                    # wave 51: 8 Championship primaries
+                    "arena_tournament", "arena_tournament_enter",
+                    "arena_tournament_withdraw",
+                    "arena_tournament_bet",
+                    "arena_tournament_tactic",
+                    "arena_tournament_bracket",
+                    "arena_tournament_honours",
+                    "arena_tournament_advance",
+                    # wave 51: 3 Card Atelier primaries
+                    "arena_land_card", "arena_rich_list_card",
+                    "arena_tournament_card",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -19205,7 +19216,8 @@ class PartnerRuntime(
                 pass
         dept_prefixes = ("mkt:", "casino:", "world:",
                          "justice:", "vault:", "land:", "life:",
-                         "empire:", "septorch:", "design:")
+                         "empire:", "septorch:", "design:",
+                         "cup:")
         if not is_tap and not bare.startswith("arena:") \
                 and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():

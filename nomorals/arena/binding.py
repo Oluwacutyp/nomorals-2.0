@@ -106,6 +106,10 @@ __all__ = [
     "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     # wave 49: Empire primaries
     "EMPIRE_KINDS", "EMPIRE_MENU_KINDS",
+    # wave 51: Championship primaries
+    "TOURNAMENT_KINDS", "TOURNAMENT_MENU_KINDS",
+    # wave 51: Card Atelier primaries
+    "CARD_KINDS", "CARD_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -182,6 +186,28 @@ EMPIRE_KINDS: tuple[str, ...] = (
     'arena_empire_bail',
 )
 EMPIRE_MENU_KINDS: frozenset[str] = frozenset(EMPIRE_KINDS)
+#: Wave-51 Championship primaries (8), pinned against
+#: departments.TOURNAMENT_KINDS / tournament intents by tests.
+#: Literal here so binding stays import-light.  Every primary
+#: opens the dynamic championship menu (buttons + numbered).
+TOURNAMENT_KINDS: tuple[str, ...] = (
+    'arena_tournament', 'arena_tournament_enter',
+    'arena_tournament_withdraw', 'arena_tournament_bet',
+    'arena_tournament_tactic', 'arena_tournament_bracket',
+    'arena_tournament_honours', 'arena_tournament_advance',
+)
+TOURNAMENT_MENU_KINDS: frozenset[str] = frozenset(
+    TOURNAMENT_KINDS)
+#: Wave-51 Card Atelier primaries (3), pinned against
+#: departments.CARD_KINDS / card_delivery intents by tests.
+#: Literal here so binding stays import-light.  Every primary
+#: opens its card menu (buttons + numbered, photo packet in
+#: the result; live photo/tap not yet probed).
+CARD_KINDS: tuple[str, ...] = (
+    'arena_land_card', 'arena_rich_list_card',
+    'arena_tournament_card',
+)
+CARD_MENU_KINDS: frozenset[str] = frozenset(CARD_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -195,11 +221,12 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 
 ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
-    + EMPIRE_KINDS
+    + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
 }) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS \
-    | EMPIRE_MENU_KINDS
+    | EMPIRE_MENU_KINDS | TOURNAMENT_MENU_KINDS \
+    | CARD_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -328,6 +355,39 @@ _EMPIRE_VERBS: dict[str, str] = {
     'empire_decree': 'arena_empire_decree',
     'empire_bail': 'arena_empire_bail',
 }
+#: /arena <verb> -> Championship primary (wave 51; bare cup
+#: aliases live only in the /arena namespace).
+_TOURNAMENT_VERBS: dict[str, str] = {
+    'tournament': 'arena_tournament',
+    'cup': 'arena_tournament',
+    'tournament_enter': 'arena_tournament_enter',
+    'cup_enter': 'arena_tournament_enter',
+    'tournament_withdraw': 'arena_tournament_withdraw',
+    'cup_withdraw': 'arena_tournament_withdraw',
+    'tournament_bet': 'arena_tournament_bet',
+    'cup_bet': 'arena_tournament_bet',
+    'tournament_tactic': 'arena_tournament_tactic',
+    'cup_tactic': 'arena_tournament_tactic',
+    'tournament_bracket': 'arena_tournament_bracket',
+    'cup_bracket': 'arena_tournament_bracket',
+    'tournament_honours': 'arena_tournament_honours',
+    'cup_honours': 'arena_tournament_honours',
+    'hall_of_fame': 'arena_tournament_honours',
+    'tournament_advance': 'arena_tournament_advance',
+    'cup_advance': 'arena_tournament_advance',
+}
+#: /arena <verb> -> Card Atelier primary (wave 51; bare
+#: land/rich_list verbs stay their existing primaries).
+_CARD_VERBS: dict[str, str] = {
+    'land_card': 'arena_land_card',
+    'landcard': 'arena_land_card',
+    'rich_list_card': 'arena_rich_list_card',
+    'richlistcard': 'arena_rich_list_card',
+    'rich_card': 'arena_rich_list_card',
+    'tournament_card': 'arena_tournament_card',
+    'tournamentcard': 'arena_tournament_card',
+    'cup_card': 'arena_tournament_card',
+}
 # Pre-rename /arena verbs: hidden aliases to the same primaries,
 # never catalogued (docs/WAVE49_NAMING.md).
 _EMPIRE_VERBS.update({
@@ -393,6 +453,24 @@ assert not (set(EMPIRE_KINDS) & set(DEPARTMENT_KINDS)), \
     "empire primary collides with a department primary"
 assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
     "empire primary collides with a life primary"
+assert not (set(_TOURNAMENT_VERBS) & PRESERVED_ARENA_VERBS), \
+    "tournament verb collides with a preserved /arena verb"
+assert not (set(TOURNAMENT_KINDS) & set(ARENA_KINDS)), \
+    "tournament primary collides with a core primary"
+assert not (set(TOURNAMENT_KINDS) & set(DEPARTMENT_KINDS)), \
+    "tournament primary collides with a department primary"
+assert not (set(TOURNAMENT_KINDS) & set(LIFE_KINDS)), \
+    "tournament primary collides with a life primary"
+assert not (set(TOURNAMENT_KINDS) & set(EMPIRE_KINDS)), \
+    "tournament primary collides with an empire primary"
+assert not (set(_CARD_VERBS) & PRESERVED_ARENA_VERBS), \
+    "card verb collides with a preserved /arena verb"
+assert not (set(CARD_KINDS) & set(ARENA_KINDS)), \
+    "card primary collides with a core primary"
+assert not (set(CARD_KINDS) & set(DEPARTMENT_KINDS)), \
+    "card primary collides with a department primary"
+assert not (set(CARD_KINDS) & set(TOURNAMENT_KINDS)), \
+    "card primary collides with a tournament primary"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -422,6 +500,8 @@ def classify_arena_verb(verb: str) -> str | None:
     return (_DEPARTMENT_VERBS.get(token)
             or _LIFE_VERBS.get(token)
             or _EMPIRE_VERBS.get(token)
+            or _TOURNAMENT_VERBS.get(token)
+            or _CARD_VERBS.get(token)
             or _LEGACY_VERBS.get(token))
 
 
@@ -908,11 +988,14 @@ def handle_arena_command(
                        ledger=ledger, gateway=gateway,
                        transport=transport, now=now)
     if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
-            or command in EMPIRE_KINDS:
+            or command in EMPIRE_KINDS \
+            or command in TOURNAMENT_KINDS \
+            or command in CARD_KINDS:
         hub = _resolve_hub(context, engine, departments)
         out = hub.dispatch(command, ctx.tenant, ctx.member,
                            args, role=ctx.role,
-                           op_id=_op_id(ctx, command), now=now)
+                           op_id=_op_id(ctx, command), now=now,
+                           display_name=ctx.sender_name)
     else:
         op_id = _op_id(ctx, command)
         out = dispatch(engine, ctx.tenant, ctx.member, command,
@@ -929,7 +1012,8 @@ def handle_arena_command(
 #: Native department button payload prefixes (wave 29 menus).
 _DEPARTMENT_PAYLOAD_PREFIXES = (
     "mkt:", "casino:", "world:", "justice:", "vault:", "land:",
-    "life:", "empire:", "septorch:")  # last: pre-rename payloads
+    "life:", "empire:", "septorch:", "cup:")
+# septorch: pre-rename payloads; cup: championship native
 
 
 def _hub_session_claims(session, raw: str) -> bool:
@@ -1027,7 +1111,8 @@ def handle_arena_menu_text(
         hub = _resolve_hub(context, engine, departments)
         hub_out = hub.handle_menu_text(
             raw, ctx.tenant, ctx.member, role=ctx.role,
-            op_id=_op_id(ctx, "menu_reply"), now=now)
+            op_id=_op_id(ctx, "menu_reply"), now=now,
+            display_name=ctx.sender_name)
     else:
         session = engine.menu_session(ctx.tenant, ctx.member,
                                       now=now)
@@ -1116,7 +1201,8 @@ def handle_arena_menu_text(
             hub = _resolve_hub(context, engine, departments)
         hub_out = hub.handle_menu_text(
             raw, ctx.tenant, ctx.member, role=ctx.role,
-            op_id=_op_id(ctx, "menu_reply"), now=now)
+            op_id=_op_id(ctx, "menu_reply"), now=now,
+            display_name=ctx.sender_name)
     if hub_out is None:
         return None
     if hub_out.get("core_command"):

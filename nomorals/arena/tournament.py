@@ -54,10 +54,16 @@ departments around it instead of beside them:
   refunds).  Display names are phone/JID-redacted and member
   keys never appear in a reply or view.
 
-Money legs here are the department's own book (genesis grants
-and the sponsor seed are labelled ``fake``); binding entry,
-backing and prizes to the canonical group ledger is integrator
-wiring, named in the department doc.  No network, no sends.
+Money legs: unbound, the department keeps its own book
+(genesis grants and the sponsor seed are labelled ``fake``).
+Bound via :meth:`TournamentHall.bind_economy` (wave 51 wiring),
+every leg rides the canonical group ledger through
+``EconomyBinding`` discipline: entry/backing debits move
+member -> ``cup:escrow``, prizes/refunds/rake move escrow ->
+member/treasury, the sponsor seed is treasury-funded only (no
+mint into the real supply), and every leg carries a
+deterministic ``arena:cup:`` op id so a crash/retry dedupes in
+the ledger exactly once.  No network, no sends.
 """
 from __future__ import annotations
 
@@ -119,9 +125,9 @@ TOURNAMENT_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "phase": "any", "menu": "tournament",
      "blurb": "Hall of fame, titles and your career record"},
     {"name": "arena_tournament_advance",
-     "aliases": ["cup_advance"], "args": "", "phase": "any",
-     "menu": "tournament",
-     "blurb": "Play due rounds (owner/admin may force)"},
+     "aliases": ["cup_advance"], "args": "[force|cancel]",
+     "phase": "any", "menu": "tournament",
+     "blurb": "Play due rounds (owner/admin may force/cancel)"},
 )
 
 
@@ -337,12 +343,76 @@ def _career() -> dict[str, Any]:
 class TournamentHall:
     """One hall, many tenants, conserved money, exactly-once."""
 
-    def __init__(self, state: dict[str, Any] | None = None):
+    #: Canonical-ledger escrow account (per tenant ledger).
+    ESCROW_ACCOUNT = "cup:escrow"
+    ADMIN_ROLES = ("owner", "admin", "group_owner",
+                   "group_admin")
+
+    def __init__(self, state: dict[str, Any] | None = None,
+                 economy: Any = None):
         self.state: dict[str, Any] = state or {}
         self.state.setdefault("version", 1)
         self.state.setdefault("tenants", {})
         self.state.setdefault("minted", 0)
         self.state.setdefault("burned", 0)
+        self._economy = economy
+        self._open_hooks: dict[str, list[dict[str, Any]]] = {}
+
+    def bind_economy(self, economy: Any) -> "TournamentHall":
+        """Bind to the canonical GroupEconomy (wave 51): from
+        here every money leg is a ledger move, never the
+        department's own purse.  Idempotent for the same
+        economy; rebinding to a different one is refused
+        loudly (two supplies is the bug this prevents)."""
+        if self._economy is not None and economy is not None \
+                and self._economy is not economy:
+            raise TournamentError(
+                "tournament hall already bound to another "
+                "economy")
+        if economy is not None:
+            self._economy = economy
+        return self
+
+    @property
+    def economy(self) -> Any:
+        return self._economy
+
+    @property
+    def bound(self) -> bool:
+        return self._economy is not None
+
+    def has_tenant(self, tenant: str) -> bool:
+        return str(tenant) in self.state["tenants"]
+
+    # -- canonical money legs (wave 51) -------------------------
+    def _leg_op(self, tenant: str, leg: str) -> str:
+        return f"arena:cup:{_fp(tenant)}:{leg}"
+
+    def _wallet_of(self, tenant: str, key: str,
+                   m: dict) -> int:
+        if self.bound:
+            return int(self._economy.balance(tenant, key))
+        return int(m["wallet"])
+
+    def _move(self, t: dict, tenant: str, src: str, dst: str,
+              amount: int, leg: str, reason: str,
+              now: float | None = None) -> bool:
+        """One paired money move.  Unbound: adjust the
+        department mirrors (wallet/treasury/escrow fields are
+        updated by callers' mirror writes).  Bound: a canonical
+        ledger ``_move`` under a deterministic op id — a retry
+        after a crash between ledger and snapshot replays the
+        receipt and moves nothing twice.  ``src``/``dst`` are
+        member keys, ``""`` (treasury) or ESCROW_ACCOUNT."""
+        amount = int(amount)
+        if amount <= 0:
+            return True
+        if not self.bound:
+            return True
+        return bool(self._economy._move(
+            tenant, src, dst, amount, "wager",
+            f"arena championship {reason}"[:300],
+            now=now, op_id=self._leg_op(tenant, leg)))
 
     # -- plumbing -------------------------------------------------
     def _tenant(self, tenant: str) -> dict[str, Any]:
@@ -556,6 +626,25 @@ class TournamentHall:
         if int(amount) <= 0:
             raise TournamentError("grant amount must be positive")
         key, m = self._member(t, member, name)
+        if self.bound:
+            # canonical earn leg (verified member, group earn
+            # caps) — never a fake mint into the real supply
+            from .tick_hooks import EconomyBinding
+            op = op_id or f"grant:{key}:{int(amount)}"
+            ok = EconomyBinding(self._economy).credit_earn(
+                tenant, key, int(amount),
+                "arena championship grant", "arena:cup",
+                float(now if now is not None else time.time()),
+                self._leg_op(tenant, op))
+            if not ok:
+                raise TournamentError(
+                    "canonical grant refused (earn cap or "
+                    "pseudo member)")
+            m["wallet"] = self._wallet_of(tenant, key, m)
+            return self._result(
+                t, op_id, True,
+                f"Granted {format_big(amount)} sparks.",
+                key, wallet=m["wallet"], fake=False)
         m["wallet"] += int(amount)
         self._mint(int(amount))
         return self._result(
@@ -583,8 +672,23 @@ class TournamentHall:
                 "expected": expected_escrow,
                 "ok": t["escrow"] == expected_escrow}
         expected = self.state["minted"] - self.state["burned"]
+        if self.bound:
+            # canonical supply is the ledger's, not the hall's:
+            # conservation = escrow account holds exactly the
+            # prize pool + waitlist fees + open slips, per tenant
+            for tid, detail in escrow_detail.items():
+                detail["escrow"] = int(self._economy.balance(
+                    tid, self.ESCROW_ACCOUNT))
+                detail["ok"] = detail["escrow"] == \
+                    detail["expected"]
+            return {"ok": all(d["ok"]
+                              for d in escrow_detail.values()),
+                    "bound": True,
+                    "tenants": len(self.state["tenants"]),
+                    "escrow": escrow_detail}
         return {"ok": held == expected and all(
                     d["ok"] for d in escrow_detail.values()),
+                "bound": False,
                 "held": held, "expected": expected,
                 "minted": self.state["minted"],
                 "burned": self.state["burned"],
@@ -594,7 +698,8 @@ class TournamentHall:
     def balance(self, tenant: str, member: str) -> dict[str, Any]:
         t = self._tenant(tenant)
         _key, m = self._member(t, member)
-        return {"name": m["name"], "wallet": m["wallet"],
+        return {"name": m["name"],
+                "wallet": self._wallet_of(tenant, _key, m),
                 "titles": list(m["titles"]),
                 "career": copy.deepcopy(m["career"])}
 
@@ -633,11 +738,27 @@ class TournamentHall:
             past_names=[h["name"] for h in t["history"]],
             saga_brief=saga_brief)
         sponsor = pol["sponsor_seed"]
-        from_treasury = min(t["treasury"], sponsor)
-        t["treasury"] -= from_treasury
-        minted = sponsor - from_treasury
-        if minted:
-            self._mint(minted)
+        if self.bound:
+            # treasury-funded only: no fake mint into the
+            # canonical supply; a poor treasury seeds less and
+            # entry fees carry the pool (disclosed in reply)
+            sponsor = min(
+                sponsor,
+                max(0, int(self._economy.treasury_balance(
+                    tenant))))
+            if sponsor and not self._move(
+                    t, tenant, "", self.ESCROW_ACCOUNT, sponsor,
+                    f"s{season}:sponsor", "sponsor seed", now):
+                sponsor = 0
+            from_treasury, minted = sponsor, 0
+            t["treasury"] = int(
+                self._economy.treasury_balance(tenant))
+        else:
+            from_treasury = min(t["treasury"], sponsor)
+            t["treasury"] -= from_treasury
+            minted = sponsor - from_treasury
+            if minted:
+                self._mint(minted)
         t["escrow"] += sponsor
         cup = {
             **spec, "status": "registration",
@@ -679,22 +800,33 @@ class TournamentHall:
             fake=minted > 0)
 
     def _ensure_open(self, tenant: str, now: float,
-                     cfg: dict[str, Any] | None) -> dict:
+                     cfg: dict[str, Any] | None,
+                     saga_brief: dict[str, Any] | None = None,
+                     ) -> dict:
         t = self._tenant(tenant)
         cup = t["current"]
         if cup is None or cup["status"] in ("finished",
                                             "cancelled"):
             if now >= t["next_open_at"]:
-                self.open_season(tenant, now=now, cfg=cfg)
+                opened = self.open_season(
+                    tenant, now=now, cfg=cfg,
+                    saga_brief=saga_brief)
+                hooks = opened.get("hooks") or []
+                if hooks:
+                    # surfaced by the calling view/enter so
+                    # the integrator publishes the open hook
+                    self._open_hooks[str(tenant)] = list(hooks)
         return t
 
     def enter(self, tenant: str, member: str, *, name: str = "",
               op_id: str = "", now: float | None = None,
-              cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+              cfg: dict[str, Any] | None = None,
+              saga_brief: dict[str, Any] | None = None,
+              ) -> dict[str, Any]:
         """Enter the field (or the waitlist, fee escrowed either
         way so promotion is instant and refunds are exact)."""
         now = time.time() if now is None else now
-        t = self._ensure_open(tenant, now, cfg)
+        t = self._ensure_open(tenant, now, cfg, saga_brief)
         if (dup := self._once(t, op_id)) is not None:
             return dup
         key, m = self._member(t, member, name)
@@ -711,14 +843,26 @@ class TournamentHall:
                 f"{m['name']} is already in the draw.", key,
                 reason="already_entered")
         fee = cup["policy"]["entry_fee"]
-        if m["wallet"] < fee:
+        wallet = self._wallet_of(tenant, key, m)
+        if wallet < fee:
             return self._result(
                 t, op_id, False,
                 f"Entry is {fee:,} sparks; wallet holds "
-                f"{m['wallet']:,}. Shortfall "
-                f"{fee - m['wallet']:,}.", key,
-                reason="insufficient", shortfall=fee - m["wallet"])
-        m["wallet"] -= fee
+                f"{wallet:,}. Shortfall "
+                f"{fee - wallet:,}. Earn sparks with "
+                f"/arena checkin or /arena work.", key,
+                reason="insufficient", shortfall=fee - wallet)
+        if fee and not self._move(
+                t, tenant, key, self.ESCROW_ACCOUNT, fee,
+                f"enter:{op_id or key + ':' + str(cup['season'])}",
+                "entry fee", now):
+            return self._result(
+                t, op_id, False,
+                "Entry fee could not be escrowed; nothing "
+                "moved.", key, reason="insufficient",
+                shortfall=fee - self._wallet_of(tenant, key, m))
+        m["wallet"] = self._wallet_of(tenant, key, m) \
+            if self.bound else m["wallet"] - fee
         t["escrow"] += fee
         entrant_id = "e-" + _fp(tenant, cup["season"], key)
         record = {
@@ -742,7 +886,9 @@ class TournamentHall:
             f"🏆 {m['name']} enters {cup['name']} ({place}). "
             f"Prize pool {format_big(cup['prize_pool'])} sparks.",
             key, entrant=self._public_entrant(record),
-            waitlisted=waitlisted, wallet=m["wallet"],
+            hooks=self._open_hooks.pop(str(tenant), []),
+            waitlisted=waitlisted,
+            wallet=self._wallet_of(tenant, key, m),
             prize_pool=cup["prize_pool"])
 
     def withdraw(self, tenant: str, member: str, *,
@@ -773,7 +919,12 @@ class TournamentHall:
                 reason="not_entered")
         record = mine or waiting
         fee = record["fee"]
-        m["wallet"] += fee
+        if fee:
+            self._move(t, tenant, self.ESCROW_ACCOUNT, key, fee,
+                       f"withdraw:{op_id or key + ':' + str(cup['season'])}",
+                       "entry refund", now)
+        m["wallet"] = self._wallet_of(tenant, key, m) \
+            if self.bound else m["wallet"] + fee
         t["escrow"] -= fee
         promoted = None
         if mine is not None:
@@ -790,7 +941,8 @@ class TournamentHall:
             f"{m['name']} withdraws; {fee:,} sparks refunded."
             + (f" {promoted['name']} is promoted from the "
                f"waitlist." if promoted else ""),
-            key, refunded=fee, wallet=m["wallet"],
+            key, refunded=fee,
+            wallet=self._wallet_of(tenant, key, m),
             promoted=(self._public_entrant(promoted)
                       if promoted else None))
 
@@ -813,7 +965,17 @@ class TournamentHall:
         # waitlist refunds: nobody pays for a place they never got
         for waiting in cup["waitlist"]:
             member = t["members"][waiting["member_key"]]
-            member["wallet"] += waiting["fee"]
+            if waiting["fee"]:
+                self._move(
+                    t, tenant, self.ESCROW_ACCOUNT,
+                    waiting["member_key"], waiting["fee"],
+                    f"s{cup['season']}:waitlist-refund:"
+                    f"{waiting['member_key']}",
+                    "waitlist refund", now)
+            member["wallet"] = self._wallet_of(
+                tenant, waiting["member_key"], member) \
+                if self.bound else \
+                member["wallet"] + waiting["fee"]
             t["escrow"] -= waiting["fee"]
         if cup["waitlist"]:
             hooks.append(self._hook(
@@ -1058,14 +1220,26 @@ class TournamentHall:
                 t, op_id, False,
                 "Markets: champion or match.", key,
                 reason="bad_market")
-        if m["wallet"] < amount:
+        wallet = self._wallet_of(tenant, key, m)
+        if wallet < amount:
             return self._result(
                 t, op_id, False,
-                f"Wallet holds {m['wallet']:,} sparks; "
-                f"shortfall {amount - m['wallet']:,}.", key,
+                f"Wallet holds {wallet:,} sparks; "
+                f"shortfall {amount - wallet:,}.", key,
                 reason="insufficient",
-                shortfall=amount - m["wallet"])
-        m["wallet"] -= amount
+                shortfall=amount - wallet)
+        if not self._move(
+                t, tenant, key, self.ESCROW_ACCOUNT, amount,
+                f"bet:{op_id or key + ':' + str(len(cup['bets']))}",
+                "backing stake", now):
+            return self._result(
+                t, op_id, False,
+                "Backing stake could not be escrowed; nothing "
+                "moved.", key, reason="insufficient",
+                shortfall=amount
+                - self._wallet_of(tenant, key, m))
+        m["wallet"] = self._wallet_of(tenant, key, m) \
+            if self.bound else m["wallet"] - amount
         t["escrow"] += amount
         slip = {
             "id": "slip-" + _fp(tenant, cup["id"], key, market,
@@ -1091,11 +1265,15 @@ class TournamentHall:
             f"{pol['rake_bps'] / 100:g}% disclosed, parimutuel).",
             key, slip={k: v for k, v in slip.items()
                        if k != "member_key"},
-            pool=pool, wallet=m["wallet"],
+            pool=pool,
+            wallet=self._wallet_of(tenant, key, m),
             implied=self._implied(cup, entrant))
 
-    def _settle_pool(self, t: dict, cup: dict, slips: list[dict],
-                     winner_id: str | None) -> dict[str, Any]:
+    def _settle_pool(self, t: dict, tenant: str, cup: dict,
+                     slips: list[dict],
+                     winner_id: str | None,
+                     now: float | None = None,
+                     ) -> dict[str, Any]:
         """Parimutuel settlement, exactly once per slip: winners
         share the pool minus disclosed rake by stake (largest
         remainder); no winner backed = full refunds, no rake."""
@@ -1109,8 +1287,15 @@ class TournamentHall:
             for slip in open_slips:
                 slip["status"] = "refunded"
                 slip["payout"] = slip["amount"]
-                t["members"][slip["member_key"]]["wallet"] += \
-                    slip["amount"]
+                member = t["members"][slip["member_key"]]
+                self._move(t, tenant, self.ESCROW_ACCOUNT,
+                           slip["member_key"], slip["amount"],
+                           f"s{cup['season']}:slip-refund:"
+                           f"{slip['id']}", "backing refund", now)
+                member["wallet"] = self._wallet_of(
+                    tenant, slip["member_key"], member) \
+                    if self.bound else \
+                    member["wallet"] + slip["amount"]
             t["escrow"] -= pool
             return {"pool": pool, "rake": 0, "paid": 0,
                     "refunded": pool}
@@ -1124,7 +1309,16 @@ class TournamentHall:
             if slip in winners:
                 slip["status"] = "won"
                 slip["payout"] = shares[slip["id"]]
-                member["wallet"] += slip["payout"]
+                if slip["payout"]:
+                    self._move(
+                        t, tenant, self.ESCROW_ACCOUNT,
+                        slip["member_key"], slip["payout"],
+                        f"s{cup['season']}:slip-payout:"
+                        f"{slip['id']}", "backing payout", now)
+                member["wallet"] = self._wallet_of(
+                    tenant, slip["member_key"], member) \
+                    if self.bound else \
+                    member["wallet"] + slip["payout"]
                 member["career"]["backed_won"] += 1
                 member["career"]["backing_profit"] += \
                     slip["payout"] - slip["amount"]
@@ -1135,7 +1329,14 @@ class TournamentHall:
                 member["career"]["backed_lost"] += 1
                 member["career"]["backing_profit"] -= \
                     slip["amount"]
-        t["treasury"] += rake
+        if rake:
+            pool_key = open_slips[0]["market"] + ":" + \
+                (open_slips[0]["match_id"] or "champion")
+            self._move(t, tenant, self.ESCROW_ACCOUNT, "", rake,
+                       f"s{cup['season']}:rake:{pool_key}",
+                       "backing rake", now)
+        t["treasury"] = int(self._economy.treasury_balance(
+            tenant)) if self.bound else t["treasury"] + rake
         t["escrow"] -= pool
         return {"pool": pool, "rake": rake, "paid": paid,
                 "refunded": 0}
@@ -1196,7 +1397,7 @@ class TournamentHall:
         winner_id = (match["b"] if match["a"] == mine["id"]
                      else match["a"])
         hooks = self._resolve_match(
-            t, cup, match, winner_id, "forfeit", now,
+            t, tenant, cup, match, winner_id, "forfeit", now,
             narrative=f"{mine['name']} forfeits; "
                       f"{cup['entrants'][winner_id]['name']} "
                       f"advances.")
@@ -1212,7 +1413,8 @@ class TournamentHall:
             return t["npcs"][entrant["id"]]["career"]
         return t["members"][entrant["member_key"]]["career"]
 
-    def _resolve_match(self, t: dict, cup: dict, match: dict,
+    def _resolve_match(self, t: dict, tenant: str, cup: dict,
+                       match: dict,
                        winner_id: str, score: str, now: float,
                        narrative: str = "",
                        upset: bool = False) -> list[dict[str, Any]]:
@@ -1258,8 +1460,8 @@ class TournamentHall:
         slips = [s for s in cup["bets"] if s["market"] == "match"
                  and s["match_id"] == match["id"]]
         settlement = self._settle_pool(
-            t, cup, slips,
-            None if score == "forfeit" else winner_id)
+            t, tenant, cup, slips,
+            None if score == "forfeit" else winner_id, now)
         match["settlement"] = settlement
         hooks = [self._hook(
             t, "tournament_match",
@@ -1286,7 +1488,8 @@ class TournamentHall:
         self._materialise_round(t, cup, match["round"] + 1, now)
         return hooks
 
-    def _play_match(self, t: dict, cup: dict, match: dict,
+    def _play_match(self, t: dict, tenant: str, cup: dict,
+                    match: dict,
                     now: float) -> list[dict[str, Any]]:
         a = cup["entrants"][match["a"]]
         b = cup["entrants"][match["b"]]
@@ -1322,13 +1525,14 @@ class TournamentHall:
                 winner=winner["name"], loser=loser["name"],
                 score=score, venue=cup["venue"]["district"])
         match["tactics"] = {a["id"]: tactic_a, b["id"]: tactic_b}
-        return self._resolve_match(t, cup, match, winner["id"],
+        return self._resolve_match(t, tenant, cup, match,
+                                   winner["id"],
                                    score, now,
                                    narrative=narrative,
                                    upset=upset)
 
     # -- finishing --------------------------------------------------
-    def _finish(self, t: dict, cup: dict,
+    def _finish(self, t: dict, tenant: str, cup: dict,
                 now: float) -> list[dict[str, Any]]:
         final = next(m for m in cup["matches"]
                      if m["label"] == "Final")
@@ -1357,10 +1561,27 @@ class TournamentHall:
             entrant = cup["entrants"][entrant_id]
             cup["payouts"][entrant_id] = amount
             if entrant["kind"] == "member":
-                t["members"][entrant["member_key"]]["wallet"] += \
-                    amount
+                member = t["members"][entrant["member_key"]]
+                if amount:
+                    self._move(
+                        t, tenant, self.ESCROW_ACCOUNT,
+                        entrant["member_key"], amount,
+                        f"s{cup['season']}:prize:{entrant_id}",
+                        "championship prize", now)
+                member["wallet"] = self._wallet_of(
+                    tenant, entrant["member_key"], member) \
+                    if self.bound else member["wallet"] + amount
             else:
-                t["treasury"] += amount  # NPC purse stays in-world
+                # NPC purse stays in-world (treasury)
+                if amount:
+                    self._move(
+                        t, tenant, self.ESCROW_ACCOUNT, "",
+                        amount,
+                        f"s{cup['season']}:prize:{entrant_id}",
+                        "NPC purse to treasury", now)
+                t["treasury"] = int(
+                    self._economy.treasury_balance(tenant)) \
+                    if self.bound else t["treasury"] + amount
         t["escrow"] -= cup["prize_pool"]
         pool_paid = cup["prize_pool"]
         cup["prize_pool"] = 0
@@ -1368,7 +1589,7 @@ class TournamentHall:
         futures = [s for s in cup["bets"]
                    if s["market"] == "champion"]
         cup["futures_settlement"] = self._settle_pool(
-            t, cup, futures, champion["id"])
+            t, tenant, cup, futures, champion["id"], now)
         # titles + honours
         rng = _rng("championship-title", cup["id"], champion["id"])
         title = rng.choice(_TITLE_SHAPES).format(
@@ -1452,7 +1673,7 @@ class TournamentHall:
         if honour not in holder["honours"]:
             holder["honours"].append(honour)
 
-    def _maybe_finish(self, t: dict, cup: dict,
+    def _maybe_finish(self, t: dict, tenant: str, cup: dict,
                       now: float) -> list[dict[str, Any]]:
         final = next((m for m in cup["matches"]
                        if m["label"] == "Final"), None)
@@ -1464,7 +1685,7 @@ class TournamentHall:
         if third is not None and third["status"] not in (
                 "played", "forfeit"):
             return []
-        return self._finish(t, cup, now)
+        return self._finish(t, tenant, cup, now)
 
     # -- advance / tick / cancel ------------------------------------
     def advance(self, tenant: str, *, now: float | None = None,
@@ -1483,7 +1704,7 @@ class TournamentHall:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         key = canonical_member_key(member) if member else ""
-        if force and role not in ("owner", "admin"):
+        if force and role not in self.ADMIN_ROLES:
             return self._result(
                 t, op_id, False,
                 "Only the group owner/admins may force a round; "
@@ -1532,16 +1753,16 @@ class TournamentHall:
                       and m["status"] == "ready"
                       and m["round"] <= cup["round"]]
             if not ready:
-                finish_hooks = self._maybe_finish(t, cup, now)
+                finish_hooks = self._maybe_finish(t, tenant, cup, now)
                 if finish_hooks:
                     hooks += finish_hooks
                     events.append("finished")
                 break
             for match in sorted(ready, key=lambda m: m["id"]):
                 if match["status"] == "ready":
-                    hooks += self._play_match(t, cup, match, now)
+                    hooks += self._play_match(t, tenant, cup, match, now)
                     events.append(f"played:{match['id']}")
-            finish_hooks = self._maybe_finish(t, cup, now)
+            finish_hooks = self._maybe_finish(t, tenant, cup, now)
             if finish_hooks:
                 hooks += finish_hooks
                 events.append("finished")
@@ -1589,7 +1810,7 @@ class TournamentHall:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         key = canonical_member_key(member) if member else ""
-        if role not in ("owner", "admin"):
+        if role not in self.ADMIN_ROLES:
             return self._result(
                 t, op_id, False,
                 "Only the group owner/admins may cancel a "
@@ -1604,20 +1825,46 @@ class TournamentHall:
         refunded = 0
         for entrant in cup["entrants"].values():
             if entrant["kind"] == "member" and entrant["fee"]:
-                t["members"][entrant["member_key"]]["wallet"] += \
-                    entrant["fee"]
+                member = t["members"][entrant["member_key"]]
+                self._move(
+                    t, tenant, self.ESCROW_ACCOUNT,
+                    entrant["member_key"], entrant["fee"],
+                    f"s{cup['season']}:cancel-fee:"
+                    f"{entrant['member_key']}",
+                    "cancelled entry refund", now)
+                member["wallet"] = self._wallet_of(
+                    tenant, entrant["member_key"], member) \
+                    if self.bound else \
+                    member["wallet"] + entrant["fee"]
                 refunded += entrant["fee"]
         for waiting in cup["waitlist"]:
-            t["members"][waiting["member_key"]]["wallet"] += \
-                waiting["fee"]
+            member = t["members"][waiting["member_key"]]
+            if waiting["fee"]:
+                self._move(
+                    t, tenant, self.ESCROW_ACCOUNT,
+                    waiting["member_key"], waiting["fee"],
+                    f"s{cup['season']}:cancel-waitlist:"
+                    f"{waiting['member_key']}",
+                    "cancelled waitlist refund", now)
+            member["wallet"] = self._wallet_of(
+                tenant, waiting["member_key"], member) \
+                if self.bound else \
+                member["wallet"] + waiting["fee"]
             refunded += waiting["fee"]
         open_slips = [s for s in cup["bets"]
                       if s["status"] == "open"]
         slip_total = sum(s["amount"] for s in open_slips)
-        self._settle_pool(t, cup, open_slips, None)
+        self._settle_pool(t, tenant, cup, open_slips, None, now)
         sponsor_back = cup["prize_pool"] - sum(
             e["fee"] for e in cup["entrants"].values())
-        t["treasury"] += max(0, sponsor_back)
+        if sponsor_back > 0:
+            self._move(t, tenant, self.ESCROW_ACCOUNT, "",
+                       sponsor_back,
+                       f"s{cup['season']}:cancel-sponsor",
+                       "sponsor seed returned", now)
+        t["treasury"] = int(self._economy.treasury_balance(
+            tenant)) if self.bound else \
+            t["treasury"] + max(0, sponsor_back)
         t["escrow"] -= cup["prize_pool"] + sum(
             w["fee"] for w in cup["waitlist"])
         cup["prize_pool"] = 0
@@ -1739,15 +1986,18 @@ class TournamentHall:
 
     def view(self, tenant: str, member: str = "", *,
              now: float | None = None,
-             cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+             cfg: dict[str, Any] | None = None,
+             saga_brief: dict[str, Any] | None = None,
+             ) -> dict[str, Any]:
         now = time.time() if now is None else now
-        t = self._ensure_open(tenant, now, cfg)
+        t = self._ensure_open(tenant, now, cfg, saga_brief)
         key = canonical_member_key(member) if member else ""
         if key:
             self._member(t, member)
         cup = t["current"]
         return self._result(
             t, "", True, self._status_line(t, cup), key,
+            hooks=self._open_hooks.pop(str(tenant), []),
             tournament=self._public_cup(t, cup, key))
 
     def bracket(self, tenant: str, member: str = "", *,
@@ -1782,7 +2032,8 @@ class TournamentHall:
         mine = None
         if key:
             _k, m = self._member(t, member)
-            mine = {"name": m["name"], "wallet": m["wallet"],
+            mine = {"name": m["name"],
+                    "wallet": self._wallet_of(tenant, key, m),
                     "titles": list(m["titles"]),
                     "honours": list(m["honours"]),
                     "career": copy.deepcopy(m["career"])}
@@ -1861,10 +2112,12 @@ class TournamentHall:
                 a = a[len(prefix):] or "home"
                 break
         if a in ("", "home", "status", "tournament", "cup"):
-            return self.view(tenant, member, now=now, cfg=cfg)
+            return self.view(tenant, member, now=now, cfg=cfg,
+                             saga_brief=saga_brief)
         if a == "enter":
             return self.enter(tenant, member, name=name,
-                              op_id=op_id, now=now, cfg=cfg)
+                              op_id=op_id, now=now, cfg=cfg,
+                              saga_brief=saga_brief)
         if a == "withdraw":
             return self.withdraw(tenant, member, op_id=op_id,
                                  now=now)
@@ -1959,11 +2212,14 @@ def tournament_integrator_bundle() -> dict[str, Any]:
             "parity": parity_cells(),
             "intents": declared_tournament_commands(),
             "hall_factory": TournamentHall,
-            "fake_legs": True,
-            "note": "Genesis grants and sponsor seed are labelled "
-                    "fake legs; bind entry/backing/prizes to the "
-                    "canonical group ledger and publish hooks "
-                    "into living news + saga at wiring time."}
+            "fake_legs": "unbound only; bound halls ride the "
+                         "canonical group ledger (wave 51)",
+            "note": "Wired wave 51: binding/control/parity/WA "
+                    "route arena_tournament* + arena:cup_*, "
+                    "one persisted hall per arena store, tick "
+                    "beside department ticks, hooks publish "
+                    "into living news + saga brief in, "
+                    "EconomyBinding canonical legs."}
 
 
 def audit_tournament(hall: TournamentHall | None = None,

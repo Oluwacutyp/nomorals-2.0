@@ -73,6 +73,10 @@ __all__ = [
     # wave 33: Life Sim snapshot persist seam
     "life_snapshot_path", "load_life_snapshot",
     "save_life_snapshot",
+    # wave 51: Championship snapshot persist + hooks seam
+    "tournament_snapshot_path", "load_tournament_snapshot",
+    "save_tournament_snapshot", "publish_tournament_hooks",
+    "saga_brief_for",
 ]
 
 
@@ -314,6 +318,11 @@ class ArenaDepartments:
     # savings = bank vault, system/till/escrow = lagos:* ledger
     # accounts, no standalone purse in its snapshot state.
     life: Any = None
+    # wave 51: Championship department, bound to the arena's
+    # canonical GroupEconomy ledger (entry/backing/prizes are
+    # ledger moves member<->cup:escrow<->treasury; sponsor seed
+    # treasury-funded only, no fake mint into the real supply).
+    tournament: Any = None
 
     def binding_report(self) -> dict[str, Any]:
         """Proof every department shares the one ledger/store and
@@ -358,6 +367,14 @@ class ArenaDepartments:
             # snapshot seam wired (path/recovery detail rides
             # life_snapshot_path / life.snapshot_recovery)
             "life_snapshot_seam": self.life is not None,
+            # wave 51 canonical-ledger binding proof
+            "tournament_bound": self.tournament is not None,
+            "tournament_economy_shared":
+                self.tournament is not None
+                and getattr(self.tournament, "economy", None)
+                is economy,
+            "tournament_snapshot_seam":
+                self.tournament is not None,
         }
 
 
@@ -416,6 +433,179 @@ def save_life_snapshot(life: Any, data_dir: Any) -> Path:
     tmp.write_text(json.dumps(life.snapshot()), encoding="utf-8")
     os.replace(tmp, path)
     return path
+
+
+# ── Championship snapshot persist seam (wave 51) ─────────────
+# One TournamentHall per arena store, persisted beside the
+# other department state (``_departments/tournament.json``),
+# atomic tmp+replace, written after every tournament dispatch
+# (hub) and every tournament tick advance (here) so command
+# and tick surfaces share ONE state + receipts.  Receipt menu
+# renders are stripped (the hub re-renders on replay).  A
+# corrupt snapshot is moved aside, never silently overwritten,
+# and the recovery is named on the instance.
+
+def tournament_snapshot_path(data_dir: Any) -> Path:
+    return Path(data_dir) / "_departments" / "tournament.json"
+
+
+def load_tournament_snapshot(hall: Any, data_dir: Any) -> bool:
+    path = tournament_snapshot_path(data_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        data = json.loads(raw)
+        state = data.get("state") if isinstance(data, dict) \
+            else None
+        if not isinstance(state, dict):
+            raise ValueError("snapshot has no state object")
+    except ValueError as exc:
+        aside = path.with_name(
+            f"{path.stem}.corrupt-{int(time.time())}.json")
+        try:
+            os.replace(path, aside)
+        except OSError:
+            aside = path
+        hall.snapshot_recovery = {
+            "reason": f"{type(exc).__name__}: {exc}"[:200],
+            "moved_to": str(aside)}
+        return False
+    hall.state = state
+    hall.state.setdefault("version", 1)
+    hall.state.setdefault("tenants", {})
+    hall.state.setdefault("minted", 0)
+    hall.state.setdefault("burned", 0)
+    return True
+
+
+def save_tournament_snapshot(hall: Any, data_dir: Any) -> Path:
+    import copy as _copy
+    state = _copy.deepcopy(hall.state)
+    for tenant in (state.get("tenants") or {}).values():
+        for receipt in (tenant.get("receipts")
+                        or {}).values():
+            if isinstance(receipt, dict):
+                for key in ("whatsapp", "telegram",
+                            "numbered", "actions", "menu"):
+                    receipt.pop(key, None)
+    path = tournament_snapshot_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"state": state}),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def _build_tournament(arena: Any) -> Any:
+    """TournamentHall over the arena store, bound to the
+    arena's canonical GroupEconomy ledger (wave 51)."""
+    from .tournament import TournamentHall
+    hall = TournamentHall(economy=arena.economy)
+    load_tournament_snapshot(hall, arena.data_dir)
+    return hall
+
+
+_SAGA_DEPARTMENTS = ("quests", "markets", "governance",
+                     "news", "nightlife", "justice", "land",
+                     "careers")
+
+
+def saga_brief_for(arena: Any, tenant: str) -> dict[str, Any]:
+    """The open saga chapter's brief (any department) for the
+    championship genesis bend, or {} when no chapter is open.
+    Read-only peek at arena state; never mints a saga slice."""
+    try:
+        state = arena._load(tenant)  # noqa: SLF001 - peek
+    except Exception:  # noqa: BLE001 - no brief, named upstream
+        return {}
+    if not isinstance(state.get("saga"), dict):
+        return {}
+    from .wave46_saga import saga_department_brief
+    for dept in _SAGA_DEPARTMENTS:
+        brief = saga_department_brief(state, dept)
+        if brief.get("active"):
+            return brief
+    return {}
+
+
+#: Hook kinds that also notify the room (major transitions);
+#: every hook publishes into living news, match-by-match
+#: detail stays news-only so the room is never spammed.
+_TOURNAMENT_NOTIFY_KINDS = frozenset({
+    "tournament_open", "tournament_seeded",
+    "tournament_champion", "tournament_cancelled"})
+
+
+def publish_tournament_hooks(arena: Any, tenant: str,
+                             hooks: list[dict[str, Any]], *,
+                             now: float,
+                             base_op: str) -> dict[str, Any]:
+    """Publish championship hooks into the living news feed
+    (exactly once per hook id, inside the arena's receipt-
+    idempotent ``_run``) and return group notify intents for
+    the major transitions (ledger-deduped by event_key at
+    delivery).  Saga pressure rides the news item + the
+    department brief seam; nothing here sends."""
+    rows = [h for h in (hooks or []) if isinstance(h, dict)
+            and h.get("headline")]
+    if not rows:
+        return {"published": 0, "notify": []}
+    tenant = tenant_id_of(tenant)
+
+    def fn(state, cfg, moment, _base_op):
+        from .clock import local_date
+        living = state.get("living")
+        published = 0
+        if isinstance(living, dict) and isinstance(
+                living.get("news"), list):
+            day = local_date(cfg.get("timezone") or "UTC",
+                             moment)
+            seen = {n.get("fingerprint")
+                    for n in living["news"]
+                    if isinstance(n, dict)}
+            for hook in rows:
+                fp = "cup:" + str(hook.get("id") or "")
+                if fp in seen:
+                    continue
+                seen.add(fp)
+                living["news"].append({
+                    "id": "news-" + fp[4:][:16], "day": day,
+                    "headline": str(hook["headline"])[:120],
+                    "body": str(hook["headline"])[:500],
+                    "kind": str(hook.get("kind")
+                                or "tournament"),
+                    "actors": [], "faction": None,
+                    "region": "",
+                    "source": "tournament",
+                    "department": str(
+                        hook.get("department") or ""),
+                    "saga_pressure": str(
+                        hook.get("saga_pressure") or ""),
+                    "novelty": 1.0, "fingerprint": fp})
+                published += 1
+            living["news"] = living["news"][-120:]
+            stats = living.get("stats")
+            if isinstance(stats, dict) and published:
+                stats["news_published"] = int(
+                    stats.get("news_published") or 0) + published
+        return {"ok": True, "published": published}
+
+    result = arena._run(  # noqa: SLF001 - receipt seam
+        tenant, f"{base_op}:tournament-news", now, fn)
+    notify = [{
+        "member": "group", "kind": str(h.get("kind")),
+        "text": "🏆 " + str(h["headline"]),
+        "event_key": f"arena:cup:{h.get('id')}"}
+        for h in rows
+        if h.get("kind") in _TOURNAMENT_NOTIFY_KINDS]
+    return {"published": int(result.get("published") or 0)
+            if not result.get("duplicate") else 0,
+            "duplicate": bool(result.get("duplicate")),
+            "notify": [] if result.get("duplicate")
+            else notify}
 
 
 _DEPARTMENTS: dict[tuple[str, int], ArenaDepartments] = {}
@@ -483,6 +673,7 @@ def build_departments(arena: Any) -> ArenaDepartments:
             quests=QuestBook(credit=binding.credit_earn),
             careers=CareerBook(credit=binding.credit_earn),
             life=_build_life(arena),
+            tournament=_build_tournament(arena),
         )
         _DEPARTMENTS[key] = departments
         return departments
@@ -669,6 +860,42 @@ def run_department_ticks(arena: Any, tenant: str, *,
                           + extra}
         return result
     run("departure", departure)
+    # Championship (wave 51): advance the tenant's season on
+    # schedule (close registration, play due rounds, finish,
+    # rest, open next), persist the hall, publish hooks into
+    # living news + group notify.  State-guarded exactly-once
+    # in the hall; news publish is receipt-idempotent under
+    # <base_op>:tournament-news.  Only for tenants that ever
+    # entered the hall: the tick mints no championship (and no
+    # sponsor leg) for a room that never played.
+    hall = getattr(departments, "tournament", None)
+    if hall is None or not hall.has_tenant(tenant):
+        hooks["tournament"] = {"ok": True,
+                               "skipped": "no_state",
+                               "events": 0, "notify": 0}
+    else:
+        def tournament_tick() -> dict[str, Any]:
+            cfg = (arena.config(tenant).get("config")
+                   if hasattr(arena, "config") else None)
+            result = dict(hall.tick(
+                tenant, now=now,
+                cfg=cfg if isinstance(cfg, dict) else None,
+                saga_brief=saga_brief_for(arena, tenant)
+                or None))
+            save_tournament_snapshot(hall, arena.data_dir)
+            published = publish_tournament_hooks(
+                arena, tenant, result.get("hooks") or [],
+                now=now, base_op=base_op)
+            result["events"] = [{
+                "kind": "tournament_advance",
+                "transitions": result.get("events") or [],
+                "hooks": len(result.get("hooks") or []),
+                "news_published": published["published"],
+            }] if (result.get("events")
+                   or result.get("hooks")) else []
+            result["notify"] = published["notify"]
+            return result
+        run("tournament", tournament_tick)
     # saga (wave 46): generated seasonal story arc — genesis,
     # chapter unlock/close, finale, pending-payout retry, NPC
     # warmth decay, inside the arena's receipt-idempotent _run

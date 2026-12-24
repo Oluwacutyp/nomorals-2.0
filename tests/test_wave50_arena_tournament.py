@@ -480,7 +480,9 @@ def test_department_brief_and_bundle(hall):
     brief = hall.department_brief(T)
     assert brief["active"] and brief["department"] == "tournament"
     bundle = tournament_integrator_bundle()
-    assert bundle["fake_legs"] is True
+    # wave 51: fake legs are unbound-only; bound halls
+    # ride the canonical group ledger
+    assert "unbound only" in bundle["fake_legs"]
     assert len(bundle["catalog"]) == len(
         TOURNAMENT_COMMAND_INTENTS)
     assert len(catalog_entries()) == len(control_entries())

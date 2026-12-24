@@ -1247,8 +1247,10 @@ def audit_card_art(spec: CardArtSpec, png: bytes | None = None
 
 
 def atelier_integrator_bundle() -> dict:
-    """Declared surface for the integrator (data only — no shared
-    registry is edited from here)."""
+    """Declared surface (data only here; wave 51 wired the three
+    commands through arena.card_delivery + departments/binding/
+    control/parity/WA, packets into land/rich-list/tournament
+    delivery)."""
     return {
         "department": "designux.card_atelier",
         "kinds": list(CARD_KINDS),
@@ -1260,9 +1262,14 @@ def atelier_integrator_bundle() -> dict:
         "replaces": ["land card needs_rasterize flag",
                      "rich-list rasterization_required_for_live"],
         "commands": [
-            {"name": "arena_land_card", "kind": "land"},
-            {"name": "arena_rich_list_card", "kind": "rich_list"},
-            {"name": "arena_tournament_card", "kind": "tournament"}],
+            {"name": "arena_land_card", "kind": "land",
+             "wired": True},
+            {"name": "arena_rich_list_card", "kind": "rich_list",
+             "wired": True},
+            {"name": "arena_tournament_card", "kind": "tournament",
+             "wired": True}],
+        "delivery": "arena.card_delivery + DepartmentHub; "
+                    "fake legs pending until live photo proof",
         "cache": cache_stats(),
         "pillow": pillow_status(),
     }

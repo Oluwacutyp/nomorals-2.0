@@ -238,8 +238,15 @@ def _bridge_registry(fake: _FakeRuntime,
                      loop_ctx: dict | None = None) -> ToolRegistry:
     import nomorals.tools.control as control
 
+    from nomorals.core.policy import CapabilitySet
+
+    # Mirror the production owner context (AgentContext defaults to
+    # CapabilitySet.all()): a bare context is deny-closed by design
+    # (CR-7), so run_command's agent.spawn grant must be present or
+    # the loop observation is a capability denial, never the reply.
     ctx = SimpleNamespace(
         extras={"partner_runtime": fake},
+        capabilities=CapabilitySet.all(),
         loop_ctx=dict(_LOOP_CTX if loop_ctx is None else loop_ctx))
     reg = ToolRegistry(context=ctx)
     control.register(reg)
@@ -389,7 +396,10 @@ class TestCoreMindGate(unittest.TestCase):
         self.assertIsNone(intent_command_kind(Intent("chat", 1.0)))
         self.assertIsNone(intent_command_kind(Intent("multi", 0.8)))
         self.assertIsNone(intent_command_kind(Intent("drive", 0.8)))
-        self.assertIsNone(intent_command_kind(Intent("build", 0.8)))
+        # "build" gained a slash twin (_control_build) after this pin
+        # was written; the mapping derives live from the chain.
+        self.assertEqual(
+            intent_command_kind(Intent("build", 0.8)), "build")
         self.assertIsNone(intent_command_kind(Intent("browse", 0.8)))
 
     def test_no_twin_intent_runs_hands_without_gate(self):
@@ -486,7 +496,12 @@ class TestCoreMindGate(unittest.TestCase):
                 mind, Intent("research", 0.9, target="quantum"),
                 message=SimpleNamespace(), chat_key="telegram:123",
                 runtime=runtime)
-        self.assertEqual(reply, "hands did research")
+        # Hands run, plus the central honest note (H-2): the brain
+        # part is missing, so raw hands output is never presented
+        # as the complete answer.
+        self.assertIn("hands did research", reply)
+        self.assertIn("undigested", reply)
+        self.assertEqual(mind.dispatched, ["research"])
 
 
 # ── 4. dj tool agrees with the dj kind ───────────────────────────────

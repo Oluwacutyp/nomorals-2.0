@@ -66,6 +66,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..community.group_economy import canonical_member_key
+from .card_delivery import CARD_COMMAND_INTENTS
 from .careers import CAREER_COMMAND_INTENTS, CareerBook
 from .casino import CasinoEngine
 from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
@@ -80,6 +81,7 @@ from .menus import Menu, MenuAction, render_numbered, \
 from .clock import local_date
 from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
     QuestBook
+from .tournament import TOURNAMENT_COMMAND_INTENTS
 from .vaults import Vaults
 from .world import WORLD_COMMANDS, World, economy_hooks
 
@@ -98,6 +100,15 @@ __all__ = [
     # as their own surfaces)
     "EMPIRE_INTENTS", "EMPIRE_KINDS", "EMPIRE_VERBS",
     "EMPIRE_MENU_KINDS", "empire_catalog_entries",
+    # wave 51: Championship primaries (separate tuple; prior
+    # surfaces stay pinned as their own)
+    "TOURNAMENT_INTENTS", "TOURNAMENT_KINDS",
+    "TOURNAMENT_VERBS", "TOURNAMENT_MENU_KINDS",
+    "tournament_catalog_entries",
+    # wave 51: Card Atelier primaries (separate tuple; prior
+    # surfaces stay pinned as their own)
+    "CARD_INTENTS", "CARD_KINDS", "CARD_VERBS",
+    "CARD_MENU_KINDS", "card_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -410,6 +421,72 @@ assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
     "empire primary collides with a life primary"
 
 
+# ── Championship catalog (wave 51) ───────────────────────────
+# The 8 wave-50 tournament primaries, wired the wave-33/49
+# way: a separate tuple imported from the department
+# declaration (TOURNAMENT_COMMAND_INTENTS) so the catalog
+# cannot drift, dispatched by DepartmentHub._tournament into
+# ONE persisted TournamentHall per arena store (tenant-
+# isolated inside the hall, bound to the canonical ledger).
+# Bare aliases (cup/cup_enter/…) resolve only in the /arena
+# namespace (binding._TOURNAMENT_VERBS); every primary opens
+# the championship menu (dynamic enter/back/tactic buttons +
+# numbered), so every reply is tappable and never silent.
+TOURNAMENT_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _from_declared(
+        TOURNAMENT_COMMAND_INTENTS, "arena-tournament",
+        menu_opening={c["name"]
+                      for c in TOURNAMENT_COMMAND_INTENTS},
+        read_only={"arena_tournament",
+                   "arena_tournament_bracket",
+                   "arena_tournament_honours"}))
+TOURNAMENT_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in TOURNAMENT_INTENTS)
+TOURNAMENT_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in TOURNAMENT_INTENTS)
+TOURNAMENT_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in TOURNAMENT_INTENTS
+    if e["menu_opening"])
+assert len(TOURNAMENT_KINDS) == 8
+assert len(set(TOURNAMENT_KINDS)) == 8
+assert not (set(TOURNAMENT_KINDS) & set(DEPARTMENT_KINDS)), \
+    "tournament primary collides with a department primary"
+assert not (set(TOURNAMENT_KINDS) & set(LIFE_KINDS)), \
+    "tournament primary collides with a life primary"
+assert not (set(TOURNAMENT_KINDS) & set(EMPIRE_KINDS)), \
+    "tournament primary collides with an empire primary"
+
+
+# ── Card Atelier catalog (wave 51) ───────────────────────────
+# The three atelier primaries, imported from card_delivery's
+# declaration so the catalog cannot drift.  Read-only and
+# menu-opening: every reply carries the generated card packet
+# (PNG or labelled absence) + WA buttons/TG keyboard/numbered.
+# Bare verbs are NOT registered (land/rich_list belong to
+# existing primaries); /arena land_card|rich_list_card|
+# tournament_card routes through arena.binding.
+CARD_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _intent(e["name"], e["aliases"], e["args"], e["blurb"],
+            "arena-card-atelier", phase=e["phase"],
+            menu=e["menu"], mutating=False, menu_opening=True)
+    for e in CARD_COMMAND_INTENTS)
+CARD_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in CARD_INTENTS)
+CARD_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in CARD_INTENTS)
+CARD_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in CARD_INTENTS if e["menu_opening"])
+assert len(CARD_KINDS) == 3
+assert not (set(CARD_KINDS) & set(DEPARTMENT_KINDS)), \
+    "card primary collides with a department primary"
+assert not (set(CARD_KINDS) & set(LIFE_KINDS)), \
+    "card primary collides with a life primary"
+assert not (set(CARD_KINDS) & set(EMPIRE_KINDS)), \
+    "card primary collides with an empire primary"
+assert not (set(CARD_KINDS) & set(TOURNAMENT_KINDS)), \
+    "card primary collides with a tournament primary"
+
+
 def department_catalog_entries() -> list[dict[str, Any]]:
     """Wave-29 department intents as integrator catalog data,
     same shape as ``commands.catalog_entries``."""
@@ -462,13 +539,50 @@ def empire_catalog_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def tournament_catalog_entries() -> list[dict[str, Any]]:
+    """Championship intents as integrator catalog data, same
+    shape as ``department_catalog_entries``."""
+    entries = []
+    for e in TOURNAMENT_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
+def card_catalog_entries() -> list[dict[str, Any]]:
+    """Card Atelier intents as integrator catalog data, same
+    shape as ``department_catalog_entries``."""
+    entries = []
+    for e in CARD_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+            "fake_legs": True,
+        })
+    return entries
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
-    """Core + department 58 + Life Sim 13 + Empire 19,
-    one catalog."""
+    """Core + department 58 + Life Sim 13 + Empire 19 +
+    Championship 8 + Card Atelier 3, one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
-            + empire_catalog_entries())
+            + empire_catalog_entries()
+            + tournament_catalog_entries()
+            + card_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -485,6 +599,16 @@ for _e in LIFE_INTENTS:
 for _e in EMPIRE_INTENTS:
     _BY_TOKEN.setdefault(_e["name"], _e["name"])
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+for _e in TOURNAMENT_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in CARD_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (docs/WAVE49_NAMING.md).
@@ -500,7 +624,8 @@ _BY_TOKEN.setdefault("arena_forbes", "arena_rich_list")
 _BY_TOKEN.setdefault("forbes", "arena_rich_list")
 _BY_NAME = {e["name"]: e
             for e in DEPARTMENT_INTENTS + LIFE_INTENTS
-            + EMPIRE_INTENTS}
+            + EMPIRE_INTENTS + TOURNAMENT_INTENTS
+            + CARD_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -555,6 +680,11 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
     )),
     "markets_home": ("📈 Markets+", (
         ("rich_list", "💰 Rich List", "arena_rich_list", ""),
+        ("card_rich_list", "🖼 Rich List card",
+         "arena_rich_list_card", ""),
+        ("card_tournament", "🏆 Tournament card",
+         "arena_tournament_card", ""),
+        ("card_land", "🏞 Land card", "arena_land_card", ""),
         ("kingmakers", "👑 Kingmakers", "arena_kingmakers", ""),
         ("marketnews", "📰 Market news", "arena_news", ""),
         ("casino", "🎰 Casino", "arena_casino", ""),
@@ -606,6 +736,22 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
          "arena_empire_council", ""),
         ("empire_home", "🌍 Empire home", "arena_empire", ""),
     )),
+    # wave 51: Championship home — static fallback ids; live
+    # replies carry the hall's dynamic actions (enter/back a
+    # named entrant/tactic) with the same cup_* ids.
+    "tournament_home": ("🏆 Championship", (
+        ("cup_enter", "🏆 Enter", "arena_tournament_enter", ""),
+        ("cup_back", "🎟 Back an entrant",
+         "arena_tournament_bet", ""),
+        ("cup_bracket", "🗂 Bracket",
+         "arena_tournament_bracket", ""),
+        ("cup_honours", "🏅 Hall of fame",
+         "arena_tournament_honours", ""),
+        ("cup_advance", "▶ Play due rounds",
+         "arena_tournament_advance", ""),
+        ("cup_home", "🏆 Championship", "arena_tournament", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -629,6 +775,8 @@ _MENU_FOR = {
     "arena_pass": "world_home", "arena_titles": "world_home",
     **{kind: "life_menu" for kind in LIFE_KINDS},
     **{kind: "empire_home" for kind in EMPIRE_KINDS},
+    **{kind: "tournament_home" for kind in TOURNAMENT_KINDS},
+    **{kind: "markets_home" for kind in CARD_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -642,6 +790,16 @@ for _menu_id, (_title, _actions) in _MENUS.items():
 # buttons/sessions resolves to the same leaf.
 DEPARTMENT_ACTIONS.setdefault(
     "forbes", DEPARTMENT_ACTIONS["rich_list"])
+# Wave-51 card buttons on delivered cards resolve their leaf
+# even after the menu session expires (money taps stay
+# session-bound: land-card buy ids are quote-scoped, not here).
+for _aid, _target in {
+        "rich_list_slots": ("arena_casino", "slots"),
+        "rich_list_dice": ("arena_casino", ""),
+        "rich_list_sportsbook": ("arena_odds", "books"),
+        "card_tournament_refresh": ("arena_tournament_card", ""),
+}.items():
+    DEPARTMENT_ACTIONS.setdefault(_aid, _target)
 for _aid, _target in list(DEPARTMENT_ACTIONS.items()):
     if _aid.startswith("empire_"):
         DEPARTMENT_ACTIONS.setdefault(
@@ -824,6 +982,17 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     # EmpireWorld.
     **{kind: (("explore", "empire", False),)
        for kind in EMPIRE_KINDS},
+    # wave 51 Championship: visiting banks explore (non-
+    # mutating, so the cup menu session is never clobbered by
+    # a quest menu); entering/backing are the hall's own
+    # economy, not quest farm.
+    **{kind: (("explore", "tournament", False),)
+       for kind in TOURNAMENT_KINDS},
+    # wave 51 Card Atelier: viewing a card banks explore on an
+    # existing quest only (read-only primaries).
+    "arena_land_card": (("explore", "land", False),),
+    "arena_rich_list_card": (("markets", "markets", False),),
+    "arena_tournament_card": (("explore", "tournament", False),),
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -972,6 +1141,9 @@ class DepartmentHub:
             self.markets = shared.markets
             self.casino = shared.casino
             self.world = shared.world
+            self.tournament = getattr(shared, "tournament",
+                                      None) \
+                or self._standalone_tournament(ov)
             # land read-only hooks the tick binding leaves unset
             if getattr(self.land, "config_provider", None) is None:
                 self.land.config_provider = \
@@ -1034,6 +1206,7 @@ class DepartmentHub:
                 self.data_dir, debit=hooks["debit"],
                 credit=hooks["credit"],
                 balance=hooks["balance"])
+            self.tournament = self._standalone_tournament(ov)
         self.empire = self._standalone_empire(ov)
         self._load_books()
         self._load_sessions()
@@ -1116,6 +1289,30 @@ class DepartmentHub:
                                 "numbered", "actions"):
                         receipt.pop(key, None)
         self._write_json("empire.json", {"state": state})
+
+    def _standalone_tournament(self, ov):
+        """The one TournamentHall for this arena store (wave
+        51): explicit override (tests) or the persisted
+        snapshot beside the department books, bound to the
+        arena's canonical GroupEconomy ledger — this path must
+        not resurrect a standalone purse, so a fresh hall is
+        constructed bound and an unbound override is bound
+        before use.  Same snapshot file the tick binding uses:
+        one state whichever construction path a store takes."""
+        hall = ov.get("tournament")
+        if hall is None:
+            from .tick_hooks import _build_tournament
+            return _build_tournament(self.arena)
+        if getattr(hall, "economy", None) is None:
+            hall.bind_economy(self.arena.economy)
+        return hall
+
+    def persist_tournament(self) -> None:
+        """Snapshot-persist TournamentHall beside arena state
+        (tick_hooks seam; called after every cup dispatch)."""
+        from .tick_hooks import save_tournament_snapshot
+        save_tournament_snapshot(self.tournament,
+                                 self.data_dir)
 
     def persist_life(self) -> None:
         """Snapshot-persist Life Sim beside arena state
@@ -1672,7 +1869,8 @@ class DepartmentHub:
 
     # ── dispatch ───────────────────────────────────────────────
     def dispatch(self, command, tenant, member, args=None, *,
-                 role="member", op_id="", now=None):
+                 role="member", op_id="", now=None,
+                 display_name=""):
         entry = resolve_department_command(command)
         if entry is None:
             return {"ok": False, "command": None,
@@ -1699,7 +1897,8 @@ class DepartmentHub:
             try:
                 out = self._dispatch_inner(
                     name, tenant, member, argv, role=role,
-                    op_id=op_id, now=moment)
+                    op_id=op_id, now=moment,
+                    display_name=display_name)
             except Exception as exc:  # noqa: BLE001 - named
                 out = {"ok": False,
                        "result": {"ok": False,
@@ -1728,6 +1927,10 @@ class DepartmentHub:
                     self.persist_life()
                 if name in EMPIRE_KINDS:
                     self.persist_empire()
+                if name in TOURNAMENT_KINDS \
+                        or name == "arena_tournament_card":
+                    # card view opens/advances the season clock
+                    self.persist_tournament()
             except Exception as exc:  # noqa: BLE001 - named
                 out = dict(out)
                 out["persist_error"] = \
@@ -1788,8 +1991,16 @@ class DepartmentHub:
         return out
 
     def _dispatch_inner(self, name, tenant, member, argv, *,
-                        role, op_id, now):
+                        role, op_id, now, display_name=""):
         dept = _BY_NAME[name]["department"]
+        if dept == "arena-card-atelier":
+            return self._card(name, tenant, member, argv,
+                                role=role, op_id=op_id, now=now)
+        if dept == "arena-tournament":
+            return self._tournament(name, tenant, member, argv,
+                                    role=role, op_id=op_id,
+                                    now=now,
+                                    display_name=display_name)
         if dept == "arena-empire":
             return self._empire(name, tenant, member, argv,
                                   role=role, op_id=op_id,
@@ -1856,6 +2067,401 @@ class DepartmentHub:
                           member=member, now=now,
                           menu_id="life_menu", reply=body)
 
+
+
+    # ── Card Atelier (wave 51) ───────────────────────────────
+    def _card_reply(self, name, tenant, member, now, *,
+                    title, body, actions, result):
+        """One card reply: caption/body + dynamic button menu
+        (WA buttons/list + TG keyboard + numbered, tenant+
+        member-bound session) + the atelier packet in the
+        result.  Delivery legs are fake/pending labelled —
+        no transport is injected at the hub, so nothing is
+        claimed sent; the photo packet rides the result for
+        the surface send lane (live photo proof owed)."""
+        from .card_delivery import deliver_card_packet
+        packet = result.get("card_art")
+        if packet:
+            result["delivery"] = deliver_card_packet(
+                packet, None, recipient=tenant)
+            note = ("🖼 Card photo packet ready "
+                    f"({result.get('raster_status')}); live "
+                    "photo send not yet probed — caption + "
+                    "buttons below work now.")
+        else:
+            result["delivery"] = [{
+                "channel": "card", "status": "pending",
+                "recipient": tenant,
+                "reason": result.get("card_reason")
+                          or "no card packet"}]
+            note = ""
+        opened = self._open_menu(
+            tenant, member, _BY_NAME[name]["menu"], "", now,
+            actions=actions, title=title)
+        result.update(opened)
+        reply = body
+        if note:
+            reply += "\n" + note
+        reply = (reply + "\n\n" + opened["numbered"]).strip()
+        return {"ok": bool(result.get("ok", True)),
+                "command": name, "result": result,
+                "reply": reply, "notify": []}
+
+    def _card(self, name, tenant, member, argv, *,
+              role, op_id, now):
+        """Route a Card Atelier primary to its department read
+        seam: land office quote (read-only), published rich
+        list, or the championship public cup.  Read-only,
+        public-first; refusals/usage answer in words with
+        buttons, never silent."""
+        from .card_delivery import (build_tournament_card_packet,
+                                    land_card_actions,
+                                    parse_card_args,
+                                    rich_list_card_actions,
+                                    tournament_card_actions)
+        parsed = parse_card_args(
+            argv, allow_district=name == "arena_land_card")
+        if parsed["unknown"]:
+            return self._usage(name)
+        theme = parsed["theme"]
+        cfg = self._tenant_cfg(tenant) or {}
+        if name == "arena_land_card":
+            from .land_card import quote_from_land_office
+            district = parsed["district"]
+            if not district:
+                rows = (self.land.districts(tenant, now=now)
+                        .get("districts") or [])
+                district = rows[0]["id"] if rows else ""
+            card = quote_from_land_office(
+                self.land, tenant, member, district,
+                count=parsed["count"], theme=theme, now=now)
+            if not card.get("ok"):
+                known = ", ".join(card.get("districts") or [])
+                body = (f"🏞 No land card for {district!r} "
+                        f"({card.get('reason')})."
+                        + (f" Districts: {known}." if known
+                           else ""))
+                result = {"ok": False,
+                          "reason": card.get("reason"),
+                          "districts": card.get("districts"),
+                          "card_art": None,
+                          "card_reason": "unknown_district"}
+                actions = [
+                    {"id": "card_land", "label": "🏞 Land card",
+                     "command": "arena_land_card", "args": "",
+                     "handler": "command"},
+                    {"id": "districts", "label": "🗺️ Districts",
+                     "command": "arena_districts", "args": "",
+                     "handler": "command"}]
+                return self._card_reply(
+                    name, tenant, member, now,
+                    title="🏞 Land card", body=body,
+                    actions=actions, result=result)
+            result = {
+                "ok": True, "kind": "land",
+                "quote_id": card["quote_id"],
+                "status": card["status"],
+                "district": card["district"],
+                "scarcity": card["scarcity"],
+                "pricing": card["pricing"],
+                "payment": card["payment"],
+                "disclosures": card["disclosures"],
+                "caption": card["caption"],
+                "plain_text": card["plain_text"],
+                "image": card["image"],
+                "raster_status": card["raster_status"],
+                "card_art": card["card_art"],
+                "buttons": card["buttons"],
+                "action_map": card["action_map"],
+                "settlement_legs": card["settlement_legs"],
+                "theme": card["theme"],
+                "theme_display": card["theme_display"],
+            }
+            return self._card_reply(
+                name, tenant, member, now,
+                title=f"🏞 {card['district']['name']} land card",
+                body=card["caption"],
+                actions=land_card_actions(card), result=result)
+        if name == "arena_rich_list_card":
+            from .rich_list import build_rich_list_packet
+            lists = self.markets.lists(tenant, now=now)
+            world = str((cfg.get("theme") or {})
+                        .get("world_name") or "Arena")
+            if theme is None:
+                # tenant rotation for the tenant-local day
+                from datetime import date as _date
+
+                from ..designux.identity import theme_for_day
+                from .clock import local_date
+                day = _date.fromisoformat(local_date(
+                    cfg.get("timezone") or "UTC", now))
+                theme = theme_for_day(tenant, day).theme
+            packet = build_rich_list_packet(
+                lists, tenant=tenant, theme=theme,
+                edition=lists.get("edition", 1),
+                world_name=world, now=now)
+            body = packet["caption"]
+            if not packet["rows"]:
+                body += ("\nNo tycoons ranked yet — the first "
+                         "published edition writes the card.")
+            result = {
+                "ok": True, "kind": "rich_list",
+                "packet_id": packet["packet_id"],
+                "edition": packet["edition"],
+                "rows": packet["rows"], "fx": packet["fx"],
+                "totals": packet["totals"],
+                "caption": packet["caption"],
+                "image": packet["image"],
+                "raster_status": packet["raster_status"],
+                "card_art": packet["card_art"],
+                "card_reason": (None if packet["card_art"]
+                                else "no_entries_no_card"),
+                "theme": packet["theme"],
+                "theme_display": packet["theme_display"],
+                "privacy": packet["privacy"],
+            }
+            return self._card_reply(
+                name, tenant, member, now,
+                title="💰 Rich List card", body=body,
+                actions=rich_list_card_actions(), result=result)
+        # arena_tournament_card
+        view = self.tournament.view(
+            tenant, member, now=now, cfg=cfg or None)
+        cup = view.get("tournament") or {}
+        packet = build_tournament_card_packet(
+            cup, tenant=tenant, theme=theme)
+        body = str(view.get("reply") or "🏆 Championship")
+        if packet is None:
+            entrants = [e.get("name") for e in
+                        cup.get("entrants") or []]
+            body += ("\n🖼 No bracket card yet — the bracket "
+                     "seeds when registration closes; no "
+                     "matches are invented for the picture.")
+            if entrants:
+                body += ("\nEntered: "
+                         + ", ".join(str(e) for e in entrants))
+            result = {"ok": True, "kind": "tournament",
+                      "tournament": cup, "card_art": None,
+                      "card_reason": "bracket_not_seeded",
+                      "raster_status": "no_bracket_no_card"}
+        else:
+            body += "\n" + packet["plain_caption"]
+            result = {"ok": True, "kind": "tournament",
+                      "tournament": cup, "card_art": packet,
+                      "image": packet["image"],
+                      "raster_status": packet["raster_status"],
+                      "caption": packet["caption"],
+                      "plain_text": packet["plain_caption"],
+                      "alt_text": packet["alt_text"]}
+        return self._card_reply(
+            name, tenant, member, now,
+            title=f"🏆 {cup.get('name') or 'Tournament'} card",
+            body=body, actions=tournament_card_actions(),
+            result=result)
+
+
+    # ── Championship (wave 51) ───────────────────────────────
+    def _tournament(self, name, tenant, member, argv, *,
+                    role, op_id, now, action_id="",
+                    display_name=""):
+        """Route a championship primary (or a dynamic
+        ``arena:cup_*`` tap) to the one persisted
+        TournamentHall with tenant/member/role and the
+        message-id op_id (exactly-once at hub AND hall AND
+        canonical ledger).  Every reply opens the hall's
+        dynamic menu (enter/withdraw, back-a-named-entrant,
+        tactic picks — WA buttons/list + TG keyboard +
+        numbered, tenant+member-bound hub session), refusals
+        answer in words, hooks publish into living news, and
+        the saga brief bends a fresh season's genesis.
+        Authority is tenant law: any stranger may view/enter/
+        back; only this room's owner/admin may force/cancel."""
+        from .tick_hooks import (publish_tournament_hooks,
+                                 saga_brief_for)
+        hall = self.tournament
+        args = [str(a) for a in argv]
+        sub = args[0].lower() if args else ""
+        # No message id = each dispatch is a distinct operation
+        # under a fresh id (wave-33 life law), never
+        # false-deduped; redelivery dedupe rests on the
+        # platform id when present.
+        op = op_id or f"cup:anon:{secrets.token_hex(12)}"
+        cfg = self._tenant_cfg(tenant)
+        brief = saga_brief_for(self.arena, tenant) or None
+        entry = _BY_NAME[name]
+
+        def usage(extra=""):
+            body = (f"Usage: /arena {entry['verb']} "
+                    f"{entry['args']}".strip()
+                    + f"\n{entry['blurb']}")
+            if extra:
+                body = extra + "\n" + body
+            return {"ok": False, "reason": "usage",
+                    "reply": body}
+
+        verb = name[len("arena_tournament"):]
+        verb = verb[1:] if verb.startswith("_") else "home"
+        try:
+            if action_id:
+                # dynamic tap: cup_enter / cup_back /
+                # cup_bet_<entrant>_<stake> / cup_tactic_<t> /
+                # cup_withdraw / cup_bracket / cup_honours /
+                # cup_advance / cup_home
+                result = dict(hall.dispatch(
+                    tenant, member, action_id, {},
+                    op_id=op, now=now, name=display_name,
+                    role=role, cfg=cfg, saga_brief=brief))
+            elif verb == "home":
+                result = dict(hall.view(
+                    tenant, member, now=now, cfg=cfg,
+                    saga_brief=brief))
+            elif verb == "enter":
+                result = dict(hall.enter(
+                    tenant, member, name=display_name,
+                    op_id=op, now=now, cfg=cfg,
+                    saga_brief=brief))
+            elif verb == "withdraw":
+                if sub == "forfeit":
+                    result = dict(hall.forfeit(
+                        tenant, member, op_id=op, now=now))
+                else:
+                    result = dict(hall.withdraw(
+                        tenant, member, op_id=op, now=now))
+            elif verb == "bet":
+                if not args:
+                    result = dict(hall.dispatch(
+                        tenant, member, "cup_back", {},
+                        op_id="", now=now, role=role, cfg=cfg,
+                        saga_brief=brief))
+                else:
+                    # <entrant...> <amount> [match <match-id>]
+                    market, match_id = "champion", ""
+                    rest = list(args)
+                    if "match" in [a.lower() for a in rest]:
+                        idx = [a.lower()
+                               for a in rest].index("match")
+                        market = "match"
+                        match_id = (rest[idx + 1]
+                                    if idx + 1 < len(rest)
+                                    else "")
+                        rest = rest[:idx]
+                    amount = (_amount(rest[-1])
+                              if len(rest) >= 2 else None)
+                    if amount is None:
+                        result = usage(
+                            "Backing needs an entrant and a "
+                            "stake, or tap 🎟 Back an entrant.")
+                    else:
+                        result = dict(hall.bet(
+                            tenant, member,
+                            " ".join(rest[:-1]), amount,
+                            market=market, match_id=match_id,
+                            name=display_name,
+                            op_id=op, now=now))
+            elif verb == "tactic":
+                if sub in ("press", "balance", "counter"):
+                    result = dict(hall.tactic(
+                        tenant, member, sub, op_id=op, now=now))
+                elif sub == "forfeit":
+                    result = dict(hall.forfeit(
+                        tenant, member, op_id=op, now=now))
+                else:
+                    result = usage(
+                        "Tactics: press, balance or counter "
+                        "(or forfeit).")
+            elif verb == "bracket":
+                result = dict(hall.bracket(tenant, member,
+                                           now=now))
+            elif verb == "honours":
+                result = dict(hall.honours(tenant, member,
+                                           now=now))
+            elif verb == "advance":
+                if sub == "cancel":
+                    result = dict(hall.cancel(
+                        tenant, role=role, member=member,
+                        op_id=op, now=now))
+                elif sub in ("", "force"):
+                    result = dict(hall.advance(
+                        tenant, now=now, force=sub == "force",
+                        role=role, member=member, op_id=op,
+                        cfg=cfg, saga_brief=brief))
+                else:
+                    result = usage(
+                        "Advance plays due rounds; force and "
+                        "cancel are room owner/admin only.")
+            else:  # catalog/handler drift: loud, never silent
+                result = usage(f"Unknown championship verb "
+                               f"{verb!r}.")
+        except Exception as exc:  # noqa: BLE001 - named reply
+            result = {"ok": False, "reason": "tournament_error",
+                      "reply": f"⚠️ Championship error "
+                               f"({type(exc).__name__}: {exc}). "
+                               "Nothing was silently dropped."}
+        # hooks -> living news + major-transition notify
+        notify = []
+        hooks = result.get("hooks") or []
+        if hooks and not result.get("duplicate"):
+            try:
+                published = publish_tournament_hooks(
+                    self.arena, tenant, hooks, now=now,
+                    base_op=op)
+                result["news_published"] = \
+                    published["published"]
+                notify = published["notify"]
+            except Exception as exc:  # noqa: BLE001 - named
+                result["hook_publish_error"] = \
+                    f"{type(exc).__name__}: {exc}"[:200]
+        body = str(result.pop("reply", "") or "").strip()
+        dynamic = result.pop("actions", None) or []
+        for key in ("whatsapp", "telegram", "numbered",
+                    "menu", "plain"):
+            result.pop(key, None)
+        if not body:
+            body = _humanize(f"🏆 {entry['blurb']}", result)
+        if not dynamic:
+            # usage/refusal results still carry the live
+            # dynamic menu (buttons everywhere, never a
+            # static-only reply)
+            try:
+                dynamic = hall.dispatch(
+                    tenant, member, "cup_home", {},
+                    op_id="", now=now, name=display_name,
+                    role=role, cfg=cfg,
+                    saga_brief=brief).get("actions") or []
+            except Exception:  # noqa: BLE001 - static fallback
+                dynamic = []
+        actions = [{
+            "id": str(a.get("id") or ""),
+            "label": str(a.get("label") or a.get("id") or ""),
+            "command": str(a.get("command") or name),
+            "args": str(a.get("id") or ""),
+            "handler": "tournament_action"}
+            for a in dynamic if a.get("id")][:10]
+        cup = result.get("tournament") or {}
+        title = (f"🏆 {cup['name']}" if cup.get("name")
+                 else "🏆 Championship")
+        opened = self._open_menu(
+            tenant, member, "tournament_home", "", now,
+            actions=actions or None, title=title)
+        result.update(opened)
+        result["bound"] = bool(getattr(hall, "bound", False))
+        command = name
+        if action_id:
+            static = DEPARTMENT_ACTIONS.get(action_id)
+            if static is not None:
+                command = static[0]
+            elif action_id.startswith("cup_bet_"):
+                command = "arena_tournament_bet"
+            elif action_id.startswith("cup_tactic_"):
+                command = "arena_tournament_tactic"
+            elif action_id == "cup_back":
+                command = "arena_tournament_bet"
+        return {"ok": bool(result.get("ok", True)),
+                "command": command,
+                "result": result,
+                "reply": (body + "\n\n"
+                          + opened["numbered"]).strip(),
+                "notify": notify}
 
     # ── Empire (wave 49) ─────────────────────────────────────
     def _empire(self, name, tenant, member, argv, *, role,
@@ -3267,7 +3873,8 @@ class DepartmentHub:
                 pass
 
     def handle_menu_text(self, text, tenant, member, *,
-                         role="member", op_id="", now=None):
+                         role="member", op_id="", now=None,
+                         display_name=""):
         """Department button payload / numbered / label reply.
         ``None`` = not ours (ordinary chat is never eaten)."""
         raw = str(text or "").strip().lstrip("/")
@@ -3284,7 +3891,7 @@ class DepartmentHub:
                         "reply": "", "notify": []}
             out = self._handle_menu_inner(
                 raw, tenant, member, role=role, op_id=op_id,
-                now=moment)
+                now=moment, display_name=display_name)
             if out is not None and not out.get("core_command"):
                 # wave 31: native department button taps
                 # (mkt:/casino:/world:/land/combat actions) bank
@@ -3331,12 +3938,15 @@ class DepartmentHub:
                     self._op_receipts[receipt_key] = "menu"
                 try:
                     self._save_books(tenant)
+                    if str(out.get("command") or "") in \
+                            TOURNAMENT_KINDS:
+                        self.persist_tournament()
                 except Exception:  # noqa: BLE001
                     pass
             return out
 
     def _handle_menu_inner(self, raw, tenant, member, *, role,
-                           op_id, now):
+                           op_id, now, display_name=""):
         # native department payloads
         if raw.startswith("mkt:"):
             result = self.markets.handle_button(
@@ -3356,6 +3966,13 @@ class DepartmentHub:
             return self._wrap("🌍 World", result, tenant=tenant,
                               member=member, now=now,
                               menu_id="world_home")
+        if raw.startswith("cup:"):
+            # native championship payload (cup:cup_enter …)
+            return self._tournament(
+                "arena_tournament", tenant, member, [],
+                role=role, op_id=op_id, now=now,
+                action_id=raw[len("cup:"):].strip(),
+                display_name=display_name)
         for prefix, menu_id in (("justice:", "justice_home"),
                                 ("vault:", "vault_home"),
                                 ("life:", "life_menu"),
@@ -3397,10 +4014,21 @@ class DepartmentHub:
                     if action["id"] == action_id:
                         return self._run_action(
                             action, tenant, member, role=role,
-                            op_id=op_id, now=now)
+                            op_id=op_id, now=now,
+                            display_name=display_name)
             # no live session: a known department action still
             # dispatches its leaf (button minted by a menu this
             # process rendered); unknown ids are not ours
+            if action_id.startswith("cup_"):
+                # dynamic championship tap minted by a menu
+                # this process rendered (back-a-named-entrant,
+                # tactic picks): the hall resolves it against
+                # live state, refusals answer in words
+                return self._tournament(
+                    "arena_tournament", tenant, member, [],
+                    role=role, op_id=op_id, now=now,
+                    action_id=action_id,
+                    display_name=display_name)
             cmd = DEPARTMENT_ACTIONS.get(action_id)
             if cmd is not None:
                 return self.dispatch(
@@ -3436,11 +4064,12 @@ class DepartmentHub:
             if picked is not None:
                 return self._run_action(
                     picked, tenant, member, role=role,
-                    op_id=op_id, now=now)
+                    op_id=op_id, now=now,
+                    display_name=display_name)
         return None
 
     def _run_action(self, action, tenant, member, *, role,
-                    op_id, now):
+                    op_id, now, display_name=""):
         handler = action.get("handler") or "command"
         if handler == "land_action":
             return self._land_action(
@@ -3450,6 +4079,17 @@ class DepartmentHub:
             return self._combat_action(
                 action["id"], tenant, member, op_id=op_id,
                 now=now)
+        if handler == "tournament_action":
+            out = self._tournament(
+                str(action.get("command")
+                    or "arena_tournament"),
+                tenant, member, [], role=role, op_id=op_id,
+                now=now, action_id=str(action["id"]),
+                display_name=display_name)
+            out.setdefault("command",
+                           str(action.get("command")
+                               or "arena_tournament"))
+            return out
         command = str(action.get("command") or "")
         if command.startswith("arena_septorch"):
             # pre-rename session action: same leaf, new name
@@ -3458,7 +4098,9 @@ class DepartmentHub:
             command = "arena_rich_list"
         args = str(action.get("args") or "").split()
         if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
-                or command in EMPIRE_KINDS:
+                or command in EMPIRE_KINDS \
+                or command in TOURNAMENT_KINDS \
+                or command in CARD_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller

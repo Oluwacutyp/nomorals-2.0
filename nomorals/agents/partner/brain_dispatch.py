@@ -836,7 +836,7 @@ def intent_command_kind(intent: Any) -> str | None:
     it (game, research, mission, music, play, download, status,
     owner, ... — checked live against :func:`dispatch_kind_handlers`,
     so the mapping can never drift from the chain). None means the
-    intent has no slash twin (chat, multi, drive, browse, build, ...)
+    intent has no slash twin (chat, multi, drive, browse, ...)
     and the gate has nothing to front — CoreMind's hands run as
     today. No route table: the intent kinds that have a twin ARE the
     twin, and the rest have no slash handler to map to.

@@ -66,6 +66,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_DEPARTMENT_COMMANDS", "ARENA_ALL_COMMANDS",
            "ARENA_MENU_COMMANDS",
            "ARENA_LIFE_COMMANDS", "ARENA_EMPIRE_COMMANDS",
+           "ARENA_TOURNAMENT_COMMANDS", "ARENA_CARD_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
@@ -298,6 +299,31 @@ ARENA_EMPIRE_COMMANDS: tuple[str, ...] = (
 #: design.* actions) — public-first, per-tenant identity;
 #: compose() rides a fake sender until live proof, and replies
 #: say so.  Pinned against design_wiring.DESIGN_KINDS by tests.
+#: Wave-51 Championship primaries (8) — same public-first
+#: multi-tenant law; any stranger may view/enter/back, only
+#: the room's owner/admin may force/cancel (enforced in-room).
+#: Bare cup aliases are NOT registered; the ``/arena
+#: tournament*|cup*`` namespace routes through arena.binding
+#: + DepartmentHub.  Pinned against
+#: arena.departments.TOURNAMENT_KINDS + the wave-50 bundle.
+ARENA_TOURNAMENT_COMMANDS: tuple[str, ...] = (
+    'arena_tournament', 'arena_tournament_enter',
+    'arena_tournament_withdraw', 'arena_tournament_bet',
+    'arena_tournament_tactic', 'arena_tournament_bracket',
+    'arena_tournament_honours', 'arena_tournament_advance',
+)
+#: Wave-51 Card Atelier primaries (3) — read-only generated
+#: card surfaces, public-first; the photo packet is code-
+#: rendered (PNG or labelled absence), live photo/tap proof
+#: owed.  Bare land/rich_list verbs are NOT registered; the
+#: ``/arena land_card|rich_list_card|tournament_card``
+#: namespace routes through arena.binding + DepartmentHub.
+#: Pinned against arena.departments.CARD_KINDS + the wave-50
+#: atelier bundle by tests.
+ARENA_CARD_COMMANDS: tuple[str, ...] = (
+    'arena_land_card', 'arena_rich_list_card',
+    'arena_tournament_card',
+)
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -319,7 +345,8 @@ LEGACY_COMMAND_ALIASES.update({
 })
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
-    + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS
+    + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
+    + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -330,7 +357,11 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
     'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
     # wave 49: every Empire reply opens its menu
-    *ARENA_EMPIRE_COMMANDS})
+    *ARENA_EMPIRE_COMMANDS,
+    # wave 51: every Championship reply opens its dynamic menu
+    *ARENA_TOURNAMENT_COMMANDS,
+    # wave 51: every Card Atelier reply opens its card menu
+    *ARENA_CARD_COMMANDS})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -428,6 +459,10 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # wave 49: Empire primaries, public-first (strangers in
     # groups included; council/admin law enforces in-room)
     *ARENA_EMPIRE_COMMANDS,
+    # wave 51: Championship primaries, public-first
+    *ARENA_TOURNAMENT_COMMANDS,
+    # wave 51: Card Atelier primaries, public-first
+    *ARENA_CARD_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -801,6 +836,17 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
         # gate must not kill a stranger's tap in their own
         # group.  Unknown action ids fail closed.
         action = text.split(":", 1)[1].strip()
+        if action.startswith("lc_"):
+            # wave 51 quote-scoped land-card tap (buy/districts
+            # ids minted per quote): leaf is the public land
+            # card surface; session + quote enforce at dispatch
+            return caller_may_run("arena_land_card", is_owner)
+        if action.startswith("cup_"):
+            # wave 51 dynamic championship tap (back-a-named-
+            # entrant / tactic ids are minted per season, not
+            # static): leaf is the public championship surface;
+            # session + in-room authority enforce at dispatch
+            return caller_may_run("arena_tournament", is_owner)
         try:
             from ...arena.departments import DEPARTMENT_ACTIONS
             leaf = (DEPARTMENT_ACTIONS.get(action)
@@ -1209,6 +1255,21 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_empire_council': (0, None),  # /arena_empire_council [appoint [member]] · /arena empire_council [appoint [member]]
     'arena_empire_decree': (0, None),  # /arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>] · /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]
     'arena_empire_bail': (0, None),  # /arena_empire_bail [<member>|pardon <member>|jail <member> [hours]] · /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]
+    # wave 51: Championship primaries (8; DepartmentHub
+    # dispatch; arity 0..n — dispatch owns usage/authority)
+    'arena_tournament': (0, None),  # /arena_tournament · /arena tournament · /arena cup
+    'arena_tournament_enter': (0, None),  # /arena_tournament_enter · /arena cup_enter
+    'arena_tournament_withdraw': (0, None),  # /arena_tournament_withdraw [forfeit] · /arena cup_withdraw
+    'arena_tournament_bet': (0, None),  # /arena_tournament_bet [<entrant> <amount> [match <id>]] · /arena cup_bet
+    'arena_tournament_tactic': (0, None),  # /arena_tournament_tactic <press|balance|counter|forfeit> · /arena cup_tactic
+    'arena_tournament_bracket': (0, None),  # /arena_tournament_bracket · /arena cup_bracket
+    'arena_tournament_honours': (0, None),  # /arena_tournament_honours · /arena cup_honours
+    'arena_tournament_advance': (0, None),  # /arena_tournament_advance [force|cancel] · /arena cup_advance
+    # wave 51: Card Atelier primaries (3; DepartmentHub
+    # dispatch; arity 0..n — dispatch owns usage)
+    'arena_land_card': (0, None),  # /arena_land_card [district] [count] [neon|royal|lagos_pop] · /arena land_card
+    'arena_rich_list_card': (0, None),  # /arena_rich_list_card [neon|royal|lagos_pop] · /arena rich_list_card
+    'arena_tournament_card': (0, None),  # /arena_tournament_card [neon|royal|lagos_pop] · /arena tournament_card
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -2819,6 +2880,8 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_DEPARTMENT_COMMANDS,
     *ARENA_LIFE_COMMANDS,
     *ARENA_EMPIRE_COMMANDS,
+    *ARENA_TOURNAMENT_COMMANDS,
+    *ARENA_CARD_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -5206,6 +5269,50 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_empire_bail [<member>|pardon <member>|jail <member> [hours]]· /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]',
                 "example": '/arena empire_bail',
                 "related": "/arena_empire · /arena"},
+    'arena_tournament': {"what": "This season's generated championship: field, bracket, pool, your place in it. Championship department, per-tenant (your group's own season); strangers may enter/back, room owner/admin force/cancel in-room, sparks on the canonical group ledger.",
+                "usage": '/arena_tournament· /arena tournament · /arena cup',
+                "example": '/arena tournament',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_enter': {"what": "Enter the championship (fee to the prize pool). Championship department, per-tenant; canonical ledger escrow.",
+                "usage": '/arena_tournament_enter· /arena cup_enter',
+                "example": '/arena cup_enter',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_withdraw': {"what": "Withdraw before seeding (fee refunded); forfeit after seeding. Championship department, per-tenant.",
+                "usage": '/arena_tournament_withdraw [forfeit]· /arena cup_withdraw',
+                "example": '/arena cup_withdraw',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_bet': {"what": "Back an entrant: champion futures or a match, parimutuel pool. Championship department, per-tenant; disclosed rake, exact settlement.",
+                "usage": '/arena_tournament_bet [<entrant> <amount> [match <id>]]· /arena cup_bet',
+                "example": '/arena cup_bet',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_tactic': {"what": "Pick your tactic for your next match. Championship department, per-tenant.",
+                "usage": '/arena_tournament_tactic <press|balance|counter|forfeit>· /arena cup_tactic press',
+                "example": '/arena cup_tactic press',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_bracket': {"what": "The full bracket with scores and backing pools. Championship department, per-tenant.",
+                "usage": '/arena_tournament_bracket· /arena cup_bracket',
+                "example": '/arena cup_bracket',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_honours': {"what": "Hall of fame, titles and your career record. Championship department, per-tenant.",
+                "usage": '/arena_tournament_honours· /arena cup_honours',
+                "example": '/arena cup_honours',
+                "related": "/arena_tournament · /arena"},
+    'arena_tournament_advance': {"what": "Play due rounds (owner/admin may force/cancel). Championship department, per-tenant.",
+                "usage": '/arena_tournament_advance [force|cancel]· /arena cup_advance',
+                "example": '/arena cup_advance',
+                "related": "/arena_tournament · /arena"},
+    'arena_land_card': {"what": "Land card: generated district card (plot map, scarcity, list-vs-you price, duty + bank-split disclosed) with buy/districts buttons. Card Atelier department, per-tenant (your group's own world); generated PNG card + buttons, numbered text always rides.",
+                "usage": '/arena_land_card [district] [count] [neon|royal|lagos_pop]· /arena land_card [district] [count] [neon|royal|lagos_pop]',
+                "example": '/arena land_card',
+                "related": "/arena_land_card · /arena_rich_list_card · /arena_tournament_card"},
+    'arena_rich_list_card': {"what": "Rich List card: generated leaderboard card (podium, badges, land, FX, movement) with Slots/Dice/Sportsbook buttons. Card Atelier department, per-tenant (your group's own world); generated PNG card + buttons, numbered text always rides.",
+                "usage": '/arena_rich_list_card [neon|royal|lagos_pop]· /arena rich_list_card [neon|royal|lagos_pop]',
+                "example": '/arena rich_list_card',
+                "related": "/arena_land_card · /arena_rich_list_card · /arena_tournament_card"},
+    'arena_tournament_card': {"what": "Tournament card: generated bracket card (rounds, winners, champion, prize pool); undecided matches say to play. Card Atelier department, per-tenant (your group's own world); generated PNG card + buttons, numbered text always rides.",
+                "usage": '/arena_tournament_card [neon|royal|lagos_pop]· /arena tournament_card [neon|royal|lagos_pop]',
+                "example": '/arena tournament_card',
+                "related": "/arena_land_card · /arena_rich_list_card · /arena_tournament_card"},
     'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
                 "usage": "/design [identity|card|audit|benchmark|preview] [season]",
                 "example": '/design',
@@ -8179,7 +8286,14 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
       'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
       'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
-      'arena_empire_bail',      ]),
+      'arena_empire_bail',
+      'arena_tournament', 'arena_tournament_enter',
+      'arena_tournament_withdraw', 'arena_tournament_bet',
+      'arena_tournament_tactic', 'arena_tournament_bracket',
+      'arena_tournament_honours', 'arena_tournament_advance',
+      'arena_land_card', 'arena_rich_list_card',
+      'arena_tournament_card',
+      ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
@@ -8512,6 +8626,17 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_empire_council': "Council of Six — /arena_empire_council",
     'arena_empire_decree': "Decrees — /arena_empire_decree",
     'arena_empire_bail': "Bail / pardon — /arena_empire_bail",
+    'arena_tournament': "Championship season: field, bracket, pool — /arena_tournament",
+    'arena_tournament_enter': "Enter the championship — /arena_tournament_enter",
+    'arena_tournament_withdraw': "Withdraw / forfeit — /arena_tournament_withdraw",
+    'arena_tournament_bet': "Back an entrant (parimutuel) — /arena_tournament_bet",
+    'arena_tournament_tactic': "Pick your match tactic — /arena_tournament_tactic",
+    'arena_tournament_bracket': "Championship bracket — /arena_tournament_bracket",
+    'arena_tournament_honours': "Hall of fame + career — /arena_tournament_honours",
+    'arena_tournament_advance': "Play due rounds — /arena_tournament_advance",
+    'arena_land_card': "Land card: district plot map, scarcity, your price — /arena_land_card",
+    'arena_rich_list_card': "Rich List card: podium leaderboard — /arena_rich_list_card",
+    'arena_tournament_card': "Tournament bracket card — /arena_tournament_card",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",

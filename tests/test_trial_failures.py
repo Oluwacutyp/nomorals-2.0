@@ -28,7 +28,11 @@ from nomorals.agents.trial import failures as trial
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    # Own namespace: clear_failures() materialises NM_HOME on disk,
+    # and several tests build their own vault/flow home at
+    # tmp_path / "home" — sharing the path made their mkdir raise
+    # FileExistsError (and would mix ledger files into vault homes).
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nm-home"))
     trial.clear_failures()
     yield
     trial.clear_failures()

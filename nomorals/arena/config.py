@@ -175,6 +175,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # validated by life_sim.resolve_life_policy at use; the key
     # set is pinned against DEFAULT_LIFE_POLICY by tests.
     "life_sim": {},
+    # Championship department policy overrides (wave 51
+    # wiring): validated/clamped by
+    # tournament.resolve_tournament_policy at use.
+    "tournament": {},
 }
 
 _EMPIRE_CAPS = {"work": 600, "hustle": 500, "heist": 3000,
