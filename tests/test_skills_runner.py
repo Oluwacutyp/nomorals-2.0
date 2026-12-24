@@ -47,8 +47,8 @@ class RunnerHarness(unittest.TestCase):
         # Real ToolRegistry, real dispatch path (call → capability check →
         # audit).  enforce=False keeps this offline unit test hermetic.
         self.tools = ToolRegistry(enforce=False)
-        self.tools.register("shout", _shout, capability="")
-        self.tools.register("wrap", _wrap, capability="")
+        self.tools.register("shout", _shout, capability="none", read_only=True)
+        self.tools.register("wrap", _wrap, capability="none", read_only=True)
         self.runner = SkillRunner(self.registry, self.tools,
                                   bench=self.bench, tickets=self.tickets)
 
@@ -84,7 +84,7 @@ class RunnerChainTests(RunnerHarness):
                          "ok")
 
     def test_step_without_wiring_gets_raw_input(self):
-        self.tools.register("echo", lambda **kw: {"got": kw}, capability="")
+        self.tools.register("echo", lambda **kw: {"got": kw}, capability="none", read_only=True)
         self.install({"name": "passthru", "version": "1.0.0",
                       "tools": ["echo"],
                       "output_schema": {"got": "dict"}})
@@ -94,7 +94,7 @@ class RunnerChainTests(RunnerHarness):
 
     def test_last_reference_threads_previous_output(self):
         self.tools.register("again", lambda shouted: {"twice": shouted * 2},
-                            capability="")
+                            capability="none", read_only=True)
         self.install({"name": "lastref", "version": "1.0.0",
                       "tools": ["shout", "again"],
                       "input_schema": {"text": "str"},
@@ -139,7 +139,7 @@ class RunnerChainTests(RunnerHarness):
         self.assertIsNotNone(result.ticket)
 
     def test_tool_exception_names_failing_step_and_inputs(self):
-        self.tools.register("boom", _boom, capability="")
+        self.tools.register("boom", _boom, capability="none", read_only=True)
         self.install({"name": "fragile", "version": "1.0.0",
                       "tools": ["shout", "boom"],
                       "input_schema": {"text": "str"},
@@ -179,17 +179,35 @@ class RunnerChainTests(RunnerHarness):
 
     def test_bench_records_success_and_failure(self):
         self.install(_chain_manifest())
-        self.runner.run("chain", {"text": "ok", "tag": "b"})
+        # Bench pollution guard: an input-validation failure never
+        # executed a step, so it is not a bench run.
         self.runner.run("chain", {"text": 42})
+        self.assertEqual(self.bench.score("chain")["runs"], 0)
+        self.runner.run("chain", {"text": "ok", "tag": "b"})
+        # An executed step failure IS a bench run.
+        self.tools.register("boom", _boom, capability="none",
+                            read_only=True)
+        self.install(_chain_manifest(
+            name="fragile", tools=["shout", "boom"],
+            wiring=[{"text": "$input.text"},
+                    {"text": "$0.shouted"}],
+            output_schema={}))
+        self.runner.run("fragile", {"text": "ok"})
+        # bench is per skill: chain success + fragile failure are
+        # separate ledgers; pin both, then the combined truth via
+        # a failing chain run is covered by fragile's rate.
+        self.assertEqual(self.bench.score("fragile")["runs"], 1)
+        self.assertAlmostEqual(
+            self.bench.score("fragile")["success_rate"], 0.0)
         score = self.bench.score("chain")
-        self.assertEqual(score["runs"], 2)
-        self.assertAlmostEqual(score["success_rate"], 0.5)
+        self.assertEqual(score["runs"], 1)
+        self.assertAlmostEqual(score["success_rate"], 1.0)
         self.assertGreaterEqual(score["avg_latency_ms"], 0.0)
 
     def test_version_pin_selects_chain(self):
         self.install(_chain_manifest())
         self.tools.register("quiet", lambda text: {"shouted": text.lower()},
-                            capability="")
+                            capability="none", read_only=True)
         v2 = dict(_chain_manifest(), version="2.0.0", tools=["quiet"],
                     wiring=[{"text": "$input.text"}])
         self.registry.install(v2)

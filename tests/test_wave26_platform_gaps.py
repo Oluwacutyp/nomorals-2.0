@@ -393,7 +393,7 @@ def test_parity_counts_after_wave26():
     # (partial 86 / gap 11); wave33 lifted the last 11, so the live
     # catalog now reads partial 97 / gap 0 (see
     # test_wave33_platform.py for the wave-33 assertion).
-    assert c["by_status"] == {"implemented": 72, "partial": 97, "gap": 0,
+    assert c["by_status"] == {"implemented": 82, "partial": 87, "gap": 0,
                               "platform-limited": 4, "unverified": 8}
     assert c["by_platform"]["whatsapp"]["gap"] == 0
     assert c["by_platform"]["telegram"]["gap"] == 0

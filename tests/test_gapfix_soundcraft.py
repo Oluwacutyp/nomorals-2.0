@@ -474,11 +474,26 @@ class ParityAttributionTests(unittest.TestCase):
         self.assertEqual(result["skipped"], 0)
 
     def test_attribution_verifies(self) -> None:
+        # Hermetic truth (craftlibs pattern): verified when the
+        # upstream clone is on disk, honestly skipped (named) when
+        # absent (isolated snapshot); devon lineage must exist
+        # either way (it rides in `failed`).
+        import tomllib
+
+        import nomorals.media.sound.attribution as _attr
         from nomorals.media.sound import verify_attribution
         result = verify_attribution()
         self.assertEqual(result["failed"], [])
-        self.assertEqual(result["skipped"], [])
-        self.assertGreater(result["verified"], 0)
+        data = tomllib.loads(
+            _attr._DEFAULT_PATH.read_text(encoding="utf-8"))
+        assets = data.get("assets", [])
+        self.assertGreater(len(assets), 0)
+        self.assertEqual(result["verified"] + len(result["skipped"]),
+                         len(assets))
+        for entry in result["skipped"]:
+            self.assertIn("upstream clone lacks", entry["reason"])
+        if _attr._CLONE.exists():
+            self.assertGreater(result["verified"], 0)
 
 
 class ToolTests(unittest.TestCase):
@@ -511,18 +526,31 @@ class ToolTests(unittest.TestCase):
     def test_tool_inspect_and_render(self) -> None:
         import tempfile
         registry = self._registry()
-        value = registry.call("soundcraft", action="inspect",
+        from nomorals.core.policy import CapabilitySet
+        grant = CapabilitySet.of("fs.read", "fs.write")
+        value = registry.call("soundcraft", capabilities=grant,
+                              action="inspect",
                               path=str(FIXTURES / "simple.scraft"))
         self.assertTrue(value.ok)
         self.assertEqual(value.value["tracks"], 2)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "bounce.wav"
-            result = registry.call("soundcraft", action="render",
+            result = registry.call("soundcraft", capabilities=grant,
+                                   action="render",
                                    path=str(FIXTURES / "simple.scraft"),
                                    out=str(out))
             self.assertTrue(result.ok)
             self.assertTrue(out.exists())
             self.assertGreater(result.value["peak"], 0.1)
+        # Narrowing pin: fs.read alone may inspect, never render.
+        read_only = CapabilitySet.of("fs.read")
+        self.assertTrue(registry.call(
+            "soundcraft", capabilities=read_only, action="inspect",
+            path=str(FIXTURES / "simple.scraft")).ok)
+        self.assertFalse(registry.call(
+            "soundcraft", capabilities=read_only, action="render",
+            path=str(FIXTURES / "simple.scraft"),
+            out=str(FIXTURES / "nope.wav")).ok)
 
 
 if __name__ == "__main__":

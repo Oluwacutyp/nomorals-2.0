@@ -22,8 +22,17 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ...core.errors import CapabilityDenied
+from .arbitrage import EnergyArbitrage, MarketSlot
 from .away import Command, CommandQueue, StateSync
-from .bridges import MultiAdmin, parity_report
+from .bridges import MultiAdmin, export_devices, parity_report
+from .matter_ha import (
+    FakeHATransport,
+    FakeMatterTransport,
+    HomeAssistantBridgeBackend,
+    MatterBridgeBackend,
+)
+from .patrol import SecurityPatrol
+from .tenants import HomeTenancy
 from .contract import HomeBackend
 from .energy import EnergyLedger
 from .energy_opt import DeferrableLoad, EnergyOptimizer, Slot
@@ -71,6 +80,15 @@ class HomeHub:
         self.optimizer = EnergyOptimizer()
         self.health = DeviceHealthMonitor(clock=self._clock)
         self.learner = RoutineLearner(clock=self._clock)
+        #: Wave 35 departments: away security patrol, energy
+        #: arbitrage, multi-home tenancy.  ``patrol_auto_respond``
+        #: is owner opt-in: confirmed-intrusion/hazard plans execute
+        #: through gated control only when the owner enabled it;
+        #: plans are data either way and never unlock anything.
+        self.patrol = SecurityPatrol(clock=self._clock)
+        self.patrol_auto_respond = False
+        self.arbitrage = EnergyArbitrage()
+        self.tenants = HomeTenancy(clock=self._clock)
         #: Sun-times feed (Wave 28): explicit provider wins, else the
         #: owner's NM_HOME_LATITUDE/LONGITUDE env, else None — a named
         #: absence, never a guessed location.
@@ -124,6 +142,26 @@ class HomeHub:
         principal = principal or Principal("owner", "owner")
         now = self._clock() if now is None else now
         record = self.registry.resolve(query)
+        # Wave 35 tenancy: an assigned device demands membership of
+        # its home (cross-home roles count for nothing).  Unassigned
+        # devices keep the legacy single-home behaviour.
+        tenancy = self.tenants.authorize(
+            principal, uid=record.uid, device_type=record.device_type,
+            room=record.room, action=action, now=now)
+        if tenancy["decision"] == "deny":
+            raise CapabilityDenied(
+                f"{principal.name} may not {action} {record.name}: "
+                f"{tenancy['reason']}",
+                details={"uid": record.uid, "action": action,
+                         "home": tenancy["home"],
+                         "reason": tenancy["reason"]})
+        if tenancy.get("scopes"):
+            # Owner-granted membership scopes feed the interlocks:
+            # a scoped tenant confirms, an unscoped one was denied
+            # above.  Scopes only ever come from the home owner.
+            principal = Principal(
+                principal.name, principal.role,
+                principal.scopes | frozenset(tenancy["scopes"]))
         decision = self.safety.evaluate(
             principal, uid=record.uid, device_type=record.device_type,
             action=action, mode=self.presence.mode(now=now),
@@ -331,7 +369,15 @@ class HomeHub:
             {"kind": "time", "at": local.strftime("%H:%M"),
              "weekday": local.weekday()}, now=now))
         health = self.device_health(now=now)
+        patrol_tick = self.patrol.tick(now=now)
+        if patrol_tick.get("expired_entry") \
+                and self.patrol_auto_respond:
+            patrol_tick["response"] = self._execute_patrol_plan(
+                patrol_tick["expired_entry"]["plan"])
+        expired_members = self.tenants.sweep_expired(now=now)
         return {"at": now, "local_time": local.strftime("%H:%M"),
+                "security_patrol": patrol_tick,
+                "expired_memberships": expired_members,
                 "mode": self.presence.mode(now=now),
                 "sun_refreshed": sun is not None,
                 "presence_transitions": transitions,
@@ -498,6 +544,122 @@ class HomeHub:
     def learned_suggestions(self) -> list[dict[str, Any]]:
         return self.learner.suggestions(now=self._clock())
 
+    # ── Wave 35: bridges / patrol / arbitrage / tenancy ─────────────
+    def attach_matter_bridge(self, transport: FakeMatterTransport
+                             ) -> MatterBridgeBackend:
+        """Attach a Matter fabric (fake transport) as a backend and
+        discover its nodes into the unified registry."""
+        backend = MatterBridgeBackend(transport, gate=self.gate)
+        self.add_backend(backend)
+        self.discover_all()
+        return backend
+
+    def attach_ha_bridge(self, transport: FakeHATransport
+                         ) -> HomeAssistantBridgeBackend:
+        """Attach a Home Assistant instance (fake transport) as a
+        backend and discover its entities into the registry."""
+        backend = HomeAssistantBridgeBackend(transport, gate=self.gate)
+        self.add_backend(backend)
+        self.discover_all()
+        return backend
+
+    def bridge_status(self) -> dict[str, Any]:
+        records = self._records()
+        return {"backends": sorted(self.backends),
+                "parity": parity_report(records),
+                "multi_admin": self.multi_admin.status()}
+
+    def bridge_export(self, ecosystem: str) -> dict[str, Any]:
+        return export_devices(self._records(), ecosystem)
+
+    def _execute_patrol_plan(self, plan: list[dict[str, Any]]
+                             ) -> list[dict[str, Any]]:
+        """Execute a patrol response plan through gated control.
+        Lights/snapshots/siren only — a plan step can never unlock
+        or open, whatever it claims."""
+        executed = []
+        verb_by_action = {"lights_on": ("light", "turn_on"),
+                          "snapshot": ("camera", "snapshot"),
+                          "siren": ("siren", "turn_on")}
+        for step in plan:
+            action = step.get("action", "")
+            if action == "notify":
+                executed.append({**step, "status": "notify"})
+                continue
+            target = verb_by_action.get(action)
+            if target is None:
+                executed.append({**step, "status": "skipped",
+                                 "reason": "not an executable "
+                                           "patrol action"})
+                continue
+            dtype, verb = target
+            for record in self.registry.by_type(dtype):
+                try:
+                    res = self.control(
+                        record.uid, verb,
+                        principal=Principal("patrol", "automation"),
+                        preauthorized=True)
+                    executed.append({"uid": record.uid, **step,
+                                     "status": res.get("status")})
+                except Exception as exc:
+                    executed.append(
+                        {"uid": record.uid, **step, "status": "error",
+                         "error": f"{type(exc).__name__}: {exc}"})
+        return executed
+
+    def ingest_security_event(self, kind: str, *, uid: str = "",
+                              room: str = "",
+                              execute: bool | None = None,
+                              now: float | None = None
+                              ) -> dict[str, Any]:
+        """One sensor event -> patrol classification; confirmed
+        intrusion/hazard plans execute only under owner opt-in
+        (``patrol_auto_respond``) or an explicit ``execute=True``."""
+        if uid and not room:
+            try:
+                room = self.registry.resolve(uid).room
+            except Exception:
+                pass
+        result = self.patrol.ingest_event(kind, uid=uid, room=room,
+                                          now=now)
+        should = self.patrol_auto_respond if execute is None \
+            else execute
+        if should and result["verdict"] in ("intrusion", "hazard"):
+            result["response"] = self._execute_patrol_plan(
+                result["plan"])
+        return result
+
+    def patrol_sweep(self, *, now: float | None = None
+                     ) -> dict[str, Any]:
+        return self.patrol.patrol_sweep(self._records(now), now=now)
+
+    def energy_arbitrage(self, *, slots: list[dict[str, Any]] | None
+                         = None, hours: float = 24.0,
+                         export_price: float | None = None,
+                         export_ratio: float = 0.5,
+                         **kw: Any) -> dict[str, Any]:
+        """Arbitrage plan over market slots; without explicit slots,
+        tariff slots are converted with the export price/ratio."""
+        if slots:
+            market = [MarketSlot(**s) if isinstance(s, dict) else s
+                      for s in slots]
+        else:
+            market = [MarketSlot.from_slot(
+                slot, export_price=export_price,
+                export_ratio=export_ratio)
+                for slot in self._optimizer_slots(None, hours)]
+        self.arbitrage.currency = self.energy.currency
+        return self.arbitrage.plan(market, **kw)
+
+    def create_home(self, name: str, *, owner: str,
+                    **kw: Any) -> dict[str, Any]:
+        return self.tenants.create_home(name, owner=owner, **kw)
+
+    def assign_device_to_home(self, query: str, home_id: str, *,
+                              by: str) -> dict[str, Any]:
+        record = self.registry.resolve(query)
+        return self.tenants.assign_device(record.uid, home_id, by=by)
+
     # ── status as data ───────────────────────────────────────────────
     def status(self, *, now: float | None = None) -> dict[str, Any]:
         now = self._clock() if now is None else now
@@ -521,4 +683,11 @@ class HomeHub:
             "away_plan": self.away_plan(now=now),
             "device_health": self.device_health(now=now),
             "learning": self.learner.status(now=now),
+            "security": self.patrol.status(now=now),
+            "tenancy": {"homes": len(self.tenants.status(now=now)
+                                     ["homes"]),
+                        "assigned_devices":
+                            self.tenants.status(now=now)
+                            ["assigned_devices"]},
+            "bridges": self.bridge_status(),
         }

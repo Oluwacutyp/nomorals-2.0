@@ -208,7 +208,10 @@ class MultiAdmin:
     def share(self, fabric: str, uids: list[str], *,
               ttl_s: float = 600.0, now: float | None = None) -> dict:
         now = self._clock() if now is None else now
-        code = secrets.token_urlsafe(12)
+        # Prefixed like confirm/invite tokens: a bare
+        # token_urlsafe can start with "-", which chat/CLI
+        # grammar parses as a flag (wave-32 sibling lesson).
+        code = "shr_" + secrets.token_urlsafe(12)
         self._shares[code] = {"fabric": fabric, "uids": sorted(set(uids)),
                               "expires": now + ttl_s, "redeemed": False}
         return {"code": code, "fabric": fabric,

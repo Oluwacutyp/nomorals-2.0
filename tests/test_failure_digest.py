@@ -14,7 +14,9 @@ from nomorals.cognition.failure_digest import (
 from nomorals.cognition.living_learning import extract_lessons
 from nomorals.storage.db import Database
 
-NOW = time.time()
+from tests.frozen_clock import MIDDAY_TS
+
+NOW = MIDDAY_TS  # frozen ruler; production judged via now=NOW
 
 
 def _db(tmp_path):
@@ -218,7 +220,7 @@ def test_context_and_strong_only(tmp_path):
     assert d["empty"] is True  # no failures, honestly
     assert "no failures journaled yet" in d["text"]
     assert "strong" in d["text"]
-    assert time.time() > 0  # NOW is a fixed past ruler, by design
+    assert NOW > 0  # NOW is a fixed past ruler, by design
 
 
 def test_studio_departments_and_pipeline_structure(tmp_path):

@@ -86,6 +86,16 @@ def register(registry: Any) -> None:
             "to write>."
         ),
         capability=Capability.FS_WRITE,
+        # Per-action narrowing (show.py pattern): status/list are
+        # pure reads of session state; start/stop/tick/stage mutate
+        # only in-memory session state; export/render write files
+        # and keep the fs.write maximum. Unknown actions fall
+        # through to the maximum, so a typo is refused by the
+        # capability gate before dispatch (never silently run).
+        action_capabilities={
+            "status": Capability.FS_READ,
+            "list": Capability.FS_READ,
+        },
     )
     def cloudcam_tool(action: str = "status",
                       sources: list[str] | None = None,

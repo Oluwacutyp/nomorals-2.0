@@ -9,10 +9,14 @@ Telegram Bot API, or Discord's REST API; nothing here imports a
 platform SDK, opens a socket, or holds a credential value (secret
 *references* only, and recorded calls redact secret-shaped keys).
 
-Honesty contract (wave 25 parity catalog): code in this package is
-code-side evidence only.  It is NOT wired into the live adapters and
-NOT live-proofed, so catalog rows it lifts land on ``partial``, never
-``implemented``, until an adapter leg + live proof exist.
+Honesty contract (wave 25 parity catalog, wave-35 audit rule):
+code in this package is code-side evidence only and NOT
+live-proofed.  A row lands on ``partial`` while any native leg is
+missing, recognition-only, or a labelled Devon equivalent.  It may
+land on ``implemented`` -- the catalog's "code path exists" -- only
+when the native feature is code-complete on both legs that exist
+for it, in the platform's own wire shape, wired over the
+transport-seams pool; live proof stays named in the remedy.
 """
 from __future__ import annotations
 

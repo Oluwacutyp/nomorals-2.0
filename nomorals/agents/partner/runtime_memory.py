@@ -969,7 +969,15 @@ class RuntimeMemoryMixin:
         from ...planning.graph import WorldGraph, control_graph
         g = getattr(self, "_world_graph", None)
         if g is None:
-            g = WorldGraph()
+            # Same home anchoring as runtime_reach._world_graph:
+            # never the process-global NM_HOME when this runtime
+            # has its own home (tenant/test isolation).
+            from pathlib import Path
+
+            home = getattr(getattr(getattr(self, "context", None),
+                                   "settings", None), "home_path", None)
+            g = (WorldGraph(str(Path(home) / "planning" / "world_graph.db"))
+                 if home else WorldGraph())
             self._world_graph = g
         return control_graph(tail or "", graph=g)
 

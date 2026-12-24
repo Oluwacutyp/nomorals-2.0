@@ -841,7 +841,19 @@ def wa_gap_bridge_cmd(method: str,
             cmd["audience"] = list(p["audience"])
         if p.get("compose_plan"):
             cmd["compose_plan"] = p["compose_plan"]
+        # Wave-35 voice status: ptt/media_kind/duration ride along so
+        # the bridge never guesses voice-ness from the extension.
+        for key in ("media_kind", "ptt", "duration_s"):
+            if p.get(key) is not None:
+                cmd[key] = p[key]
         return cmd
+    # Wave-35 invite-link lifecycle rides the bridges' real admin
+    # verbs (whatsapp.py group_info/group_revoke_invite/group_join_link).
+    if method in ("wa.group_info", "wa.group_revoke_invite"):
+        return {"cmd": method[3:], "chat": chat}
+    if method == "wa.group_join_link":
+        return {"cmd": "group_join_link",
+                "code": str(p.get("code") or "")}
     if method == "wa.send_media_annotated":
         return {"cmd": "send_media", "chat": chat,
                 "path": str(p.get("path") or ""),
@@ -1652,6 +1664,62 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               ("POST /channels/{id}/messages",),
               live_owed="live Clyde intake recognition; Devon "
                         "replies stay Devon-labelled"),
+    # Wave-35 rows (platform_gaps/top_partial.py): top partials whose
+    # native leg is code-complete both sides -> implemented (code
+    # path exists, wired over this pool); live proof still owed.
+    GapWiring("wa.status_voice", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.status_send",),
+              status="implemented",
+              live_owed="voice status_send render proof on both "
+                        "bridges"),
+    GapWiring("wa.invite_links", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"),
+              ("wa.group_info", "wa.group_revoke_invite",
+               "wa.group_join_link"),
+              status="implemented",
+              live_owed="group_info/revoke/join proof on both "
+                        "bridges"),
+    GapWiring("tg.dice", "telegram", ("tg-bot",), ("sendDice",),
+              status="implemented",
+              live_owed="sendDice live value read-back"),
+    GapWiring("tg.spoiler", "telegram", ("tg-bot",),
+              ("sendMessage", "sendPhoto", "sendVideo",
+               "sendAnimation"),
+              status="implemented",
+              live_owed="spoiler entity + has_spoiler rendering"),
+    GapWiring("tg.mini_apps", "telegram", ("tg-bot",),
+              ("sendMessage", "setChatMenuButton",
+               "answerWebAppQuery"),
+              status="implemented",
+              live_owed="web_app button + initData round-trip from "
+                        "a hosted Devon page"),
+    GapWiring("tg.webhook_polling", "telegram", ("tg-bot",),
+              ("setWebhook", "deleteWebhook", "getWebhookInfo"),
+              status="implemented",
+              live_owed="webhook delivery against a hosted endpoint "
+                        "(secret header + drop-pending)"),
+    GapWiring("dc.embeds", "discord", ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              status="implemented",
+              live_owed="embed send/render proof on the bot route"),
+    GapWiring("dc.polls", "discord", ("discord-bot",),
+              ("POST /channels/{id}/messages",
+               "POST /channels/{id}/messages/{id}/polls/expire",
+               "GET /channels/{id}/messages/{id}/polls/{id}/voters"),
+              status="implemented",
+              live_owed="poll create/vote/expire in a live guild"),
+    GapWiring("dc.threads", "discord", ("discord-bot",),
+              ("POST /channels/{id}/threads",
+               "POST /channels/{id}/messages/{id}/threads",
+               "PATCH /channels/{id}",
+               "PUT /channels/{id}/thread-members/@me"),
+              status="implemented",
+              live_owed="thread create/archive/lock in a live guild"),
+    GapWiring("dc.voice_messages", "discord", ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              status="implemented",
+              live_owed="voice-message send/playback on the bot "
+                        "route"),
 )
 
 
@@ -1672,6 +1740,9 @@ class GapServices:
     whatsapp_remaining: Any = None  # wave-33 last-11 departments
     telegram_remaining: Any = None
     discord_remaining: Any = None
+    whatsapp_top: Any = None        # wave-35 partial->implemented
+    telegram_top: Any = None
+    discord_top: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1707,9 +1778,12 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                                   TelegramExtendedGapService,
                                   TelegramGapService,
                                   TelegramRemainingGapService,
+                                  DiscordTopService,
+                                  TelegramTopService,
                                   WhatsAppExtendedGapService,
                                   WhatsAppGapService,
-                                  WhatsAppRemainingGapService)
+                                  WhatsAppRemainingGapService,
+                                  WhatsAppTopService)
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -1761,6 +1835,20 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
             bot_username=cfg.tg_bot_username)
             if "telegram" in present else None),
         discord_remaining=(DiscordRemainingGapService(
+            pool.gap_transport("discord"),
+            application_id=cfg.discord_application_id,
+            bot_token_ref=(cfg.secret_refs["discord-bot"].ref
+                           if "discord-bot" in cfg.secret_refs
+                           else ""))
+            if "discord" in present else None),
+        whatsapp_top=(WhatsAppTopService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_top=(TelegramTopService(
+            pool.gap_transport("telegram"),
+            bot_username=cfg.tg_bot_username)
+            if "telegram" in present else None),
+        discord_top=(DiscordTopService(
             pool.gap_transport("discord"),
             application_id=cfg.discord_application_id,
             bot_token_ref=(cfg.secret_refs["discord-bot"].ref

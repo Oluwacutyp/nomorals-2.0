@@ -24,7 +24,7 @@ MISSION = "adversarial_group_economy_moderation"
 def test_economy_moderation_mission_registered_and_daily():
     assert WAVE24_MISSIONS == (MISSION,)
     assert set(WAVE24_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 19
+    assert len(MISSIONS) == 21
     # Daily ladder runs MISSIONS when no subset is named, so the
     # new mission is in the daily run by construction.
     default = inspect.signature(run_ladder).parameters[

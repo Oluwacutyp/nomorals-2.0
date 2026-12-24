@@ -529,7 +529,7 @@ def test_flag_command_confirm_flow(tmp_path):
     msg = _Msg(chat=_Chat(key=A), sender_id="99")
     out = rt._control_flag("@ada scam took deposits", msg)
     text = getattr(out, "text", out)
-    assert "Flag proposal" in text
+    assert "𝔽𝕃𝔸𝔾 ℙℝ𝕆ℙ𝕆𝕊𝔸𝕃" in text  # themed header
     # nothing recorded yet
     assert surface.reputation.stats()["live"] == 0
     buttons = getattr(out, "buttons", None) or []

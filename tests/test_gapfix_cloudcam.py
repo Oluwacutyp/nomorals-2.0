@@ -55,6 +55,7 @@ from nomorals.media.cloudcam.stage import (
     placeholder_grid,
     stage_frame,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -85,7 +86,11 @@ def _err(outcome) -> str:
 
 
 def _tool(registry, **kwargs):
-    outcome = registry.call("cloudcam", **kwargs)
+    # Owner-shaped grant: export/render genuinely write files
+    # (fs.write maximum); a bare registry is deny-closed.
+    outcome = registry.call(
+        "cloudcam", capabilities=CapabilitySet.of("fs.read", "fs.write"),
+        **kwargs)
     if getattr(outcome, "ok", False):
         return outcome.value
     raise AssertionError(
@@ -625,14 +630,26 @@ def test_tool_status_list_start_tick_stop(tmp_path):
     stopped = _tool(registry, action="stop", node="demo")
     assert stopped["ok"] is True
     assert stopped["running"] is False
+    # Per-action narrowing: an fs.read-only grant may read
+    # status/list but must not export (fs.write maximum).
+    read_only = CapabilitySet.of("fs.read")
+    assert registry.call("cloudcam", capabilities=read_only,
+                         action="list").ok
+    assert registry.call("cloudcam", capabilities=read_only,
+                         action="status", node="demo").ok
+    denied = registry.call("cloudcam", capabilities=read_only,
+                           action="export", node="demo",
+                           output=str(tmp_path / "nope.ply"))
+    assert not denied.ok
+    assert "fs.write" in _err(denied)
 
 
 def test_tool_unknown_action_and_missing_session(tmp_path):
     registry = _registry(tmp_path)
-    bad = registry.call("cloudcam", action="teleport")
+    bad = registry.call("cloudcam", capabilities=CapabilitySet.of("fs.read", "fs.write"), action="teleport")
     assert not bad.ok
     assert "unknown cloudcam action" in _err(bad)
-    missing = registry.call("cloudcam", action="tick", node="ghost")
+    missing = registry.call("cloudcam", capabilities=CapabilitySet.of("fs.read", "fs.write"), action="tick", node="ghost")
     assert not missing.ok
     assert "no cloudcam session" in _err(missing)
 
@@ -670,8 +687,10 @@ def test_tool_export_and_render_with_file_source(tmp_path):
 def test_tool_export_refuses_without_a_frame(tmp_path):
     registry = _registry(tmp_path)
     _tool(registry, action="start", node="empty")
-    missing = registry.call("cloudcam", action="export", node="empty",
-                            output=str(tmp_path / "x.ply"))
+    missing = registry.call(
+        "cloudcam", capabilities=CapabilitySet.of("fs.read", "fs.write"),
+        action="export", node="empty",
+        output=str(tmp_path / "x.ply"))
     assert not missing.ok
     assert "has staged no frame yet" in _err(missing)
     _tool(registry, action="stop", node="empty")

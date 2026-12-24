@@ -26,8 +26,15 @@ effect recognition/equivalent, quests/orbs ledger, Family Center
 guidance, Clyde recognition/Devon routing), with ``RADAR_WATCH``
 naming the radar watch + live proof owed per row.
 
-Nothing here is live-proofed; the parity catalog marks these rows
-``partial`` until that leg lands.
+Wave 35 adds ``top_partial``: the top ten partial rows whose native
+leg is code-completable on both sides (voice status, invite links;
+dice, spoiler, Mini Apps, webhook; embeds, polls, threads, voice
+messages), promoted to ``implemented`` under the catalog's own
+definition (code path exists, wired over the pool); live proof
+stays named per row.  Equivalent/recognition/guidance rows stay
+``partial`` however complete the Devon side is.
+
+Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
 from .discord_bot import (CHANNEL_TYPES, PERMISSIONS, CommandOption,
@@ -58,6 +65,12 @@ from .remaining import (FAMILY_CENTER_CHECKS, PASSPORT_SCOPES,
                         parse_message_effect, parse_monoforum_chat,
                         parse_passport_data, parse_quest_payload,
                         parse_voice_chat_event, parse_voice_stage_channel)
+from .top_partial import (PROMOTED_FEATURES, DiscordTopService,
+                          Embed, TelegramTopService,
+                          WhatsAppTopService, parse_dice, parse_embed,
+                          parse_invite_code, parse_poll, parse_thread,
+                          parse_voice_message, parse_voice_status,
+                          verify_webapp_init_data)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

@@ -443,10 +443,14 @@ def test_gap_services_wired_over_fake_pool_top_rows():
     # DC: slash sync + components-capable route object
     dc.register_command(SlashCommand("ping", "Ping"))
     assert dc.sync_commands()["synced"] == 1
-    # Everything rode fake transports; wiring stays partial.
+    # Everything rode fake transports; wiring partial except the
+    # wave-35 top-10 implemented rows.
     assert all(t.kind == "fake"
                for t in services.pool.transports.values())
-    assert {w.status for w in services.wiring} == {"partial"}
+    assert {w.status for w in services.wiring} == \
+        {"partial", "implemented"}
+    assert sum(w.status == "implemented"
+               for w in services.wiring) == 10
     assert len(GAP_WIRING) >= 24
     methods = [c.verb for t in services.pool.transports.values()
                for c in t.calls]

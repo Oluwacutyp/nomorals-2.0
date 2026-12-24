@@ -259,10 +259,16 @@ class _Adapter:
     configurable bot status let the runtime's claim probe run;
     ``admin_ids`` are the human admins."""
 
-    def __init__(self, admin_ids=(), bot_status="administrator"):
+    def __init__(self, admin_ids=(), bot_status="administrator",
+                 bot_id=4242):
         self.calls = []
         self.admin_ids = set(admin_ids)
-        self._bot_id = 4242
+        # Only a BOT session's adapter carries _bot_id; the owner's
+        # userbot adapter does not (runtime_group._probe_bot_claim).
+        # Stamping it on the userbot made the probe verify the
+        # "bot" as admin in unclaimed rooms and claim them.
+        if bot_id is not None:
+            self._bot_id = bot_id
         self.bot_status = bot_status
 
     def admin_delete(self, chat, message_id):
@@ -282,7 +288,7 @@ class _Adapter:
         return {"ok": True}
 
     def admin_member(self, chat, user_id):
-        if str(user_id) == str(self._bot_id):
+        if str(user_id) == str(getattr(self, "_bot_id", None)):
             status = self.bot_status
         elif str(user_id) in self.admin_ids:
             status = "administrator"
@@ -322,6 +328,8 @@ class _Runtime(RuntimeGroupMixin, RuntimeGamesMixin):
 
 
 def _rig(tmp_path, platform="telegram", key=USER_KEY, **kw):
+    if platform not in ("telegram-bot", "telegram-personal"):
+        kw.setdefault("bot_id", None)
     adapter = _Adapter(**kw)
     rt = _Runtime(tmp_path, {platform: adapter},
                   operators={"99"})

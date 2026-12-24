@@ -45,8 +45,8 @@ def test_durable_inbox_dedupe_replay_after_crash(tmp_path):
         seen = []
         assert rt2.replay_pending(
             lambda m: seen.append(m.text) or "ok") == 1
-        deadline = time.time() + 5
-        while not seen and time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while not seen and time.monotonic() < deadline:
             time.sleep(0.01)
         assert seen == ["replay me"]
         assert rt2.inbox.stats()["by_status"].get("done") == 2

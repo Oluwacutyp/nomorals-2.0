@@ -565,7 +565,7 @@ def test_catalog_counts_after_wave32():
     # wave32: partial 65->86, gap 32->11 (21 gaps lifted).
     # Wave33 lifted the last 11, so the live catalog now reads
     # partial 97 / gap 0 (see test_wave33_platform.py).
-    assert c["by_status"] == {"implemented": 72, "partial": 97,
+    assert c["by_status"] == {"implemented": 82, "partial": 87,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 8}
     assert c["by_platform"]["whatsapp"]["gap"] == 0
@@ -597,7 +597,7 @@ def test_gap_wiring_covers_wave32_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert UPGRADED <= set(wiring)
     # 24 wave-26/27 + 21 wave-32 + 11 wave-33
-    assert len(GAP_WIRING) == 56
+    assert len(GAP_WIRING) == 66  # +10 wave-35 implemented
     for fid in UPGRADED:
         assert wiring[fid].status == "partial"
         assert wiring[fid].live_owed

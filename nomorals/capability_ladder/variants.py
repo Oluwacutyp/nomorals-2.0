@@ -890,6 +890,115 @@ def design_fun_variant(seed: int) -> dict[str, Any]:
     }
 
 
+def multi_tenant_living_adversarial_variant(seed: int) -> dict[str, Any]:
+    """Wave 35: multi-tenant living world under adversarial load.
+
+    Harder than wave 28 (2 tenants) and wave 31 (2-tenant season):
+    FOUR tenants at one instant on four clocks, including a
+    sanitizer-collision pair (``telegram:group.<n>`` vs
+    ``telegram:group_<n>`` -- one naive filename stem) that must
+    never merge, the same hero/voter ids in every tenant with a
+    different purse in each, an outsider who is a citizen in one
+    tenant voting in another, member/system-owner config attacks,
+    a concurrent same-op check-in storm, op_id reuse across
+    operations and across tenants, referendums that bend one
+    tenant's tax only, a budget-2 tick batch that must not starve
+    the deferred pair, duplicate/concurrent tick storms, and a
+    restart that must remember every tenant, purse and claimed
+    slot.  Held-out = seed + HELDOUT_OFFSET, as always."""
+    rng = random.Random(seed ^ 0x35A)
+    names = rng.sample(_CODENAMES, 5)
+    collision_n = rng.randint(10000, 99999)
+    fund = rng.randint(4000, 6000)
+    return {
+        "mission": "multi_tenant_living_world_adversarial",
+        "seed": seed,
+        "tenant_a": f"whatsapp:arena-{names[0]}-{rng.randint(100, 999)}",
+        "tenant_b": f"telegram:arena-{names[1]}-{rng.randint(100, 999)}",
+        # Sanitizer-collision pair: '.' vs '_' collapse to one stem
+        # under naive sanitization; they are two different groups.
+        "tenant_c": f"telegram:group.{collision_n}",
+        "tenant_d": f"telegram:group_{collision_n}",
+        "preset_a": "septorch_wat", "timezone_a": "Africa/Lagos",
+        "day_window_a": ["06:00", "23:00"],
+        "night_window_a": ["23:00", "06:00"], "region_a": "Lagos",
+        "preset_b": "tokyo", "timezone_b": "Asia/Tokyo",
+        "day_window_b": ["07:00", "21:00"],
+        "night_window_b": ["21:00", "05:00"], "region_b": "Shinjuku",
+        "preset_c": "london", "timezone_c": "Europe/London",
+        "day_window_c": ["07:00", "19:00"],
+        "night_window_c": ["19:00", "03:00"], "region_c": "North",
+        "preset_d": "new_york", "timezone_d": "America/New_York",
+        "day_window_d": ["06:00", "22:00"],
+        "night_window_d": ["22:00", "06:00"], "region_d": "Manhattan",
+        "hero": f"hero-{names[2]}",
+        "voter2": f"voter-{names[3]}",
+        "voter3": f"citizen-{names[4]}",
+        "outsider": f"outsider-{rng.choice(_CODENAMES)}",
+        "stranger": f"stranger-{rng.choice(_CODENAMES)}",
+        # 2026-01-05 12:00 UTC + seeded whole days (January: every
+        # preset zone is on standard time, phases are stable).
+        "t0": 1_767_614_400.0 + rng.randint(0, 6) * 86400,
+        "fund_a": fund, "fund_b": fund + rng.randint(101, 399),
+        "fund_c": fund + rng.randint(401, 699),
+        "fund_d": fund + rng.randint(701, 999),
+        "tax_rate_new": rng.choice([9, 12, 15, 18]),
+        "tax_rate_failed": rng.choice([20, 25]),
+        "living_days": rng.randint(5, 7),
+        "storm_threads": 8,
+    }
+
+
+def home_away_failure_variant(seed: int) -> dict[str, Any]:
+    """Wave 35: home/away automation under cascading failure.
+
+    Harder than wave 28's single-hub safety/energy slice: a dead
+    backend at discovery, a jammed local route with a cloud route
+    behind the owner gate, adversarial geofence fixes (uncertain
+    accuracy circle, stale fix, future/clock-skew fix, teleport
+    jump held for confirmation, dwell, approach ring), an away
+    plan that partially fails and must verify per step while
+    protecting the fridge, smoke-hazard egress, an offline queue
+    whose stale unlock expires and whose lamp command dead-letters
+    after the owner revokes the gate mid-queue, a same-version
+    state-sync conflict, expiring/revoked multi-admin share codes,
+    and a deferrable load the optimizer must move out of peak
+    while demand response sheds the heater, never the fridge."""
+    rng = random.Random(seed ^ 0x35B)
+    rooms = rng.sample(["Kitchen", "Hall", "Bedroom", "Lounge",
+                        "Utility", "Garage", "Entry"], 5)
+    city, lat, lon = rng.choice([
+        ("Lagos", 6.5244, 3.3792), ("London", 51.5074, -0.1278),
+        ("New York", 40.7128, -74.0060),
+        ("Nairobi", -1.2921, 36.8219)])
+    return {
+        "mission": "home_away_automation_failure",
+        "seed": seed,
+        "owner": f"owner-{rng.choice(_CODENAMES)}",
+        "member": f"member-{rng.choice(_CODENAMES)}",
+        "guest": f"guest-{rng.choice(_CODENAMES)}",
+        "lamp_name": f"{rooms[0]} Lamp", "lamp_room": rooms[0],
+        "lock_name": f"{rooms[1]} Lock", "lock_room": rooms[1],
+        "garage_name": f"{rooms[4]} Garage", "garage_room": rooms[4],
+        "thermo_name": f"{rooms[1]} Thermostat",
+        "fridge_name": f"{rooms[0]} Fridge",
+        "heater_name": f"{rooms[2]} Heater",
+        "heater_room": rooms[2],
+        "serial": f"SN{rng.randint(100000, 999999)}",
+        "t0": 1_767_614_400.0 + rng.randint(0, 3600),
+        "city": city, "lat": lat, "lon": lon,
+        "radius_m": rng.choice([150, 200, 250]),
+        "heater_w": rng.choice([1200, 1500, 1800, 2000]),
+        "fridge_w": rng.choice([100, 150, 200]),
+        "lamp_w": rng.choice([6, 8, 9]),
+        "peak_rate": rng.choice([0.32, 0.40, 0.45]),
+        "offpeak_rate": rng.choice([0.08, 0.10, 0.12]),
+        "washer_w": rng.choice([1500, 2000, 2500]),
+        "share_ttl_s": rng.choice([300, 600, 900]),
+        "shed_target_w": rng.choice([800, 1000]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -910,6 +1019,9 @@ VARIANT_BUILDERS = {
     "home_automation_safety_energy": home_automation_variant,
     "arena_full_season_living_world": arena_full_season_variant,
     "design_fun_themed_generative": design_fun_variant,
+    "multi_tenant_living_world_adversarial":
+        multi_tenant_living_adversarial_variant,
+    "home_away_automation_failure": home_away_failure_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -949,3 +1061,13 @@ WAVE31_MISSIONS = ("arena_full_season_living_world",)
 #: identities + rich cards + engineered delight vs the
 #: Septorch/LagosLife/SilentTech aesthetics benchmark).
 WAVE34_MISSIONS = ("design_fun_themed_generative",)
+
+#: Wave-35 missions (harder adversarial combinations: four-tenant
+#: living world with a sanitizer-collision pair, cross-tenant
+#: citizen/config attacks, concurrent exactly-once money/tick and
+#: restart durability; home/away cascading failure: dead backend,
+#: jammed route behind the owner gate, adversarial geofence fixes,
+#: away-plan partial verify, hazard egress, offline queue vs gate
+#: revocation, sync conflict, share expiry, optimizer/demand).
+WAVE35_MISSIONS = ("multi_tenant_living_world_adversarial",
+                   "home_away_automation_failure")

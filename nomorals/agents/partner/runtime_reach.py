@@ -4930,9 +4930,18 @@ class RuntimeReachMixin:
         """
         g = getattr(self, "_commitment_world_graph", None)
         if g is None:
+            from pathlib import Path
+
             from ...planning.graph import WorldGraph
 
-            g = WorldGraph()
+            # Anchor at THIS runtime's home (like _decisions_journal):
+            # a bare WorldGraph() resolves through the process-global
+            # NM_HOME, leaking nodes across tenants/tests sharing a
+            # process — duplicate labels then read as ambiguous.
+            home = getattr(getattr(getattr(self, "context", None),
+                                   "settings", None), "home_path", None)
+            g = (WorldGraph(str(Path(home) / "planning" / "world_graph.db"))
+                 if home else WorldGraph())
             self._commitment_world_graph = g
         return g
 

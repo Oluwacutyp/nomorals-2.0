@@ -448,8 +448,17 @@ def test_unwatch_detaches_and_second_call_empty(tmp_path):
 # -- /browser takeover <session> ----------------------------------------------
 
 def _takeover_self(mgr, notifies):
+    # The verb consults the user-session store first (owner taking
+    # back a handed-over tab); give the double a REAL empty store
+    # on a temp dir so that lane is exercised, not stubbed away.
+    import tempfile
+
+    from nomorals.browser.user_sessions import UserSessionStore
+
+    store = UserSessionStore(tempfile.mkdtemp(prefix="nm-vb-store-"))
     self = SimpleNamespace(
         _is_operator=lambda msg: True,
+        _user_session_store=lambda: store,
         _takeover_manager=lambda: mgr,
         _takeover_notifier=lambda: (lambda text, url: notifies.append(
             (text, url))))
@@ -490,14 +499,15 @@ def test_takeover_session_http_tab_refused():
 def test_takeover_session_issues_grant_and_parks_job(tmp_path):
     calls = []
     svc, tab = _rendered_service(name="browser-run-br-tk2")
-    cfg = TakeoverConfig(poll_s=0.05, wait_timeout_s=30)
+    cfg = TakeoverConfig(poll_s=0.05, wait_timeout_s=30,
+                         no_public_base="warn")  # loopback link, warned
     mgr = TakeoverManager(cfg, data_dir=tmp_path / "takeover")
     notifies = []
     self = _takeover_self(mgr, notifies)
     with registered(svc, pause=lambda: calls.append("pause") or True,
                     resume=lambda: calls.append("resume") or True):
         out = _takeover_verb(self, "browser-run-br-tk2")
-    assert out.startswith("takeover open: http://127.0.0.1:")
+    assert "takeover open: http://127.0.0.1:" in out
     assert "Devon parked the run at its next step" in out
     assert calls == ["pause"]
     assert len(mgr.active_grants()) == 1
@@ -514,19 +524,21 @@ def test_takeover_session_issues_grant_and_parks_job(tmp_path):
 
 def test_takeover_session_already_active(tmp_path):
     svc, _tab = _rendered_service(name="browser-run-br-tk3")
-    mgr = TakeoverManager(TakeoverConfig(poll_s=0.05),
+    mgr = TakeoverManager(TakeoverConfig(poll_s=0.05,
+                                               no_public_base="warn"),
                           data_dir=tmp_path / "takeover")
     self = _takeover_self(mgr, [])
     with registered(svc):
         first = _takeover_verb(self, "browser-run-br-tk3")
         second = _takeover_verb(self, "browser-run-br-tk3")
-    assert first.startswith("takeover open: http://")
+    assert "takeover open: http://" in first
     assert "already active" in second
     assert "expires in" in second
 
 
 def test_hand_back_closes_grant_and_is_idempotent(tmp_path):
-    mgr = TakeoverManager(TakeoverConfig(), data_dir=tmp_path / "takeover")
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"),
+                          data_dir=tmp_path / "takeover")
     tab = FakeRenderedTab()
     grant = mgr.request_takeover(
         session_id="s-handback", url=tab.url, task_label="t",
@@ -559,7 +571,8 @@ def test_browser_watch_tool_list_takeover_status(tmp_path):
     from nomorals.tools.registry import ToolRegistry
 
     svc, _tab = _rendered_service(name="browser-run-br-tool")
-    settings = NS(resolve=lambda p: str(tmp_path / p))
+    settings = NS(resolve=lambda p: str(tmp_path / p),
+                  takeover=NS(no_public_base="warn"))
     registry = ToolRegistry(NS(settings=settings))
     registry.register_builtins()
     tool = registry.get("browser_watch")
@@ -633,7 +646,7 @@ def test_sessions_module_is_stdlib_only():
     # stdlib + the one core logging import the browser layer already
     # uses; nothing from agents/ or tools/ (browser/ is L4).
     assert imports <= {"__future__", "threading", "weakref", "typing",
-                       "core"}, imports
+                       "concurrent", "core"}, imports
     text = Path(sess_mod.__file__).read_text()
     assert "from ..tools" not in text
     assert "from ...agents" not in text

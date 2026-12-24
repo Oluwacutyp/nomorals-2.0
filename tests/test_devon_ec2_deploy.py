@@ -78,7 +78,10 @@ def test_env_template_covers_grepped_nm_keys():
         except OSError:
             continue
     # Drop test-only / prefix fragments the grep catches.
-    found = {k for k in found if k not in {"NM_FOO_BAR", "NM_HUB_", "NM_RUNTIME_"} and not k.startswith("NM_CHAT_TELEGRAM_BOT_TOKEN")}
+    # NM_GOLDENSWING_* configures a different product's integration;
+    # this template is Devon ONLY (see header) and must not
+    # reference it — those keys are deliberately excluded.
+    found = {k for k in found if k not in {"NM_FOO_BAR", "NM_HUB_", "NM_RUNTIME_"} and not k.startswith("NM_CHAT_TELEGRAM_BOT_TOKEN") and not k.startswith("NM_GOLDENSWING_")}
     tmpl = _text(TEMPLATE)
     missing = sorted(k for k in found if k not in tmpl)
     assert not missing, f"template missing grepped NM_ keys: {missing[:20]}"

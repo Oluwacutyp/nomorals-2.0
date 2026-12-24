@@ -405,8 +405,9 @@ def test_persona_sticker_over_injected_bridge():
 def test_catalog_counts_after_wave33():
     c = counts()
     assert c["total"] == 181
-    # before: partial 86, gap 11 -> last 11 lifted to partial
-    assert c["by_status"] == {"implemented": 72, "partial": 97,
+    # before: partial 86, gap 11 -> last 11 lifted to partial;
+    # wave35 promoted top 10 partial -> implemented (82/87)
+    assert c["by_status"] == {"implemented": 82, "partial": 87,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 8}
     for platform in ("whatsapp", "telegram", "discord"):
@@ -438,7 +439,7 @@ def test_partial_rows_still_emit_radar_signals():
 def test_gap_wiring_covers_wave33_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert set(REMAINING_FEATURES) <= set(wiring)
-    assert len(GAP_WIRING) == 56  # 24 + 21 wave-32 + 11 wave-33
+    assert len(GAP_WIRING) == 66  # +10 wave-35 implemented  # 24 + 21 wave-32 + 11 wave-33
     for fid in REMAINING_FEATURES:
         assert wiring[fid].status == "partial"
         assert wiring[fid].live_owed

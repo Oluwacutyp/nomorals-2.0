@@ -1,6 +1,6 @@
 """Capability ladder: vertical mission proof, not score theatre.
 
-Nineteen unsupervised missions Devon must complete end-to-end --
+Twenty-one unsupervised missions Devon must complete end-to-end --
 research-build-test, multi-group ops, self-improve own module,
 long-horizon recovery, wave-19's harder combinations (novel-fault
 anticipation/heal, multi-tenant stranger onboarding,
@@ -33,7 +33,14 @@ generated living events over one canonical economy in two tenants,
 exactly-once tick + department command hub), and wave-34's
 (design/fun: rotating themed generative identities, rich cards,
 platform parity, WCAG contrast and engineered delight against the
-Septorch/LagosLife/SilentTech aesthetics benchmark) -- each
+Septorch/LagosLife/SilentTech aesthetics benchmark), and wave-35's
+(multi-tenant living world adversarial: four tenants incl. a
+sanitizer-collision pair, cross-tenant citizen/config attacks,
+concurrent exactly-once money/tick, restart durability; home/away
+automation failure: dead backend, jammed route behind the owner
+gate, adversarial geofence fixes, away-plan partial verify, hazard
+egress, offline queue vs gate revocation, sync conflict, share
+expiry, optimizer/demand response) -- each
 with seeded held-out variants, an independent verifier, before/after
 scoring, a failure record that must cause a changed strategy before
 any learning delta is claimed, and time/cost/intervention accounting.
@@ -68,12 +75,14 @@ from .schedule import (build_daily_job_spec, daily_run,
 from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
                        WAVE21_MISSIONS, WAVE23_MISSIONS,
                        WAVE24_MISSIONS, WAVE28_MISSIONS,
-                       WAVE31_MISSIONS, WAVE34_MISSIONS)
+                       WAVE31_MISSIONS, WAVE34_MISSIONS,
+                       WAVE35_MISSIONS)
 
 __all__ = [
     "SCHEMA", "MISSIONS", "HARDER_MISSIONS", "WAVE20_MISSIONS",
     "WAVE21_MISSIONS", "WAVE23_MISSIONS", "WAVE24_MISSIONS",
     "WAVE28_MISSIONS", "WAVE31_MISSIONS", "WAVE34_MISSIONS",
+    "WAVE35_MISSIONS",
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",

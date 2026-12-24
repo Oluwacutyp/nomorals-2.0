@@ -56,7 +56,7 @@ _lazy_context: Any = None
 #: Hub command actions (Wave 28), dispatched via HomeSurface.
 HUB_ACTIONS = ("devices", "rooms", "scenes", "routines", "presence",
                "energy", "safety", "away", "control", "sun", "hub",
-               "tick")
+               "tick", "bridges", "security", "homes")
 
 
 class _NoCredentials:

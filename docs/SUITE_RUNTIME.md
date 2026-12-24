@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-34 working tree (counts re-derived by wave-33 integrator)
-- **Test files:** 2,832 (`tests/test_*.py`)
-- **Test functions:** 58,160 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-35 working tree (counts re-derived by wave-33 integrator)
+- **Test files:** 2,835 (`tests/test_*.py`)
+- **Test functions:** 58,218 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,668,973 non-blank, non-comment lines across 6,828 files (1,786,789 lines in `nomorals/` across 3,953 files)
+- **Python in repo:** 2,675,030 non-blank, non-comment lines across 6,836 files (1,791,536 lines in `nomorals/` across 3,958 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -823,4 +823,6 @@ failures/errors: **not green, not claimed green.**
 
 ## Wave-34 — campaign slice + queue 18 root-fixed (2026-12-23)
 
-Status: **NOT GREEN — campaign INCOMPLETE.** Snapshot 8931a8bd, 3/112 chunks, executed 1,544, passed 1,525, failed 18, skipped 1. Queue 18/18 root-fixed incl parity media-delivered false-bug product fix. Details docs/WAVE34_SUITE_A.md. Census 58,160 test functions / 2,832 test files.
+Status: **NOT GREEN — campaign INCOMPLETE.** Snapshot 8931a8bd, 3/112 chunks, executed 1,544, passed 1,525, failed 18, skipped 1. Queue 18/18 root-fixed incl parity media-delivered false-bug product fix. Details docs/WAVE34_SUITE_A.md. Census 58,218 test functions / 2,835 test files.
+
+Wave35: NOT GREEN incomplete. 6/138 chunks, executed 2,382 passed 2,323 failed 46 queue 46/46 root-fixed. Census 58,218 test functions / 2,835 test files. docs/WAVE35_SUITE.md

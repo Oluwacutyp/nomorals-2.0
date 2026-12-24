@@ -360,12 +360,20 @@ class NotifierDocTests(unittest.TestCase):
     def test_publish_doc_renders_per_platform(self):
         from nomorals.agents.notifier import Notifier
 
+        # Exactly-once ledger (wave 23): one publish delivers to ONE
+        # owner channel, the rest stand down already-delivered — so
+        # per-platform rendering is pinned with one single-channel
+        # publish per platform (separate contexts, same Doc).
         gw = _DocFakeGateway()
-        ctx = _make_ctx(self, gw)
+        ctx = _make_ctx(self, gw, owner_chats="telegram:111")
         doc = _rich_doc()
         out = Notifier(ctx).publish_doc("finance", doc)
         self.assertTrue(out["delivered"], out)
-        by_platform = {p: (t, kw) for p, _c, t, kw in gw.sent}
+        gw_wa = _DocFakeGateway()
+        ctx_wa = _make_ctx(self, gw_wa, owner_chats="whatsapp:222")
+        out_wa = Notifier(ctx_wa).publish_doc("finance", _rich_doc())
+        self.assertTrue(out_wa["delivered"], out_wa)
+        by_platform = {p: (t, kw) for p, _c, t, kw in gw.sent + gw_wa.sent}
         tg_text, tg_kw = by_platform["telegram"]
         self.assertIn("<b>Finance alerts</b>", tg_text)
         self.assertEqual(tg_kw["parse_mode"], "HTML")
@@ -396,8 +404,10 @@ class NotifierDocTests(unittest.TestCase):
                                     "sample: spawned 89")
         self.assertTrue(out["delivered"], out)
         _p, _c, text, kw = gw.sent[0]
+        # Themed system banner (typography wave): exact bytes pinned.
         self.assertEqual(
-            text, banner("gate **ENFORCED**", "🔔") + "\nsample: spawned 89"
+            text, "⚙️ 𝚂𝚈𝚂𝚃𝙴𝙼\ngate **ENFORCED**\n"
+            "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\nsample: spawned 89"
             + "\n\n" + STAMP_HTML)
         self.assertEqual(kw["parse_mode"], "")   # F1 path untouched
 

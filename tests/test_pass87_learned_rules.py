@@ -45,6 +45,19 @@ from unittest import mock
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _clean_failure_memory():
+    # The downloader's dead-link guard (6h failure memory, NM_HOME
+    # durable) now refuses a URL an earlier test in this file failed
+    # on — each test here reuses freshbeats.example.org/f/t.mp3 with
+    # stubbed fetchers, so the memory must start empty per test.
+    from nomorals.media.download_failures import clear_failures
+
+    clear_failures()
+    yield
+    clear_failures()
+
+
 # ── helpers ───────────────────────────────────────────────────────────
 
 

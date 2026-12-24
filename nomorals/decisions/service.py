@@ -158,6 +158,21 @@ class DecisionService:
         else:
             self._rfc = RfcStore(journal=self._journal)
 
+    def _graph(self) -> Any:
+        """The world graph for THIS home — never the process-global
+        NM_HOME graph when the service knows its home (tenant/test
+        isolation; duplicate labels leaked across homes)."""
+        from ..planning.graph import WorldGraph
+
+        home = self.home
+        if home is None and getattr(self._journal, "path", None):
+            # <home>/data/decisions.json -> <home>
+            home = Path(self._journal.path).resolve().parents[1]
+        if home is not None:
+            return WorldGraph(
+                str(Path(home) / "planning" / "world_graph.db"))
+        return WorldGraph()
+
     @property
     def journal(self) -> DecisionJournal:
         return self._journal
@@ -218,10 +233,8 @@ class DecisionService:
             render_whatif_block,
             whatif_for_options,
         )
-        from ..planning.graph import WorldGraph
-
         try:
-            graph = WorldGraph()
+            graph = self._graph()
             result = whatif_for_options(graph, options)
         except Exception as exc:  # noqa: BLE001 — simulation never fails a command
             return f"what-if unavailable: {exc}"
@@ -233,9 +246,7 @@ class DecisionService:
             render_whatif_block,
             whatif_for_options,
         )
-        from ..planning.graph import WorldGraph
-
-        graph = WorldGraph()
+        graph = self._graph()
         result = whatif_for_options(graph, options)
         return {
             "decision": decision,

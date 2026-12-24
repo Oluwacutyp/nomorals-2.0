@@ -1134,10 +1134,11 @@ class _PlaywrightProbe:
         label = gate.label.strip()
         raw = (getattr(gate, "raw_label", "") or "").strip()
         self.last_click = None
+        self.last_click_error = ""
 
         def _try(locator: Any, strategy: str,
                  frame: str = "") -> bool:
-            with suppress(Exception):
+            try:
                 if locator.count() and locator.is_visible():
                     locator.click(timeout=3_000)
                     summary = strategy
@@ -1146,35 +1147,21 @@ class _PlaywrightProbe:
                     self.last_click = {"strategy": strategy,
                                        "frame": frame,
                                        "summary": summary}
+                    self.last_click_error = ""
                     return True
+            except Exception as exc:  # noqa: BLE001 - kept as data
+                self.last_click_error = (
+                    f"{strategy}: {type(exc).__name__}: {exc}"[:300])
             return False
 
-        # 1. The selector hint the detector collected,
-        # scoped to the observation's frame — the detector
-        # picked THIS control, so the click must not land
-        # on a same-class control elsewhere (finding 1).
-        if gate.selector:
-            if gate.frame:
-                for frame in page.frames:
-                    if frame == page.main_frame:
-                        continue
-                    fname = str(getattr(frame, "name", "") or
-                                getattr(frame, "url", "") or "")
-                    if fname != gate.frame:
-                        continue
-                    if _try(frame.locator(gate.selector).first,
-                            f"selector {gate.selector}",
-                            frame=fname):
-                        return True
-            elif _try(page.locator(gate.selector).first,
-                      f"selector {gate.selector}"):
-                return True
-        # 2. Role/text lookup, raw form first then folded —
-        # the page spells "I'm" with a curly quote, the
-        # detector folds it; the clicker must try both
-        # (finding 2).
         forms = [raw, label] if raw and raw != label \
             else [label or raw]
+        # 1. Role/text lookup by the control's OWN name, raw form
+        # first then folded — the page spells "I'm" with a curly
+        # quote, the detector folds it; the clicker tries both
+        # (finding 2). Name FIRST: a selector hint is a class the
+        # gate's classmate ("Manage preferences") may share, and
+        # selector.first landed on the classmate.
         for form in forms:
             if not form:
                 continue
@@ -1187,6 +1174,41 @@ class _PlaywrightProbe:
                 with suppress(Exception):
                     if _try(finder(), strategy):
                         return True
+        # 2. The selector hint, scoped to the observation's frame
+        # and filtered to the gate's own text when it matches
+        # several controls; unfiltered only when unambiguous.
+        if gate.selector:
+            roots = [page]
+            frame_name = ""
+            if gate.frame:
+                roots = []
+                for frame in page.frames:
+                    if frame == page.main_frame:
+                        continue
+                    fname = str(getattr(frame, "name", "") or
+                                getattr(frame, "url", "") or "")
+                    if fname == gate.frame:
+                        roots = [frame]
+                        frame_name = fname
+                        break
+            for root in roots:
+                with suppress(Exception):
+                    loc = root.locator(gate.selector)
+                    for form in forms:
+                        if not form:
+                            continue
+                        with suppress(Exception):
+                            if _try(loc.filter(has_text=form).first,
+                                    f"selector {gate.selector} "
+                                    f"text={form!r}",
+                                    frame=frame_name):
+                                return True
+                    with suppress(Exception):
+                        if loc.count() == 1 and _try(
+                                loc.first,
+                                f"selector {gate.selector}",
+                                frame=frame_name):
+                            return True
         # 3. Frames — consent managers live in iframes.
         for frame in page.frames:
             if frame == page.main_frame:
@@ -1199,6 +1221,10 @@ class _PlaywrightProbe:
                 if _try(frame.locator(f"text={form}").first,
                         f"text {form!r}", frame=fname):
                     return True
+        if not self.last_click_error:
+            self.last_click_error = (
+                f"no clickable control for gate {label or raw!r} "
+                f"(selector={gate.selector!r})")
         return False
 
     def click_checkbox(self) -> bool:

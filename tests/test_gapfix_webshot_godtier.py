@@ -629,7 +629,7 @@ def test_detect_keeps_original_age_label():
         "https://www.pornhub.com/view_video.php?viewkey=x")
     assert gates[0].kind == "age"
     assert gates[0].label == "i'm 18 or older"
-    assert gates[0].label_raw == "I’m 18 or older"
+    assert gates[0].raw_label == "I’m 18 or older"
 
 
 def test_detect_sees_aria_role_button_gates():
@@ -640,7 +640,7 @@ def test_detect_sees_aria_role_button_gates():
     </div></body></html>"""
     gates = detect_gates(html, "https://x.example/")
     assert [g.kind for g in gates] == ["age"]
-    assert gates[0].label_raw == "I'm 18 or older"
+    assert gates[0].raw_label == "I'm 18 or older"
 
 
 def test_click_gate_clicks_the_named_button_not_its_classmate():
@@ -659,7 +659,7 @@ def test_click_gate_clicks_the_named_button_not_its_classmate():
         ])
     gate = GateCandidate(kind="consent",
                          label="accept all cookies",
-                         label_raw="Accept all cookies",
+                         raw_label="Accept all cookies",
                          selector=".cmp-action",
                          host="x.example")
     assert page and webnav._PlaywrightProbe(page).click_gate(gate)
@@ -676,7 +676,7 @@ def test_click_gate_uses_original_curly_label():
              "on_click": lambda: clicked.append("age")},
         ])
     gate = GateCandidate(kind="age", label="i'm 18 or older",
-                         label_raw="I’m 18 or older",
+                         raw_label="I’m 18 or older",
                          selector="#age-enter",
                          host="x.example")
     assert webnav._PlaywrightProbe(page).click_gate(gate)
@@ -801,7 +801,7 @@ def test_click_failure_keeps_its_reason():
     page = FakePage(html="<html></html>", controls=[])
     gate = GateCandidate(kind="cookie",
                          label="accept all cookies",
-                         label_raw="Accept all cookies",
+                         raw_label="Accept all cookies",
                          host="x.example")
     probe = webnav._PlaywrightProbe(page)
     assert probe.click_gate(gate) is False

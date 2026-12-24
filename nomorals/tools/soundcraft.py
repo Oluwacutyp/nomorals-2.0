@@ -73,6 +73,16 @@ def register(registry: Any) -> None:
             "path=<.scraft path>; out=<path to write>."
         ),
         capability=Capability.FS_WRITE,
+        # Per-action narrowing (cloudcam/show pattern): inspect,
+        # mix (in-memory), parity and attribution only read;
+        # create/add/set/automate/plugin/render/realtime keep
+        # the fs.write maximum.
+        action_capabilities={
+            "inspect": Capability.FS_READ,
+            "mix": Capability.FS_READ,
+            "parity": Capability.FS_READ,
+            "attribution": Capability.FS_READ,
+        },
     )
     def soundcraft_tool(action: str = "inspect",
                         path: str = "", out: str = "",

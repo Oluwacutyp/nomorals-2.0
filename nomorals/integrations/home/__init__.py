@@ -28,7 +28,13 @@ devices into the energy ledger (:mod:`.energy_poll`).  See
 presence + away/return planning (:mod:`.geofence`), energy
 optimization (:mod:`.energy_opt`), device health (:mod:`.health`)
 and routine learning (:mod:`.learning`), all on the shared surface.
-See ``docs/WAVE32_HOME.md``.
+See ``docs/WAVE32_HOME.md``.  Wave 35 deepens home/away again:
+Matter + Home Assistant bridge adapters over strict fake transports
+(:mod:`.matter_ha`), away security patrol (:mod:`.patrol`), energy
+arbitrage with import/export spread + degradation + V2G
+(:mod:`.arbitrage`) and multi-home tenancy with per-home principals
+(:mod:`.tenants`), all on the shared surface.  See
+``docs/WAVE35_HOME.md``.
 
 The emulator doubles in :mod:`.emulators` are the test oracles: strict
 protocol servers with assertion logs, implemented independently of
@@ -37,6 +43,7 @@ the backends.
 
 from __future__ import annotations
 
+from .arbitrage import EnergyArbitrage, MarketSlot
 from .away import Command, CommandQueue, StateSync
 from .bridges import (
     ECOSYSTEMS,
@@ -63,6 +70,14 @@ from .geofence import (
 from .health import DeviceHealthMonitor
 from .hub import HomeHub
 from .learning import ObservedAction, RoutineLearner
+from .matter_ha import (
+    FakeHATransport,
+    FakeMatterTransport,
+    HomeAssistantBridgeBackend,
+    MatterBridgeBackend,
+)
+from .patrol import SecurityPatrol
+from .tenants import HomeTenancy
 from .presence import Person, PresenceTracker
 from .registry import DeviceRecord, DeviceRegistry, Route
 from .safety import InterlockEngine, Principal
@@ -79,6 +94,14 @@ from .wemo import UrllibWemoTransport, WemoBackend
 from .zwave import RazberryBackend, UrllibZwaveTransport
 
 __all__ = [
+    "EnergyArbitrage",
+    "FakeHATransport",
+    "FakeMatterTransport",
+    "HomeAssistantBridgeBackend",
+    "HomeTenancy",
+    "MarketSlot",
+    "MatterBridgeBackend",
+    "SecurityPatrol",
     "AwayPlanner",
     "DeferrableLoad",
     "DeviceHealthMonitor",

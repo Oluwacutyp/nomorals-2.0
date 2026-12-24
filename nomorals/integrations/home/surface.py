@@ -22,10 +22,21 @@ the shared command layer all three surfaces format:
                | optimize <name> <watts> <minutes> [deadline-hours]
                | battery <capacity-kwh> <soc-kwh> | demand <watts>
                | forecast
+               | arbitrage <capacity-kwh> <soc-kwh> [reserve]
+                 [export-price]
     safety     status | audit | hazard <kind> [execute]
     away       status | online | offline | drain | queue
                | plan [vacation] | arm [vacation] | return [dark]
-               | simulate [seed] | auto on|off
+               | simulate [seed] | auto on|off | patrol
+    bridges    status | parity | export <ecosystem>
+               | share <fabric> <device...> | revoke <fabric>
+    security   status | arm [away|vacation|night] | disarm | patrol
+               | event <kind> [device] | ack|resolve <incident>
+               | bypass <device> [minutes] | auto-respond on|off
+    homes      list | create <name> | invite <home> [role]
+               | accept <code> | assign <device> to <home>
+               | members <home> | revoke <home> <person>
+               | devices <home> | audit <home>
     control    <verb> <device> [confirm_token=…]   (lock/unlock/open…)
     sun        status | refresh
     status     the whole hub as data
@@ -53,7 +64,8 @@ from .scenes import Action, Routine, Scene, Trigger
 __all__ = ["ACTIONS", "HomeSurface", "principal_from"]
 
 ACTIONS = ("devices", "rooms", "scenes", "routines", "presence",
-           "energy", "safety", "away", "control", "sun", "status")
+           "energy", "safety", "away", "control", "sun", "status",
+           "bridges", "security", "homes")
 
 _OWNER_ONLY = "owner-only"
 
@@ -382,6 +394,16 @@ class HomeSurface:
                 capacity_kwh=float(kw["capacity_kwh"]),
                 soc_kwh=float(kw["soc_kwh"]),
                 reserve_kwh=float(kw.get("reserve_kwh", 0.0)))}
+        if op == "arbitrage":
+            return {"ok": True, **hub.energy_arbitrage(
+                slots=kw.get("slots"),
+                export_price=kw.get("export_price"),
+                capacity_kwh=float(kw["capacity_kwh"]),
+                soc_kwh=float(kw["soc_kwh"]),
+                reserve_kwh=float(kw.get("reserve_kwh", 0.0)),
+                degradation_per_kwh=float(
+                    kw.get("degradation_per_kwh", 0.0)),
+                max_cycles=kw.get("max_cycles"))}
         if op == "demand":
             return {"ok": True, **hub.demand_response(
                 target_watts=float(kw.get("target_watts", 0)),
@@ -459,11 +481,144 @@ class HomeSurface:
             return {"ok": True, "schedule": hub.simulated_presence(
                 seed=str(kw.get("seed", "vacation")),
                 days=int(kw.get("days", 7)))}
+        if op == "patrol":
+            return {"ok": True, **hub.patrol_sweep()}
         if op == "auto":
             self._owner_only(principal, "auto-away configuration")
             hub.auto_away = bool(kw.get("enabled"))
             return {"ok": True, "auto_away": hub.auto_away}
         raise ValueError(f"unknown away op {op!r}")
+
+    # ── Wave 35: bridges / security / homes ──────────────────────────
+    def _bridges(self, principal: Principal, op: str,
+                 kw: dict[str, Any]) -> dict[str, Any]:
+        hub = self.hub
+        if op in ("", "status", "parity"):
+            return {"ok": True, **hub.bridge_status()}
+        if op == "export":
+            return {"ok": True, **hub.bridge_export(
+                str(kw.get("ecosystem") or kw.get("name") or ""))}
+        if op == "share":
+            self._owner_only(principal, "multi-admin sharing")
+            uids = []
+            for query in kw.get("devices", []):
+                uids.append(hub.registry.resolve(str(query)).uid)
+            if not uids:
+                raise ValueError("bridges share needs device(s)")
+            return {"ok": True, **hub.multi_admin.share(
+                str(kw.get("fabric") or kw.get("name") or ""), uids)}
+        if op == "revoke":
+            self._owner_only(principal, "multi-admin revoke")
+            fabric = str(kw.get("fabric") or kw.get("name") or "")
+            return {"ok": True, "fabric": fabric,
+                    "revoked": hub.multi_admin.revoke(fabric)}
+        raise ValueError(f"unknown bridges op {op!r}")
+
+    def _security(self, principal: Principal, op: str,
+                  kw: dict[str, Any]) -> dict[str, Any]:
+        hub = self.hub
+        if op in ("", "status"):
+            return {"ok": True, **hub.patrol.status()}
+        if op == "patrol":
+            return {"ok": True, **hub.patrol_sweep()}
+        if op == "arm":
+            self._require(principal, ("member",), "arming security")
+            return {"ok": True, **hub.patrol.arm(
+                str(kw.get("mode", "away")), by=principal.name,
+                exit_delay_s=kw.get("exit_delay_s"))}
+        if op == "disarm":
+            self._require(principal, ("member",), "disarming security")
+            return {"ok": True,
+                    **hub.patrol.disarm(by=principal.name)}
+        if op == "event":
+            self._require(principal, ("member", "automation"),
+                          "security event reporting")
+            uid = ""
+            if kw.get("device"):
+                uid = hub.registry.resolve(str(kw["device"])).uid
+            return {"ok": True, **hub.ingest_security_event(
+                str(kw.get("kind") or ""), uid=uid,
+                room=str(kw.get("room", "")))}
+        if op in ("ack", "resolve"):
+            self._require(principal, ("member",),
+                          "incident acknowledgement")
+            incident_id = str(kw.get("incident_id")
+                              or kw.get("name") or "")
+            if op == "ack":
+                return {"ok": True, **hub.patrol.acknowledge(
+                    incident_id, by=principal.name)}
+            return {"ok": True, **hub.patrol.resolve(
+                incident_id, by=principal.name,
+                false_alarm=bool(kw.get("false_alarm")))}
+        if op == "bypass":
+            self._owner_only(principal, "security sensor bypass")
+            record = hub.registry.resolve(str(kw["device"]))
+            return {"ok": True, **hub.patrol.bypass(
+                record.uid, minutes=float(kw.get("minutes", 120.0)),
+                reason=str(kw.get("reason", "")),
+                by=principal.name)}
+        if op == "auto-respond":
+            self._owner_only(principal,
+                             "patrol auto-response configuration")
+            hub.patrol_auto_respond = bool(kw.get("enabled"))
+            return {"ok": True,
+                    "patrol_auto_respond": hub.patrol_auto_respond}
+        raise ValueError(f"unknown security op {op!r}")
+
+    def _homes(self, principal: Principal, op: str,
+               kw: dict[str, Any]) -> dict[str, Any]:
+        hub = self.hub
+        tenants = hub.tenants
+        if op in ("", "list"):
+            return {"ok": True,
+                    "homes": tenants.homes_for(principal.name)}
+        if op == "create":
+            # Public-first onboarding: anyone may create a home and
+            # becomes its sovereign owner; that grants nothing in
+            # any other home.
+            return {"ok": True, **hub.create_home(
+                str(kw.get("name") or ""), owner=principal.name)}
+        if op == "invite":
+            # Tenancy layer enforces home-owner; role alone is not
+            # authority over someone else's home.
+            return {"ok": True, **tenants.invite(
+                str(kw["home"]), by=principal.name,
+                role=str(kw.get("member_role", "member")),
+                rooms=kw.get("rooms", ()),
+                scopes=kw.get("scopes", ()))}
+        if op == "accept":
+            return {"ok": True, **tenants.accept_invite(
+                str(kw.get("code") or kw.get("name") or ""),
+                name=principal.name)}
+        if op == "assign":
+            return {"ok": True, **hub.assign_device_to_home(
+                str(kw["device"]), str(kw["home"]),
+                by=principal.name)}
+        if op == "members":
+            homes = tenants.homes_for(principal.name)
+            match = [h for h in homes if h["id"] == str(kw["home"])]
+            if not match:
+                raise CapabilityDenied(
+                    f"{principal.name!r} is not a member of home "
+                    f"{kw['home']!r}",
+                    details={"home": str(kw["home"])})
+            return {"ok": True, "home": match[0]["id"],
+                    "members": match[0]["members"]}
+        if op == "revoke":
+            return {"ok": True, **tenants.revoke_member(
+                str(kw["home"]), by=principal.name,
+                name=str(kw.get("person") or kw.get("name") or ""))}
+        if op == "devices":
+            records = [r.to_dict() for r in hub.registry.all()]
+            visible = tenants.visible_devices(
+                principal.name, str(kw["home"]), records)
+            return {"ok": True, "home": str(kw["home"]),
+                    "count": len(visible), "devices": visible}
+        if op == "audit":
+            return {"ok": True, "home": str(kw["home"]),
+                    "audit": tenants.audit(str(kw["home"]),
+                                           by=principal.name)}
+        raise ValueError(f"unknown homes op {op!r}")
 
     def _sun(self, principal: Principal, op: str,
              kw: dict[str, Any]) -> dict[str, Any]:
@@ -610,6 +765,14 @@ def parse_tokens(action: str, tokens: list[str]
             if len(rest) > 2:
                 kw["reserve_kwh"] = float(rest[2])
             return "battery", kw
+        if head == "arbitrage" and len(rest) >= 2:
+            kw["capacity_kwh"] = float(rest[0])
+            kw["soc_kwh"] = float(rest[1])
+            if len(rest) > 2:
+                kw["reserve_kwh"] = float(rest[2])
+            if len(rest) > 3:
+                kw["export_price"] = float(rest[3])
+            return "arbitrage", kw
         if head in ("poll", "anomalies", "start", "stop", "status",
                     "summary", "forecast"):
             return head, kw
@@ -623,7 +786,8 @@ def parse_tokens(action: str, tokens: list[str]
             return head, kw
         return "", kw
     if action == "away":
-        if head in ("online", "offline", "drain", "queue", "status"):
+        if head in ("online", "offline", "drain", "queue", "status",
+                    "patrol"):
             return head, kw
         if head in ("plan", "arm"):
             kw["mode"] = "vacation" if "vacation" in rest else "away"
@@ -639,6 +803,71 @@ def parse_tokens(action: str, tokens: list[str]
         if head == "auto" and rest:
             kw["enabled"] = rest[0].lower() in ("on", "true", "yes")
             return "auto", kw
+        return "", kw
+    if action == "bridges":
+        if head == "export" and rest:
+            kw["ecosystem"] = rest[0]
+            return "export", kw
+        if head == "share" and len(rest) >= 2:
+            kw["fabric"] = rest[0]
+            kw["devices"] = rest[1:]
+            return "share", kw
+        if head == "revoke" and rest:
+            kw["fabric"] = rest[0]
+            return "revoke", kw
+        if head in ("status", "parity"):
+            return head, kw
+        return "", kw
+    if action == "security":
+        if head == "arm":
+            kw["mode"] = rest[0].lower() if rest else "away"
+            return "arm", kw
+        if head in ("disarm", "patrol", "status"):
+            return head, kw
+        if head == "event" and rest:
+            kw["kind"] = rest[0]
+            if len(rest) > 1:
+                kw["device"] = " ".join(rest[1:])
+            return "event", kw
+        if head in ("ack", "resolve") and rest:
+            kw["incident_id"] = rest[0]
+            kw["false_alarm"] = "false" in rest[1:]
+            return head, kw
+        if head == "bypass" and rest:
+            tail = list(rest)
+            if tail[-1].replace(".", "", 1).isdigit() \
+                    and len(tail) > 1:
+                kw["minutes"] = float(tail.pop())
+            kw["device"] = " ".join(tail)
+            return "bypass", kw
+        if head == "auto-respond" and rest:
+            kw["enabled"] = rest[0].lower() in ("on", "true", "yes")
+            return "auto-respond", kw
+        return "", kw
+    if action == "homes":
+        if head == "create" and rest:
+            kw["name"] = " ".join(rest)
+            return "create", kw
+        if head == "invite" and rest:
+            kw["home"] = rest[0]
+            if len(rest) > 1:
+                kw["member_role"] = rest[1]
+            return "invite", kw
+        if head == "accept" and rest:
+            kw["code"] = rest[0]
+            return "accept", kw
+        if head == "assign" and "to" in rest:
+            idx = rest.index("to")
+            kw["device"] = " ".join(rest[:idx])
+            kw["home"] = rest[idx + 1] if idx + 1 < len(rest) else ""
+            return "assign", kw
+        if head in ("members", "devices", "audit") and rest:
+            kw["home"] = rest[0]
+            return head, kw
+        if head == "revoke" and len(rest) >= 2:
+            kw["home"] = rest[0]
+            kw["person"] = rest[1]
+            return "revoke", kw
         return "", kw
     if action == "control":
         kw["device"] = " ".join(

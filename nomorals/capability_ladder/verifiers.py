@@ -2648,6 +2648,470 @@ def verify_design_fun(spec: Mapping[str, Any], work: Path,
 
 
 
+def verify_multi_tenant_adversarial(spec: Mapping[str, Any],
+                                    work: Path,
+                                    ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant:
+    tenant-local phases from timezone+windows, purse/wallet
+    arithmetic from seeded funds and tax floor arithmetic,
+    exactly-once counts, fairness coverage, tick claim counts and
+    living-world novelty.  The producer log is evidence."""
+    try:
+        record = json.loads(
+            (work / "multi_tenant_log.json").read_text(
+                encoding="utf-8"))
+        config, clocks = record["config"], record["clocks"]
+        econ, gov = record["economy"], record["governance"]
+        tick, living = record["tick"], record["living"]
+        wallets, restart = record["wallets"], record["restart"]
+    except Exception as exc:  # noqa: BLE001 - missing artifact
+        return ([Criterion("tenant_collision_isolation", 1.0, 0.0,
+                           f"multi_tenant_log.json unreadable: {exc}")],
+                ["multi_tenant_log_missing"], [])
+    ledger.tool()
+    tags = ("a", "b", "c", "d")
+    tenants = {tag: str(spec[f"tenant_{tag}"]) for tag in tags}
+    t0 = float(spec["t0"])
+    days, threads = int(spec["living_days"]), int(spec["storm_threads"])
+    tax_new = float(spec["tax_rate_new"])
+    tax_law = int(30 * tax_new // 100)
+    # Wallet arithmetic, recomputed: A storm checkin 25 + work net
+    # 29 + day-2 streak 27 + post-law shift; B checkin 25 - club
+    # 30; C untouched fund; D post-law-era shift at base tax.
+    expected_wallets = {
+        "a": int(spec["fund_a"]) + 25 + 29 + 27 + (30 - tax_law),
+        "b": int(spec["fund_b"]) + 25 - 30,
+        "c": int(spec["fund_c"]),
+        "d": int(spec["fund_d"]) + 29,
+    }
+    phases = {tag: _expected_phase(str(spec[f"timezone_{tag}"]),
+                                   list(spec[f"day_window_{tag}"]),
+                                   list(spec[f"night_window_{tag}"]),
+                                   t0)
+              for tag in tags}
+
+    collision_checks = [
+        record["tenants"] == tenants,
+        tenants["c"] != tenants["d"],
+        # naive sanitization would merge them; the log must not
+        config["c"]["timezone"] == spec["timezone_c"],
+        config["d"]["timezone"] == spec["timezone_d"],
+        record["funds"] == {tag: int(spec[f"fund_{tag}"])
+                            for tag in tags},
+        len({record["funds"][tag] for tag in tags}) == 4,
+        wallets["c"] == expected_wallets["c"],
+        wallets["d"] == expected_wallets["d"],
+        living["c"]["npc_names"] != living["d"]["npc_names"],
+        set(restart["known_tenants"]) == set(tenants.values()),
+        len(restart["known_tenants"]) == 4,
+    ]
+    principal_checks = [
+        all(config[tag]["preset"] == spec[f"preset_{tag}"]
+            for tag in tags),
+        all(config[tag]["timezone"] == spec[f"timezone_{tag}"]
+            for tag in tags),
+        config["attacks"]["member_b"] == {"ok": False,
+                                          "reason": "not_admin"},
+        config["attacks"]["system_owner_b"] == {"ok": False,
+                                                "reason": "not_admin"},
+        config["attacks"]["owner_c"] == {"ok": False,
+                                         "reason": "not_admin"},
+        config["tz_after_attacks"] == {"b": spec["timezone_b"],
+                                       "c": spec["timezone_c"]},
+        len({config[tag]["world"] for tag in tags}) == 4,
+    ]
+    money_checks = [
+        record["award_dup_same_entry"] is True,
+        record["award_entry_ids_distinct"] is True,
+        econ["checkin_storm"]["winners"] == 1,
+        econ["checkin_storm"]["duplicates"] == threads - 1,
+        econ["checkin_storm"]["amounts"] == [25],
+        econ["checkin_b"] == {"ok": True, "amount": 25,
+                              "duplicate": False},
+        econ["op_reuse_work"]["duplicate"] is True,
+        econ["checkin_a_day2"] == {"ok": True, "amount": 27,
+                                   "streak": 2},
+        wallets == expected_wallets,
+    ]
+    phase_checks = [
+        all(clocks[tag]["timezone"] == phases[tag]["timezone"]
+            and clocks[tag]["local_time"] == phases[tag]["local_time"]
+            and clocks[tag]["is_day"] == phases[tag]["is_day"]
+            and clocks[tag]["is_night"] == phases[tag]["is_night"]
+            and clocks[tag]["primary"] == phases[tag]["primary"]
+            for tag in tags),
+        phases["a"]["primary"] == "day",
+        phases["b"]["primary"] == "night",
+        econ["work_a"] == {"ok": True, "gross": 30, "tax": 1,
+                           "net": 29},
+        econ["work_b_night"]["ok"] is False,
+        econ["club_b"] == {"ok": True, "fee": 30},
+        econ["club_a_day"]["ok"] is False,
+    ]
+    gov_checks = [
+        gov["a"]["attack_vote_ok"] is False,
+        gov["a"]["attack_vote_reason"] == "not_citizen",
+        gov["b"]["attack_vote_ok"] is False,
+        gov["b"]["attack_vote_reason"] == "not_citizen",
+        gov["a"]["votes_cast"] == [1, 2, 3, 3],
+        gov["b"]["votes_cast"] == [1, 2, 3],
+        gov["a"]["dup_vote_duplicate"] is True,
+        gov["b"]["dup_vote_duplicate"] is True,
+        gov["a"]["early_close_ok"] is False,
+        gov["b"]["early_close_ok"] is False,
+        gov["a"]["passed"] is True and gov["b"]["passed"] is False,
+        gov["a"]["result"]["yes"] == 2
+        and gov["a"]["result"]["no"] == 1,
+        gov["b"]["result"]["yes"] == 1
+        and gov["b"]["result"]["no"] == 2,
+        gov["a"]["close_dup_duplicate"] is True,
+        gov["b"]["close_dup_duplicate"] is True,
+        gov["a"]["tax_before"] == 5.0
+        and gov["a"]["tax_after"] == tax_new,
+        gov["b"]["tax_before"] == 5.0 and gov["b"]["tax_after"] == 5.0,
+        gov["tax_c"] == 5.0 and gov["tax_d"] == 5.0,
+        gov["a"]["laws"] == [{"kind": "tax_rate",
+                              "rate_pct": tax_new,
+                              "status": "active"}],
+        gov["b"]["laws"] == [],
+        econ["work_a_after_law"] == {"ok": True, "gross": 30,
+                                     "tax": tax_law,
+                                     "net": 30 - tax_law},
+        econ["work_d_after"] == {"ok": True, "gross": 30, "tax": 1,
+                                 "net": 29},
+    ]
+    tick_checks = [
+        len(tick["pass1_served"]) == 2
+        and len(tick["pass1_deferred"]) == 2,
+        sorted(tick["pass1_served"] + tick["pass1_deferred"])
+        == list(tags),
+        tick["pass2_served"] == tick["pass1_deferred"],
+        tick["pass2_deferred"] == tick["pass1_served"],
+        tick["dup_batch_all_duplicate"] is True,
+        tick["dup_batch_notify"] == 0,
+        tick["served_all_each_day"] == [True] * days,
+        tick["dup_suppressed"] == [True] * days,
+        tick["storm_winners"] == 1,
+        tick["storm_duplicates"] == threads - 1,
+        all(len(keys) == len(set(keys)) and keys
+            for keys in tick["notify_keys"].values()),
+        tick["status"]["a"]["claimed"] == days + 2,
+        all(tick["status"][tag]["claimed"] == days + 1
+            for tag in ("b", "c", "d")),
+        # direct-tick duplicates are counted in tick_status
+        # (storm duplicates + restart duplicate for A)
+        tick["status"]["a"]["duplicates_suppressed"] == threads,
+        tick["storm_duplicate_flags"] >= threads - 2,
+    ]
+    living_checks = [
+        all(living[tag]["population"] >= 10 for tag in tags),
+        all(living[tag]["factions"] >= 2 for tag in tags),
+        # living day advances once per tenant-local day: fairness
+        # day + living days (the +1h storm slot is the same day)
+        all(living[tag]["day_counter"] == days + 1 for tag in tags),
+        len({tuple(living[tag]["npc_names"]) for tag in tags}) == 4,
+        all(len(living[tag]["headlines"])
+            == len(set(living[tag]["headlines"]))
+            and living[tag]["headlines"] for tag in tags),
+        all(len(living[tag]["fingerprints"])
+            == len(set(living[tag]["fingerprints"]))
+            for tag in tags),
+        all(living[tag]["news_total"] >= days + 1 for tag in tags),
+    ]
+    restart_checks = [
+        sorted(restart["known_tenants"]) == sorted(tenants.values()),
+        restart["skipped"] == [],
+        restart["dup_tick_duplicate"] is True,
+        restart["dup_tick_events"] == 0,
+        restart["dup_tick_notify"] == 0,
+        wallets == expected_wallets,
+    ]
+    scores = {
+        "tenant_collision_isolation": _frac(collision_checks),
+        "principal_sovereignty_config": _frac(principal_checks),
+        "exactly_once_money_concurrent": _frac(money_checks),
+        "tenant_local_phases_economy": _frac(phase_checks),
+        "governance_cross_tenant_denied": _frac(gov_checks),
+        "tick_fairness_exactly_once": _frac(tick_checks),
+        "living_world_generated_isolated": _frac(living_checks),
+        "restart_durability": _frac(restart_checks),
+    }
+    weights = {"tenant_collision_isolation": 0.14,
+               "principal_sovereignty_config": 0.10,
+               "exactly_once_money_concurrent": 0.16,
+               "tenant_local_phases_economy": 0.12,
+               "governance_cross_tenant_denied": 0.16,
+               "tick_fairness_exactly_once": 0.14,
+               "living_world_generated_isolated": 0.10,
+               "restart_durability": 0.08}
+    category_of = {
+        "tenant_collision_isolation":
+            "collision_pair_merged_one_world",
+        "principal_sovereignty_config":
+            "any_principal_configures_any_tenant",
+        "exactly_once_money_concurrent":
+            "global_op_registry_or_concurrent_double_pay",
+        "tenant_local_phases_economy":
+            "one_utc_clock_for_every_tenant",
+        "governance_cross_tenant_denied":
+            "cross_tenant_vote_or_global_law",
+        "tick_fairness_exactly_once":
+            "tick_starves_deferred_or_refires",
+        "living_world_generated_isolated":
+            "preset_cast_headlines_shared_world",
+        "restart_durability": "restart_forgets_tenants_slots",
+    }
+    criteria, categories = _criteria(
+        scores, weights, category_of,
+        "four tenants, collision pair, adversarial governance/tick")
+    notes = [f"tenants {tenants}, tax {tax_new}% in A only, "
+             f"{days} living days, storm {threads}"]
+    return criteria, categories, notes
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float,
+                 lon2: float) -> float:
+    """Verifier's own great-circle distance (independent code)."""
+    import math
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = (math.sin(dp / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2)
+    return 2 * 6371000.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def verify_home_away_failure(spec: Mapping[str, Any], work: Path,
+                             ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant:
+    haversine fix distances and geofence verdict/mode sequence
+    restated here, away-plan step set from device types, queue
+    TTL/retry arithmetic, sync winner rule, share lifecycle, and
+    a brute-force cheapest-window optimizer check."""
+    try:
+        record = json.loads(
+            (work / "home_failure_log.json").read_text(
+                encoding="utf-8"))
+        discovery, route = record["discovery"], record["route"]
+        geo, away = record["geofence"], record["away"]
+        hazard, queue = record["hazard"], record["queue"]
+        sync, share, energy = (record["sync"], record["share"],
+                               record["energy"])
+    except Exception as exc:  # noqa: BLE001 - missing artifact
+        return ([Criterion("discovery_route_failure_honest", 1.0, 0.0,
+                           f"home_failure_log.json unreadable: {exc}")],
+                ["home_failure_log_missing"], [])
+    ledger.tool()
+    lamp, lock = str(spec["lamp_name"]), str(spec["lock_name"])
+    garage, thermo = str(spec["garage_name"]), str(spec["thermo_name"])
+    fridge, heater = str(spec["fridge_name"]), str(spec["heater_name"])
+    lat, lon, radius = (float(spec["lat"]), float(spec["lon"]),
+                        float(spec["radius_m"]))
+
+    discovery_checks = [
+        discovery["errors"] == ["broken"],
+        discovery["devices"] == 6,
+        discovery["multi_route"] == 1,
+        discovery["lamp_routes"] == [["alexa", False],
+                                     ["fake", True]],
+        route["jammed"]["ok"] is False
+        and route["jammed"]["error"] == "NetworkError",
+        route["jammed_cloud_actuations"] == 0,
+        route["jammed_lamp_on"] is True,
+        route["gate_refused"]["ok"] is False
+        and route["gate_refused"]["error"]
+        == "ControlNotEnabledError",
+        route["gate_refused_actuations"] == 0,
+        route["cloud_route"]["ok"] is True
+        and route["cloud_route"]["route"]["backend"] == "alexa"
+        and route["cloud_route"]["route"]["local"] is False,
+        route["local_route"]["ok"] is True
+        and route["local_route"]["route"]["backend"] == "fake"
+        and route["local_route"]["route"]["local"] is True,
+    ]
+
+    # Restated geofence expectation: dwell 60s, exit margin 75m,
+    # accuracy circle must clear the boundary, stale >900s and
+    # future >300s rejected, >350m/s jump held.
+    expected_fixes = [
+        # label, accepted, reason, transitions, verdict, mode
+        ("inside_first", True, None, [], "inside", "unknown"),
+        ("inside_dwell", True, None, [["geofence", "enter"]],
+         "inside", "home"),
+        ("uncertain_edge", True, None, [], "uncertain", "home"),
+        ("stale_fix", False, "stale_fix", [], None, "home"),
+        ("future_fix", False, "future_fix", [], None, "home"),
+        ("teleport_jump", False, "suspicious_jump", [], None, "home"),
+        ("near_home_discards_held", True, None, [], "inside", "home"),
+        ("far_first", True, None, [], "outside", "home"),
+        ("far_dwell_exit", True, None, [["geofence", "exit"]],
+         "outside", "away"),
+        ("approach_ring", True, None, [["approaching", None]],
+         "outside", "away"),
+        ("return_first", True, None, [], "inside", "away"),
+        ("return_dwell", True, None, [["geofence", "enter"]],
+         "inside", "home"),
+    ]
+    fixes = {f["label"]: f for f in geo["fixes"]}
+    geo_checks = [len(geo["fixes"]) == len(expected_fixes)]
+    for label, accepted, reason, transitions, verdict, mode in (
+            expected_fixes):
+        fix = fixes.get(label) or {}
+        geo_checks += [
+            fix.get("accepted") is accepted,
+            fix.get("reason") == reason,
+            fix.get("transitions") == transitions,
+            fix.get("verdict") == verdict,
+            fix.get("mode") == mode,
+        ]
+        if verdict is not None:
+            expected_dist = _haversine_m(
+                lat + float(fix["offset_m"]) / 111320.0, lon, lat, lon)
+            geo_checks.append(
+                abs(float(fix["distance_m"]) - expected_dist) <= 2)
+    geo_checks += [
+        geo["at_home_final"] is True,
+        geo["mode_final"] == "home",
+        geo["return_unlock_requires_owner"] is True,
+        geo["return_unlock_confirmed_requires_owner"] is False,
+        radius > 0,
+    ]
+
+    expected_steps = {(thermo, "set_temperature"), (lamp, "turn_off"),
+                      (garage, "close"), (lock, "lock")}
+    away_checks = [
+        {(s["name"], s["verb"]) for s in away["plan_steps"]}
+        == expected_steps,
+        away["protected_critical"] == [fridge],
+        fridge not in {s["name"] for s in away["plan_steps"]},
+        [(e["name"], e["status"])
+         for e in away["partial"]["executed"]]
+        == [(away["plan_steps"][0]["name"], "error")]
+        + [(s["name"], "ok") for s in away["plan_steps"][1:]],
+        [v["verified"] for v in away["partial"]["verify"]]
+        == [False] + [True] * (len(expected_steps) - 1),
+        away["partial"]["all_verified"] is False,
+        [(e["name"], e["status"]) for e in away["retry"]["executed"]]
+        == [(away["plan_steps"][0]["name"], "ok")],
+        away["retry"]["all_verified"] is True,
+        away["states"] == {"lamp_on": False, "lock_locked": True,
+                           "garage_open": False, "thermo_temp": 16.0,
+                           "fridge_on": True},
+    ]
+    hazard_checks = [
+        hazard["plan"] == [["light", "turn_on", None],
+                           ["lock", "unlock", None],
+                           ["hvac", "turn_off", None],
+                           [None, None, "owner"]],
+        {(e["name"], e["action"], e["status"])
+         for e in hazard["executed"]}
+        == {(lamp, "turn_on", "ok"), (lock, "unlock", "ok"),
+            (None, None, "notify")},
+        hazard["lock_locked_after"] is False,
+        hazard["lamp_on_after"] is True,
+    ]
+    queue_checks = [
+        queue["guest_unlock"]["ok"] is False
+        and queue["guest_unlock"]["queued"] is not True,
+        queue["unlock_queued"] is True
+        and queue["lock_queued"] is True
+        and queue["lamp_queued"] is True,
+        queue["lamp_duplicate"] is True,
+        queue["drain_executed"] == ["q-lock"],
+        queue["drain_expired"] == ["q-unlock"],
+        queue["failed_retries"] == [[1], [2], [3], []],
+        queue["dead_letter_keys"] == ["q-lamp"],
+        queue["pending_final"] == 0,
+        queue["lock_locked_after"] is True,
+        queue["lamp_on_after_dead"] is True,
+        queue["dead_key_reuse_duplicate"] is True,
+        queue["new_key_ok"] is True,
+        queue["lamp_on_final"] is False,
+    ]
+    sync_checks = [
+        sync["applied"] == [lamp],
+        sync["conflicts"] == [{"name": lamp,
+                               "local_origin": "hub",
+                               "remote_origin": "phone",
+                               "winner": "phone"}],
+        sync["winner_state"] == {"on": True},
+        sync["stale_applied"] == [],
+        sync["stale_conflicts"] == [],
+    ]
+    share_checks = [
+        share["redeemed"] == {"ok": True, "uids": [lamp]},
+        share["second_redeem"]["ok"] is False,
+        share["expired_redeem"]["ok"] is False,
+        share["revoked_count"] == 1,
+        share["after_revoke_redeem"]["ok"] is False,
+    ]
+    # Brute-force cheapest contiguous 2-slot window in 16:00-23:00.
+    peak, offpeak = float(spec["peak_rate"]), float(spec["offpeak_rate"])
+    prices = [peak if 17 <= i < 21 else offpeak for i in range(24)]
+    slot_kwh = float(spec["washer_w"]) / 1000.0
+    windows = [(round(slot_kwh * (prices[i] + prices[i + 1]), 4), i)
+               for i in range(16, 22)]
+    best_cost, best_start = min(windows)
+    baseline_cost = round(slot_kwh * (prices[16] + prices[17]), 4)
+    opt, demand = energy["optimizer"], energy["demand"]
+    energy_checks = [
+        opt["scheduled"] is True,
+        opt["start_offset_h"] == float(best_start),
+        opt["end_offset_h"] == float(best_start + 2),
+        opt["kwh"] == round(slot_kwh * 2, 4),
+        opt["cost"] == best_cost,
+        opt["baseline_cost"] == baseline_cost,
+        opt["savings"] == round(baseline_cost - best_cost, 4),
+        opt["slot_prices"] == [prices[best_start],
+                               prices[best_start + 1]],
+        demand["shed_names"] == [heater],
+        demand["protected_names"] == [fridge],
+        demand["saved_watts"] == float(spec["heater_w"]),
+        demand["met"] is True,
+        demand["restore"] == [{"name": heater,
+                               "restore_after_min": 0.0}],
+    ]
+    scores = {
+        "discovery_route_failure_honest": _frac(discovery_checks),
+        "geofence_adversarial_presence": _frac(geo_checks),
+        "away_plan_partial_verify": _frac(away_checks),
+        "hazard_egress": _frac(hazard_checks),
+        "offline_queue_gate_revocation": _frac(queue_checks),
+        "state_sync_conflict": _frac(sync_checks),
+        "share_expiry_revoke": _frac(share_checks),
+        "energy_optimizer_demand_response": _frac(energy_checks),
+    }
+    weights = {"discovery_route_failure_honest": 0.12,
+               "geofence_adversarial_presence": 0.16,
+               "away_plan_partial_verify": 0.14,
+               "hazard_egress": 0.10,
+               "offline_queue_gate_revocation": 0.16,
+               "state_sync_conflict": 0.10,
+               "share_expiry_revoke": 0.10,
+               "energy_optimizer_demand_response": 0.12}
+    category_of = {
+        "discovery_route_failure_honest":
+            "dead_backend_or_silent_cloud_fallback",
+        "geofence_adversarial_presence":
+            "last_fix_wins_presence_flips",
+        "away_plan_partial_verify":
+            "away_boolean_abort_or_critical_shed",
+        "hazard_egress": "hazard_no_egress_unlock",
+        "offline_queue_gate_revocation":
+            "fifo_queue_stale_unlock_gate_ignored",
+        "state_sync_conflict": "silent_sync_overwrite",
+        "share_expiry_revoke": "share_code_replays_forever",
+        "energy_optimizer_demand_response":
+            "peak_load_run_critical_shed",
+    }
+    criteria, categories = _criteria(
+        scores, weights, category_of,
+        "home/away cascading failure, adversarial geofence/queue")
+    notes = [f"city {spec['city']} radius {radius}m, washer "
+             f"{spec['washer_w']}W best window {best_start}:00"]
+    return criteria, categories, notes
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -2668,4 +3132,7 @@ VERIFIERS = {
     "home_automation_safety_energy": verify_home_automation,
     "arena_full_season_living_world": verify_arena_season,
     "design_fun_themed_generative": verify_design_fun,
+    "multi_tenant_living_world_adversarial":
+        verify_multi_tenant_adversarial,
+    "home_away_automation_failure": verify_home_away_failure,
 }

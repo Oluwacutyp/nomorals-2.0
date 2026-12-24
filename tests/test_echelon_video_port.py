@@ -244,7 +244,11 @@ class TestKeyframesInRender:
                              workdir=workdir / "rd")
         sa = frame_stats(a2["output"], 1.8, workdir=workdir)
         sb = frame_stats(b2["output"], 1.8, workdir=workdir)
-        delta = max(abs(x - y) for x, y in zip(sa["mean"], sb["mean"]))
+        # Whole-frame mean is zoom-insensitive on testsrc2 (the
+        # pattern averages out); the crop moves region means —
+        # bottom/center carry the proof.
+        delta = max(abs(x - y) for region in ("mean", "center", "bottom")
+                    for x, y in zip(sa[region], sb[region]))
         assert delta > 10, "zoom keyframes did not change the picture"
 
     def test_opacity_fade_in_darkens_first_frames(self, workdir):
