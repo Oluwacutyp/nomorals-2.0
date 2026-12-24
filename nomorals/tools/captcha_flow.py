@@ -31,7 +31,7 @@ All external effects are injected (``fetcher``, ``ocr_fn``,
 ``service_fn``, ``ping_owner``, identity binder) so this module
 performs no network, no spend, and no notification on its own — and
 tests can prove each stage's ordering with fakes. The identity
-binder (TrialVault-backed, one per service) is *not* imported here:
+binder (TrialVault-backed, multi-account per service) is *not* imported here:
 ``tools`` (L4) may not import ``agents`` (L5) — callers inject it.
 """
 

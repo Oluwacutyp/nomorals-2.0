@@ -37,6 +37,7 @@ from ..core.logging_setup import get_logger
 __all__ = [
     "AuthMethod",
     "Connector",
+    "ConnectorAccountCapError",
     "ConnectorAuthError",
     "ConnectorError",
     "ConnectorNetworkError",
@@ -165,6 +166,31 @@ class ConnectorValidationError(ConnectorError):
 
     Retrying the identical request will fail identically — fix the call.
     """
+
+
+class ConnectorAccountCapError(ConnectorError):
+    """The owner's own connected-account cap for a connector is reached.
+
+    Wave 59 strip: there is no built-in one-account-per-service limit —
+    multiple connected accounts per connector are the default. The only
+    cap is owner-configured (``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE``;
+    unset/0 = unlimited, ``1`` restores one-per-service as the owner's
+    own choice), and a refusal under it is labelled as such. Carries
+    ``connector_id`` / ``cap`` / ``existing`` (usernames, never secrets).
+    """
+
+    def __init__(self, connector_id: str, cap: int,
+                 existing: list[str]) -> None:
+        self.connector_id = connector_id
+        self.cap = cap
+        self.existing = list(existing)
+        super().__init__(
+            f"owner-configured cap reached for {connector_id}: "
+            f"{len(existing)} connected account(s) "
+            f"({', '.join(existing) or 'none'}) at "
+            f"NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE={cap} — disconnect "
+            "an account or raise/clear the cap to connect another"
+        )
 
 
 def request_with_retry(
@@ -416,6 +442,16 @@ class Connector(ABC):
     :attr:`auth_methods`, then implement the four lifecycle methods.
     Credentials live in the vault under the service
     ``"connector:<id>"`` — never in memory longer than needed, never logged.
+
+    Multiple connected accounts per connector are the default (wave 59):
+    each account is its own vault row keyed by username; connectors whose
+    API yields no identity store under a placeholder username and
+    additional distinct credentials get ``<placeholder>#2``, ``#3``, …
+    slots instead of overwriting. The default account for an unqualified
+    call is the most recently connected/updated one; ``account=`` /
+    :meth:`select_account` pins a specific one. The only count limit is
+    the owner's own cap (``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE``,
+    unlimited by default — see :class:`ConnectorAccountCapError`).
     """
 
     id: str = ""
@@ -457,10 +493,17 @@ class Connector(ABC):
     #: "network", "productivity", ... Empty = uncategorized.
     CATEGORY: str = ""
 
+    #: Vault username prefixes for rows that are not connected accounts
+    #: (Plaid bank items, virtual-card secrets): excluded from the
+    #: account count/cap and from default-account selection while any
+    #: real account row exists.
+    _INTERNAL_USERNAME_PREFIXES: tuple[str, ...] = ("item:", "card:")
+
     def __init__(
         self,
         vault: CredentialVault,
         http: HttpClient | None = None,
+        account: str | None = None,
     ) -> None:
         if not self.id:
             raise ConnectorError(
@@ -468,6 +511,9 @@ class Connector(ABC):
             )
         self.vault = vault
         self.http = http or HttpClient()
+        #: Pinned connected account (vault username); "" = default
+        #: (most recently connected/updated account).
+        self._account = (account or "").strip()
 
     # ── lifecycle ────────────────────────────────────────────────────
 
@@ -603,6 +649,74 @@ class Connector(ABC):
     def _service(self) -> str:
         return f"connector:{self.id}"
 
+    def _account_rows(self) -> list[Credential]:
+        """Connected-account rows (secret-free listing), oldest first.
+
+        Internal rows (``item:``/``card:``) are not accounts and are
+        excluded while any real account row exists; a connector holding
+        only internal rows still reports them so nothing is hidden.
+        """
+        rows = self.vault.list_all(service=self._service)
+        accounts = [
+            r for r in rows
+            if not r.username.startswith(self._INTERNAL_USERNAME_PREFIXES)
+        ]
+        chosen = accounts or rows
+        return sorted(chosen, key=lambda r: (r.updated_at or 0.0,
+                                              r.username))
+
+    def connected_accounts(self) -> list[dict[str, Any]]:
+        """Every connected account, secret-free, oldest first.
+
+        ``default`` marks the account an unqualified call uses (the
+        pinned account when one is selected, else the most recently
+        connected/updated)."""
+        rows = self._account_rows()
+        default = self._account or (rows[-1].username if rows else "")
+        return [
+            {
+                "username": r.username,
+                "credential_type": r.credential_type,
+                "scopes": list((r.metadata or {}).get("scopes", [])),
+                "updated_at": r.updated_at,
+                "default": r.username == default,
+            }
+            for r in rows
+        ]
+
+    def select_account(self, username: str | None) -> "Connector":
+        """Pin this instance to one connected account (``None``/"" =
+        default). Returns self for chaining. Pinning a name that is not
+        connected is not refused here — the next load reports it as not
+        connected, exactly like an unconnected connector."""
+        self._account = (username or "").strip()
+        return self
+
+    @property
+    def selected_account(self) -> str:
+        """The pinned account username, or "" for the default."""
+        return self._account
+
+    def _check_connect_allowed(self) -> None:
+        """Refuse only under the owner's own connected-account cap.
+
+        Unlimited by default: a second/third/… account connects beside
+        the existing ones. When the owner set
+        ``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE`` and it is reached,
+        the refusal is labelled owner-configured (cap=1 restores the
+        old one-per-service behaviour as the owner's choice). Called at
+        the top of connect/provision flows so a capped owner is told
+        before any prompt or validation round-trip; the store path
+        re-checks for flows that reach it without this guard."""
+        from .limits import max_connected_accounts
+
+        cap = max_connected_accounts()
+        if cap is None:
+            return
+        existing = [r.username for r in self._account_rows()]
+        if len(existing) >= cap:
+            raise ConnectorAccountCapError(self.id, cap, existing)
+
     def _store_credential(
         self,
         username: str,
@@ -611,32 +725,118 @@ class Connector(ABC):
         credential_type: str,
         scopes: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        placeholder_username: bool = False,
     ) -> Credential:
+        """Vault a connected account's credential.
+
+        Identity usernames (the account's own login/id/shop/…) upsert
+        in place: reconnecting or rotating the same account is
+        exactly-once. ``placeholder_username=True`` marks a fixed label
+        for connectors whose API yields no identity: an identical
+        credential re-stores in place (idempotent reconnect), while a
+        distinct credential allocates the next ``<username>#N`` slot —
+        additional accounts accumulate, never silently overwrite.
+        Creating a new account row under the owner's cap refuses with
+        :class:`ConnectorAccountCapError`; updating an existing row
+        never does."""
         meta = dict(metadata or {})
         if scopes:
             meta["scopes"] = list(scopes)
+        rows = self._account_rows()
+        by_name = {r.username: r for r in rows}
+        target = username
+        if placeholder_username and username in by_name:
+            target = self._placeholder_slot(username, secret, meta, rows)
+        if target not in by_name:
+            from .limits import max_connected_accounts
+
+            cap = max_connected_accounts()
+            if cap is not None and len(rows) >= cap:
+                raise ConnectorAccountCapError(
+                    self.id, cap, [r.username for r in rows])
+            if target != username:
+                meta.setdefault("account_slot", target)
+                meta.setdefault("base_username", username)
         cred = self.vault.store(
             service=self._service,
-            username=username,
+            username=target,
             password=secret,
             credential_type=credential_type,
             tags=["connector", self.id],
             metadata=meta,
         )
-        _log.info("connector %s: credential stored for %s", self.id, username)
+        _log.info("connector %s: credential stored for %s", self.id, target)
         return cred
 
-    def _load_credential(self) -> Credential | None:
-        """The stored credential (decrypted), or None when not connected."""
-        existing = self.vault.list_all(service=self._service)
-        if not existing:
+    def _placeholder_slot(
+        self, username: str, secret: str, meta: dict[str, Any],
+        rows: list[Credential],
+    ) -> str:
+        """Slot for a placeholder-username store: the existing slot
+        holding this exact credential (same secret + metadata —
+        idempotent reconnect), else the next free ``<username>#N``."""
+        base = username.rsplit("#", 1)[0] if (
+            "#" in username
+            and username.rsplit("#", 1)[1].isdigit()) else username
+        siblings = [
+            r for r in rows
+            if r.username == base
+            or r.username.startswith(f"{base}#")
+        ]
+        for row in siblings:
+            try:
+                full = self.vault.get(self._service, row.username,
+                                      mark_used=False)
+            except NotFound:
+                continue
+            existing_meta = {
+                k: v for k, v in (full.metadata or {}).items()
+                if k not in ("account_slot", "base_username")
+            }
+            if full.password == secret and existing_meta == meta:
+                return row.username
+        taken = {r.username for r in rows}
+        n = 2
+        while f"{base}#{n}" in taken:
+            n += 1
+        return f"{base}#{n}"
+
+    def _load_credential(
+        self, username: str | None = None,
+    ) -> Credential | None:
+        """A connected account's credential (decrypted), or None.
+
+        ``username`` names the account; omitted, the pinned account
+        (``account=``/``select_account``) wins, else the most recently
+        connected/updated account is the default."""
+        wanted = (username or self._account or "").strip()
+        if wanted:
+            try:
+                return self.vault.get(self._service, wanted)
+            except NotFound:
+                return None
+        rows = self._account_rows()
+        if not rows:
             return None
         try:
-            return self.vault.get(self._service, existing[0].username)
+            return self.vault.get(self._service, rows[-1].username)
         except NotFound:
             return None
 
-    def _clear_credential(self) -> None:
+    def _clear_credential(self, username: str | None = None) -> None:
+        """Remove stored credentials.
+
+        ``username`` removes that one account; omitted, a pinned
+        account removes only itself, and an unpinned connector removes
+        every row (the legacy disconnect-everything behaviour, internal
+        rows included)."""
+        wanted = (username or self._account or "").strip()
+        if wanted:
+            with contextlib.suppress(NotFound):
+                self.vault.delete(self._service, wanted)
+            _log.info("connector %s: credential removed for %s",
+                      self.id, wanted)
+            return
         for cred in self.vault.list_all(service=self._service):
             with contextlib.suppress(NotFound):
                 self.vault.delete(self._service, cred.username)

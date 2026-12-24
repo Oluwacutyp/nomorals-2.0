@@ -223,6 +223,15 @@ class TrialIdentityBinder:
 
     # ── storage ───────────────────────────────────────────────────
 
+    def _legacy_drafts(self, service: str) -> list[dict[str, Any]]:
+        """Binder-draft rows under the bare service key (legacy shape).
+
+        Completed accounts may sit beside a draft row now that the
+        vault holds many accounts per platform — only draft rows are
+        identities, and only they are ever migrated/cleared."""
+        return [e for e in self.vault.get_all(service)
+                if is_binder_draft(e, service)]
+
     def _read_identities(self, service: str) -> list[dict[str, Any]]:
         """All identities bound to ``service`` (oldest first).
 
@@ -230,12 +239,12 @@ class TrialIdentityBinder:
         record naming a different service (integrity). Returns []
         when nothing is bound."""
         for key in (binder_key(service), service):
-            entry = self.vault.get(key)
+            if key == service:
+                drafts = self._legacy_drafts(service)
+                entry = drafts[-1] if drafts else None
+            else:
+                entry = self.vault.get(key)
             if entry is None:
-                continue
-            if key == service and not is_binder_draft(entry, service):
-                # A completed account under the service key is not a
-                # binder draft — identities live under the binder key.
                 continue
             if entry.get("unreadable") or not entry.get("secret"):
                 raise ValueError(
@@ -264,14 +273,14 @@ class TrialIdentityBinder:
                    "identities": identities}
         handle = f"trial-{service}-{secrets.token_hex(4)}"
         self.vault.store(binder_key(service), handle,
-                         json.dumps(wrapper), note=TRIAL_IDENTITY_NOTE)
+                         json.dumps(wrapper), note=TRIAL_IDENTITY_NOTE,
+                         replace=True)
         # Migrate: a legacy draft under the bare service key is now
         # superseded by the binder-key wrapper — remove the draft so
         # it cannot be mistaken for (or clobber) an account. A
         # completed account there is never touched.
-        legacy = self.vault.get(service)
-        if legacy is not None and is_binder_draft(legacy, service):
-            self.vault.delete(service)
+        for legacy in self._legacy_drafts(service):
+            self.vault.delete(service, login=str(legacy.get("login") or ""))
 
     # ── API ───────────────────────────────────────────────────────
 
@@ -355,7 +364,7 @@ class TrialIdentityBinder:
         removed = False
         if self.vault.delete(binder_key(service)):
             removed = True
-        legacy = self.vault.get(service)
-        if legacy is not None and is_binder_draft(legacy, service):
-            removed = self.vault.delete(service) or removed
+        for legacy in self._legacy_drafts(service):
+            removed = self.vault.delete(
+                service, login=str(legacy.get("login") or "")) or removed
         return removed

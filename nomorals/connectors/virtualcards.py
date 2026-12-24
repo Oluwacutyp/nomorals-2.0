@@ -454,6 +454,7 @@ class VirtualCardsConnector(Connector):
         Key arrives by argument, the ``FLW_SECRET_KEY`` env var, or a secure
         TTY prompt (env-first). Use a ``FLWSECK_TEST-...`` key for sandbox.
         """
+        self._check_connect_allowed()
         key = (api_key or "").strip()
         if not key and not os.environ.get(ENV_VAR, "").strip():
             print(self.connect_instructions())
@@ -470,6 +471,7 @@ class VirtualCardsConnector(Connector):
             credential_type="api_key",
             scopes=["virtual_cards"],
             metadata={"provider": provider, "cards_seen": len(cards)},
+            placeholder_username=True,
         )
         _log.info("virtualcards connected (provider %s)", provider)
         return ConnectResult(

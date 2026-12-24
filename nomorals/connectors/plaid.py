@@ -153,11 +153,7 @@ class PlaidConnector(Connector):
         linked in the same step. Otherwise the owner links through Plaid
         Link — see :meth:`begin_link`.
         """
-        if self._client_credential() is not None:
-            raise ConnectorError(
-                "plaid is already connected — one account per service. "
-                "Disconnect first to switch client credentials."
-            )
+        self._check_connect_allowed()
         cid = (client_id or "").strip() or prompt_secret(
             "Plaid client_id", env_var=CLIENT_ID_ENV
         )
@@ -177,6 +173,7 @@ class PlaidConnector(Connector):
             credential_type="api_key",
             scopes=["accounts", "transactions", "liabilities", "investments"],
             metadata={"env": environment},
+            placeholder_username=True,
         )
         _log.info("plaid connected (env=%s)", environment)
         token = (access_token or "").strip() or self._env_token()
@@ -1544,8 +1541,24 @@ document.getElementById('link-btn').onclick = () => handler.open();
     # ── credential helpers ───────────────────────────────────────
 
     def _client_credential(self):
+        """The active Plaid client credential.
+
+        Multiple client credentials connect side by side (``__client__``,
+        ``__client__#2``, …); the pinned account wins when it names a
+        client row, else the most recently connected client is active.
+        Bank ``item:`` rows are never client credentials."""
+        rows = [
+            r for r in self.vault.list_all(service=self._service)
+            if r.username == "__client__"
+            or r.username.startswith("__client__#")
+        ]
+        if not rows:
+            return None
+        pinned = [r for r in rows if r.username == self._account]
+        chosen = pinned[0] if pinned else max(
+            rows, key=lambda r: (r.updated_at or 0.0, r.username))
         try:
-            return self.vault.get(self._service, "__client__")
+            return self.vault.get(self._service, chosen.username)
         except Exception:  # noqa: BLE001 - absent credential is normal
             return None
 
@@ -1583,7 +1596,8 @@ document.getElementById('link-btn').onclick = () => handler.open();
             }]
         items = []
         for cred in self.vault.list_all(service=self._service):
-            if cred.username == "__client__":
+            if cred.username == "__client__" or \
+                    cred.username.startswith("__client__#"):
                 continue
             try:
                 full = self.vault.get(self._service, cred.username)

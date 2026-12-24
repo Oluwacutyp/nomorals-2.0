@@ -2989,6 +2989,14 @@ def _build_cmd_account_72(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm account list [--service S] [--tag T] [--all]"),
     )
     account_sub = account.add_subparsers(dest="account_action", required=True)
+    a_config = account_sub.add_parser(
+        "config",
+        help="owner account config: cap <n|unlimited> | auto-confirm "
+             "on|off | force-new on|off | name-shape "
+             "realistic|disposable (bare = show with source)")
+    a_config.add_argument("config_args", nargs="*",
+                          help="config words, same as chat "
+                               "/account config …")
     a_create = account_sub.add_parser("create", help="start an account flow")
     a_create.add_argument("--service", required=True,
                           help="service name (github, gmail, twitter, ...)")

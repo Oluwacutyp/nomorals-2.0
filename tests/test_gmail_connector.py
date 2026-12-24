@@ -137,11 +137,12 @@ class ConnectTests(unittest.TestCase):
         self.assertTrue(form_calls)
         self.assertEqual(form_calls[0][2]["grant_type"], "authorization_code")
 
-    def test_connect_rejects_second_account(self) -> None:
+    def test_connect_allows_second_account(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(client_id="x", client_secret="y", code="z")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(client_id="x", client_secret="y", code="z")
+        self.assertTrue(result.ok)
 
     def test_connect_without_code_prints_guide(self) -> None:
         conn, _http = _gmail()

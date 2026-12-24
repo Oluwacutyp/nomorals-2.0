@@ -1800,7 +1800,7 @@ class ProvisionDriver:
     def provision(self, service_id: str,
                   progress: Callable[[str], None] | None = None,
                   cancel: Callable[[], bool] | None = None,
-                  force_new_account: bool = False,
+                  force_new_account: bool | None = None,
                   ) -> ProvisionResult:
         """Provision one service: probe → login/drive → create → drive.
 
@@ -1817,6 +1817,11 @@ class ProvisionDriver:
         that limit is named in the slice doc, not hidden). A stop
         returns outcome ``CANCELLED`` — nothing was fetched or stored.
         """
+        if force_new_account is None:
+            # Wave 59 standing owner default (chat words); an
+            # explicit per-call False/True always wins.
+            force_new_account = bool(
+                self.owner_options.force_new_account)
         svc = get_provision_service(service_id)
         if svc is None:
             return ProvisionResult(
@@ -2025,7 +2030,10 @@ class ProvisionDriver:
         from .identity_bank import IdentityBank
 
         bank = IdentityBank(db=self.vault.db, vault=self.vault)
-        persona = bank.get_or_mint(svc.vault_service, fresh=fresh)
+        shape = self.owner_options.persona_name_shape
+        persona = bank.get_or_mint(
+            svc.vault_service, fresh=fresh,
+            **({"name_shape": shape} if shape else {}))
         if persona.email:
             return persona, persona.email, ""
         username = (persona.username_variants[0]

@@ -213,12 +213,7 @@ class TwilioConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an Account SID + auth token pair and vault them."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "twilio is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         sid = (account_sid or "").strip() or prompt_secret(
             "Twilio Account SID (AC…)", env_var=SID_ENV
         )

@@ -2726,7 +2726,7 @@ class CoreMind:
         if intent.action == "ask" or not service:
             self._job_done(job_id, True, "asked which service")
             return ("which service? e.g. “create a spotify account” — "
-                    "one account per service, under your own identity.")
+                    "accounts under your own identity — as many per service as you want.")
 
         def job() -> str:
             import asyncio

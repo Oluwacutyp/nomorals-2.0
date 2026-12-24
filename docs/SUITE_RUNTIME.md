@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-58 working tree
-- **Test files:** 2,929 (`tests/test_*.py`)
-- **Test functions:** 59,601 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-59 working tree
+- **Test files:** 2,931 (`tests/test_*.py`)
+- **Test functions:** 59,638 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,778,287 non-blank, non-comment lines across 7,003 files (1,865,708 lines in `nomorals/` across 4,031 files)
+- **Python in repo :** 2,780,122 non-blank, non-comment lines across 7,006 files (1,866,826 lines in `nomorals/` across 4,032 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -1134,4 +1134,17 @@ classified in `docs/WAVE58_SUITE.md`. Census 59,601 test functions /
 missing 0. Accounts identity-bank moral/artificial strip and
 family-safety owner-config audit: `docs/WAVE58_ACCOUNTS_STRIP.md`,
 `docs/WAVE58_FAMILY_SAFETY.md`. Full-suite green still owed, not
+claimed; live proof with Stephanie still owed.
+
+## Wave-59 — multi-account strips + owner-config chat words + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Frozen-plan campaign
+resumed from the wave-58 base snapshot (`7be87464`): **92/156 chunks,
+1,341/2,279 files, executed 28,223, passed 27,525, failed 475,
+errors 28, skipped 195, wall 895 s** (was 89/156, 27,257 executed).
+Wave-58 queue of 4 root-fixed in the live tree; new queue of 7
+classified in `docs/WAVE59_SUITE.md`. Census 59,638 test functions /
+2,931 test files; commands unchanged 1015 (566 public), parity
+missing 0. Connector second-account + TrialVault one-per strips:
+`docs/WAVE59_MULTI_ACCOUNT.md`. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed.

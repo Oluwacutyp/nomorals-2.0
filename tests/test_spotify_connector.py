@@ -206,11 +206,16 @@ class ConnectTests(unittest.TestCase):
                 conn.connect(code="x")
             self.assertIn("no Spotify client id", str(ctx.exception))
 
-    def test_connect_rejects_second_account(self) -> None:
+    def test_connect_allows_second_account(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(code="other")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        with mock.patch.dict(os.environ,
+                             {"SPOTIFY_CLIENT_ID": "cid",
+                              "SPOTIFY_CLIENT_SECRET": "csecret"}):
+            result = conn.connect(
+                redirect_url="http://127.0.0.1:8888/callback?code=other")
+        self.assertTrue(result.ok)
 
     def test_disconnect_clears(self) -> None:
         conn, _http = _connected()

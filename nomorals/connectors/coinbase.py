@@ -331,12 +331,7 @@ class CoinbaseConnector(Connector):
         ``key_name`` is the key's name/UUID from the CDP portal;
         ``private_key`` is the full PEM text (or a path to the PEM file).
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "coinbase is already connected — one account per service. "
-                "Disconnect first to switch API keys."
-            )
+        self._check_connect_allowed()
         name = (key_name or "").strip() or prompt_secret(
             "Coinbase API key name", env_var=KEY_NAME_ENV
         )
@@ -359,6 +354,7 @@ class CoinbaseConnector(Connector):
             credential_type="api_key",
             scopes=["trade:read", "trade:write"],
             metadata={"key_name": name},
+            placeholder_username=True,
         )
         _log.info("coinbase connected (key %s...)", name[:8])
         return ConnectResult(

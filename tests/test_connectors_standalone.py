@@ -4,7 +4,7 @@ Covers the census gaps closed here (all HTTP mocked — no network):
 
 * limits: every cap env-driven, unlimited by default where it is ours
 * paginate: unlimited by default, env cap respected
-* registry: all 37 connectors load; status is honest with no keys
+* registry: all 38 connectors load; status is honest with no keys
   (never connected, never a fake live status); health_snapshot
   separates configured from live-proven
 * YouTube resumable uploads (session + 308 resume + completion)
@@ -219,7 +219,7 @@ class TestRegistryHonesty(_Base):
         vault = _vault()
         http = FakeHttp()
         infos = list_connectors()
-        self.assertEqual(len(infos), 37)
+        self.assertEqual(len(infos), 38)
         for info in infos:
             conn = create_connector(info["id"], vault, http=http)
             try:
@@ -710,7 +710,7 @@ class TestConnectorsChat(_Base):
         self.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _call("_control_connectors", _FakeSelf(chat_env.db), "")
         text = _text(out)
-        self.assertIn("connectors (37):", text.splitlines()[0])
+        self.assertIn("connectors (38):", text.splitlines()[0])
         self.assertIn("`/connectors status <name>`", text)
         self.assertIn("`/connectors health`", text)
         buttons = getattr(out, "buttons", None)

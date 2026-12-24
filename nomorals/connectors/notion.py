@@ -77,12 +77,7 @@ class NotionConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an integration token against /v1/search and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "notion is already connected — one account per service. "
-                "Disconnect first to switch integration tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "Notion integration token", env_var=TOKEN_ENV
         )
@@ -99,6 +94,7 @@ class NotionConnector(Connector):
             credential_type="api_key",
             scopes=["pages:read", "pages:write", "databases:read"],
             metadata={},
+            placeholder_username=True,
         )
         _log.info("notion connected (search probe ok)")
         return ConnectResult(

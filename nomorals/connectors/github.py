@@ -264,8 +264,8 @@ class GitHubConnector(Connector):
         Devon prepares everything it can — validates the name, checks
         availability — then pauses at the human-only steps (signup form +
         CAPTCHA, email verification). The owner solves those personally;
-        the checks are thereby satisfied, not bypassed. One account per
-        service: refuses while a credential is stored.
+        the checks are thereby satisfied, not bypassed. Additional accounts are welcome beside existing ones; only the
+        owner's own connected-account cap can refuse.
         """
         from .checkpoints import CheckpointKind
 
@@ -274,12 +274,7 @@ class GitHubConnector(Connector):
                 "github_account provisioning needs a database for "
                 "checkpoints (pass db=)"
             )
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                f"github is already connected as {existing.username} — "
-                "one account per service. Disconnect first to switch."
-            )
+        self._check_connect_allowed()
         username = (username or "").strip()
         if not self._valid_username(username):
             raise ConnectorError(

@@ -190,12 +190,7 @@ class DuffelConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an API key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "duffel is already connected — one account per service. "
-                "Disconnect first to switch API keys."
-            )
+        self._check_connect_allowed()
         secret = (secret_key or "").strip() or prompt_secret(
             "Duffel API key", env_var=SECRET_ENV
         )
@@ -209,6 +204,7 @@ class DuffelConnector(Connector):
             credential_type="api_key",
             scopes=["offer_requests", "offers", "orders"],
             metadata={"mode": mode},
+            placeholder_username=True,
         )
         _log.info("duffel connected (%s mode)", mode)
         return ConnectResult(

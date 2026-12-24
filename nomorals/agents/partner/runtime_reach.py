@@ -5191,6 +5191,57 @@ class RuntimeReachMixin:
         finally:
             svc.close()
 
+    def _owner_config_reply(self, result: Any) -> Any:
+        """Owner-config reply with tappable buttons where the
+        surface takes them; the numbered text picks ride the reply
+        itself, so buttonless surfaces lose nothing."""
+        buttons = getattr(result, "buttons", ()) or ()
+        if not buttons:
+            return result.reply
+        try:
+            from ...social.chat.tgbot_buttons import actionable
+            rows = [[btn] for btn in buttons]
+            return actionable(result.reply, rows)
+        except Exception:  # noqa: BLE001 - buttons never fail a reply
+            return result.reply
+
+    def _owner_config_nl_hook(self, message: Any) -> Any:
+        """Plain owner words -> family-safety / accounts config.
+
+        "turn off kid-safe filtering", "cap accounts at 2 per
+        service", "auto-confirm personas from now on" — no command
+        to memorize.  Owner DM only (the caller gates operator +
+        non-slash; groups keep the slash form, whose personal-scope
+        reply routes private).  Returns None for ordinary chat."""
+        chat = getattr(message, "chat", None)
+        if str(getattr(chat, "kind", "") or "").lower() != "dm":
+            return None
+        from ...social.chat.owner_config_command import (
+            OwnerConfigContext, handle_owner_config_command,
+            parse_owner_config_text)
+        parsed = parse_owner_config_text(
+            str(getattr(message, "text", "") or ""))
+        if parsed is None:
+            return None
+        kind, tail = parsed
+        if kind == "family":
+            registry = self._family_registry()
+            household = registry.household
+            members = household.list_members(actor_role="owner")
+            owner = next((str(m["person_id"]) for m in members
+                          if m.get("role") == "owner"
+                          and m.get("status") == "active"), "")
+            ctx = OwnerConfigContext(
+                is_owner=True,
+                household=household if owner else None,
+                actor_id=owner or "owner")
+        else:
+            ctx = OwnerConfigContext(
+                is_owner=True, db=getattr(self.context, "db", None))
+        result = handle_owner_config_command(kind, tail, ctx)
+        return self._owner_config_reply(result) \
+            if result is not None else None
+
     def _control_family(self, tail: str, *, chat_key: str = "") -> str:
         """Family mode: /family list|add|revoke|role|item|items|show|share|delete|audit|check|policy.
 
@@ -5226,7 +5277,9 @@ class RuntimeReachMixin:
                  "<title> [| body | shared|private] | items <person_id> "
                  "| show <person_id> <item_id> | share <person_id> "
                  "<item_id> | delete <person_id> <item_id> | audit [n] "
-                 "| check <role> <text> | policy")
+                 "| check <role> <text> | policy | safety [show|on|off|"
+                 "child|teen off|mask|refuse|add-term <t>|"
+                 "remove-term <t>]")
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else ""
         rest = parts[1] if len(parts) > 1 else ""
@@ -5251,6 +5304,25 @@ class RuntimeReachMixin:
                 lines.append(line)
             return lines
 
+        # Wave 59: /family safety … — the household owner's own
+        # filtering config (on/off, per-role modes, owner terms),
+        # same handler on every surface (owner_config_command).
+        from ...social.chat.owner_config_command import (
+            OwnerConfigContext, handle_owner_config_command,
+            is_family_safety_tail)
+        if is_family_safety_tail(tail):
+            _members = household.list_members(actor_role="owner")
+            _has_owner = any(m.get("role") == "owner"
+                             and m.get("status") == "active"
+                             for m in _members)
+            _res = handle_owner_config_command(
+                "family", tail,
+                OwnerConfigContext(
+                    is_owner=True,
+                    household=household if _has_owner else None,
+                    actor_id=_owner_actor()))
+            if _res is not None:
+                return self._owner_config_reply(_res)
         try:
             if verb == "":
                 members = household.list_members(actor_role="owner")
@@ -5259,7 +5331,8 @@ class RuntimeReachMixin:
                             "<your name> sets you up as the first owner.")
                 lines = _roster_lines(members)
                 lines.append("verbs: add | revoke | role | item | items | "
-                             "show | share | delete | audit | check | policy")
+                             "show | share | delete | audit | check | "
+                             "policy | safety")
                 return "\n".join(lines)
             if verb == "list":
                 members = household.list_members(actor_role="owner")
@@ -6677,10 +6750,28 @@ class RuntimeReachMixin:
 
         usage = ("usage: /account status | list [service] | health | "
                  "pending [service] | default <service> | profiles | "
-                 "profile <name> | identity")
+                 "profile <name> | identity | config [show|cap "
+                 "<n|unlimited>|auto-confirm on|off|force-new on|off|"
+                 "name-shape realistic|disposable]")
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "status"
         rest = parts[1] if len(parts) > 1 else ""
+        # Wave 59: /account config … — the owner's standing account
+        # choices (cap incl. unlimited, standing persona
+        # authorization, force-new default, persona name shape).
+        # Config only: chat still never takes a password and never
+        # creates/mutates an account itself.
+        from ...social.chat.owner_config_command import (
+            OwnerConfigContext, handle_owner_config_command,
+            is_account_config_tail)
+        if is_account_config_tail(tail):
+            _res = handle_owner_config_command(
+                "account", tail,
+                OwnerConfigContext(
+                    is_owner=True,
+                    db=getattr(self.context, "db", None)))
+            if _res is not None:
+                return self._owner_config_reply(_res)
         if verb in ("create", "rotate", "resume", "cancel",
                     "deactivate", "delete", "store", "login"):
             return (f"/account {verb} is not a chat verb — mutations "

@@ -807,14 +807,24 @@ class GitHubAccountFlowTests(unittest.TestCase):
             conn.provision("github_account", username="takenuser", db=db)
         self.assertIn("taken", str(ctx.exception))
 
-    def test_one_account_per_service_enforced(self) -> None:
+    def test_additional_account_provisioning_allowed(self) -> None:
+        # Wave 59: an existing connection never refuses an additional
+        # account; only the owner's own cap can (labelled as such).
+        from nomorals.connectors import HumanCheckpointPending
+
         conn, _http = _github()
         conn._store_credential("existinguser", "tok",
                                credential_type="pat")
         db = self._account_db()
-        with self.assertRaises(ConnectorError) as ctx:
+        with _notty(), self.assertRaises(HumanCheckpointPending):
             conn.provision("github_account", username="freshuser", db=db)
-        self.assertIn("one account per service", str(ctx.exception))
+        with mock.patch.dict(
+                os.environ,
+                {"NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE": "1"}):
+            with self.assertRaises(ConnectorError) as ctx:
+                conn.provision("github_account",
+                               username="freshuser", db=db)
+        self.assertIn("owner-configured cap", str(ctx.exception))
 
     def test_signup_stage_creates_checkpoint_and_pauses(self) -> None:
         from nomorals.connectors import (

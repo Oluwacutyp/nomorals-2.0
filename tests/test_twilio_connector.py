@@ -124,11 +124,14 @@ class ConnectTests(unittest.TestCase):
         _m, _u, _p, headers = http.calls[0]
         self.assertEqual(headers["Authorization"], _basic("AC123", "tok"))
 
-    def test_connect_rejects_second_account(self) -> None:
-        conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(account_sid="AC9", auth_token="x")
-        self.assertIn("already connected", str(ctx.exception))
+    def test_connect_allows_second_account(self) -> None:
+        conn, http = _connected()
+        http.route("GET", "/2010-04-01/Accounts/AC9.json",
+                   FakeResponse(200, ACCOUNT))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(account_sid="AC9", auth_token="x")
+        self.assertTrue(result.ok)
 
     def test_connect_missing_parts_raise(self) -> None:
         conn, _http = _tw()

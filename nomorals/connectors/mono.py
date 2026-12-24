@@ -111,12 +111,7 @@ class MonoConnector(Connector):
         with ``db`` a human checkpoint is opened instead so the flow pauses
         cleanly until the owner links in their browser.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "mono is already connected — one account per service. "
-                "Disconnect first to switch secret keys."
-            )
+        self._check_connect_allowed()
         secret = (secret_key or "").strip() or prompt_secret(
             "Mono secret key", env_var=SECRET_ENV
         )
@@ -137,6 +132,7 @@ class MonoConnector(Connector):
             scopes=["accounts", "transactions", "identity", "income",
                     "statements"],
             metadata={"linked_accounts": linked},
+            placeholder_username=True,
         )
         _log.info("mono connected (%d linked account(s))", len(linked))
         if code:

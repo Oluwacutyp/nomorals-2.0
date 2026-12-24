@@ -26,6 +26,29 @@ Secrets can also arrive non-interactively via environment variables (e.g.
 `GITHUB_TOKEN`); without a TTY and without the env var, connect fails fast
 with a clear message instead of hanging.
 
+## Multiple accounts per connector
+
+Connecting a second (third, …) account for the same service just works —
+each account is its own vault row, and nothing is overwritten. Connectors
+whose API yields an identity key the row by that identity (reconnecting
+the same account updates it in place); key-only connectors store
+additional distinct keys in ``<label>#2``, ``#3``, … slots. The most
+recently connected account is the default for unqualified calls; pin a
+specific one with ``create_connector(name, vault, account="<username>")``
+or ``conn.select_account("<username>")``, and list them secret-free with
+``conn.connected_accounts()``. ``disconnect()`` on a pinned instance
+removes only that account; unpinned, it removes every stored credential
+for the connector (legacy behaviour).
+
+The only count limit is yours: ``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE``
+(unset/0 = unlimited; ``1`` restores one-account-per-service as your own
+choice). A refusal under it is labelled owner-configured.
+
+Trial accounts behave the same way: the TrialVault holds many completed
+accounts per platform (same login updates in place, a new login
+accumulates), with its own owner cap
+``NM_TRIAL_VAULT_MAX_PER_PLATFORM`` (unlimited by default).
+
 ## GitHub (reference connector)
 
 Auth is a **fine-grained personal access token**, which only you can create
@@ -91,8 +114,10 @@ nm connectors checkpoint resolve --id <id>  # done — flow continues
 nm connectors checkpoint cancel --id <id>   # abandon it
 ```
 
-Rules: one account per service (a second account flow refuses while a
-credential is stored), your own identity only, credentials handed to you and
+Rules: multiple accounts per service by default (additional accounts
+connect beside existing ones; the only count limit is your own
+``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE`` cap, unlimited unless you set
+it), identity shape is your choice, credentials handed to you and
 vault-saved on completion. Checkpoints expire after 24h by default.
 
 ## Account policy
@@ -104,7 +129,6 @@ in the vault.
 
 For account *signup* itself, Devon may drive the flow and pause at each
 human-verification step for you to complete personally (see checkpoints
-above) — one account per service, your own identity. What Devon will never
-do: auto-solve CAPTCHAs itself — no solver services, no AI-based bypass, no
-verification dodging — and never create fake-identity or bulk accounts. The
-human checkpoint is the only path through human verification.
+above) — as many accounts per service as you want (your own cap aside),
+with the identity shape you choose. The CAPTCHA solver is tried first
+(see above); checkpoints are the fallback for steps only a human can do.

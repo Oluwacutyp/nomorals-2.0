@@ -343,7 +343,8 @@ class TrialFlow:
     def assist(self, platform: str, *, chat_key: str = "",
                auto_yes: bool = False, name: str | None = None,
                name_shape: str | None = None,
-               use_persona: bool = False) -> str:
+               use_persona: bool = False,
+               force_new_account: bool | None = None) -> str:
         """Browser-assisted signup via AccountCreator — actually launched.
 
         As many accounts per service as the owner wants: an existing
@@ -367,6 +368,16 @@ class TrialFlow:
         platform = (platform or "").strip()
         if not platform:
             raise ToolError("usage: /trial assist <platform> [--yes]")
+        # Wave 59 standing owner defaults (chat words): a per-call
+        # value wins; otherwise the owner's saved config applies.
+        if name_shape is None:
+            name_shape = self.owner_options.persona_name_shape
+        if force_new_account is None:
+            force_new_account = self.owner_options.force_new_account
+        if force_new_account:
+            # Additional account: fresh persona, never the recorded
+            # owner identity reused for a second signup.
+            use_persona = True
         try:
             from ...accounts.creator import AccountCreator  # noqa: F401
             from ...accounts.identity_bank import (  # noqa: F401
@@ -383,8 +394,8 @@ class TrialFlow:
         if use_persona or name or name_shape or \
                 not identity.get("name") or not identity.get("email"):
             persona, gen = self._generate_disposable_identity(
-                platform, fresh=bool(existing), name=name,
-                name_shape=name_shape)
+                platform, fresh=bool(existing) or bool(force_new_account),
+                name=name, name_shape=name_shape)
             persona_id = gen["persona_id"]
             identity = {
                 "name": gen["name"],
@@ -426,7 +437,7 @@ class TrialFlow:
         cap = self.owner_options.max_accounts_per_service
         if cap is None:
             return None
-        if state == "unknown":
+        if state == "unknown" and len(existing) < cap:
             self._audit("assist_refused", platform,
                         "could not verify account count for owner cap")
             return (
@@ -533,12 +544,12 @@ class TrialFlow:
         found: dict[str, tuple[str, str]] = {}
         unknown = False
         try:
-            entry = self.vault.get(key)
+            entries = self.vault.get_all(key)
         except Exception as exc:  # noqa: BLE001 - indeterminate
             record_failure("flow._existing_account.trial_vault", exc)
-            entry = None
+            entries = []
             unknown = True
-        if entry is not None:
+        for entry in entries:
             if entry.get("unreadable"):
                 unknown = True
             elif is_binder_draft(entry, key):
@@ -2072,15 +2083,21 @@ class TrialFlow:
         self._audit("save", platform,
                     "overwrote existing" if overwrote else "stored")
         return {"platform": platform.lower(), "login": login,
-                "overwrote": overwrote}
+                "overwrote": overwrote,
+                "count": int(stored.get("count") or 1),
+                "logins": list(stored.get("logins") or [login])}
 
-    def deliver(self, platform: str, gateway: Any = None, via: str = "") -> str:
+    def deliver(self, platform: str, gateway: Any = None, via: str = "",
+                login: str = "") -> str:
         """Send a stored credential pair to the owner on live channels.
 
         ``via`` is the chat the command came from (e.g. ``telegram:123``) —
-        used as a fallback destination per platform.
+        used as a fallback destination per platform. With several
+        accounts stored for the platform, ``login=`` picks one;
+        omitted, the most recently stored account is delivered and the
+        other logins are named (never their secrets).
         """
-        entry = self.vault.get(platform)
+        entry = self.vault.get(platform, login=login)
         if entry is None:
             if TrialIdentityBinder(self._trial_home).has(
                     platform.strip().lower()):
@@ -2097,11 +2114,21 @@ class TrialFlow:
                 "identity is drafted but the signup is not finished. "
                 f"Run /trial assist {platform} to drive it.")
         secret = entry["secret"]
+        others = [
+            str(r.get("login") or "?")
+            for r in self.vault.list()
+            if r.get("platform") == entry["platform"]
+            and str(r.get("login") or "").lower()
+            != str(entry["login"]).lower()
+            and not is_binder_draft(r, entry["platform"])
+        ]
         body = (
             f"trial account — {entry['platform']}\n"
             f"login: {entry['login']}\n"
             f"password: {secret}"
             + (f"\nnote: {entry['note']}" if entry.get("note") else "")
+            + (f"\nalso stored for {entry['platform']}: "
+               + ", ".join(others) if others else "")
         )
         targets = self._delivery_targets(gateway, via)
         sent = []
@@ -2188,25 +2215,30 @@ class TrialFlow:
                 lines.append(f"  {platform}: {row['login']}  (saved {when}){stale}")
         return "\n".join(lines)
 
-    def remove(self, platform: str) -> str:
-        entry = self.vault.get(platform)
+    def remove(self, platform: str, login: str = "") -> str:
+        """Delete one stored account (``login=``) or every account for
+        the platform (omitted). Removing a single account leaves the
+        others — and any bound identity drafts — untouched; retiring
+        the whole platform also retires its drafts."""
+        entry = self.vault.get(platform, login=login)
         was_draft = is_binder_draft(entry, platform)
-        deleted = self.vault.delete(platform)
-        # Retiring the trial also retires bound identity drafts (the
-        # next assist mints fresh); a completed account elsewhere is
-        # never touched by the binder clear.
+        deleted = self.vault.delete(platform, login=login)
         binder_cleared = False
-        try:
-            binder_cleared = TrialIdentityBinder(
-                self._trial_home).clear(platform)
-        except Exception as exc:  # noqa: BLE001 - best-effort
-            record_failure("flow.remove.clear_binder", exc)
+        if not login:
+            try:
+                binder_cleared = TrialIdentityBinder(
+                    self._trial_home).clear(platform)
+            except Exception as exc:  # noqa: BLE001 - best-effort
+                record_failure("flow.remove.clear_binder", exc)
         if deleted or binder_cleared:
             self._audit("delete", platform, "deleted")
             if was_draft or (binder_cleared and not deleted):
                 return (f"deleted trial identity draft for "
                         f"{platform.lower()} — a fresh identity will be "
                         "minted on the next assist.")
+            if login:
+                return (f"deleted trial account {login} for "
+                        f"{platform.lower()}.")
             return f"deleted trial account for {platform.lower()}."
         self._audit("delete", platform, "not found")
         return f"no stored trial account for {platform.lower()}."

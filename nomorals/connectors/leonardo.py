@@ -109,12 +109,7 @@ class LeonardoConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a Leonardo API key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "leonardo is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = self._resolve_key(api_key)
         me = self._api("GET", "/me", key=key)
         username = str(me.get("username") or me.get("id") or "leonardo-user")
@@ -124,6 +119,7 @@ class LeonardoConnector(Connector):
             credential_type="api_key",
             scopes=["image.generate", "image.edit"],
             metadata={"user_id": str(me.get("id", ""))},
+            placeholder_username=(username == "leonardo-user"),
         )
         _log.info("leonardo connected for user %s", username)
         return ConnectResult(

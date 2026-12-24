@@ -97,12 +97,7 @@ class TelegramConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a bot token against getMe and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "telegram is already connected — one account per service. "
-                "Disconnect first to switch bot tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "Telegram bot token", env_var=TOKEN_ENV
         )

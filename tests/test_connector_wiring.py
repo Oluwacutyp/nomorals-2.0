@@ -383,15 +383,21 @@ class TestConnectorsCommand:
         assert "LEONARDO_API_KEY" in out
         assert "never" in out and "chat" in out
 
-    def test_connect_already_connected(self, chat_env, monkeypatch):
+    def test_connect_additional_account_not_refused(self, chat_env,
+                                                    monkeypatch):
+        # Wave 59: an existing connection never refuses an additional
+        # account — the guided flow proceeds (here: it asks for the
+        # next token via env/intake instead of refusing).
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
+        monkeypatch.delenv("WISE_API_TOKEN", raising=False)
         chat_env.store(service="connector:wise", username="w-user",
                        password="sekret", credential_type="api_key")
         out = _mixin("_control_connectors", FakeSelf(chat_env.db),
                      "connect wise")
-        assert "already connected" in out
-        assert "w-user" in out
-        assert "sekret" not in out  # never echoed
+        text = getattr(out, "text", out)
+        assert "one account per service" not in text
+        assert "already connected" not in text
+        assert "sekret" not in text  # never echoed
 
     def test_status_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")

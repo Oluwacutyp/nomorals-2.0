@@ -98,12 +98,7 @@ class DriveConnector(Connector, GoogleOAuth):
         Pass ``scopes=[...]`` to widen from the default ``drive.file``
         (e.g. full ``drive``) — the owner sees exactly what they grant.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "drive is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         cid = self._google_client_id(client_id)
         wanted = list(scopes or self._google_default_scopes())
         if code:
@@ -112,7 +107,7 @@ class DriveConnector(Connector, GoogleOAuth):
             account = self._about_email(tokens.get("access_token", ""))
             self._store_google_tokens(
                 account or "gdrive", cid, tokens,
-                account=account, scopes=wanted,
+                account=account, scopes=wanted, new_account=True,
             )
             return ConnectResult(
                 ok=True,
@@ -242,7 +237,7 @@ class DriveConnector(Connector, GoogleOAuth):
         account = self._about_email(tokens["access_token"])
         self._store_google_tokens(
             account or "gdrive", cid, tokens,
-            account=account, scopes=scopes,
+            account=account, scopes=scopes, new_account=True,
         )
         return {"connected": True, "account": account}
 

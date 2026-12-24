@@ -1079,7 +1079,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # feature flags + arena + trial accounts
     "features": (0, 2),      # /features | /features <name> on|off
     "arena": (0, None),      # /arena [challenge|raid|accept|status|run|topics|stream|export|approve|deny|…] content/PvP · /arena <living-verb> (checkin|wallet|menu|clock|…) wave 28
-    "trial": (0, 5),         # /trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <tok>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]
+    "trial": (0, None),      # /trial [list|start <p>|assist <p> [--yes] [force-new] [persona] [name-shape=realistic|disposable] [name=First_Last]|signup <p>|confirm <tok>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>] — assist option words are the owner's per-call account choices (wave 59); standing defaults in /account config
     "identity": (0, 3),      # /identity [show|set <field> <value>|clear] — the profile bank for signups
     # reachability wave: capabilities that existed with no chat surface.
     # Temp inboxes are per-user (chat_key + sender id); one user can
@@ -1102,7 +1102,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "assets": (0, None),     # /assets list|add <name> [| kind | interval_km | interval_days | odometer_km]|service <id> <description> [| cost | odometer_km | vendor | YYYY-MM-DD]|due [days]|costs [id]|show <id>
     "legacy": (0, None),     # /legacy show|create <owner> | <executor> [| contact | backup]|executor <name> [| contact | backup]|beneficiary <name> [| relationship | share note]|asset <label> [| kind | location hint | instruction]|instruction <text>|witness <name>|seal <text>|reveal|reset yes (owner-only, sealed)
     "household": (0, None),  # /household status|commitments|calendar|assets|add commitment|calendar|asset …|done|reopen|cancel <id>|audit [n]|members|visible <person_id>|as <person_id> <verb> (owner-only, shared household layer)
-    "family": (0, None),     # /family list|add <person_id> <name> [| role | locale]|revoke <person_id> [reason]|role <person_id> <role>|item <person_id> <kind> <title> [| body | shared|private]|items <person_id>|show <person_id> <item_id>|share <person_id> <item_id>|delete <person_id> <item_id>|audit [n]|check <role> <text>|policy (owner-only, private household)
+    "family": (0, None),     # /family list|add <person_id> <name> [| role | locale]|revoke <person_id> [reason]|role <person_id> <role>|item <person_id> <kind> <title> [| body | shared|private]|items <person_id>|show <person_id> <item_id>|share <person_id> <item_id>|delete <person_id> <item_id>|audit [n]|check <role> <text>|policy|safety [show|on|off|child|teen off|mask|refuse|add-term <t>|remove-term <t>] (owner-only, private household; safety = household owner's own filtering config, wave 59)
     "show": (0, None),       # /show list|create <title> [| schedule | voices,comma | bed_track]|show <id>|episode <show_id> <title> [| kind:text | ...]|episodes <show_id>|rss <episode_id>|publish <episode_id>|delete <show_id>|remove <episode_id>|tick (owner-only, podcast/radio shows — audit gap R1-4)
     "characters": (0, None),  # /characters list|cast <purpose> [topic]|talk <name> <message>|direct <name> <role> <brief>|scene <name,name> <title>|podcast <topic> [guests...]|arc <name>|create <name> <description>|failures|learned <name> (owner-only, character bank — census #22)
     "stream": (0, None),      # /stream status|dashboard|events [n]|watch [n] [topic] (owner-only, live SSE stream inspection — census #22)
@@ -1111,7 +1111,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "profile": (0, None),   # /profile (bare = env tune) | list|show [id]|switch <id>|create <name> [kind=custom|member] [person_id=<id>] [locale=..] [timezone=..] [provider=..] [verbosity=..] [fallback=a,b]|delete <id> (owner-only, switchable per-person profile — profile-runtime Track B)
     "presence": (0, None),   # /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status (owner-only, presence watch — census §6 #4)
     "publicface": (0, None),  # /publicface status|list|draft <pack> | <title> | <content>|approve|publish <id>|unpublish <id>|remove <id>|show <id>|scan <text>|public (owner-only, publishing gate)
-    "account": (0, None),    # /account status|list|health|pending|default|profiles|profile|identity — the vault/creator/manager, read surface (owner-only; mutations stay on the accounts brain tool / nm account)
+    "account": (0, None),    # /account status|list|health|pending|default|profiles|profile|identity|config [show|cap <n|unlimited>|auto-confirm on|off|force-new on|off|name-shape realistic|disposable] — vault/creator/manager read surface + the owner's standing account config (owner-only; account creation/mutation stays on the accounts brain tool / nm account, chat never takes a password)
     "backup": (0, 3),        # /backup status | list [local|coordinator] | run [local|coordinator] | ship | drill [id] | verify [local|coordinator] [id] | key [show] — BOTH backup systems, labelled (owner-only via caller_may_run)
     # expansion wave
     "game": (0, 12),         # /game [list|<name>|quit|leaderboard|stats|shop|balance]
@@ -1667,7 +1667,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "integrations": (0, 2), # /integrations [list|status|email|calendar|smarthome|twin|shopping|routines|voice|market|payments] — the integrations index, honest backend state
     "connect": (0, None),    # /connect <name> — connect a service from chat (the token handoff when the connector takes one; owner only)
     "keys": (0, None),       # /keys [set <service>] — hand lookup API keys over in chat (owner only)
-    "provision": (0, None),  # /provision [service] | login <service> <username> — Devon fetches missing API keys herself (owner only)
+    "provision": (0, None),  # /provision [service] [force-new] | login <service> <username> — Devon fetches missing API keys herself; force-new = owner's additional-account route (owner only)
     "models": (0, None),     # /models [install|status|plan|verify|force|repair|purge|update|learners|<name>] (owner only)
     "mcp": (0, None),        # /mcp [status|list|tools [server]|call <server> <tool> [json]|close [server]] — the MCP client: call external MCP servers (owner only)
     "control": (0, None),    # /control [agents|describe <kind> <name>|route <goal> [execute]|mcp [call <server> <tool> [json]]|skills [name]|receipts] — the control plane: one discovery/routing surface over the organs that already exist (owner only)
@@ -4484,8 +4484,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
               "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
               "related": "/arena_home · /features /research · /game arena · /pvp"},
-    "trial": {"what": "plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.",
-              "usage": "/trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <token>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]",
+    "trial": {"what": "plan / store / send trial-account signups you asked for (stored encrypted; as many accounts per service as you want — only your own /account config cap can refuse, labelled owner-configured); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a persona confirmation gate you can pre-authorize standingly (/account config auto-confirm on).",
+              "usage": "/trial [list|start <p>|assist <p> [--yes] [force-new] [persona] [name-shape=realistic|disposable] [name=First_Last]|signup <p>|confirm <token>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]",
               "example": "/trial list", "related": "/say"},
     "takeover": {"what": "take over Devon's live browser yourself — the same live page she is driving, same cookies, same login. Bare /takeover lists active sessions; /takeover <url> opens a live tab and runs the challenge ladder (self-solve first, takeover last); /takeover <session> takes over a live session by name, parking any run driving it until you tap Done or the link expires. Owner-only.",
                  "usage": "/takeover | /takeover <url> | /takeover <session>",
@@ -6410,8 +6410,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
            "usage": "/backup [status|list [local|coordinator]|run [local|coordinator]|ship|drill [id]|verify [local|coordinator] [id]|key [show]]",
            "example": "/backup status   ·   /backup run   ·   /backup run local   ·   /backup verify local",
            "related": "/storage /doctor"},
-    "account": {"what": "The owner's accounts — credential vault, account creator, account manager — read surface in chat: vault locked/unlocked with counts, the stored accounts (service/username/type, never a secret), health issues, pending checkpoints, defaults, profiles and the recorded owner identity. Creating, rotating, resuming or deleting an account stays on the `accounts` brain tool or `nm account` — chat never takes a password and never mutates an account. Owner only.",
-           "usage": "/account status | list [service] | health | pending [service] | default <service> | profiles | profile <name> | identity",
+    "account": {"what": "The owner's accounts — credential vault, account creator, account manager — read surface in chat: vault locked/unlocked with counts, the stored accounts (service/username/type, never a secret), health issues, pending checkpoints, defaults, profiles and the recorded owner identity. Plus /account config: your standing account choices — max accounts per service (unlimited by default; a cap you set refuses labelled owner-configured), auto-confirm personas (standing authorization), force-new-account default, persona name shape (realistic/disposable) — shown with source, buttons + numbered picks, plain words work too. Creating, rotating, resuming or deleting an account stays on the `accounts` brain tool or `nm account` — chat never takes a password and never mutates an account itself. Owner only.",
+           "usage": "/account status | list [service] | health | pending [service] | default <service> | profiles | profile <name> | identity | config [show|cap <n|unlimited>|auto-confirm on|off|force-new on|off|name-shape realistic|disposable|default]",
            "example": "/account status",
            "related": "/identity /provision /tempmail"},
     "artifact": {"what": "saved artifacts — agent outputs kept in the artifact store: list them, inspect one, full-text search their bodies, send one's actual file to this chat (optionally converted to another document format at send time — the stored original never changes), or export one or a filtered set as a bundle.",
@@ -6529,8 +6529,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/keys | /keys set <service>",
             "example": "/keys set numverify",
             "related": "/connect /connectors /provision /lookup"},
-    "provision": {"what": "self-provisioning: when a feature dies for a missing API key, Devon offers to fetch one herself — logs in (or creates the account, your identity, one per service), creates the key, validates it, vaults it and retries. Owner only, on every surface; a handoff asked for in a group arms in your DM, never in the room.",
-            "usage": "/provision [service] | /provision login <service> <username>",
+    "provision": {"what": "self-provisioning: when a feature dies for a missing API key, Devon offers to fetch one herself — logs in (or creates an account on your chosen identity) and creates the key, validates it, vaults it and retries. Accounts per service are unlimited unless you set /account config cap; /provision <service> force-new (or the standing force-new default) takes the additional-account route past the exactly-once shortcuts. Owner only, on every surface; a handoff asked for in a group arms in your DM, never in the room.",
+            "usage": "/provision [service] [force-new|no-force-new] | /provision login <service> <username>",
             "example": "/provision hf",
             "related": "/connectors /browser watch"},
     "models": {"what": "unified provisioning registry: every missing model/backend/binary (brain GGUFs, ffmpeg, embeddings, voice, image, house, fonts, kaggle). Bare/install installs all missing; plan is dry-run; verify smoke-tests; purge removes bytes; update reports drift. Installs run in the background behind one ack (long verbs never block the reply) and report per backend as they land — /jobs for status, /jobs cancel to stop at the next backend, --sync to install inline instead. Owner only.", "usage": "/models [install|status|plan|verify|force|repair|purge|update|learners] [name...] [--sync]",
@@ -7979,8 +7979,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/fix <code> [lang] [--rounds N]",
             "example": "/fix print(total) python",
             "related": "/exec (single run) · nm exec until_green on the console"},
-    "family": {"what": "Family mode — the private household: members with roles (owner/adult/teen/child), per-person items with shared/private visibility, kid-safe filtering, and an owner-only audit log. State lives under the home's family/ directory, one folder per person; nothing crosses between members. Owner-only.",
-                "usage": "/family list | add <person_id> <name> [| role | locale] | revoke <person_id> [reason] | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy",
+    "family": {"what": "Family mode — the private household: members with roles (owner/adult/teen/child), per-person items with shared/private visibility, and an owner-only audit log. Kid-safe filtering is the household owner's own config (/family safety): on/off entirely, child/teen each off|mask|refuse, your own extra/removed terms over the locale pack, shown with its source — adult/owner always pass unchanged, and plain words work ('turn off kid-safe filtering'). State lives under the home's family/ directory, one folder per person; nothing crosses between members or households. Owner-only.",
+                "usage": "/family list | add <person_id> <name> [| role | locale] | revoke <person_id> [reason] | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy | safety [show|on|off|child|teen off|mask|refuse|add-term <t>|remove-term <t>|extra a,b|removed a,b|clear-terms|reset]",
                 "example": "/family add ada Adaeze | adult",
                 "related": "/people · /assets · /legacy"},
     "household": {"what": "Household — the shared layer over family state: shared commitments, calendar and assets visible to every active member, owner-only audit. Owner-only.",
@@ -9061,7 +9061,7 @@ LIST_ONELINERS: dict[str, str] = {
     "evolve": "self-improvement, test-gated (propose|apply|revert|publish)",
     "upgrade": "research→approve→evolve: review tickets, preview patches, approve/deny",
     "arena": "content/PvP/living-world arena by verb — /arena menu|checkin|challenge|raid|run …",
-    "trial": "ONE trial-account plan, stored encrypted",
+    "trial": "trial-account signups, stored encrypted — /trial assist <p> [force-new] [name-shape=disposable]",
     "remember": "store something in long-term memory",
     "recall": "what she remembers (top 5)",
     "forget": "delete a memory",
@@ -9322,7 +9322,7 @@ LIST_ONELINERS: dict[str, str] = {
     "fleet": "browser fleet — hand Devon a link, she fans it out in parallel to your own/disposable accounts: /fleet <url> [intent] [accounts a,b] · health · stop · accounts · demo (owner-only; setup card until a real driver is wired)",
     "webnav": "non-visual web navigation — one DomDriver session over headless Chromium: /webnav <url> [observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | submit | wait ... | eval <js> | box <ref>] (owner-only)",
     "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
-    "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
+    "provision": "self-provisioning: /provision [service] [force-new] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
     "models": "unified provisioning: /models install|status|plan|verify|force|repair|purge|update [name...] (owner only)",
     "mcp": "MCP both ways: /mcp status shows external servers enabled/connected; /mcp tools [server] lists tools with schemas; /mcp call <server> <tool> [json-args] calls one; /mcp resources/read/prompts reach the rest of the protocol; /mcp server shows Devon's own MCP server + client config for Claude Desktop/Cursor (opt-in in config, owner only)",
     "control": "the control plane: /control shows what Devon has (tools, MCP servers, A2A agents, skills, delegation roles, mesh nodes, jobs, approvals); /control describe <kind> <name> shows one agent's platform view; /control route <goal> [execute] ranks candidates for a goal and optionally runs the top allowed one; /control receipts verifies the hash-chained provenance chain (owner only)",
@@ -9343,7 +9343,7 @@ LIST_ONELINERS: dict[str, str] = {
     "focus": "focus sessions: /focus start [label] | pause | resume | stop [note] | interrupt [note] | status | today | week | month | mix",
     "assets": "vehicle & asset maintenance: /assets add <name> [| kind | interval_km | interval_days | odometer_km] | service <id> <description> [| cost | odometer_km | vendor | date] | due [days] | costs [id] | show <id> | list",
     "legacy": "digital will (owner-only, sealed): /legacy create <owner> | <executor> [| contact | backup] | beneficiary <name> | asset <label> | instruction <text> | witness <name> | seal <text> | reveal | show | reset yes",
-    "family": "family mode — the private household: /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy (owner-only)",
+    "family": "family mode — the private household: /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy | safety [on|off|child|teen off|mask|refuse|add-term <t>] (owner-only)",
     "household": "household — shared commitments/calendar/assets: /household status | commitments | calendar | assets | add … | done <id> | audit (owner-only)",
     "show": "shows — podcast/radio programmes: /show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> | tick (owner-only)",
     "characters": "character bank (owner-only): /characters list | cast <purpose> [topic] | talk <name> <message> | direct <name> <role> <brief> | scene <name,name> <title> | podcast <topic> [guests...] | arc <name> | create <name> <description> | failures | learned <name>",
@@ -9355,7 +9355,7 @@ LIST_ONELINERS: dict[str, str] = {
     "ghealth": "WhatsApp group health (admins): /ghealth [name] [refresh] — churn, growth, topics, activity rhythm and silent members from the records already kept",
     "digest": "WhatsApp group digests (admins): /digest [group] [policy <always|only-when-mentioned|never>] — what needs you: mentions, decisions, resolved threads from the recorded log",
     "publicface": "public face — owner-approved publishing gate: /publicface status | list | draft <pack> | <title> | <content> | approve|publish <id> | unpublish <id> | remove <id> | show <id> | scan <text> | public (status probes whether /p/ actually resolves)",
-    "account": "your accounts — vault, creator, manager (owner-only): /account status | list [service] | health | pending | default <service> | profiles | profile <name> | identity — read-only in chat, never a secret",
+    "account": "your accounts — vault, creator, manager (owner-only): /account status | list [service] | health | pending | default <service> | profiles | profile <name> | identity | config [cap <n|unlimited>|auto-confirm on|off|force-new on|off|name-shape realistic|disposable] — never a secret",
     "backup": "both backup systems, labelled: /backup status | list | run [local|coordinator] | drill | verify [local|coordinator] | key [show] — coordinator = encrypted offsite, local = snapshots",
     "alert": "price/money alerts: /alert add|list|remove|check|snooze|sync-bills",
     "balances": "unified money view across rails: /balances [rail…]",

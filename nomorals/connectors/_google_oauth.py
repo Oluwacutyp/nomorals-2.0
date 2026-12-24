@@ -342,6 +342,7 @@ class GoogleOAuth:
         *,
         account: str = "",
         scopes: list[str] | None = None,
+        new_account: bool = False,
     ) -> None:
         """Vault the refresh token; cache the access token in metadata."""
         refresh = str(tokens.get("refresh_token", ""))
@@ -368,6 +369,7 @@ class GoogleOAuth:
                 "access_token": access,
                 "access_expires_at": time.time() + expires_in,
             },
+            placeholder_username=new_account and not account,
         )
         _log.info(
             "%s: google OAuth tokens stored for %s", self.id, username

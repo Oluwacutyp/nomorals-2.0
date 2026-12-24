@@ -132,11 +132,12 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(headers["Notion-Version"], "2022-06-28")
         self.assertEqual(payload["page_size"], 1)
 
-    def test_connect_rejects_second_token(self) -> None:
+    def test_connect_allows_second_token(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(token="other")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(token="other")
+        self.assertTrue(result.ok)
 
     def test_connect_empty_token_raises(self) -> None:
         conn, _http = _notion()

@@ -222,12 +222,13 @@ class ConnectTests(unittest.TestCase):
         cred = conn.vault.get("connector:aws", "AKIA1")
         self.assertEqual((cred.metadata or {}).get("region"), "us-east-1")
 
-    def test_connect_rejects_second_key(self) -> None:
+    def test_connect_allows_second_key(self) -> None:
         conn, _fake = _connected()
         conn = self._track(conn)
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(access_key_id="OTHER", secret_access_key="x")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(access_key_id="OTHER", secret_access_key="x")
+        self.assertTrue(result.ok)
 
     def test_connect_bad_key_fails_fast(self) -> None:
         fake = FakeBoto3()

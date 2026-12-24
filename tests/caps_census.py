@@ -42,12 +42,17 @@ All six keep their old numbers as defaults (0 is each one's
 unlimited/disabled opt-in, not its default), hence unlimited is
 unchanged. No cap was removed or re-defaulted, ``unavailable``
 still empty.
+
+Re-pinned wave 59 (2026-12-24, base 7be87464): 1027 -> 1028,
+unlimited 266 -> 267 (connectors 16 -> 17:
+NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE, default 0 = unlimited;
+owner cap replacing the one-account-per-service refusal).
 """
 
 from __future__ import annotations
 
-CAPS_TOTAL = 1027
-CAPS_UNLIMITED = 266
+CAPS_TOTAL = 1028
+CAPS_UNLIMITED = 267
 CAPS_PROTECTIVE = 288
 
 EXPECTED_AREAS = {
@@ -56,7 +61,7 @@ EXPECTED_AREAS = {
     "audio": 10, "autonomy": 1, "books": 33, "browser": 30,
     "characters": 5, "chat-jobs": 1, "cmdline": 2, "codews": 10,
     "cognition": 2, "commerce": 12, "commitments": 1, "community": 7,
-    "computer": 1, "connectors": 16, "console": 1, "context": 13,
+    "computer": 1, "connectors": 17, "console": 1, "context": 13,
     "core": 42, "craftlibs": 32, "decisions": 1, "decoder": 2,
     "documents": 11, "execbox": 1, "failure": 1, "family": 2,
     "finance": 16, "focus": 1, "games": 36, "goals": 2,

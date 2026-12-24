@@ -92,21 +92,17 @@ class StabilityAIConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a Stability AI API key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "stability_ai is already connected — one account per "
-                "service. Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = self._resolve_key(api_key)
         balance = self._api("GET", "/v1/user/balance", key=key)
         account = f"stability-user ({balance.get('credits', '?')} credits)"
         self._store_credential(
-            account,
+            "stability-user",
             key,
             credential_type="api_key",
             scopes=["image.generate", "image.edit"],
             metadata={"models": list(MODELS)},
+            placeholder_username=True,
         )
         _log.info("stability_ai connected")
         return ConnectResult(

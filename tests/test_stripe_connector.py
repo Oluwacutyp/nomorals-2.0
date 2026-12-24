@@ -123,10 +123,11 @@ class LifecycleTest(unittest.TestCase):
         with self.assertRaises(ConnectorError):
             conn.connect(secret_key="pk_live_whatever")
 
-    def test_connect_twice_refused(self):
+    def test_connect_twice_allowed(self):
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError):
-            conn.connect(secret_key="sk_test_other")
+        # Wave 59: second account connects beside the first.
+        result = conn.connect(secret_key="sk_test_other")
+        self.assertTrue(result.ok)
 
     def test_status_not_connected(self):
         conn, _http = _stripe()

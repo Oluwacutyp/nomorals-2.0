@@ -537,11 +537,21 @@ class JumiaProvisionTests(unittest.TestCase):
             self.conn.provision("jumia_seller_account")
         self.assertIn("database", str(ctx.exception).lower())
 
-    def test_seller_account_refuses_while_connected(self) -> None:
+    def test_seller_account_additional_allowed_while_connected(self) -> None:
+        # Wave 59: connected already -> an additional seller account
+        # flow proceeds (pauses at the human checkpoint); only the
+        # owner's own cap refuses, labelled owner-configured.
         conn = _connect(self.http, self.vault)
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.provision("jumia_seller_account", db=object())
-        self.assertIn("one account per service", str(ctx.exception))
+        db = Database(":memory:")
+        with mock.patch("sys.stdin.isatty", return_value=False):
+            with self.assertRaises(HumanCheckpointPending):
+                conn.provision("jumia_seller_account", db=db)
+        with mock.patch.dict(
+                os.environ,
+                {"NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE": "1"}):
+            with self.assertRaises(ConnectorError) as ctx:
+                conn.provision("jumia_seller_account", db=db)
+        self.assertIn("owner-configured cap", str(ctx.exception))
 
     def test_seller_account_flow_resolves_to_connect_instructions(self) -> None:
         db = Database(":memory:")

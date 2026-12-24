@@ -766,9 +766,16 @@ def test_deleted_dead_constants_are_gone():
         obj = importlib.import_module(module)
         assert not hasattr(obj, name), f"{module}.{name}"
     # Word-grep the whole tree: a deleted name must not survive
-    # even as a docstring or comment mention — with one exception:
-    # group_economy.py keeps a comment recording that
+    # even as a docstring or comment mention — with three exact
+    # exceptions. group_economy.py keeps a comment recording that
     # DAILY_STREAK_CAP was deleted (the deletion record itself).
+    # _MAX_ROWS / MAX_ROWS are generic names later reused by LIVE
+    # constants in unrelated modules (arena/rich_list.py caps its
+    # card rows at _MAX_ROWS, designux/wave47_emission.py caps
+    # packet rows at MAX_ROWS; both are read at their use sites) —
+    # not resurrections of the deleted travel.refresh / cad.solver
+    # copies, whose module attributes are still asserted gone
+    # above. Any other file using a deleted name still fails.
     word = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
     survivors: list[str] = []
     for path in repo.rglob("*.py"):
@@ -778,8 +785,10 @@ def test_deleted_dead_constants_are_gone():
         for module, name in DELETED_DEAD:
             if name in names:
                 survivors.append(f"{name} in {path.relative_to(repo)}")
-    assert survivors == [
-        "DAILY_STREAK_CAP in community/group_economy.py"], survivors
+    assert sorted(survivors) == [
+        "DAILY_STREAK_CAP in community/group_economy.py",
+        "MAX_ROWS in designux/wave47_emission.py",
+        "_MAX_ROWS in arena/rich_list.py"], survivors
 
 
 def test_kept_dead_constants_still_exist():

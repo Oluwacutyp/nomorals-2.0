@@ -459,7 +459,7 @@ def test_converted_vault_get_unreadable_records_and_marks(tmp_path):
     vault = TrialVault(home)
     vault.store("telegram", "login1", "s3cret-pw", "note")
     data = json.loads((home / "trial_accounts.json").read_text())
-    data["telegram"]["secret"] = "zz"  # invalid hex: decryption must fail
+    data["telegram"][0]["secret"] = "zz"  # invalid hex: decryption must fail
     (home / "trial_accounts.json").write_text(json.dumps(data))
     entry = TrialVault(home).get("telegram")
     assert entry is not None and entry.get("unreadable") is True

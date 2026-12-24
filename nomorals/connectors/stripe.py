@@ -318,12 +318,7 @@ class StripeConnector(Connector):
 
     def connect(self, *, secret_key: str | None = None) -> ConnectResult:
         """Validate a Stripe secret key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "stripe is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = (secret_key or "").strip() or prompt_secret(
             "Stripe secret key (dashboard → Developers → API keys)",
             env_var=KEY_ENV,

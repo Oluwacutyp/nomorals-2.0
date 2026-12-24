@@ -7574,16 +7574,10 @@ class RuntimeSystemMixin:
                 _nav_buttons(cid),
             )
 
-        # verb == "connect": the guided flow
-        try:
-            existing = conn._load_credential()
-        except Exception as exc:  # noqa: BLE001 - treat as not connected
-            record_failure("runtime_system._control_connectors:895", exc)
-            existing = None
-        if existing is not None:
-            return (f"{conn.name} is already connected as {existing.username} "
-                    f"— one account per service. Disconnect first:\n"
-                    f"`/connectors disconnect {cid} confirm`")
+        # verb == "connect": the guided flow. Multiple accounts per
+        # connector connect side by side (wave 59) — an existing
+        # connection never refuses an additional one; only the
+        # owner's own cap can, inside connect() itself.
         # Connectors resolve their own secrets: env var first, else a clear
         # non-TTY error naming the exact variable to set. Some (OAuth) print
         # a grant guide — capture it into the reply instead of stdout.

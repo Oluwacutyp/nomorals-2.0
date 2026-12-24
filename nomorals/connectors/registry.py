@@ -180,9 +180,22 @@ def create_connector(
     connector_id: str,
     vault: CredentialVault,
     http: HttpClient | None = None,
+    account: str | None = None,
 ) -> Connector:
-    """Instantiate the adapter for ``connector_id``."""
-    return get_connector(connector_id)(vault, http=http)
+    """Instantiate the adapter for ``connector_id``.
+
+    ``account`` pins one connected account (vault username) when the
+    connector holds several; omitted, the most recently connected
+    account is the default. Adapters with a custom ``__init__`` that
+    does not take ``account=`` are pinned via ``select_account``."""
+    cls = get_connector(connector_id)
+    try:
+        return cls(vault, http=http, account=account)
+    except TypeError:
+        conn = cls(vault, http=http)
+        if account:
+            conn.select_account(account)
+        return conn
 
 
 def _check_one(

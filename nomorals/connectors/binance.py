@@ -94,12 +94,7 @@ class BinanceConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a key pair against /api/v3/account and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "binance is already connected — one account per service. "
-                "Disconnect first to switch API keys."
-            )
+        self._check_connect_allowed()
         key = (api_key or "").strip() or prompt_secret(
             "Binance API key", env_var=API_KEY_ENV
         )
@@ -127,6 +122,7 @@ class BinanceConnector(Connector):
                 "testnet": testnet,
                 "can_trade": can_trade,
             },
+            placeholder_username=True,
         )
         _log.info(
             "binance connected (%s, canTrade=%s)",

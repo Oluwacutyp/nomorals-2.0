@@ -131,12 +131,7 @@ class YouTubeConnector(Connector, GoogleOAuth):
         stored. The YouTube Data API must be enabled on the Google Cloud
         project first.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "youtube is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         cid = self._google_client_id(client_id)
         wanted = list(scopes or self._google_default_scopes())
         if code:

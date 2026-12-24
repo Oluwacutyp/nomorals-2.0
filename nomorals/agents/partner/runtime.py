@@ -4616,6 +4616,26 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("produce reply send failed: %s", exc)
                 return
+            # Wave 59 owner-config words: "turn off kid-safe
+            # filtering" / "cap accounts at 2 per service" /
+            # "auto-confirm personas" — plain language, owner DM
+            # only (hook gates DM; slash forms route private from
+            # groups).  Never eats ordinary chat (anchored parser).
+            try:
+                config_reply = self._owner_config_nl_hook(message)
+            except Exception:  # noqa: BLE001 - hook never eats chat
+                _log.exception("owner-config hook failed")
+                config_reply = None
+            if config_reply is not None:
+                self._bump("controls")
+                try:
+                    self._typing_for(message.chat, config_reply)
+                    self.gateway.send(message.chat.platform,
+                                      message.chat, config_reply)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("owner-config reply send failed: %s",
+                                 exc)
+                return
             # /play pick-list: a bare number reply ("3") right after a
             # vague /play resolves the pending pick-list choice and
             # downloads that track — old-school WhatsApp-bot style.

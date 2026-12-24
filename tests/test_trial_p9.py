@@ -88,8 +88,8 @@ class TrialVaultP9Tests(unittest.TestCase):
         v.store("github", "octocat", "pw123")
         p = home / "trial_accounts.json"
         data = json.loads(p.read_text(encoding="utf-8"))
-        blob = data["github"]["secret"]
-        data["github"]["secret"] = blob[:-1] + ("0" if blob[-1] != "0" else "1")
+        blob = data["github"][0]["secret"]
+        data["github"][0]["secret"] = blob[:-1] + ("0" if blob[-1] != "0" else "1")
         p.write_text(json.dumps(data), encoding="utf-8")
         got = v.get("github")
         self.assertTrue(got["unreadable"])
@@ -101,7 +101,7 @@ class TrialVaultP9Tests(unittest.TestCase):
         v.store("old", "u", "p")
         p = home / "trial_accounts.json"
         data = json.loads(p.read_text(encoding="utf-8"))
-        data["old"]["saved_at"] = time.time() - 100 * 86400
+        data["old"][0]["saved_at"] = time.time() - 100 * 86400
         p.write_text(json.dumps(data), encoding="utf-8")
         rows = v.list()
         self.assertTrue(rows[0]["stale"])
@@ -213,7 +213,7 @@ class TrialFlowP9Tests(unittest.TestCase):
         flow, _, _ = self._flow()
         with mock.patch.dict(os.environ,
                              {"NM_VAULT_PASSPHRASE": "test-pass"}), \
-                mock.patch.object(flow.vault, "get",
+                mock.patch.object(flow.vault, "get_all",
                                   side_effect=RuntimeError("boom")):
             self.assertEqual(("unknown", None),
                              flow._existing_account("github"))
@@ -221,9 +221,9 @@ class TrialFlowP9Tests(unittest.TestCase):
     def test_existing_account_unknown_when_entry_unreadable(self):
         # An entry EXISTS but cannot be verified (tampered MAC) -> unknown.
         flow, _, _ = self._flow()
-        with mock.patch.object(flow.vault, "get",
-                                return_value={"login": "octocat",
-                                              "unreadable": True}):
+        with mock.patch.object(flow.vault, "get_all",
+                                return_value=[{"login": "octocat",
+                                               "unreadable": True}]):
             self.assertEqual(("unknown", None),
                              flow._existing_account("github"))
 
@@ -260,7 +260,7 @@ class TrialFlowP9Tests(unittest.TestCase):
             max_accounts_per_service=1)
         with mock.patch.dict(os.environ,
                              {"NM_VAULT_PASSPHRASE": "test-pass"}), \
-                mock.patch.object(flow.vault, "get",
+                mock.patch.object(flow.vault, "get_all",
                                   side_effect=RuntimeError("boom")):
             text = flow._launch_assist("github", chat_key="",
                                        identity={"name": "X",
@@ -376,7 +376,7 @@ class TrialFlowP9Tests(unittest.TestCase):
         flow.save("oldsvc", "u", "p")
         p = Path(tmp) / "trial_accounts.json"
         data = json.loads(p.read_text(encoding="utf-8"))
-        data["oldsvc"]["saved_at"] = time.time() - 100 * 86400
+        data["oldsvc"][0]["saved_at"] = time.time() - 100 * 86400
         p.write_text(json.dumps(data), encoding="utf-8")
         self.assertIn("consider rotating", flow.list())
 

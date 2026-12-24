@@ -126,7 +126,16 @@ class FacadeParityTests(unittest.TestCase):
         cmdline = importlib.import_module("nomorals.cmdline")
         self.assertTrue(hasattr(cli, "__all__"), "façade lost __all__")
         self.assertGreater(len(cli.__all__), 100, "façade __all__ looks truncated")
+        # Wave 13/14 cli-entry department names are façade-native
+        # (boot evidence without importing cmdline); every other
+        # façade name must be the identical cmdline object.
+        native = {"DEPARTMENT", "SCHEMA", "health", "metrics",
+                  "preload", "qa_self_check", "surface",
+                  "lazy_load_stats"}
+        self.assertEqual(cli.DEPARTMENT, "cli-entry")
         for name in cli.__all__:
+            if name in native:
+                continue
             with self.subTest(name=name):
                 self.assertTrue(hasattr(cmdline, name),
                                 f"nomorals.cmdline missing {name!r}")

@@ -104,12 +104,7 @@ class GoogleFlowConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an AI Studio API key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "google_flow is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = self._resolve_key(api_key)
         self._validate_key(key)
         self._store_credential(
@@ -119,6 +114,7 @@ class GoogleFlowConnector(Connector):
             scopes=["video.generate"],
             metadata={"models": [MODEL_FAST, MODEL_LITE, MODEL_FULL,
                                  MODEL_STABLE]},
+            placeholder_username=True,
         )
         _log.info("google_flow connected")
         return ConnectResult(

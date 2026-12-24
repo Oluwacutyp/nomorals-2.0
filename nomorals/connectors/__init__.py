@@ -24,6 +24,7 @@ from .audd import AudDConnector, AudDError, AudDNetworkError
 from .base import (
     AuthMethod,
     Connector,
+    ConnectorAccountCapError,
     ConnectorAuthError,
     ConnectorError,
     ConnectorNetworkError,
@@ -126,6 +127,7 @@ __all__ = [
     "CoinbaseConnector",
     "CoinbaseError",
     "Connector",
+    "ConnectorAccountCapError",
     "ConnectorAuthError",
     "ConnectorError",
     "ConnectorNetworkError",

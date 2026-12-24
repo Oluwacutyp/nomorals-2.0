@@ -73,6 +73,7 @@ __all__ = [
     "AccountCreator",
     "AccountOwnerOptions",
     "resolve_account_owner_options",
+    "PERSONA_NAME_SHAPES",
     "CreatedAccount",
     "AccountCheckpoint",
     "AccountCheckpointPending",
@@ -116,6 +117,33 @@ OWNER_OPTIONS_KV_KEY = "accounts.owner_options"
 ENV_MAX_PER_SERVICE = "NM_ACCOUNTS_MAX_PER_SERVICE"
 ENV_AUTO_CONFIRM_PERSONAS = "NM_ACCOUNTS_AUTO_CONFIRM_PERSONAS"
 ENV_ALLOW_OWNER_CONTACTS = "NM_ACCOUNTS_ALLOW_OWNER_CONTACTS"
+#: Wave 59 chat-words standing defaults: ``NM_ACCOUNTS_FORCE_NEW_ACCOUNT=1``
+#: = additional-account route by default; ``NM_ACCOUNTS_PERSONA_NAME_SHAPE``
+#: = ``realistic`` | ``disposable`` (unset = realistic at the use site).
+ENV_FORCE_NEW_ACCOUNT = "NM_ACCOUNTS_FORCE_NEW_ACCOUNT"
+ENV_PERSONA_NAME_SHAPE = "NM_ACCOUNTS_PERSONA_NAME_SHAPE"
+
+#: Persona name shapes the owner may set as a standing default.
+#: ``owner`` is deliberately not a standing shape: it means a
+#: verbatim supplied name, chosen per signup (``name=``), not a
+#: generated-name style.
+PERSONA_NAME_SHAPES: tuple[str, ...] = ("realistic", "disposable")
+
+
+def _parse_name_shape(raw: Any) -> str | None:
+    """None/''/'default' -> None (realistic at the use site);
+    'realistic'/'disposable' -> itself; anything else is a config
+    error the owner hears about, never a silent default."""
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if text in ("", "default", "none"):
+        return None
+    if text not in PERSONA_NAME_SHAPES:
+        raise ValueError(
+            f"persona_name_shape must be one of {PERSONA_NAME_SHAPES} "
+            f"or None (default realistic), got {raw!r}")
+    return text
 
 #: sentinel: "not passed" — distinct from an explicit ``None``
 #: (unlimited), so an explicit owner choice beats kv/env.
@@ -178,6 +206,13 @@ class AccountOwnerOptions:
     max_accounts_per_service: int | None = None
     auto_confirm_personas: bool = False
     allow_owner_contacts: bool = False
+    #: Wave 59: standing additional-account default. False keeps the
+    #: exactly-once reuse objective; True makes trial/provisioning
+    #: take the fresh-persona additional-account route unless a
+    #: per-call ``force_new_account=False`` says otherwise.
+    force_new_account: bool = False
+    #: Wave 59: standing persona name shape (None = realistic).
+    persona_name_shape: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "max_accounts_per_service",
@@ -186,12 +221,18 @@ class AccountOwnerOptions:
                            _parse_bool(self.auto_confirm_personas))
         object.__setattr__(self, "allow_owner_contacts",
                            _parse_bool(self.allow_owner_contacts))
+        object.__setattr__(self, "force_new_account",
+                           _parse_bool(self.force_new_account))
+        object.__setattr__(self, "persona_name_shape",
+                           _parse_name_shape(self.persona_name_shape))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "max_accounts_per_service": self.max_accounts_per_service,
             "auto_confirm_personas": self.auto_confirm_personas,
             "allow_owner_contacts": self.allow_owner_contacts,
+            "force_new_account": self.force_new_account,
+            "persona_name_shape": self.persona_name_shape,
         }
 
     @classmethod
@@ -201,6 +242,8 @@ class AccountOwnerOptions:
             max_accounts_per_service=data.get("max_accounts_per_service"),
             auto_confirm_personas=data.get("auto_confirm_personas", False),
             allow_owner_contacts=data.get("allow_owner_contacts", False),
+            force_new_account=data.get("force_new_account", False),
+            persona_name_shape=data.get("persona_name_shape"),
         )
 
     @classmethod
@@ -214,6 +257,10 @@ class AccountOwnerOptions:
                 env.get(ENV_AUTO_CONFIRM_PERSONAS)),
             allow_owner_contacts=_parse_bool(
                 env.get(ENV_ALLOW_OWNER_CONTACTS)),
+            force_new_account=_parse_bool(
+                env.get(ENV_FORCE_NEW_ACCOUNT)),
+            persona_name_shape=_parse_name_shape(
+                env.get(ENV_PERSONA_NAME_SHAPE)),
         )
 
 
@@ -224,6 +271,8 @@ def resolve_account_owner_options(
     max_accounts_per_service: Any = UNSET,
     auto_confirm_personas: Any = UNSET,
     allow_owner_contacts: Any = UNSET,
+    force_new_account: Any = UNSET,
+    persona_name_shape: Any = UNSET,
     environ: Mapping[str, str] | None = None,
 ) -> AccountOwnerOptions:
     """Resolve standing owner options: explicit arguments win, then a
@@ -256,6 +305,11 @@ def resolve_account_owner_options(
     if allow_owner_contacts is not UNSET:
         overrides["allow_owner_contacts"] = _parse_bool(
             allow_owner_contacts)
+    if force_new_account is not UNSET:
+        overrides["force_new_account"] = _parse_bool(force_new_account)
+    if persona_name_shape is not UNSET:
+        overrides["persona_name_shape"] = _parse_name_shape(
+            persona_name_shape)
     return _dc_replace(base, **overrides) if overrides else base
 
 
@@ -467,6 +521,8 @@ class AccountCreator:
         max_accounts_per_service: Any = UNSET,
         auto_confirm_personas: Any = UNSET,
         allow_owner_contacts: Any = UNSET,
+        force_new_account: Any = UNSET,
+        persona_name_shape: Any = UNSET,
     ) -> None:
         self.vault = vault
         self.browser = browser_session
@@ -481,7 +537,9 @@ class AccountCreator:
             self.db, owner_options=owner_options,
             max_accounts_per_service=max_accounts_per_service,
             auto_confirm_personas=auto_confirm_personas,
-            allow_owner_contacts=allow_owner_contacts)
+            allow_owner_contacts=allow_owner_contacts,
+            force_new_account=force_new_account,
+            persona_name_shape=persona_name_shape)
         self._owner_identity: dict[str, str] | None = None
         self._creation_history: list[CreatedAccount] = []
         _log.info("Account creator initialized")
@@ -542,6 +600,8 @@ class AccountCreator:
         max_accounts_per_service: Any = UNSET,
         auto_confirm_personas: Any = UNSET,
         allow_owner_contacts: Any = UNSET,
+        force_new_account: Any = UNSET,
+        persona_name_shape: Any = UNSET,
     ) -> AccountOwnerOptions:
         """Set + persist the owner's standing account options.
 
@@ -553,7 +613,9 @@ class AccountCreator:
             owner_options=self.owner_options,
             max_accounts_per_service=max_accounts_per_service,
             auto_confirm_personas=auto_confirm_personas,
-            allow_owner_contacts=allow_owner_contacts)
+            allow_owner_contacts=allow_owner_contacts,
+            force_new_account=force_new_account,
+            persona_name_shape=persona_name_shape)
         if self.db is not None:
             try:
                 KVStore(self.db).set(OWNER_OPTIONS_KV_KEY,

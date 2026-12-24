@@ -100,12 +100,7 @@ class InstagramConnector(Connector):
         dance happens in the owner's browser — Meta has no device flow).
         Without ``token`` the grant guide prints and the flow fails fast.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "instagram is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         try:
             secret = (token or "").strip() or prompt_secret(
                 "Instagram (Meta) user access token", env_var=TOKEN_ENV

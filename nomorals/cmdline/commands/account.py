@@ -48,6 +48,26 @@ def _cmd_account(args: argparse.Namespace, context: Any) -> int:
     action = args.account_action
     settings = getattr(context, "settings", None)
 
+    if action == "config":
+        # Wave 59: same owner-config handler as chat /account
+        # config (CLI parity, one implementation).  Config only —
+        # no vault unlock needed, no account mutated.
+        from ...social.chat.owner_config_command import (
+            OwnerConfigContext, handle_owner_config_command)
+        tail = "config " + " ".join(
+            getattr(args, "config_args", None) or [])
+        result = handle_owner_config_command(
+            "account", tail.strip(),
+            OwnerConfigContext(
+                is_owner=True, db=getattr(context, "db", None)))
+        if result is None:
+            print("usage: nm account config [show|cap <n|unlimited>|"
+                  "auto-confirm on|off|force-new on|off|name-shape "
+                  "realistic|disposable]", file=sys.stderr)
+            return 2
+        print(result.reply)
+        return 0 if result.ok else 2
+
     if action == "create":
         # --solver/--no-solver mirror `nm captcha solve`; None → env.
         solver_on = args.solver_enabled

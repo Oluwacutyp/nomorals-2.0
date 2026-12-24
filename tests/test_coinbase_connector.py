@@ -241,11 +241,12 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(len(auth.split(" ")[1].split(".")), 3)
         self.assertNotIn(_TEST_PEM, str(http.calls))
 
-    def test_connect_rejects_second_key(self) -> None:
+    def test_connect_allows_second_key(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(key_name="other", private_key=_TEST_PEM)
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(key_name="other", private_key=_TEST_PEM)
+        self.assertTrue(result.ok)
 
     def test_connect_empty_raises(self) -> None:
         conn, _http = _coinbase()

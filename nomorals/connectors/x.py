@@ -93,12 +93,7 @@ class XConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a bearer token against GET /users/me and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "x is already connected — one account per service. "
-                "Disconnect first to switch tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "X bearer token", env_var=TOKEN_ENV
         )

@@ -229,10 +229,12 @@ class NanoBananaTests(unittest.TestCase):
             conn.connect()
         self.assertIn("rejected", str(ctx.exception))
 
-    def test_connect_already_connected(self) -> None:
+    def test_connect_second_account_allowed(self) -> None:
         conn, _ = _nb_connected()
-        with mock.patch.dict(os.environ, {"NANO_BANANA_API_KEY": "x"}), self.assertRaises(ConnectorError):
-            conn.connect()
+        # Wave 59: a second key connects beside the first.
+        with mock.patch.dict(os.environ, {"NANO_BANANA_API_KEY": "x"}):
+            result = conn.connect()
+        self.assertTrue(result.ok)
 
     def test_disconnect(self) -> None:
         conn, _ = _nb_connected()
@@ -576,10 +578,12 @@ class LeonardoTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LEONARDO_API_KEY": "bad"}), self.assertRaises(LeonardoError):
             conn.connect()
 
-    def test_connect_already_connected(self) -> None:
+    def test_connect_second_account_allowed(self) -> None:
         conn, _ = _leo_connected()
-        with mock.patch.dict(os.environ, {"LEONARDO_API_KEY": "x"}), self.assertRaises(ConnectorError):
-            conn.connect()
+        # Wave 59: a second key connects beside the first.
+        with mock.patch.dict(os.environ, {"LEONARDO_API_KEY": "x"}):
+            result = conn.connect()
+        self.assertTrue(result.ok)
 
     def test_disconnect(self) -> None:
         conn, _ = _leo_connected()
@@ -740,10 +744,12 @@ class StabilityAITests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"STABILITY_API_KEY": "bad"}), self.assertRaises(StabilityAIError):
             conn.connect()
 
-    def test_connect_already_connected(self) -> None:
+    def test_connect_second_account_allowed(self) -> None:
         conn, _ = _stab_connected()
-        with mock.patch.dict(os.environ, {"STABILITY_API_KEY": "x"}), self.assertRaises(ConnectorError):
-            conn.connect()
+        # Wave 59: a second key connects beside the first.
+        with mock.patch.dict(os.environ, {"STABILITY_API_KEY": "x"}):
+            result = conn.connect()
+        self.assertTrue(result.ok)
 
     def test_disconnect(self) -> None:
         conn, _ = _stab_connected()

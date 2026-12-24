@@ -155,12 +155,7 @@ class ShopifyConnector(Connector):
     def connect(self, *, shop_domain: str | None = None,
                 access_token: str | None = None) -> ConnectResult:
         """Validate a shop domain + Admin API token and vault them."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "shopify is already connected — one shop per service. "
-                "Disconnect first to switch shops."
-            )
+        self._check_connect_allowed()
         shop = (shop_domain or "").strip() \
             or os.environ.get(SHOP_ENV, "").strip()
         if not shop:

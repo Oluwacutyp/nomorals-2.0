@@ -108,12 +108,7 @@ class PaystackConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a secret key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "paystack is already connected — one account per service. "
-                "Disconnect first to switch secret keys."
-            )
+        self._check_connect_allowed()
         secret = (secret_key or "").strip() or prompt_secret(
             "Paystack secret key", env_var=SECRET_ENV
         )
@@ -127,6 +122,7 @@ class PaystackConnector(Connector):
             credential_type="api_key",
             scopes=["transactions", "customers", "transfers"],
             metadata={"mode": mode},
+            placeholder_username=True,
         )
         _log.info("paystack connected (%s mode)", mode)
         return ConnectResult(

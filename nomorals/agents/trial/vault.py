@@ -1,8 +1,14 @@
-"""Encrypted credential vault for single-account trials.
+"""Encrypted credential vault for trial accounts.
 
-One purpose: when the owner tries a platform with ONE personal account, the
-login + password are stored encrypted under ``~/.nomorals`` (never in the
-repo, never in chat logs) so they can be re-delivered on request.
+When the owner tries a platform, each account's login + password are
+stored encrypted under ``~/.nomorals`` (never in the repo, never in
+chat logs) so they can be re-delivered on request. Multiple completed
+accounts per platform accumulate side by side (wave 59): storing a
+second login never overwrites the first, re-storing the same login is
+an exactly-once update of that account, and the only count limit is
+the owner's own cap (``NM_TRIAL_VAULT_MAX_PER_PLATFORM``, unlimited by
+default; the trial flow's ``max_accounts_per_service`` owner option
+governs signup assists across both vaults).
 
 Crypto (stdlib only, no new dependency):
 * a 32-byte random master key lives in ``trial.key`` (mode 0600, next to
@@ -22,9 +28,10 @@ import os
 import secrets
 import time
 from pathlib import Path
+from typing import Any
 from .failures import record_failure
 
-__all__ = ["TrialVault"]
+__all__ = ["TrialVault", "TrialVaultCapError"]
 
 _SALT_LEN = 16
 _NONCE_LEN = 16
@@ -80,13 +87,52 @@ def _open(master: bytes, blob: bytes) -> bytes:
     return bytes(c ^ k for c, k in zip(ct, _keystream(key, nonce, len(ct))))
 
 
-class TrialVault:
-    """Store / fetch / list single-account trial credentials."""
+class TrialVaultCapError(ValueError):
+    """The owner's own per-platform trial-account cap is reached.
 
-    def __init__(self, home: str | Path) -> None:
+    Labelled owner-configured; carries ``platform`` / ``cap`` /
+    ``existing`` (logins, never secrets). Unlimited by default."""
+
+    def __init__(self, platform: str, cap: int, existing: list[str]):
+        self.platform = platform
+        self.cap = cap
+        self.existing = list(existing)
+        super().__init__(
+            f"owner-configured cap reached for {platform}: "
+            f"{len(existing)} stored account(s) at "
+            f"NM_TRIAL_VAULT_MAX_PER_PLATFORM={cap} — delete an "
+            "account or raise/clear the cap to store another")
+
+
+def _env_cap() -> int | None:
+    raw = os.environ.get("NM_TRIAL_VAULT_MAX_PER_PLATFORM", "").strip()
+    if raw.lower() in ("", "0", "none", "unlimited"):
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+class TrialVault:
+    """Store / fetch / list trial credentials, many per platform.
+
+    On-disk shape: ``{platform: [entry, ...]}`` (oldest first); the
+    legacy ``{platform: entry}`` single-row shape is read transparently
+    and migrated on the next write to that platform. ``get`` returns
+    the most recently stored account (or a named ``login=``);
+    ``get_all`` returns every account for the platform."""
+
+    def __init__(self, home: str | Path, *,
+                 max_per_platform: int | None = None) -> None:
         self.home = Path(os.path.expanduser(str(home)))
         self.key_path = self.home / "trial.key"
         self.data_path = self.home / "trial_accounts.json"
+        #: Explicit owner cap; None = resolve from env at store time
+        #: (unlimited when unset). 0 also means unlimited.
+        self.max_per_platform = (
+            max_per_platform if (max_per_platform or 0) > 0 else None)
 
     # ── key material ─────────────────────────────────────────────────────────
     def _master(self) -> bytes:
@@ -111,7 +157,7 @@ class TrialVault:
         return master
 
     # ── persistence ──────────────────────────────────────────────────────────
-    def _read_all(self) -> dict[str, dict]:
+    def _read_all(self) -> dict[str, Any]:
         if not self.data_path.exists():
             return {}
         try:
@@ -122,7 +168,7 @@ class TrialVault:
             self.data_path.rename(self.data_path.with_suffix(".corrupt"))
             return {}
 
-    def _write_all(self, all: dict[str, dict]) -> None:
+    def _write_all(self, all: dict[str, Any]) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
         tmp = self.data_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(all, indent=2), "utf-8")
@@ -181,34 +227,24 @@ class TrialVault:
             "stale": bool(saved) and age > _STALE_AFTER_SECONDS,
         }
 
-    # ── API ──────────────────────────────────────────────────────────────────
-    def store(self, platform: str, login: str, secret: str, note: str = "") -> dict:
-        platform = platform.strip().lower()
-        if not platform or not login or not secret:
-            raise ValueError("platform, login and secret are all required")
-        all = self._read_all()
-        overwrote = platform in all
-        entry = {
-            "platform": platform,
-            "login": login,
-            "secret": _seal(self._master(), secret.encode("utf-8")).hex(),
-            "note": note,
-            "saved_at": time.time(),
-        }
-        all[platform] = entry
-        self._write_all(all)
-        self._audit("store", platform)
-        return {"platform": platform, "login": login,
-                "overwrote": overwrote}
+    # ── row shape ────────────────────────────────────────────────────────────
+    @staticmethod
+    def _rows(all: dict[str, Any], platform: str) -> list[dict]:
+        """Entries for one platform, oldest first (legacy dict = 1 row)."""
+        raw = all.get(platform)
+        if isinstance(raw, list):
+            return [e for e in raw if isinstance(e, dict)]
+        if isinstance(raw, dict):
+            return [raw]
+        return []
 
-    def get(self, platform: str) -> dict | None:
-        platform = platform.strip().lower()
-        entry = self._read_all().get(platform)
-        if entry is None:
-            self._audit("get", platform, ok=False)
-            return None
+    def _cap(self) -> int | None:
+        return self.max_per_platform if self.max_per_platform else _env_cap()
+
+    def _unseal(self, platform: str, entry: dict) -> dict:
         try:
-            secret = _open(self._master(), bytes.fromhex(entry["secret"])).decode("utf-8")
+            secret = _open(self._master(),
+                           bytes.fromhex(entry["secret"])).decode("utf-8")
         except Exception as exc:  # noqa: BLE001 - report, don't crash
             record_failure("vault.get", exc)
             self._audit("get", platform, ok=False)
@@ -217,27 +253,120 @@ class TrialVault:
         self._audit("get", platform)
         return {**entry, "secret": secret, **self._age_fields(entry)}
 
+    # ── API ──────────────────────────────────────────────────────────────────
+    def store(self, platform: str, login: str, secret: str,
+              note: str = "", *, replace: bool = False) -> dict:
+        """Store one account; additional logins accumulate.
+
+        Same login (case-insensitive) updates that account in place —
+        exactly-once for retries/rotation — and moves it to most
+        recent. A new login appends; it never overwrites another
+        account. ``replace=True`` keeps the legacy single-row
+        semantics for internal wrapper records (the identity binder's
+        ``<service>#identities`` entry, whose sealed payload already
+        holds every identity). Creating a new row under the owner's
+        cap raises :class:`TrialVaultCapError`; updates never do."""
+        platform = platform.strip().lower()
+        if not platform or not login or not secret:
+            raise ValueError("platform, login and secret are all required")
+        all = self._read_all()
+        rows = self._rows(all, platform)
+        entry = {
+            "platform": platform,
+            "login": login,
+            "secret": _seal(self._master(), secret.encode("utf-8")).hex(),
+            "note": note,
+            "saved_at": time.time(),
+        }
+        if replace:
+            overwrote = bool(rows)
+            all[platform] = [entry]
+            self._write_all(all)
+            self._audit("store", platform)
+            return {"platform": platform, "login": login,
+                    "overwrote": overwrote, "count": 1,
+                    "logins": [login]}
+        key = login.strip().lower()
+        existing = next(
+            (r for r in rows
+             if str(r.get("login") or "").strip().lower() == key), None)
+        overwrote = existing is not None
+        if not overwrote:
+            cap = self._cap()
+            if cap is not None and len(rows) >= cap:
+                raise TrialVaultCapError(
+                    platform, cap,
+                    [str(r.get("login") or "?") for r in rows])
+            rows = rows + [entry]
+        else:
+            rows = [r for r in rows if r is not existing] + [entry]
+        all[platform] = rows
+        self._write_all(all)
+        self._audit("store", platform)
+        return {"platform": platform, "login": login,
+                "overwrote": overwrote, "count": len(rows),
+                "logins": [str(r.get("login") or "?") for r in rows]}
+
+    def get(self, platform: str, login: str = "") -> dict | None:
+        """One account: ``login=`` names it, else most recently stored."""
+        platform = platform.strip().lower()
+        rows = self._rows(self._read_all(), platform)
+        if login:
+            key = login.strip().lower()
+            rows = [r for r in rows
+                    if str(r.get("login") or "").strip().lower() == key]
+        if not rows:
+            self._audit("get", platform, ok=False)
+            return None
+        return self._unseal(platform, rows[-1])
+
+    def get_all(self, platform: str) -> list[dict]:
+        """Every stored account for ``platform``, oldest first."""
+        platform = platform.strip().lower()
+        rows = self._rows(self._read_all(), platform)
+        if not rows:
+            self._audit("get", platform, ok=False)
+            return []
+        return [self._unseal(platform, r) for r in rows]
+
     def list(self) -> list[dict]:
+        """Secret-free rows, one per stored account."""
         self._audit("list", "")
         out = []
-        for platform, entry in sorted(self._read_all().items()):
-            masked = entry.get("login", "?")
-            out.append({
-                "platform": platform,
-                "login": masked,
-                "note": entry.get("note", ""),
-                "saved_at": entry.get("saved_at", 0.0),
-                **self._age_fields(entry),
-            })
+        all = self._read_all()
+        for platform in sorted(all):
+            for entry in self._rows(all, platform):
+                out.append({
+                    "platform": platform,
+                    "login": entry.get("login", "?"),
+                    "note": entry.get("note", ""),
+                    "saved_at": entry.get("saved_at", 0.0),
+                    **self._age_fields(entry),
+                })
         return out
 
-    def delete(self, platform: str) -> bool:
+    def delete(self, platform: str, login: str = "") -> bool:
+        """Delete one account (``login=``) or every account for the
+        platform (omitted). True when anything was removed."""
         platform = platform.strip().lower()
         all = self._read_all()
-        if platform not in all:
+        rows = self._rows(all, platform)
+        if not rows:
             self._audit("delete", platform, ok=False)
             return False
-        del all[platform]
+        if login:
+            key = login.strip().lower()
+            kept = [r for r in rows
+                    if str(r.get("login") or "").strip().lower() != key]
+            if len(kept) == len(rows):
+                self._audit("delete", platform, ok=False)
+                return False
+            if kept:
+                all[platform] = kept
+            else:
+                del all[platform]
+        else:
+            del all[platform]
         self._write_all(all)
         self._audit("delete", platform)
         return True

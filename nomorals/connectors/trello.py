@@ -78,12 +78,7 @@ class TrelloConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a key + token pair against /1/members/me and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "trello is already connected — one account per service. "
-                "Disconnect first to switch credentials."
-            )
+        self._check_connect_allowed()
         key = (api_key or "").strip() or prompt_secret(
             "Trello API key (trello.com/app-key)", env_var=KEY_ENV
         )
@@ -104,6 +99,7 @@ class TrelloConnector(Connector):
             credential_type="api_key",
             scopes=["read", "write"],
             metadata={"api_key": key, "member_id": me.get("id")},
+            placeholder_username=not username,
         )
         _log.info("trello connected as %s", label)
         return ConnectResult(

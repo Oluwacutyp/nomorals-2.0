@@ -32,7 +32,7 @@ __all__ = ["_cmd_family", "run_family_cli", "resolve_root", "FAMILY_VERBS"]
 
 FAMILY_VERBS = ("status", "list", "add", "revoke", "role", "item",
                 "items", "show", "share", "delete", "audit", "check",
-                "policy")
+                "policy", "safety")
 
 _USAGE = ("usage: nm family list | add <person_id> <name> "
           "[| role | locale] | revoke <person_id> [reason] "
@@ -40,7 +40,9 @@ _USAGE = ("usage: nm family list | add <person_id> <name> "
           "[| body | shared|private] | items <person_id> "
           "| show <person_id> <item_id> | share <person_id> <item_id> "
           "| delete <person_id> <item_id> | audit [n] "
-          "| check <role> <text> | policy | status")
+          "| check <role> <text> | policy | status "
+          "| safety [show|on|off|child|teen off|mask|refuse|"
+          "add-term <t>|remove-term <t>]")
 
 
 def resolve_root(args: Any = None, context: Any = None) -> Path | None:
@@ -265,6 +267,25 @@ def run_family_cli(argv: list[str], root: Any = None) -> tuple[int, Any]:
                 text = f"passes for {result['role']}" + (
                     " — flagged: " + ", ".join(flags) if flags else " — clean")
             return 0, {"text": text, "result": result}
+        if verb == "safety":
+            # Wave 59: same owner-config handler as chat /family
+            # safety (CLI parity, one implementation).
+            from ...social.chat.owner_config_command import (
+                OwnerConfigContext, handle_owner_config_command)
+            has_owner = any(m.get("role") == "owner"
+                            and m.get("status") == "active"
+                            for m in household.list_members(
+                                actor_role="owner"))
+            result = handle_owner_config_command(
+                "family", tail,
+                OwnerConfigContext(
+                    is_owner=True,
+                    household=household if has_owner else None,
+                    actor_id=owner_actor()))
+            if result is None:
+                return 2, {"text": _USAGE}
+            return (0 if result.ok else 2), {
+                "text": result.reply, "result": result.data}
         if verb == "policy":
             policy = family_policy()
             text = ("family policy — allowlist: "

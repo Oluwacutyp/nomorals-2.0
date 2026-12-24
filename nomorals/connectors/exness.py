@@ -451,12 +451,7 @@ class ExnessConnector(Connector):
         the one-time secret, and the account id. The secret is parsed as a
         32-byte Ed25519 seed (base64url, base64, or hex).
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "exness is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         key = ((api_key or "").strip() or prompt_secret(
             "Exness API key (Key Management → public key)", env_var=KEY_ENV
         ))

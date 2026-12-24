@@ -18,9 +18,12 @@ itself contains no CAPTCHA-solving code — solving lives in the tools
 layer and is injected into account flows, never implemented here.
 
 Design rules for account flows:
-* one account per service — a second account flow refuses while a
-  credential exists;
-* the owner's own identity — flows never invent fake identities;
+* multiple accounts per service by default — additional accounts
+  connect beside existing ones; the only count limit is the owner's
+  own cap (``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE``, unlimited by
+  default);
+* identity shape is the owner's choice (wave 58: supplied, realistic
+  generated, or disposable-labelled personas);
 * credentials are handed to the owner and vault-saved on completion.
 """
 

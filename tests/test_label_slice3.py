@@ -189,7 +189,16 @@ def test_pitch_score_arrays_match_curve_and_score():
     score — the two used to floor per note the same way, so they
     agreed with each other while both drifting off the score."""
     from nomorals.voice.singing import DiffSingerBackend, Note
-    backend = DiffSingerBackend()
+    # _score_arrays is pure frame math over sample_rate/hop_size and
+    # the bank's phoneme table; constructing the real backend would
+    # gate this pin on an optional voicebank + onnxruntime being
+    # provisioned (absent under an isolated HOME). Build the
+    # instance without __init__ and give it exactly the state the
+    # method reads, with the production defaults (44100/512).
+    backend = DiffSingerBackend.__new__(DiffSingerBackend)
+    backend.sample_rate = 44100
+    backend.hop_size = 512
+    backend._files = {"table": ["sp", "ah", "aa", "l", "la"]}
     notes = [Note(midi=60 + (i % 12), duration_s=0.47 + (i % 3) * 0.05,
                   lyric="la") for i in range(86)]
     _t, _d, f0, _g, _v, n_frames = backend._score_arrays(notes)
@@ -475,7 +484,14 @@ def test_run_chain_delegates_bed_to_label_stage(monkeypatch, tmp_path):
     req = mc.ChainRequest(
         title="Chain Test", lyrics="hello world this is a test song",
         workdir=str(tmp_path), quality_level="high")
-    res = mc.run_chain(req)
+    # Hermetic routing: at "high" the DSP producer (0.45) honestly
+    # fails the 0.6 bar, so without an ACE-Step install the bed
+    # stage skips before delegating — the delegation pin must not
+    # depend on this machine having ACE-Step/DiffSinger. Inject
+    # the probes run_chain exposes for exactly this: ACE full
+    # routed (engine ace-step), no vocal bank.
+    res = mc.run_chain(req, bed_probe=lambda: ["full"],
+                       vocal_probe=lambda: False)
     assert called.get("engine") in ("auto", "ace-step"), (
         f"chain bed stage never reached the label beat stage: {called}")
     assert res.ok, f"chain failed: {res.error}"

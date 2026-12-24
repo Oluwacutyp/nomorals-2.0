@@ -229,8 +229,8 @@ class JumiaConnector(Connector):
 
         Jumia seller signup requires email verification and document
         approval — human steps only. Devon prepares the checklist, then
-        pauses so the owner completes the human parts personally. One
-        account per service: refuses while a credential is stored.
+        pauses so the owner completes the human parts personally. Additional accounts are welcome beside existing ones; only the
+        owner's own connected-account cap can refuse.
         """
         from .checkpoints import CheckpointKind
 
@@ -239,12 +239,7 @@ class JumiaConnector(Connector):
                 "jumia_seller_account provisioning needs a database for "
                 "checkpoints (pass db=)"
             )
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                f"jumia is already connected as {existing.username} — "
-                "one account per service. Disconnect first to switch."
-            )
+        self._check_connect_allowed()
         cp = self.request_human(
             CheckpointKind.MANUAL_STEP,
             "Create your Jumia seller account",

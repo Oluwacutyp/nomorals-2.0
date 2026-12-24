@@ -125,11 +125,12 @@ class ConnectTests(unittest.TestCase):
         self.assertIn("key=key123", url)
         self.assertIn("token=tok456", url)
 
-    def test_connect_rejects_second_pair(self) -> None:
+    def test_connect_allows_second_pair(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(api_key="other", token="other")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(api_key="other", token="other")
+        self.assertTrue(result.ok)
 
     def test_connect_empty_raises(self) -> None:
         conn, _http = _trello()

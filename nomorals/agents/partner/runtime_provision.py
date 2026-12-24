@@ -4,7 +4,7 @@ The chat face of :mod:`nomorals.accounts.provisioning`:
 
 * ``/provision [service]`` — status board, or run the drive: Devon
   logs in on the owner's own account (or creates it — owner identity,
-  one per service), creates the API key, validates it, vaults it,
+  unlimited per service by default, owner cap optional), creates the API key, validates it, vaults it,
   bridges it into the environment, and retries the request that
   originally failed for the missing key.
 * ``/provision login service username`` — arms a ONE-TIME login
@@ -320,7 +320,8 @@ class RuntimeProvisionMixin:
         return view
 
     def _run_provision_drive(self, service_id: str, *, chat_key: str = "",
-                             message: Any = None) -> str:
+                             message: Any = None,
+                             force_new_account: bool | None = None) -> str:
         """Run one provisioning drive and render the outcome. On
         success, a pending retry for this chat+service runs too."""
         from ...accounts.provisioning import ProvisionDriver
@@ -355,8 +356,9 @@ class RuntimeProvisionMixin:
             from ...core.jobs import job_hooks
 
             report, cancelled = job_hooks()
-            result = driver.provision(service_id, progress=report,
-                                      cancel=cancelled)
+            result = driver.provision(
+                service_id, progress=report, cancel=cancelled,
+                force_new_account=force_new_account)
         except Exception as exc:  # noqa: BLE001 - honest, value-free
             _log.exception("provisioning drive crashed for %s", service_id)
             return (f"provisioning {service_id} crashed before it could "
@@ -436,6 +438,19 @@ class RuntimeProvisionMixin:
             return "\n".join(lines)
 
         parts = text.split()
+        # Wave 59 per-call owner word: /provision <svc> force-new
+        # (additional account past the exactly-once shortcuts;
+        # standing default in /account config force-new on|off).
+        from ...social.chat.owner_config_command import (
+            parse_provision_tail)
+        _prov = parse_provision_tail(parts)
+        if _prov["error"]:
+            return f"⛔ {_prov['error']}"
+        parts = _prov["rest"]
+        _force_new = _prov["force_new_account"]
+        if not parts:
+            return ("usage: /provision [service] [force-new] | "
+                    "/provision login <service> <username>")
         if parts[0].lower() == "login":
             if len(parts) < 3:
                 return ("usage: /provision login service username — "
@@ -464,9 +479,9 @@ class RuntimeProvisionMixin:
                         f"key from — it takes a key you already hold. "
                         f"Get one at {svc.token_url or 'the service site'} "
                         f"and hand it over with /keys set {svc.id}.")
-            return self._run_provision_drive(svc.id,
-                                             chat_key=chat_key,
-                                             message=message)
+            return self._run_provision_drive(
+                svc.id, chat_key=chat_key, message=message,
+                force_new_account=_force_new)
         # A bundle word (e.g. "desk"): drive each member in turn and
         # report per-service outcomes — never one blob verdict.
         # (slice 37) a stop between services ends the bundle with the
@@ -483,7 +498,8 @@ class RuntimeProvisionMixin:
                 break
             sections.append(f"── {svc.display} ──")
             sections.append(self._run_provision_drive(
-                svc.id, chat_key=chat_key, message=message))
+                svc.id, chat_key=chat_key, message=message,
+                force_new_account=_force_new))
         return "\n".join(sections)
 
     # ── the missing-credential offer + pending retry ─────────────────

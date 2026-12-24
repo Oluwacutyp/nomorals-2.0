@@ -110,12 +110,7 @@ class AudDConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an AudD API token and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "audd is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = (api_key or os.environ.get(KEY_ENV) or "").strip()
         if not key:
             raise ConnectorError(
@@ -151,6 +146,7 @@ class AudDConnector(Connector):
             credential_type="api_key",
             scopes=["music.recognize"],
             metadata={"free_tier": "300 requests"},
+            placeholder_username=True,
         )
         _log.info("audd connected")
         return ConnectResult(

@@ -94,12 +94,7 @@ class SlackConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a bot token against auth.test and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "slack is already connected — one account per service. "
-                "Disconnect first to switch tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "Slack bot token (xoxb-…)", env_var=TOKEN_ENV
         )

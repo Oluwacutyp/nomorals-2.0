@@ -98,12 +98,7 @@ class AWSConnector(Connector):
     ) -> ConnectResult:
         """Validate an IAM key pair against STS and vault-store it."""
         _require_boto3()
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "aws is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key_id = ((access_key_id or "").strip() or prompt_secret(
             "AWS access key id", env_var="AWS_ACCESS_KEY_ID"
         ))

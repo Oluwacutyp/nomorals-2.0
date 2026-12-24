@@ -89,12 +89,7 @@ class WiseConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an API token against /v1/profiles and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "wise is already connected — one account per service. "
-                "Disconnect first to switch API tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "Wise API token", env_var=TOKEN_ENV
         )
@@ -116,6 +111,7 @@ class WiseConnector(Connector):
             credential_type="api_key",
             scopes=["profiles:read", "quotes", "transfers"],
             metadata={"base_url": base, "sandbox": sandbox},
+            placeholder_username=True,
         )
         _log.info(
             "wise connected (%s, %d profile(s))",

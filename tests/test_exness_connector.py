@@ -189,11 +189,12 @@ class LifecycleTest(unittest.TestCase):
             conn.connect(api_key="bad", private_key=_SEED_B64URL,
                          account_id="1042")
 
-    def test_connect_twice_refused(self):
+    def test_connect_twice_allowed(self):
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError):
-            conn.connect(api_key="x", private_key=_SEED_B64URL,
+        # Wave 59: second account connects beside the first.
+        result = conn.connect(api_key="x", private_key=_SEED_B64URL,
                          account_id="1042")
+        self.assertTrue(result.ok)
 
     def test_status_not_connected(self):
         conn, _http = _exness()

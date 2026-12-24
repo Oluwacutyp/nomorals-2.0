@@ -78,12 +78,7 @@ class DiscordConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate a bot token against /users/@me and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "discord is already connected — one account per service. "
-                "Disconnect first to switch bot tokens."
-            )
+        self._check_connect_allowed()
         secret = (token or "").strip() or prompt_secret(
             "Discord bot token", env_var=TOKEN_ENV
         )

@@ -131,8 +131,12 @@ class DecideMind:
     def _get_pending(self, key):
         return None
 
-    def decide(self, text, live_game=None, allow_model=True):
-        self.decide_kwargs = {"live_game": live_game}
+    def decide(self, text, live_game=None, allow_model=True,
+               message=None):
+        # Mirror CoreMind.decide's real signature: the loop passes
+        # message= through (helpdup2 multi-trigger quote check).
+        self.decide_kwargs = {"live_game": live_game,
+                              "message": message}
         return Intent("chat", 1.0)
 
 
@@ -211,8 +215,10 @@ def test_site_343_history_lookup_failure_is_empty_window():
 def test_site_450_run_loop_live_game_failure_decides_without_game():
     af.clear_failures()
     mind = DecideMind()
-    reply, ctx = al.run_loop(mind, "xyzzy plover", message=Msg(), chat_key="k")
+    msg = Msg()
+    reply, ctx = al.run_loop(mind, "xyzzy plover", message=msg, chat_key="k")
     assert mind.decide_kwargs.get("live_game") is None
+    assert mind.decide_kwargs.get("message") is msg
     assert reply is None
     _silent()
 

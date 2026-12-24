@@ -97,12 +97,7 @@ class NanoBananaConnector(Connector):
         context: Any = None,
     ) -> ConnectResult:
         """Validate an AI Studio API key and vault it."""
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "nano_banana is already connected — one account per service. "
-                "Disconnect first to switch keys."
-            )
+        self._check_connect_allowed()
         key = self._resolve_key(api_key)
         self._validate_key(key)
         self._store_credential(
@@ -111,6 +106,7 @@ class NanoBananaConnector(Connector):
             credential_type="api_key",
             scopes=["image.generate", "image.edit"],
             metadata={"models": [MODEL_FLASH, MODEL_PRO]},
+            placeholder_username=True,
         )
         _log.info("nano_banana connected")
         return ConnectResult(

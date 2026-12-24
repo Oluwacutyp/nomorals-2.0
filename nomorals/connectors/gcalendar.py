@@ -94,12 +94,7 @@ class GCalendarConnector(Connector, GoogleOAuth):
         code); without it, the owner hands the code back and calls
         ``connect(..., code=<code>)`` again.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "gcalendar is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         cid = self._google_client_id(client_id)
         wanted = list(scopes or self._google_default_scopes())
         if code:
@@ -108,7 +103,7 @@ class GCalendarConnector(Connector, GoogleOAuth):
             account = self._primary_summary(tokens.get("access_token", ""))
             self._store_google_tokens(
                 account or "gcalendar", cid, tokens,
-                account=account, scopes=wanted,
+                account=account, scopes=wanted, new_account=True,
             )
             return ConnectResult(
                 ok=True,
@@ -235,7 +230,7 @@ class GCalendarConnector(Connector, GoogleOAuth):
             account = self._primary_summary(tokens["access_token"])
             self._store_google_tokens(
                 account or "gcalendar", cid, tokens,
-                account=account, scopes=scopes,
+                account=account, scopes=scopes, new_account=True,
             )
             return {"connected": True, "account": account}
         if stage in ("create_event", "update_event"):

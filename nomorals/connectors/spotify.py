@@ -130,12 +130,7 @@ class SpotifyConnector(Connector):
           ``db`` the flow pauses at a human checkpoint the owner resolves
           with the redirect URL.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "spotify is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         cid = self._client_id(client_id)
         redirect = (redirect_uri or "").strip() or DEFAULT_REDIRECT_URI
         wanted = list(scopes or _SCOPES)

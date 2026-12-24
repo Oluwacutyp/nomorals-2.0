@@ -11,6 +11,10 @@ takes effect without a restart):
 * ``NM_CONNECTOR_MAX_PAGES`` — paginated list cap, 0 = unlimited
   (default 0). ``paginate()`` stops on a short page / missing next
   link anyway; this only bounds a misbehaving API.
+* ``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE`` — connected accounts per
+  connector, 0 = unlimited (default 0: multiple accounts connect side
+  by side). A positive value is the owner's own cap; 1 restores
+  one-account-per-service as the owner's choice.
 * ``NM_AUDD_MAX_FILE_BYTES`` — AudD recognition file cap,
   0 = unlimited (default 10 MiB).
 * ``NM_LEONARDO_MAX_DIMENSION`` — Leonardo image dimension ceiling
@@ -46,6 +50,7 @@ __all__ = [
     "leonardo_max_dimension",
     "leonardo_min_dimension",
     "limits_table",
+    "max_connected_accounts",
     "max_pages",
     "mqtt_backoff_cap_s",
     "slack_max_message_chars",
@@ -78,6 +83,17 @@ def env_int(name: str, default: int) -> int:
 def max_pages() -> int:
     """Paginated-list cap; 0 = unlimited (default 0)."""
     return env_int("NM_CONNECTOR_MAX_PAGES", 0)
+
+
+def max_connected_accounts() -> int | None:
+    """Owner cap on connected accounts per connector; None = unlimited.
+
+    Default unlimited — a second/third account connects beside the
+    existing ones. ``NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE=1``
+    restores one-per-service as the owner's own choice; unset/0/
+    ``none``/``unlimited``/junk all mean no cap."""
+    value = env_int("NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE", 0)
+    return value if value > 0 else None
 
 
 def audd_max_file_bytes() -> int:
@@ -196,6 +212,9 @@ def limits_table() -> list[dict[str, str]]:
         {"setting": "NM_CONNECTOR_MAX_PAGES",
          "value": _fmt(max_pages()),
          "scope": "paginate() list cap"},
+        {"setting": "NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE",
+         "value": _fmt(max_connected_accounts() or 0),
+         "scope": "connected accounts per connector (owner cap)"},
         {"setting": "NM_AUDD_MAX_FILE_BYTES",
          "value": _fmt(audd_max_file_bytes(), "bytes"),
          "scope": "AudD recognition file cap"},
@@ -254,6 +273,8 @@ def limits_table() -> list[dict[str, str]]:
 # view is honest about that.
 _CONNECTOR_CAP_SPECS: tuple[tuple[str, int | float, str, bool], ...] = (
     ("NM_CONNECTOR_MAX_PAGES", 0, "paginated list cap", False),
+    ("NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE", 0,
+     "connected accounts per connector (owner cap)", False),
     ("NM_AUDD_MAX_FILE_BYTES", 10 * 1024 * 1024,
      "AudD recognition file cap, bytes", True),
     ("NM_LEONARDO_MAX_DIMENSION", 2048,

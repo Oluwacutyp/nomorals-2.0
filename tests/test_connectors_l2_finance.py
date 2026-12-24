@@ -210,11 +210,12 @@ class MonoConnectTests(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertIn("Adaeze Obi", result.account)
 
-    def test_connect_rejects_second_key(self) -> None:
+    def test_connect_allows_second_key(self) -> None:
         conn, _http = _mono_connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(secret_key="other")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(secret_key="other")
+        self.assertTrue(result.ok)
 
     def test_connect_invalid_key_fails_fast(self) -> None:
         conn, http = _mono()
@@ -728,11 +729,12 @@ class PlaidConnectTests(unittest.TestCase):
         self.assertIn("check the pair", str(ctx.exception).lower())
         self.assertIsNone(conn._client_credential())
 
-    def test_connect_rejects_second_client(self) -> None:
+    def test_connect_allows_second_client(self) -> None:
         conn, _http = _plaid_connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(client_id="c2", secret="s2")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        result = conn.connect(client_id="c2", secret="s2")
+        self.assertTrue(result.ok)
 
     def test_connect_with_access_token_links_item(self) -> None:
         conn, http = _plaid_connected(with_item=True)

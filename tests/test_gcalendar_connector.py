@@ -176,11 +176,14 @@ class ConnectTests(unittest.TestCase):
             form_calls[0][2]["grant_type"], "authorization_code"
         )
 
-    def test_connect_rejects_second_account(self) -> None:
+    def test_connect_allows_second_account(self) -> None:
         conn, _http = _connected()
-        with self.assertRaises(ConnectorError) as ctx:
-            conn.connect(client_id="cid123", code="other")
-        self.assertIn("already connected", str(ctx.exception))
+        # Wave 59: a second account connects beside the first —
+        # no one-account-per-service refusal by default.
+        with mock.patch.dict(os.environ,
+                             {"GOOGLE_CLIENT_SECRET": "shhh"}):
+            result = conn.connect(client_id="cid123", code="other")
+        self.assertTrue(result.ok)
 
     def test_disconnect_clears(self) -> None:
         conn, _http = _connected()

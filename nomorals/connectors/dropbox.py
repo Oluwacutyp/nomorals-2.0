@@ -106,12 +106,7 @@ class DropboxConnector(Connector):
           authorization URL; the owner completes the grant and calls back
           with the code.
         """
-        existing = self._load_credential()
-        if existing is not None:
-            raise ConnectorError(
-                "dropbox is already connected — one account per service. "
-                "Disconnect first to switch accounts."
-            )
+        self._check_connect_allowed()
         if (token or "").strip():
             return self._connect_token((token or "").strip())
         if (code or "").strip():
@@ -143,6 +138,7 @@ class DropboxConnector(Connector):
             token,
             credential_type="api_key",
             metadata={"auth": "api_key", "account": email},
+            placeholder_username=not account_id,
         )
         _log.info("dropbox connected (token) as %s", email or account_id)
         return ConnectResult(
