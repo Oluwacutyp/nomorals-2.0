@@ -124,7 +124,9 @@ class AskButtonsTest(unittest.TestCase):
         flat = {label: data for row in (kb or []) for label, data in row}
         self.assertEqual(flat["🔍 Find this music"], "musicnote find")
         self.assertEqual(flat["🎵 Create a song"], "musicnote create")
-        self.assertEqual(len(flat), 2)
+        # Plus the adaptive layer's standing Home door.
+        self.assertEqual(flat["🏠 Home"], "menu")
+        self.assertEqual(len(flat), 3)
         self._all_callbacks_valid(kb)
 
     def test_ask_buttons_match_adaptive(self) -> None:

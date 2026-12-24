@@ -563,21 +563,21 @@ class WebSearchSource(SourceAdapter):
         # SearXNG is the one exception at this level — its _fetch
         # records per configured instance (its real unit of credit),
         # so a search-level record would double-count it.
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             raw_hits = self._fetch(query, limit)
         except WebBackendError as exc:
             if self.name != "web_searxng":
-                self._record_search_failure(exc, time.time() - t0)
+                self._record_search_failure(exc, time.monotonic() - t0)
             raise
         except Exception as exc:  # noqa: BLE001 - wrapped with backend name
             wrapped = WebBackendError(
                 f"{self.name}: unexpected error: {exc}")
             if self.name != "web_searxng":
-                self._record_search_failure(wrapped, time.time() - t0)
+                self._record_search_failure(wrapped, time.monotonic() - t0)
             raise wrapped from exc
         if self.name != "web_searxng":
-            self._record_search_outcome(raw_hits, time.time() - t0)
+            self._record_search_outcome(raw_hits, time.monotonic() - t0)
         results = [
             self._to_result(query, i, raw)
             for i, raw in enumerate(raw_hits[:limit])
@@ -724,7 +724,7 @@ class SearXNGWebSource(WebSearchSource):
             params["engines"] = self._engines()
         errors: list[str] = []
         for instance in self._instances():
-            t0 = time.time()
+            t0 = time.monotonic()
             try:
                 status, body = _http(
                     "GET", f"{instance}/search",
@@ -736,7 +736,7 @@ class SearXNGWebSource(WebSearchSource):
                 # aborted the loop here, and still does — the outcome
                 # is recorded, then the error propagates unchanged)
                 self._record_instance(
-                    instance, "failure", time.time() - t0,
+                    instance, "failure", time.monotonic() - t0,
                     error_class=_backend_error_evidence(exc)[1]
                     or "search_failed")
                 raise
@@ -745,7 +745,7 @@ class SearXNGWebSource(WebSearchSource):
                 # instance, recorded blocked (never dead), then the
                 # pre-existing failover to the next instance continues
                 self._record_instance(instance, "blocked",
-                                      time.time() - t0)
+                                      time.monotonic() - t0)
                 errors.append(
                     f"{instance}: 403 — this instance has format=json "
                     "disabled in settings.yml; try another instance or "
@@ -757,12 +757,12 @@ class SearXNGWebSource(WebSearchSource):
                 # re-queried; failover to a *different* configured
                 # instance is the pre-existing behaviour, not a retry
                 self._record_instance(instance, "rate_limited",
-                                      time.time() - t0)
+                                      time.monotonic() - t0)
                 errors.append(f"{instance}: 429 — instance rate-limited us")
                 continue
             if status != 200:
                 self._record_instance(
-                    instance, "failure", time.time() - t0,
+                    instance, "failure", time.monotonic() - t0,
                     error_class=f"http_{status}")
                 errors.append(f"{instance}: HTTP {status}")
                 continue
@@ -770,7 +770,7 @@ class SearXNGWebSource(WebSearchSource):
                 payload = _json(status, body, "searxng")
             except WebBackendError:
                 self._record_instance(
-                    instance, "failure", time.time() - t0,
+                    instance, "failure", time.monotonic() - t0,
                     error_class="malformed_response")
                 raise
             out = []
@@ -785,7 +785,7 @@ class SearXNGWebSource(WebSearchSource):
                 })
             self._record_instance(
                 instance, "served" if out else "no_result",
-                time.time() - t0)
+                time.monotonic() - t0)
             return out
         raise WebBackendError(
             "searxng: all instances failed: " + "; ".join(errors)

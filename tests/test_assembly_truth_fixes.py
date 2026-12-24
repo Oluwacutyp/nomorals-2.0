@@ -90,7 +90,8 @@ class TestBlenderBootstrap:
         assert proc.returncode == 0, proc.stderr[-2000:]
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         assert out["issues"] == []
-        assert out["rungs"] == ["rust3d", "blender"]
+        # rust + blender + the pure-Python software fallback rung.
+        assert out["rungs"] == ["rust3d", "blender", "software3d"]
         assert out["blender_cls"] == "BlenderRenderer"
         assert out["rust_cls"] == "RustSceneRenderer"
 
@@ -147,10 +148,27 @@ def _ladder_scene():
 
 
 @pytest.fixture()
-def _ladder(tmp_path):
+def _ladder(tmp_path, monkeypatch):
     from nomorals.media.edit_engine import render3d_blender as rb
     from nomorals.media.edit_engine import render3d_rust as rr
     from nomorals.media.edit_engine.scene3d import reset_renderers
+    # Fake rust rung binary: probing the real one walks the
+    # self-provisioning ladder (cargo build / rustup download)
+    # on a host without the toolchain — network + minutes in a
+    # unit test, and the ladder then falls through for the wrong
+    # reason. The fake answers --version, so ensure_binary reads
+    # "present" exactly as a provisioned host would.
+    fake_rust = tmp_path / "fake-render3d"
+    fake_rust.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "print('devon-render3d 0.0.0 (fake)')\n"
+        "sys.exit(0)\n", encoding="utf-8")
+    fake_rust.chmod(fake_rust.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("NM_RENDER3D_BIN", str(fake_rust))
+    monkeypatch.setenv("NM_RENDER3D_TOOLS_DIR",
+                       str(tmp_path / "render3d-tools"))
+    monkeypatch.setenv("NM_RENDER3D_NO_PROVISION", "1")
     reset_renderers()
     yield rb, rr
     reset_renderers()

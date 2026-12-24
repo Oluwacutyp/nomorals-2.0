@@ -556,7 +556,7 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             out["queued"] = _organs.pending_count(db, dst="research")
         except Exception:  # noqa: BLE001
@@ -566,7 +566,7 @@ class IdleCoordinator:
             report = ResearchOrgan(db).tick()
             out.update({
                 "ok": True,
-                "seconds": round(time.time() - t0, 1),
+                "seconds": round(time.monotonic() - t0, 1),
                 "watches": getattr(report, "watches_run", None),
                 "gaps": getattr(report, "gaps_opened", None),
                 "errors": getattr(report, "errors", []),
@@ -585,12 +585,12 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             from ..wisdom.autonomy import WisdomOrgan
             report = WisdomOrgan(db).tick()
             out.update({"ok": True,
-                        "seconds": round(time.time() - t0, 1),
+                        "seconds": round(time.monotonic() - t0, 1),
                         "report": str(report)[:200]})
             _log.info("wisdom tick: %s", report)
         except (ImportError, AttributeError):
@@ -606,7 +606,7 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             from types import SimpleNamespace as _NS
             from ..memory.manager import MemoryManager
@@ -618,7 +618,7 @@ class IdleCoordinator:
             # never delete on its own.
             report = manager.consolidate_additive()
             out.update({"ok": True,
-                        "seconds": round(time.time() - t0, 1),
+                        "seconds": round(time.monotonic() - t0, 1),
                         "episodes": report.get("episodes"),
                         "merged": report.get("merged"),
                         "forgotten": report.get("forgotten")})
@@ -636,7 +636,7 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             from .presence import deliver_pending_surfaces, heartbeat
             did = heartbeat(db, context=self.context)
@@ -646,7 +646,7 @@ class IdleCoordinator:
             out.update({"ok": not did.get("error"),
                         **({"error": did["error"]}
                            if did.get("error") else {}),
-                        "seconds": round(time.time() - t0, 1),
+                        "seconds": round(time.monotonic() - t0, 1),
                         "noticed": len(did.get("noticed", [])),
                         "prepared": len(did.get("prepared", [])),
                         "surfaced": len(did.get("surfaced", []))})
@@ -662,12 +662,12 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             from .weakness import idle_tick
             report = idle_tick(db)
             out.update({"ok": not report.get("error"),
-                        "seconds": round(time.time() - t0, 1),
+                        "seconds": round(time.monotonic() - t0, 1),
                         **report})
             if report.get("open"):
                 _log.info("idle: %d open weaknesses", report["open"])
@@ -682,12 +682,12 @@ class IdleCoordinator:
         if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             from .patterns import prune
             report = prune(db)
             out.update({"ok": not report.get("error"),
-                        "seconds": round(time.time() - t0, 1),
+                        "seconds": round(time.monotonic() - t0, 1),
                         **report})
         except Exception as exc:  # noqa: BLE001
             out["error"] = str(exc)[:200]

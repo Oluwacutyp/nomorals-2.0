@@ -321,7 +321,7 @@ def run_parallel(items: Sequence[Any],
     cancels or queues behind the rest."""
     items = list(items)
     pipe = LearnPipeline(workers=workers)
-    started = time.time()
+    started = time.monotonic()
     try:
         futures = [pipe.submit(fn, item,
                                key=(key_of(item) if key_of else ""),
@@ -342,7 +342,7 @@ def run_parallel(items: Sequence[Any],
     return {"department": DEPARTMENT, "items": len(items),
             "ok": sum(1 for r in results if r["ok"]),
             "failed": sum(1 for r in results if not r["ok"]),
-            "seconds": round(time.time() - started, 4),
+            "seconds": round(time.monotonic() - started, 4),
             "results": results}
 
 
@@ -450,10 +450,10 @@ def speed_proof(items: int = 24, *, workers: int = 8,
         time.sleep(delay_s)
         return i
 
-    started = time.time()
+    started = time.monotonic()
     for i in range(items):
         work(i)
-    serial = time.time() - started
+    serial = time.monotonic() - started
     parallel = run_parallel(list(range(items)), work, workers=workers)
     return {"department": DEPARTMENT, "items": items,
             "workers": workers, "delay_s": delay_s,
@@ -471,10 +471,10 @@ def fairness_proof(rounds: int = 24) -> dict[str, Any]:
     try:
         blockers = [pipe.submit(time.sleep, 0.25, key=f"bg-{i}")
                     for i in range(rounds)]
-        started = time.time()
+        started = time.monotonic()
         owner_fut = pipe.submit(lambda: "owner", owner=True)
         value = owner_fut.result(timeout=5)
-        owner_wait = time.time() - started
+        owner_wait = time.monotonic() - started
         for fut in blockers:
             fut.result(timeout=10)
     finally:
@@ -508,15 +508,15 @@ def run_learn_department(action: str, args: str = "",
         return {"department": DEPARTMENT, "ok": False,
                 "error": f"unknown action {action!r}",
                 "actions": sorted(table)}
-    started = time.time()
+    started = time.monotonic()
     try:
         out = fn(**kwargs) if kwargs else fn()
         record_learn_outcome(action, bool(out.get("ok", True)),
-                              latency_ms=(time.time() - started) * 1000)
+                              latency_ms=(time.monotonic() - started) * 1000)
         return out
     except Exception as exc:  # noqa: BLE001
         record_learn_outcome(action, False, detail=str(exc)[:300],
-                              latency_ms=(time.time() - started) * 1000)
+                              latency_ms=(time.monotonic() - started) * 1000)
         return {"department": DEPARTMENT, "ok": False,
                 "error": f"{type(exc).__name__}: {exc}"}
 

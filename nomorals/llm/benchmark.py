@@ -186,10 +186,10 @@ def run_benchmark(
                     tokens_per_sec=0.0, quality=0.0, error=f"server_factory: {exc}"))
             continue
         for task in tasks:
-            started = time.time()
+            started = time.monotonic()
             try:
                 output = server.generate(task["prompt"])
-                latency = time.time() - started
+                latency = time.monotonic() - started
                 if latency > per_task_timeout:
                     raise TimeoutError(f"task exceeded {per_task_timeout}s")
                 report.results.append(TaskResult(
@@ -200,7 +200,7 @@ def run_benchmark(
             except Exception as exc:  # noqa: BLE001
                 report.results.append(TaskResult(
                     task_id=task["id"], model=model,
-                    latency_s=time.time() - started, tokens_per_sec=0.0,
+                    latency_s=time.monotonic() - started, tokens_per_sec=0.0,
                     quality=0.0, error=str(exc)[:300]))
     return report
 

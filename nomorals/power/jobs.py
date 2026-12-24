@@ -174,21 +174,21 @@ def run_power_tick_once(*, db: Any = None,
     Never raises: a broken monitor or queue is reported as a failed
     tick, not an exception — the scheduler must never die on a tick.
     """
-    started = time.time()
+    started = time.monotonic()
     try:
         if monitor is None:
             monitor = _live_monitor()
         status = monitor.status()
     except Exception as exc:  # noqa: BLE001 - tick reports, never raises
         return {"ok": False, "error": f"power monitor failed: {exc}",
-                "elapsed_s": round(time.time() - started, 3)}
+                "elapsed_s": round(time.monotonic() - started, 3)}
     try:
         sched = shared_scheduler(db, monitor=monitor)
         stats = sched.stats()
     except Exception as exc:  # noqa: BLE001 - tick reports, never raises
         return {"ok": False, "error": f"power scheduler failed: {exc}",
                 "power": status.to_dict(),
-                "elapsed_s": round(time.time() - started, 3)}
+                "elapsed_s": round(time.monotonic() - started, 3)}
     flowing: list[str] = ["light"]
     if status.ok and status.degradation_level <= 1:
         flowing.append("medium")
@@ -216,7 +216,7 @@ def run_power_tick_once(*, db: Any = None,
         "deferred": deferred,
         "stats": stats,
         "hint": sched.next_window_hint(),
-        "elapsed_s": round(time.time() - started, 3),
+        "elapsed_s": round(time.monotonic() - started, 3),
     }
 
 

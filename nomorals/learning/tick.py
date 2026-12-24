@@ -80,7 +80,7 @@ def run_learning_tick(db: Any = None, *, researcher: Any = None,
     report always names the area picked (or that there was none)
     and the outcome counts — a tick that learned nothing says so.
     """
-    started = time.time()
+    started = time.monotonic()
     if learner is None:
         if db is not None:
             sync_modules(db)
@@ -90,7 +90,7 @@ def run_learning_tick(db: Any = None, *, researcher: Any = None,
         return {
             "ok": True, "area": "", "module": "", "source": "",
             "researched": 0, "extracted": 0, "learned": 0,
-            "rejected": 0, "seconds": round(time.time() - started, 2),
+            "rejected": 0, "seconds": round(time.monotonic() - started, 2),
             "note": "no module interests registered and the research "
                     "frontier is empty — nothing to learn. Plug a "
                     "module in (register_module) or teach an area "
@@ -114,7 +114,7 @@ def run_learning_tick(db: Any = None, *, researcher: Any = None,
         "rejected": report["rejected"],
         "skills": report["skills"],
         "refused": report["refused"],
-        "seconds": round(time.time() - started, 2),
+        "seconds": round(time.monotonic() - started, 2),
     }
 
 

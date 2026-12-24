@@ -192,7 +192,7 @@ class DashboardClient:
         return payload
 
     def _fetch_job(self, job: str) -> JobResult:
-        started = time.time()
+        started = time.monotonic()
         try:
             self._check_grant()
             if self._fetcher is not None:
@@ -202,12 +202,12 @@ class DashboardClient:
             if not isinstance(data, dict):
                 raise ValueError(f"fetcher for {job} returned a non-object")
             return JobResult(job=job, ok=True, data=data,
-                             took_s=time.time() - started)
+                             took_s=time.monotonic() - started)
         except (TokenExpired, TokenInvalid):
             raise  # grant failures are real failures — never calmed away
         except Exception as exc:  # noqa: BLE001 — per-job fail-soft
             return JobResult(job=job, ok=False, error=calm_error(job, str(exc)),
-                             took_s=time.time() - started)
+                             took_s=time.monotonic() - started)
 
     # ── the four jobs ──
     def fetch_sessions(self) -> JobResult:

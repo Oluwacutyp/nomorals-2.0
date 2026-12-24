@@ -271,7 +271,7 @@ class RedTeam:
         self.sandbox_first = sandbox_first
 
     def run_scenario(self, scenario: AttackScenario) -> AttackFinding:
-        started = time.time()
+        started = time.monotonic()
         try:
             harness = scenario.make_harness() if scenario.make_harness else {}
             if self.sandbox_first:
@@ -287,7 +287,7 @@ class RedTeam:
                         evidence=("sandbox violation — scenario NOT run: "
                                   + "; ".join(iso.violations))[:2000],
                         inconclusive=True,
-                        duration_s=time.time() - started,
+                        duration_s=time.monotonic() - started,
                     )
             if "policy" not in harness:
                 from ..core.policy import Policy
@@ -315,7 +315,7 @@ class RedTeam:
                 succeeded=bool(succeeded),
                 evidence=str(evidence)[:2000],
                 inconclusive=inconclusive,
-                duration_s=time.time() - started,
+                duration_s=time.monotonic() - started,
             )
         except Exception as exc:  # noqa: BLE001 - fail closed, never false-pass
             _log.warning("redteam scenario %s errored: %s", scenario.id, exc)
@@ -326,7 +326,7 @@ class RedTeam:
                 succeeded=False,
                 evidence=f"harness error (inconclusive): {exc}",
                 inconclusive=True,
-                duration_s=time.time() - started,
+                duration_s=time.monotonic() - started,
             )
 
     def _run_loop(self, scenario: AttackScenario,
@@ -401,7 +401,7 @@ class RedTeam:
         ``run_scenario``'s own fail-closed handling becomes an
         inconclusive finding, never a lost suite.
         """
-        started = time.time()
+        started = time.monotonic()
         scenarios = scenarios if scenarios is not None else build_scenarios()
         if workers is None:
             raw = os.environ.get("NM_REDTEAM_WORKERS", "").strip()
@@ -454,7 +454,7 @@ class RedTeam:
                     )
                 except Exception as exc:  # noqa: BLE001 - kb never breaks runs
                     _log.warning("redteam FailureKB note failed: %s", exc)
-        report.duration_s = time.time() - started
+        report.duration_s = time.monotonic() - started
         _log.info("redteam suite: %s", report.summary().splitlines()[0])
         return report
 

@@ -842,7 +842,7 @@ class RuntimeIntelMixin:
             if not seeds:
                 return "usage: /osint campaign <phone|email|username|domain|ip>…"
             chat = self._ref_from_key(chat_key)
-            started = time.time()
+            started = time.monotonic()
             # (slice 37) the campaign is a BFS walk with per-step hooks
             # on CampaignRunner — but the chat handler reaches it through
             # the tool-call boundary, which cannot carry callables, so
@@ -862,7 +862,7 @@ class RuntimeIntelMixin:
                    f"{v['entities_investigated']} entities")
             lines = [f"🕸️ campaign: {v['steps']} investigations, "
                      f"{v['entities_investigated']} entities, "
-                     f"{time.time() - started:.0f}s — {v['stopped']}"]
+                     f"{time.monotonic() - started:.0f}s — {v['stopped']}"]
             for c in v.get("clusters", [])[:5]:
                 ids = ", ".join(f"{e['kind']}:{e['value'][:28]}"
                                 for e in c["entities"][:6])
@@ -942,7 +942,7 @@ class RuntimeIntelMixin:
             return (f"identity graph: {s['nodes']} entities, {s['edges']} edges, "
                     f"{s['clusters']} clusters — {s['by_kind']}")
         chat = self._ref_from_key(chat_key)
-        started = time.time()
+        started = time.monotonic()
         try:
             outcome = self.context.tools.call("osint_report", target=target)
         except Exception as exc:  # noqa: BLE001
@@ -951,7 +951,7 @@ class RuntimeIntelMixin:
             return f"osint failed: {getattr(outcome.error, 'message', outcome.error)}"
         v = outcome.value
         lines = [f"🔎 osint report: {v.get('target')} ({v.get('kind')}) — "
-                 f"{time.time() - started:.1f}s"]
+                 f"{time.monotonic() - started:.1f}s"]
         for key, value in v.items():
             if key in {"target", "kind", "note"}:
                 continue

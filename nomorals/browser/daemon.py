@@ -386,8 +386,8 @@ class DaemonControl:
         return proc
 
     def _await_ping(self, proc: subprocess.Popen[bytes], timeout: float) -> dict[str, Any]:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise DaemonError(
                     f"browser daemon exited during startup (code {proc.returncode}); "
@@ -422,8 +422,8 @@ class DaemonControl:
             return {"stopped": True, "pid": pid, "forced": forced}
 
     def _wait_gone(self, pid: int | None, timeout: float) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if pid is None:
                 if self._try_ping(timeout=1.0) is None:
                     return True

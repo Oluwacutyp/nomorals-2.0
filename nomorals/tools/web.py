@@ -1059,7 +1059,7 @@ def _run_engines(client: Any, needle: str, *,
     order = list(engines) if engines is not None \
         else ordered_search_engines(registry)
     for engine in order:
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             # AA-54: a grown engine's URL comes from its registry
             # descriptor's template; seed engines from the table.
@@ -1071,7 +1071,7 @@ def _run_engines(client: Any, needle: str, *,
             _log.debug("search engine %s failed: %s", engine,
                        classify(exc).message)
             _record_engine_outcome(
-                registry, engine, "failure", time.time() - t0,
+                registry, engine, "failure", time.monotonic() - t0,
                 error_class=_engine_error_class(exc))
             failed.append(engine)
             continue
@@ -1084,13 +1084,13 @@ def _run_engines(client: Any, needle: str, *,
                        getattr(response, "status", "?"))
             if status == 429:
                 _record_engine_outcome(
-                    registry, engine, "rate_limited", time.time() - t0)
+                    registry, engine, "rate_limited", time.monotonic() - t0)
             elif status == 403:
                 _record_engine_outcome(
-                    registry, engine, "blocked", time.time() - t0)
+                    registry, engine, "blocked", time.monotonic() - t0)
             else:
                 _record_engine_outcome(
-                    registry, engine, "failure", time.time() - t0,
+                    registry, engine, "failure", time.monotonic() - t0,
                     error_class=f"http_{status}" if status
                     else "site_error")
             failed.append(engine)
@@ -1104,18 +1104,18 @@ def _run_engines(client: Any, needle: str, *,
             # kill the other engines
             _log.debug("search engine %s parser failed: %s", engine, exc)
             _record_engine_outcome(
-                registry, engine, "failure", time.time() - t0,
+                registry, engine, "failure", time.monotonic() - t0,
                 error_class="malformed_response")
             failed.append(engine)
             continue
         if got:
             _record_engine_outcome(
-                registry, engine, "served", time.time() - t0)
+                registry, engine, "served", time.monotonic() - t0)
             used.append(engine)
             results.extend(got)
         else:
             _record_engine_outcome(
-                registry, engine, "no_result", time.time() - t0)
+                registry, engine, "no_result", time.monotonic() - t0)
             _log.debug("search engine %s returned no results", engine)
     return results, used, failed
 

@@ -216,9 +216,9 @@ def run_pack_fixtures(fixtures: Any, *, root: Any = None,
     total, and the wall time the evaluation cost."""
     root = Path(root) if root else Path(__file__).resolve().parents[2]
     rows: list[dict[str, Any]] = []
-    started = time.time()
+    started = time.monotonic()
     for fixture in fixtures or ():
-        t0 = time.time()
+        t0 = time.monotonic()
         row: dict[str, Any] = {"fixture": str(fixture), "rc": None,
                                "tests_passed": 0, "tests_failed": 0,
                                "wall_seconds": 0.0, "error": ""}
@@ -234,7 +234,7 @@ def run_pack_fixtures(fixtures: Any, *, root: Any = None,
             row["tests_failed"] = _count(_FAILED_RE, output)
         except subprocess.TimeoutExpired:
             row["error"] = f"timed out after {timeout:g}s"
-        row["wall_seconds"] = round(time.time() - t0, 2)
+        row["wall_seconds"] = round(time.monotonic() - t0, 2)
         rows.append(row)
     return {
         "declared": len(rows),
@@ -242,7 +242,7 @@ def run_pack_fixtures(fixtures: Any, *, root: Any = None,
         "files_passed": sum(1 for r in rows if r["rc"] == 0),
         "files_failed": sum(1 for r in rows if r["rc"] not in (0, None)),
         "tests_passed": sum(r["tests_passed"] for r in rows),
-        "wall_seconds": round(time.time() - started, 2),
+        "wall_seconds": round(time.monotonic() - started, 2),
         "per_fixture": rows,
     }
 

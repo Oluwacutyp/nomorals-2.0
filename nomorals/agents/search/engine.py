@@ -264,7 +264,7 @@ class SearchEngine:
     # ── the runs ────────────────────────────────────────────────────────────
     def run(self, query: str, mode: str = "quick", pages: int = 3, crawl: bool = False,
             dig: bool = True, freshness: str = "", scope: str = "auto") -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         if mode not in {"quick", "deep"}:
             raise ToolError(f"unknown mode {mode!r}: quick | deep")
         if mode == "deep":
@@ -292,7 +292,7 @@ class SearchEngine:
         sub_reports: list[dict[str, Any]] = []
         all_results: list[dict[str, str]] = []
         for variant, region in variants:
-            if time.time() - started > _DEEP_WALL_SECONDS:
+            if time.monotonic() - started > _DEEP_WALL_SECONDS:
                 _log.info("search wall clock hit; stopping sub-queries")
                 break
             raw = self.search(variant, max_results=per_variant,
@@ -331,7 +331,7 @@ class SearchEngine:
                     pass
             if page:
                 read_pages.append(page)
-            if time.time() - started > _DEEP_WALL_SECONDS:
+            if time.monotonic() - started > _DEEP_WALL_SECONDS:
                 break
 
         if crawl and read_pages:
@@ -380,7 +380,7 @@ class SearchEngine:
             "summary": summary,
             "model_summary": model_on and not error,
             "error": error,
-            "seconds": round(time.time() - started, 2),
+            "seconds": round(time.monotonic() - started, 2),
         }
         self._journal(report)
         return report

@@ -81,7 +81,7 @@ def voice_turn(audio_path: str, *, chat_key: str = "",
     turns can be diagnosed. Delivery is the caller's job (it owns
     the chat reference); this function owns the pipeline.
     """
-    t0 = time.time()
+    t0 = time.monotonic()
     timings: dict[str, float] = {}
     if not audio_path or not os.path.exists(audio_path):
         return {"ok": False, "reason": "audio not found"}
@@ -95,11 +95,11 @@ def voice_turn(audio_path: str, *, chat_key: str = "",
             res, dict) else str(res or "").strip()
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": f"transcription failed: {exc}",
-                "latency_s": round(time.time() - t0, 1)}
-    timings["heard_s"] = round(time.time() - t0, 2)
+                "latency_s": round(time.monotonic() - t0, 1)}
+    timings["heard_s"] = round(time.monotonic() - t0, 2)
     if not heard:
         return {"ok": False, "reason": "heard nothing intelligible",
-                "latency_s": round(time.time() - t0, 1),
+                "latency_s": round(time.monotonic() - t0, 1),
                 "timings": timings}
 
     # 2. think — through the brain when available, else echo honestly
@@ -117,15 +117,15 @@ def voice_turn(audio_path: str, *, chat_key: str = "",
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "reason": f"brain failed: {exc}",
                         "heard": heard,
-                        "latency_s": round(time.time() - t0, 1)}
+                        "latency_s": round(time.monotonic() - t0, 1)}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"brain failed: {exc}",
-                    "heard": heard, "latency_s": round(time.time() - t0, 1)}
+                    "heard": heard, "latency_s": round(time.monotonic() - t0, 1)}
     if not (reply_text or "").strip():
         return {"ok": False, "reason": "brain produced no reply",
-                "heard": heard, "latency_s": round(time.time() - t0, 1),
+                "heard": heard, "latency_s": round(time.monotonic() - t0, 1),
                 "timings": timings}
-    timings["thought_s"] = round(time.time() - t0 - timings["heard_s"], 2)
+    timings["thought_s"] = round(time.monotonic() - t0 - timings["heard_s"], 2)
 
     # 3. speak — short replies stay snappy; long ones still go through
     voice_used = ""
@@ -139,13 +139,13 @@ def voice_turn(audio_path: str, *, chat_key: str = "",
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": f"synthesis failed: {exc}",
                 "heard": heard, "reply_text": reply_text.strip(),
-                "latency_s": round(time.time() - t0, 1),
+                "latency_s": round(time.monotonic() - t0, 1),
                 "timings": timings}
     timings["spoke_s"] = round(
-        time.time() - t0 - timings["heard_s"] - timings["thought_s"], 2)
+        time.monotonic() - t0 - timings["heard_s"] - timings["thought_s"], 2)
     return {"ok": True, "heard": heard,
             "reply_text": reply_text.strip(),
             "audio_path": audio_out,
             "voice_used": voice_used,
-            "latency_s": round(time.time() - t0, 1),
+            "latency_s": round(time.monotonic() - t0, 1),
             "timings": timings}

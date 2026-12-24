@@ -903,12 +903,12 @@ class SnapshotManager:
         lock_path = self.home / LOCK_FILENAME
         self.home.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         try:
             while True:
                 if lock_exclusive_nb(fd):
                     return fd
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline:
                     raise SnapshotRefused(
                         "another process holds the state lock; "
                         "stop the running system first"
@@ -970,13 +970,13 @@ class SnapshotManager:
         restore on the race. A holder that stays surfaces as the
         error itself, and :meth:`restore` names it.
         """
-        deadline = time.time() + max(0.0, self.swap_retry_s)
+        deadline = time.monotonic() + max(0.0, self.swap_retry_s)
         while True:
             try:
                 os.replace(src, dst)
                 return
             except OSError as exc:
-                if not _is_file_in_use(exc) or time.time() >= deadline:
+                if not _is_file_in_use(exc) or time.monotonic() >= deadline:
                     raise
                 time.sleep(self.swap_retry_interval_s)
 

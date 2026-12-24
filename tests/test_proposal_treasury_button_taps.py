@@ -453,12 +453,14 @@ class TreasurySecondItTests(unittest.TestCase):
         rt, surface = _group_rig(self.tmp.name)
         pid = _fund_and_propose(surface)
         card = rt._control_treasury(_gmsg())
-        # Exactly the motion's own button — and no bare
-        # "approve" payload anywhere on the card.
-        self.assertEqual(_flat_buttons(card), [f"approve {pid}"])
+        # The motion's own button (no bare "approve" payload
+        # anywhere) plus the card's standing Slots door — the
+        # jackpot-pot note's tap, group-gated like /slots.
+        self.assertEqual(_flat_buttons(card),
+                         [f"approve {pid}", "slots"])
         labels = [label for row in card.buttons
                   for label, _data in row]
-        self.assertEqual(labels, ["🗳️ Second it"])
+        self.assertEqual(labels, ["🗳️ Second it", "🎰 Slots"])
 
     def test_tap_seconds_the_motion_like_the_typed_command(self):
         # Tap rig and typed rig are twins: same seed, same
@@ -519,9 +521,11 @@ class TreasurySecondItTests(unittest.TestCase):
         card = rt._control_treasury(_gmsg())
         payloads = _flat_buttons(card)
         self.assertEqual(set(payloads),
-                         {f"approve {pid1}", f"approve {pid2}"})
+                         {f"approve {pid1}", f"approve {pid2}",
+                          "slots"})
         labels = [label for row in card.buttons
-                  for label, _data in row]
+                  for label, _data in row
+                  if str(_data).startswith("approve ")]
         self.assertTrue(
             all(label.startswith("🗳️ Second it — grant")
                 for label in labels), labels)

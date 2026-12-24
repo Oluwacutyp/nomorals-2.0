@@ -182,21 +182,21 @@ class HttpSyncPeer(SyncPeer):
               path: str) -> dict[str, Any]:
         last_exc: Exception | None = None
         for attempt in range(self.retries):
-            started = time.time()
+            started = time.monotonic()
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     if resp.headers.get("Content-Encoding") == "gzip" and raw:
                         raw = gzip.decompress(raw)
                     self._bump(requests=1, bytes_received=len(raw),
-                               last_latency_s=time.time() - started,
+                               last_latency_s=time.monotonic() - started,
                                last_error="")
                     return json.loads(raw.decode("utf-8")) if raw else {}
             except urllib.error.HTTPError as exc:
                 # HTTP errors are answers, not transport failures: translate
                 # once, never retry here (the engine retries 5xx itself).
                 self._bump(requests=1,
-                           last_latency_s=time.time() - started)
+                           last_latency_s=time.monotonic() - started)
                 err = self._translate_http_error(exc)
                 self._bump(last_error=str(err))
                 raise err from exc

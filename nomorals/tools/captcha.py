@@ -896,7 +896,7 @@ class ServiceBackend(CaptchaBackend):
         return params
 
     def solve(self, challenge: CaptchaChallenge) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         if not self.available():
             raise CaptchaError(
                 "no CAPTCHA_API_KEY configured — set the environment "
@@ -946,7 +946,7 @@ class ServiceBackend(CaptchaBackend):
             raise CaptchaError("solver timed out waiting for a token")
 
         self._limiter.record_success()
-        elapsed = int((time.time() - started) * 1000)
+        elapsed = int((time.monotonic() - started) * 1000)
         if cost:
             self._budget.record_spend(cost, task_id, challenge.kind)
         if challenge.kind in (CaptchaKind.IMAGE_CAPTCHA,
@@ -1069,7 +1069,7 @@ class ServiceBackend(CaptchaBackend):
         self._limiter.record_success()
         if cost:
             self._budget.record_spend(cost, task_id, challenge.kind)
-        elapsed = int((time.time() - started) * 1000)
+        elapsed = int((time.monotonic() - started) * 1000)
         if challenge.kind in (CaptchaKind.IMAGE_CAPTCHA,
                               CaptchaKind.AUDIO_CAPTCHA):
             return SolveResult(ok=True, kind=challenge.kind,
@@ -1140,7 +1140,7 @@ class AutoPipelineBackend(CaptchaBackend):
         return True  # the pipeline always has *something* to say
 
     def solve(self, challenge: CaptchaChallenge) -> SolveResult:
-        started = time.time()
+        started = time.monotonic()
         trace = [f"layer1/detect: {challenge.kind}"]
         # Layer 3 first when it is usable: paid solving is autonomous.
         if self._service.available():
@@ -1160,7 +1160,7 @@ class AutoPipelineBackend(CaptchaBackend):
         # Layer 2: owner takeover with exact instructions.
         result = self._takeover.solve(challenge)
         result.detail = " | ".join(trace) + " | " + result.detail
-        result.elapsed_ms = int((time.time() - started) * 1000)
+        result.elapsed_ms = int((time.monotonic() - started) * 1000)
         return result
 
 
@@ -1436,7 +1436,7 @@ def solve(challenge: CaptchaChallenge, backend: str = "auto",
             backend_name = "takeover"
 
     solver = backend_for(backend_name, **backend_kwargs)
-    started = time.time()
+    started = time.monotonic()
     try:
         result = solver.solve(challenge)
         ok, detail = result.ok, result.detail
@@ -1450,7 +1450,7 @@ def solve(challenge: CaptchaChallenge, backend: str = "auto",
             "kind": challenge.kind, "domain": challenge.domain,
             "sitekey": challenge.sitekey, "backend": solver.name,
             "ok": False, "takeover": False,
-            "elapsed_ms": int((time.time() - started) * 1000),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
             "error": "internal solver failure",
         }, settings)
         raise
@@ -1462,7 +1462,7 @@ def solve(challenge: CaptchaChallenge, backend: str = "auto",
             "kind": challenge.kind, "domain": challenge.domain,
             "sitekey": challenge.sitekey, "backend": solver.name,
             "ok": False, "takeover": False,
-            "elapsed_ms": int((time.time() - started) * 1000),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
             "error": f"service failed, falling back to takeover: {detail[:200]}",
         }, settings)
         takeover = TakeoverBackend(**backend_kwargs)
@@ -1477,7 +1477,7 @@ def solve(challenge: CaptchaChallenge, backend: str = "auto",
             "kind": challenge.kind, "domain": challenge.domain,
             "sitekey": challenge.sitekey, "backend": result.backend,
             "ok": False, "takeover": True,
-            "elapsed_ms": result.elapsed_ms or int((time.time() - started) * 1000),
+            "elapsed_ms": result.elapsed_ms or int((time.monotonic() - started) * 1000),
             "error": "owner notified of takeover",
         }, settings)
 
@@ -1486,7 +1486,7 @@ def solve(challenge: CaptchaChallenge, backend: str = "auto",
         "kind": challenge.kind, "domain": challenge.domain,
         "sitekey": challenge.sitekey, "backend": result.backend,
         "ok": ok, "takeover": result.takeover,
-        "elapsed_ms": result.elapsed_ms or int((time.time() - started) * 1000),
+        "elapsed_ms": result.elapsed_ms or int((time.monotonic() - started) * 1000),
         "error": "" if ok else detail[:200],
     }, settings)
     return result

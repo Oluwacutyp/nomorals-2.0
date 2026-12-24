@@ -204,7 +204,7 @@ def _check_one(
     timeout: float,
     factory: Any,
 ) -> dict[str, Any]:
-    started = time.time()
+    started = time.monotonic()
     try:
         connector = factory(connector_id, vault)
         # Configured = a credential is vaulted, even if the live check
@@ -224,7 +224,7 @@ def _check_one(
             "configured": configured,
             "account": st.account,
             "detail": st.detail,
-            "latency_ms": round((time.time() - started) * 1000, 1),
+            "latency_ms": round((time.monotonic() - started) * 1000, 1),
         }
     except Exception as exc:  # noqa: BLE001 - one bad connector can't sink the fleet
         _log.debug("health check %s failed: %s", connector_id, exc)
@@ -235,7 +235,7 @@ def _check_one(
             "configured": False,
             "account": None,
             "detail": f"check failed: {exc}",
-            "latency_ms": round((time.time() - started) * 1000, 1),
+            "latency_ms": round((time.monotonic() - started) * 1000, 1),
         }
 
 

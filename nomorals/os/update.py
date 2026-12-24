@@ -880,7 +880,7 @@ class UpdateManager:
         return detail
 
     def _run(self, *, pull: bool = True) -> UpdateReport:
-        started = time.time()
+        started = time.monotonic()
         report = UpdateReport()
         run_id = uuid.uuid4().hex[:12]
         report.run_id = run_id
@@ -925,7 +925,7 @@ class UpdateManager:
             if not proceed:
                 report.record("working_tree", False, detail)
                 report.error = detail
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -967,7 +967,7 @@ class UpdateManager:
                        "ok": d_ok, "detail": d_detail})
         if not d_ok:
             report.error = d_detail
-            report.seconds = time.time() - started
+            report.seconds = time.monotonic() - started
             self._journal({"run_id": run_id, "event": "aborted",
                            "ts": time.time(), "error": report.error})
             self._append_history(report)
@@ -1008,7 +1008,7 @@ class UpdateManager:
                 report.error = (
                     "pre-update gates refused this update:\n"
                     + verdict.details)
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1033,7 +1033,7 @@ class UpdateManager:
             if not q_ok:
                 report.error = ("update stopped before pulling — "
                                 + q_detail)
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1066,7 +1066,7 @@ class UpdateManager:
         except Exception as exc:  # noqa: BLE001 - snapshot failure aborts
             report.record("snapshot", False, f"{type(exc).__name__}: {exc}")
             report.error = f"could not take pre-update snapshot: {exc}"
-            report.seconds = time.time() - started
+            report.seconds = time.monotonic() - started
             self._journal({"run_id": run_id, "event": "aborted",
                            "ts": time.time(), "error": report.error})
             self._append_history(report)
@@ -1090,7 +1090,7 @@ class UpdateManager:
             report.record("bridge_backup", b_ok, b_detail)
             if not b_ok:
                 report.error = b_detail
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1100,7 +1100,7 @@ class UpdateManager:
                               "owner stopped the update before the pull")
                 report.error = ("update stopped by the owner before "
                                 "anything was pulled")
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1141,7 +1141,7 @@ class UpdateManager:
                         f"could NOT be put back ({restore_detail}) — "
                         "do not restart yet; say 'update' and Devon "
                         "retries the recovery itself, or tap Update.")
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1173,7 +1173,7 @@ class UpdateManager:
                        " Say 'update' and Devon retries the undo "
                        "itself." if previous_sha else "")
                     + " Clear the quarantine explicitly to retry.")
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1212,7 +1212,7 @@ class UpdateManager:
                        f" {previous_sha[:12]}." if undone else
                        " Say 'update' and Devon retries the undo "
                        "itself."))
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1245,7 +1245,7 @@ class UpdateManager:
                        f" {previous_sha[:12]}." if undone else
                        " Say 'update' and Devon retries the undo "
                        "itself."))
-                report.seconds = time.time() - started
+                report.seconds = time.monotonic() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
@@ -1264,7 +1264,7 @@ class UpdateManager:
                 f"already up to date at {new_sha[:12]} — no migration, "
                 "health gate, rollback or restart needed")
             report.ok = True
-            report.seconds = time.time() - started
+            report.seconds = time.monotonic() - started
             self._journal({"run_id": run_id, "event": "complete",
                            "ts": time.time(), "sha": new_sha, "noop": True})
             self._append_history(report)
@@ -1383,7 +1383,7 @@ class UpdateManager:
                 self._append_history(report)
                 return report
         report.ok = True
-        report.seconds = time.time() - started
+        report.seconds = time.monotonic() - started
         self._journal({"run_id": run_id, "event": "complete",
                        "ts": time.time(), "sha": new_sha})
         self._append_history(report)
@@ -1419,7 +1419,7 @@ class UpdateManager:
 
         Answers "would this update survive the health gate?" safely.
         """
-        started = time.time()
+        started = time.monotonic()
         report = UpdateReport()
         report.record("snapshot", True, "skipped (dry run)")
         report.record("git_pull", True, "skipped (dry run)")
@@ -1438,7 +1438,7 @@ class UpdateManager:
         report.ok = not failed
         if failed:
             report.error = "dry run health gate failed: " + "; ".join(failed)
-        report.seconds = time.time() - started
+        report.seconds = time.monotonic() - started
         return report
 
     # ── crash recovery ─────────────────────────────────────────────────────
@@ -2769,7 +2769,7 @@ class UpdateManager:
         if quarantine_sha and quarantine_sha != self._tx_from_sha:
             self._quarantine_add(quarantine_sha, error)
             report.quarantined = quarantine_sha
-        report.seconds = time.time() - started
+        report.seconds = time.monotonic() - started
         if run_id:
             self._journal({"run_id": run_id, "event": "rolled_back",
                            "ts": time.time(), "error": error,

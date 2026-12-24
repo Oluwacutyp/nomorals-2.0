@@ -155,11 +155,12 @@ class SudokuEngineTests(unittest.TestCase):
                                     difficulty="expert")
         self.assertEqual(room.state["difficulty"], "expert")
         s = room.state
+        announced: list[str] = []
         for i in range(81):
             if self.engine.live("t:sd6") is None:
                 break
             if s["board"][i] == 0:
-                self.engine.move(
+                announced += self.engine.move(
                     "t:sd6",
                     f"r{i // 9 + 1}c{i % 9 + 1} {s['solution'][i]}", ADA)
         self.assertTrue(s["won"])
@@ -169,8 +170,10 @@ class SudokuEngineTests(unittest.TestCase):
         self.assertIn("sudoku_win", unlocked)
         self.assertIn("sudoku_hard", unlocked)
         self.assertIn("sudoku_clean", unlocked)
-        # and the finish announced at least one of them
-        self.assertTrue(any("unlocked" in m for m in self.sent))
+        # and the finish announced at least one of them — in the
+        # move's returned lines, the channel the caller sends
+        # (the engine's send callback carries no finish text).
+        self.assertTrue(any("unlocked" in m for m in announced))
 
     def test_givens_cannot_be_touched(self):
         room, _ = self.engine.start("t:sd7", "sudoku", ADA)

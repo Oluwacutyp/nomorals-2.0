@@ -1330,8 +1330,8 @@ class LiveKitCallSession:
 
         Returns "joined" | "no-remote" | "stopped".
         """
-        deadline = time.time() + max(0.0, self.max_wait_remote_s)
-        while time.time() < deadline:
+        deadline = time.monotonic() + max(0.0, self.max_wait_remote_s)
+        while time.monotonic() < deadline:
             if self._stop.is_set():
                 return "stopped"
             if self.transport is None:
@@ -1354,12 +1354,12 @@ class LiveKitCallSession:
         if self.transport is None:
             return
         energies: list[float] = []
-        deadline = time.time() + 2.0
-        while len(energies) < 16 and time.time() < deadline:
+        deadline = time.monotonic() + 2.0
+        while len(energies) < 16 and time.monotonic() < deadline:
             chunk = self.transport.poll_inbound(timeout=0.2)
             if chunk is None:
                 continue
-            self._last_inbound_ts = time.time()
+            self._last_inbound_ts = time.monotonic()
             pcm16 = resample_pcm(chunk, LIVEKIT_SAMPLE_RATE, SAMPLE_RATE)
             self._in16.extend(pcm16)
             while len(self._in16) >= CHUNK_BYTES:
@@ -1387,7 +1387,7 @@ class LiveKitCallSession:
             chunk = self.transport.poll_inbound(timeout=timeout)
             if chunk is None:
                 return None
-            self._last_inbound_ts = time.time()
+            self._last_inbound_ts = time.monotonic()
             self._in16.extend(
                 resample_pcm(chunk, LIVEKIT_SAMPLE_RATE, SAMPLE_RATE))
         head = bytes(self._in16[:CHUNK_BYTES])
@@ -1415,7 +1415,7 @@ class LiveKitCallSession:
         first_speech_ts = 0.0
         in_speech = False
         idle_chunks = 0
-        last_speech_ts = time.time()
+        last_speech_ts = time.monotonic()
         silence_s = max(0.1, self.silence_ms / 1000.0)
         while True:
             if self._stop.is_set():
@@ -1431,10 +1431,10 @@ class LiveKitCallSession:
                 # chunk budget would end utterances ~7x late.
                 if (self.transport is not None
                         and not self.transport.remote_audio_publishers()
-                        and time.time() - self._last_inbound_ts
+                        and time.monotonic() - self._last_inbound_ts
                         > self.remote_silence_end_s):
                     return None
-                if in_speech and time.time() - last_speech_ts > silence_s:
+                if in_speech and time.monotonic() - last_speech_ts > silence_s:
                     return ("voice", b"".join(chunks), first_speech_ts)
                 continue
             if not in_speech:
@@ -1443,11 +1443,11 @@ class LiveKitCallSession:
             if status == "speech":
                 if not in_speech:
                     in_speech = True
-                    first_speech_ts = time.time()
+                    first_speech_ts = time.monotonic()
                     chunks.extend(prebuffer)
                     prebuffer.clear()
                 idle_chunks = 0
-                last_speech_ts = time.time()
+                last_speech_ts = time.monotonic()
                 chunks.append(chunk)
             elif in_speech:
                 chunks.append(chunk)
@@ -1542,7 +1542,7 @@ class LiveKitCallSession:
             chunk = self.transport.poll_inbound(timeout=0.0)
             if chunk is None:
                 return
-            self._last_inbound_ts = time.time()
+            self._last_inbound_ts = time.monotonic()
             self._in16.extend(
                 resample_pcm(chunk, LIVEKIT_SAMPLE_RATE, SAMPLE_RATE))
 
@@ -1564,7 +1564,7 @@ class LiveKitCallSession:
             chunk = self.transport.poll_inbound(timeout=0.0)
             if chunk is None:
                 break
-            self._last_inbound_ts = time.time()
+            self._last_inbound_ts = time.monotonic()
             pcm16 = resample_pcm(chunk, LIVEKIT_SAMPLE_RATE, SAMPLE_RATE)
             self._in16.extend(pcm16)
             self._barge_in16.extend(pcm16)
@@ -1589,7 +1589,7 @@ class LiveKitCallSession:
                         report: LiveCallReport) -> None:
         if first_speech_ts:
             report.latencies_ms.append(
-                (time.time() - first_speech_ts) * 1000.0)
+                (time.monotonic() - first_speech_ts) * 1000.0)
 
     def _save_report(self, report: LiveCallReport) -> None:
         """Last-call record, for `nm voice live status`."""
@@ -2147,7 +2147,7 @@ class LiveKitVideoSession:
             # never watched a face.
             self._face_detector_for()
 
-        t0 = time.time()
+        t0 = time.monotonic()
         period = 1.0 / max(1.0, self.fps)
         next_t = t0
         try:
@@ -2156,7 +2156,7 @@ class LiveKitVideoSession:
                 if self._stop.is_set():
                     report.end_reason = "stopped"
                     break
-                elapsed = time.time() - t0
+                elapsed = time.monotonic() - t0
                 if max_duration_s and elapsed >= max_duration_s:
                     report.end_reason = "completed"
                     break
@@ -2175,13 +2175,13 @@ class LiveKitVideoSession:
                     break
                 self._frames_published += 1
                 next_t += period
-                sleep_s = next_t - time.time()
+                sleep_s = next_t - time.monotonic()
                 if sleep_s > 0:
                     time.sleep(sleep_s)
                 else:
                     # the source is slower than the frame rate: never
                     # sleep a backlog, just re-time from now
-                    next_t = time.time()
+                    next_t = time.monotonic()
         except KeyboardInterrupt:  # noqa: E106 - deliberate
             report.end_reason = "stopped"
         except Exception as exc:  # noqa: BLE001 - a session must end cleanly
@@ -2189,7 +2189,7 @@ class LiveKitVideoSession:
             report.error = f"{type(exc).__name__}: {exc}"
             _log.exception("live video %s failed", self.session_id)
         finally:
-            report.duration_s = time.time() - t0
+            report.duration_s = time.monotonic() - t0
             report.frames_published = self._frames_published
             report.frames_received = dict(self._frames_received)
             report.snapshots = dict(self._snapshots)

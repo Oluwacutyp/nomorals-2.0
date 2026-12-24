@@ -99,7 +99,7 @@ def find_inputs() -> tuple[str, str, str, dict]:
     # (logging what /kaggle/input holds each time) before failing.
     faces: list[str] = []
     audios: list[str] = []
-    deadline = time.time() + 300
+    deadline = time.monotonic() + 300
     while True:
         faces = sorted(glob.glob(INPUT_GLOB, recursive=True))
         audios = sorted(glob.glob(AUDIO_GLOB, recursive=True))
@@ -107,7 +107,7 @@ def find_inputs() -> tuple[str, str, str, dict]:
             break
         listing = sorted(str(p) for p in Path("/kaggle/input").rglob("*"))[:20]
         log(f"inputs not yet mounted; /kaggle/input={listing}")
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             raise RuntimeError(
                 f"inputs not found under /kaggle/input: faces={faces} "
                 f"audios={audios}")
@@ -375,7 +375,7 @@ def orchestrate() -> int:
     run_stage("env")
     if run_stage("deps") != 0:
         summary["errors"].append("deps failed")
-    t = time.time()
+    t = time.monotonic()
     if run_stage_subprocess("wan") == 0:
         summary["motion_backend"] = "wan-kaggle"
         summary["motion_file"] = "wan-i2v.mp4"
@@ -386,7 +386,7 @@ def orchestrate() -> int:
             summary["motion_file"] = "ltx-i2v.mp4"
         else:
             summary["errors"].append("ltx failed")
-    summary["timings"]["motion_s"] = round(time.time() - t, 1)
+    summary["timings"]["motion_s"] = round(time.monotonic() - t, 1)
     if not summary["motion_backend"]:
         (WORK / "summary.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8")
@@ -398,16 +398,16 @@ def orchestrate() -> int:
         if meta_path.is_file() else {}
     meta["motion_file"] = summary["motion_file"]
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
-    t = time.time()
+    t = time.monotonic()
     if run_stage("loop") != 0:
         summary["errors"].append("loop failed")
         (WORK / "summary.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8")
         return 1
-    summary["timings"]["loop_s"] = round(time.time() - t, 1)
-    t = time.time()
+    summary["timings"]["loop_s"] = round(time.monotonic() - t, 1)
+    t = time.monotonic()
     rc = run_stage_subprocess("latentsync")
-    summary["timings"]["latentsync_s"] = round(time.time() - t, 1)
+    summary["timings"]["latentsync_s"] = round(time.monotonic() - t, 1)
     if rc != 0:
         summary["errors"].append("latentsync failed")
         (WORK / "summary.json").write_text(

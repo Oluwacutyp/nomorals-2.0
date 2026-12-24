@@ -602,9 +602,19 @@ def test_menu_command_on_whatsapp_surface_serves_xmd(tmp_path):
                               message=turn)
     assert not isinstance(reply, str)
     text = reply.text
-    # the XMD frame: boxed header + category rows + XMD footer
+    # the XMD frame: boxed header + category rows + XMD footer.
+    # Category rows wear the help surface's name font (per-surface
+    # fonts sweep), so the groups row is script, not plain ASCII —
+    # the same re-pin test_adapters_pass41 carries. Its button
+    # must open THAT category: "list groups" is groups &
+    # communities, while WhatsApp's plain-words section keys
+    # "list plainwords" (the two used to collide on "groups").
     assert "╭━━〔 ✨ ᴅᴇᴠᴏɴ — ᴄᴏᴍᴍᴀɴᴅ ᴍᴇɴᴜ 〕━━┈⊷" in text
-    assert "groups & communities" in text
+    assert "𝓰𝓻𝓸𝓾𝓹𝓼 & 𝓬𝓸𝓶𝓶𝓾𝓷𝓲𝓽𝓲𝓮𝓼" in text
+    payloads = {data for row in reply.buttons
+                for _label, data in row}
+    assert "list groups" in payloads
+    assert "list plainwords" in payloads
     assert "<b>" not in text and "<code>" not in text
     assert text.rstrip().endswith(f"_{STAMP_TEXT_STYLED}_")
     assert len(text) > 1000

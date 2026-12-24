@@ -46,7 +46,7 @@ from nomorals.core.errors import ProviderUnavailable
 from nomorals.core.http import HttpClient, ProxyExhaustedError, RequestError
 from nomorals.tools import proxylab as PL
 from nomorals.tools.proxylab import ProxyRotationManager
-from nomorals.tools.registry import ToolRegistry
+from nomorals.tools.registry import CapabilitySet, ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
 _PROXY_ENV_VARS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
@@ -399,16 +399,23 @@ class TestToolAndCliSurface(_RotationCase):
         db.migrate()
         ctx = _ctx(self.tmp, db=db)
         reg = self._registry(ctx)
-        out = reg.call("proxy_rotate", action="start", fail_closed="true")
+        # proxy_rotate is SYS_CONFIG-gated; the rig calls as the
+        # owner-equivalent actor, capabilities explicit (the
+        # research_budget shape) — a bare system call is denied.
+        caps = CapabilitySet.all()
+        out = reg.call("proxy_rotate", action="start",
+                       fail_closed="true", capabilities=caps)
         self.assertTrue(out.ok, out)
         self.assertTrue(out.value["fail_closed"])
         try:
-            status = reg.call("proxy_rotate", action="status")
+            status = reg.call("proxy_rotate", action="status",
+                              capabilities=caps)
             self.assertTrue(status.ok, status)
             self.assertTrue(status.value["fail_closed"])
             self.assertIn("refuses", status.value["direct_routing_when"])
         finally:
-            reg.call("proxy_rotate", action="stop")
+            reg.call("proxy_rotate", action="stop",
+                     capabilities=caps)
         self.assertIsNone(core_http.get_proxy_resolver())
 
     def test_registry_tool_count_still_matches_census(self) -> None:

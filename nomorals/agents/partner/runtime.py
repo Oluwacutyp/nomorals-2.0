@@ -14832,7 +14832,8 @@ class PartnerRuntime(
         # Wave19 parity funnel: pending-input capture + no-silence
         # guard wrap the whole dispatch (handler re-enters here with
         # the guard set, so brain/help/empty post-processing stays).
-        if message is not None and not _parity_inside.get():
+        if message is not None and not _parity_inside.get() \
+                and not self._owner_proposal_decision(text, message):
             try:
                 from ...social.chat.parity import (
                     DispatchContext, ParityDispatcher,
@@ -20391,6 +20392,52 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._is_pending_upgrade", e)
             return False
         return row is not None and row.get("status") == "proposed"
+
+    def _owner_proposal_decision(self, text: str,
+                                 message: Any) -> bool:
+        """True when ``/approve|/deny <id>`` in a DM is the OWNER
+        deciding one of her own proposals (upgrade ticket or
+        proactive row) — the personal lane of a dual-scope verb.
+
+        ``approve``/``deny`` are also GROUP_DECISION_COMMANDS
+        (treasury motions decidable in the room), so their catalog
+        scope is ``group_decision`` and the parity funnel's
+        name-the-group remedy intercepted every DM invocation —
+        including the /proposals list's own Deny tap re-entering
+        as ``/deny <upg_id>``, which then asked "which group?"
+        instead of arming the reason ask (wave-64 suite slice,
+        shard5-001). The id itself disambiguates: an id that
+        exists in either owner queue is the owner's decision and
+        dispatches straight to the inner handler (which arms the
+        ask / denies / fails honestly on a decided ticket); an
+        unknown id keeps the parity remedy, so a group admin (or
+        the owner) deciding a TREASURY motion from a DM still
+        names the group and never acts on a guessed room. In a
+        group chat this never fires — the room's treasury handler
+        owns the verb there. Fail-soft: any lookup failure reads
+        False and the parity funnel stands."""
+        try:
+            match = re.match(
+                r"^/(?:approve|deny)(?:@\S+)?\s+(\S+)",
+                (text or "").strip(), re.IGNORECASE)
+            if match is None or message is None:
+                return False
+            if self._group_key_or_none(message) is not None:
+                return False
+            if not self._is_operator(message):
+                return False
+            pid = match.group(1)
+            from ..upgrade_queue import UpgradeQueue
+
+            if UpgradeQueue(self.context).get(pid) is not None:
+                return True
+            row = self.context.db.query_one(
+                "SELECT id FROM proactive_log WHERE id = ?", (pid,))
+            return row is not None
+        except Exception as e:  # noqa: BLE001 - parity funnel stands
+            record_failure(
+                "runtime.PartnerRuntime._owner_proposal_decision", e)
+            return False
 
     def _deny_ask_prompt(self, proposal_id: str,
                          chat_key: str) -> str:

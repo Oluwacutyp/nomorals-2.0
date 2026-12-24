@@ -317,12 +317,12 @@ def _run_stage(name: str, fn: Any, *, attempts: int = 2,
     stage that exhausts its attempts reports ``ok=False`` and the
     pipeline degrades gracefully to the next stage.
     """
-    started = time.time()
+    started = time.monotonic()
     last_exc: Exception | None = None
     for attempt in range(1, max(1, attempts) + 1):
         try:
             value = fn()
-            return True, value, time.time() - started, attempt
+            return True, value, time.monotonic() - started, attempt
         except Exception as exc:  # noqa: BLE001 - a stage failure is a result
             last_exc = exc
             _log.warning("morning-pulse: stage %s attempt %d/%d failed: %s",
@@ -331,7 +331,7 @@ def _run_stage(name: str, fn: Any, *, attempts: int = 2,
                 time.sleep(min(60.0, base_delay_s * (2.0 ** (attempt - 1))))
     _log.error("morning-pulse: stage %s failed after %d attempt(s): %s",
                name, attempts, last_exc)
-    return False, None, time.time() - started, attempts
+    return False, None, time.monotonic() - started, attempts
 
 
 def _ledger(context: Any, kind: str, summary: str, *,
@@ -508,7 +508,7 @@ def run_pulse(context: Any) -> dict[str, Any]:
     ``delivered_audio`` (and the ledger/bus event).
     """
     stages: list[str] = []
-    started = time.time()
+    started = time.monotonic()
 
     # ── 1. news radar ────────────────────────────────────────────────
     ok, news_pack, secs, att = _run_stage(
@@ -619,7 +619,7 @@ def run_pulse(context: Any) -> dict[str, Any]:
                           "archived": archived,
                           "held_over": news_pick["not_shown"]})
 
-    elapsed = round(time.time() - started, 1)
+    elapsed = round(time.monotonic() - started, 1)
     delivered = text_ok or audio_ok or bool(story_keys)
     _log.info("morning-pulse done in %ss: stages=%s text=%s audio=%s",
               elapsed, stages, text_ok, audio_ok)
@@ -2400,7 +2400,7 @@ def _run_group_slot(context: Any, slot: str, scope: str,
     falling back to the owner's channels (that fallback would be
     the leak).  Never raises.
     """
-    started = time.time()
+    started = time.monotonic()
     prefs = _slot_prefs(context, slot, scope=scope)
     title = str(prefs.get("title") or slot)
     try:
@@ -2443,7 +2443,7 @@ def _run_group_slot(context: Any, slot: str, scope: str,
     result = {"ok": True, "slot": slot, "scope": scope,
               "text": text, "delivered_text": delivered,
               "delivered_audio": audio_delivered,
-              "elapsed_s": round(time.time() - started, 1),
+              "elapsed_s": round(time.monotonic() - started, 1),
               "stages": ["compose", "deliver"]}
     if not delivered:
         result["delivery_note"] = (
@@ -2483,7 +2483,7 @@ def run_slot(context: Any, slot: str = "morning",
         result["slot"] = "morning"
         return result
 
-    started = time.time()
+    started = time.monotonic()
     stages: list[str] = []
     if slot == "afternoon":
         text, story_items, story_pick = _compose_afternoon(context)
@@ -2544,7 +2544,7 @@ def run_slot(context: Any, slot: str = "morning",
     if story_items:
         stages.append("stories")
 
-    elapsed = round(time.time() - started, 1)
+    elapsed = round(time.monotonic() - started, 1)
     delivered = text_ok or audio_ok or bool(story_keys)
     _ledger(context, "run",
             f"{slot} briefing: stages={','.join(stages)} "

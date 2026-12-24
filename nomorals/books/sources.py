@@ -473,16 +473,16 @@ def _wrap_book_op(op: str, fn: Any) -> Any:
             return fn(self, *args, **kwargs)
         self._book_rec_depth = getattr(self, "_book_rec_depth", 0) + 1
         arg_url = str(args[0]) if args and isinstance(args[0], str) else ""
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             result = fn(self, *args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
             _record_book_failure(reg, self, op, exc,
-                                 time.time() - t0, arg_url)
+                                 time.monotonic() - t0, arg_url)
             raise
         else:
             _record_book_success(reg, self, op, result,
-                                 time.time() - t0, arg_url)
+                                 time.monotonic() - t0, arg_url)
             return result
         finally:
             self._book_rec_depth -= 1

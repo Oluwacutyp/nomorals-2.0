@@ -420,7 +420,7 @@ def verify_video_skill(skill: dict[str, Any]) -> dict[str, Any]:
                 "evidence": f"no runnable video recipe for {name!r} "
                             f"(kind {kind!r}) — refusing to claim it"}
     tmp = Path(tempfile.mkdtemp(prefix="learn-video-verify-"))
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         if kind == "dynamic_effect":
             effect = register_learned_effect(
@@ -483,10 +483,10 @@ def verify_video_skill(skill: dict[str, Any]) -> dict[str, Any]:
                 "width": FIXTURE_WIDTH, "height": FIXTURE_HEIGHT,
             }
             kw.update(impl.get("template_kw") or {})
-            t_render = time.time()
+            t_render = time.monotonic()
             rep = apply_template(template, clips,
                                  str(tmp / "render.mp4"), **kw)
-            render_s = time.time() - t_render
+            render_s = time.monotonic() - t_render
             output = str(rep["output"])
             expect = _template_expected_duration(
                 template, clips, kw, rep)
@@ -495,12 +495,12 @@ def verify_video_skill(skill: dict[str, Any]) -> dict[str, Any]:
                      for i in range(int(impl.get("n_clips") or 2))]
             beats = [float(b) for b in
                      (impl.get("beats") or FIXTURE_BEATS)]
-            t_render = time.time()
+            t_render = time.monotonic()
             rep = beat_sync_cut(
                 clips, beats, str(tmp / "render.mp4"),
                 fps=FIXTURE_FPS, width=FIXTURE_WIDTH,
                 height=FIXTURE_HEIGHT)
-            render_s = time.time() - t_render
+            render_s = time.monotonic() - t_render
             output = str(rep["output"])
             expect = float(rep.get("beat_total") or FIXTURE_DURATION)
         review = _self_review_output(
@@ -510,7 +510,7 @@ def verify_video_skill(skill: dict[str, Any]) -> dict[str, Any]:
         ok = bool(review["passed"]) and bool(vary["ok"])
         evidence = (
             f"rendered {name} ({kind}) in {render_s:.2f}s "
-            f"(wall {time.time() - t0:.2f}s) → {output} "
+            f"(wall {time.monotonic() - t0:.2f}s) → {output} "
             f"({review['width']}x{review['height']} @ "
             f"{review['fps']}fps, {review['duration']:.2f}s); "
             f"self_review passed={review['passed']} "

@@ -43,21 +43,21 @@ def run_agent(task: str, *,
     ``suggest`` callable was injected: the caller records the item
     as not actually tested (``blocked``), never as clean.
     """
-    t0 = time.time()
+    t0 = time.monotonic()
     if suggest is None:
         return {"result": "", "error": "no-model",
-                "duration_s": round(time.time() - t0, 1)}
+                "duration_s": round(time.monotonic() - t0, 1)}
     try:
         raw = suggest(task) or ""
     except Exception as exc:  # noqa: BLE001 - a dead model is "no model"
         _log.debug("bughunter agent call failed", exc_info=True)
         return {"result": "", "error": f"exec:{exc}",
-                "duration_s": round(time.time() - t0, 1)}
+                "duration_s": round(time.monotonic() - t0, 1)}
     if "usage limit" in raw.lower() or "session limit" in raw.lower():
         return {"result": raw, "error": "rate-limited",
-                "duration_s": round(time.time() - t0, 1)}
+                "duration_s": round(time.monotonic() - t0, 1)}
     return {"result": raw, "error": None,
-            "duration_s": round(time.time() - t0, 1)}
+            "duration_s": round(time.monotonic() - t0, 1)}
 
 
 def extract_json(text: str | None) -> Any:

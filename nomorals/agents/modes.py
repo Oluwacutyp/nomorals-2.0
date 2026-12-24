@@ -1453,13 +1453,13 @@ class PlanningRunner:
         the historical runner — the private sequential loop is not.
         """
         from ..planning.verdict import execute_verdict
-        started = time.time()
+        started = time.monotonic()
         if self._cancel_requested(cancel):
             return PlanResult(
                 plan_id=new_id("plan"), success=False, cancelled=True,
                 steps_completed=0, steps_total=0, results={},
                 errors=["run cancelled before start"],
-                duration_seconds=time.time() - started,
+                duration_seconds=time.monotonic() - started,
                 summary="cancelled before start",
             )
         results: dict[str, Any] = {}
@@ -1570,7 +1570,7 @@ class PlanningRunner:
             steps_total=total,
             results=results,
             errors=errors,
-            duration_seconds=time.time() - started,
+            duration_seconds=time.monotonic() - started,
             summary=summary,
             verdict=verdict.to_dict() if verdict is not None else None,
         )

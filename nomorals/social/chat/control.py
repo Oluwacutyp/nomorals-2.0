@@ -3440,7 +3440,18 @@ MENU_SESSION_PAGE_MAX = register_cap(
 
 def _menu_section_key(title: str) -> str:
     """The one-word callback token naming a menu section (the
-    title's first word — ``voice`` for "voice & vision")."""
+    title's first word — ``voice`` for "voice & vision").
+
+    One collision is disambiguated by name: WhatsApp's leading
+    "groups — in plain words" section and the registry's
+    "groups & communities" both keyed ``groups``, so the
+    communities button's tap resolved to the plain-words page
+    (first key match wins in :func:`_menu_session_index`) — a
+    button that could not open the category it labels. The
+    plain-words section keys ``plainwords``; ``groups`` names
+    groups & communities on every platform, typed or tapped."""
+    if (title or "").strip().lower() == "groups — in plain words":
+        return "plainwords"
     words = (title or "").strip().lower().split()
     return words[0] if words else ""
 

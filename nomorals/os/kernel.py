@@ -62,7 +62,7 @@ class OSKernel:
         self._shutdown_hooks: list[tuple[str, Callable[[], Any]]] = []
         self._signals_armed = False
         self._atexit_registered = False
-        self._start_ts: float | None = None
+        self._start_mono: float | None = None
         # The bus dispatcher is OFF by default (gap-14 point d): inline
         # delivery is the proven behavior, and starting the dispatcher
         # would change global event-delivery semantics. A caller that
@@ -125,7 +125,7 @@ class OSKernel:
     def _start_locked(self) -> OSKernel:
         """start() body; caller holds the lock and owns rollback."""
         with self._lock:
-            self._start_ts = time.time()
+            self._start_mono = time.monotonic()
             # 1. Event bus dispatcher first — ONLY when opted in (the
             # wired default leaves inline delivery alone).
             if self._start_bus:
@@ -184,9 +184,9 @@ class OSKernel:
             hooks = list(reversed(self._shutdown_hooks))
             self._started = False
         self._stop_supervision()
-        deadline = time.time() + max(0.5, timeout_s)
+        deadline = time.monotonic() + max(0.5, timeout_s)
         for name, hook in hooks:
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
             try:
                 hook()
@@ -225,9 +225,9 @@ class OSKernel:
     @property
     def uptime_s(self) -> float | None:
         with self._lock:
-            if self._start_ts is None:
+            if self._start_mono is None:
                 return None
-            return time.time() - self._start_ts
+            return time.monotonic() - self._start_mono
 
     # ── shutdown plumbing ────────────────────────────────────────────────
     def on_shutdown(self, hook: Callable[[], Any], *,
@@ -561,8 +561,8 @@ class OSKernel:
         ``self.ready`` here would claim readiness that the health
         checks contradict.
         """
-        deadline = time.time() + max(0.0, timeout_s)
-        while time.time() < deadline:
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while time.monotonic() < deadline:
             if self.ready and self.health.summary()["ready"]:
                 return True
             time.sleep(0.05)

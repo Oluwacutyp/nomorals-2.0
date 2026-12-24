@@ -93,7 +93,11 @@ def _msg(text: str) -> ChatMessage:
     return ChatMessage(chat=chat, incoming=True, text=text, sender="you")
 
 
-def _flags(owner: bool = False) -> dict[str, Any]:
+def _flags(owner: bool = True) -> dict[str, Any]:
+    # The rig is the owner's DM: recalled memories are
+    # owner-private context, and the context-scope snapshot only
+    # admits them for an owner ungated DM — a stranger flag here
+    # starves the gate of the very evidence under test.
     return {"is_owner": owner, "in_us": False, "last_active": 0.0}
 
 
@@ -205,7 +209,7 @@ def _teardown(ctx, tmp) -> None:
 
 class GateTests(unittest.TestCase):
     def _run(self, brain: PartnerBrain, text: str, *,
-             owner: bool = False, memories: list[str] | None = None,
+             owner: bool = True, memories: list[str] | None = None,
              bundle: ReplyBundle | None = None,
              tool_result: ToolLoopResult | None = None) -> tuple[list[str], bool, str]:
         with mock.patch.object(brain.responder, "recall",

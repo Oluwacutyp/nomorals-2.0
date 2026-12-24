@@ -286,8 +286,8 @@ class WorkQueue:
                 # the lock stale — the two cases are indistinguishable
                 # at read time, and the native transaction never has
                 # to tell them apart.
-                deadline = time.time() + 0.5
-                while owner_row is None and time.time() < deadline:
+                deadline = time.monotonic() + 0.5
+                while owner_row is None and time.monotonic() < deadline:
                     time.sleep(0.01)
                     owner_row = rows.get(owner)
             if owner_row is not None and owner_row["status"] in (
@@ -944,7 +944,7 @@ class WorkQueue:
         """
         rows = self._queue_rows()
         if rows is not None:
-            deadline = time.time() + max(0.0, timeout)
+            deadline = time.monotonic() + max(0.0, timeout)
             while True:
                 row = rows.get(job_id)
                 if row is None:
@@ -956,10 +956,10 @@ class WorkQueue:
                         f"job {job_id} died: {str(row['error'])[:500]}")
                 if row["status"] == "cancelled":
                     raise StorageError(f"job {job_id} was cancelled")
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline:
                     raise TimeoutError(f"timed out waiting for job {job_id}")
-                time.sleep(min(poll, max(0.0, deadline - time.time())))
-        deadline = time.time() + max(0.0, timeout)
+                time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
+        deadline = time.monotonic() + max(0.0, timeout)
         while True:
             row = self.db.query_one(
                 f"SELECT status, result, error FROM {self.TABLE} WHERE id = ?",
@@ -973,9 +973,9 @@ class WorkQueue:
                 raise StorageError(f"job {job_id} died: {row['error'][:500]}")
             if row["status"] == "cancelled":
                 raise StorageError(f"job {job_id} was cancelled")
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 raise TimeoutError(f"timed out waiting for job {job_id}")
-            time.sleep(min(poll, max(0.0, deadline - time.time())))
+            time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
 
     def retry_dead(self, job_id: str, *, delay: float = 0.0) -> bool:
         """Replay a dead-letter job: back to ``ready`` with attempts reset.

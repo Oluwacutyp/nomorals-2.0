@@ -5467,11 +5467,11 @@ class ToolRegistry:
         executing someone else's key.
         """
         slot = (name, key)
-        deadline = time.time() + max(0.05, float(self._idempotency_wait_s))
+        deadline = time.monotonic() + max(0.05, float(self._idempotency_wait_s))
         while True:
             with self._idempotency_cond:
                 while slot in self._idempotency_inflight:
-                    remaining = deadline - time.time()
+                    remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return "uncertain", self._idempotency_uncertain(
                             name, key,
@@ -5535,7 +5535,7 @@ class ToolRegistry:
                         "was claimed by an owner that never published "
                         "a result (it may have crashed after applying "
                         "the effect)")
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline:
                     return "uncertain", self._idempotency_uncertain(
                         name, key,
                         "is still in flight under another process")

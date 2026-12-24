@@ -349,7 +349,7 @@ class TestWhatsAppAdapterDeep:
         sent: list[str] = []
 
         def _record(chat, text, *, reply_to="", buttons=None,
-                    mentions=None, fresh=False):
+                    mentions=None, fresh=False, reprobe=False):
             sent.append(text)
             return (SimpleNamespace(ok=True), True)
 

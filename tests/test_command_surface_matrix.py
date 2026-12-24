@@ -256,9 +256,18 @@ class MatrixDispatchTests(unittest.TestCase):
                     self.assertTrue(text.strip(), "owner got no reply")
                     if surface[2] == ChatKind.GROUP:
                         # Privacy without refusal: the answer was
-                        # stamped for private delivery, not posted
-                        # as a plain group reply.
-                        self.assertIn("ephemeral_reply", msg.meta)
+                        # delivered privately (parity private lane:
+                        # DM/self-chat + a pointer in the room, or
+                        # an ephemeral stamp), not posted as a
+                        # plain group reply.
+                        private = (
+                            "ephemeral_reply" in msg.meta
+                            or any(k.endswith(f":{OWNER}")
+                                   for _p, k, _t
+                                   in self.rt.gateway.sent)
+                            or any(a.ephemeral for a in
+                                   self.rt.gateway.adapters.values()))
+                        self.assertTrue(private, self.rt.gateway.sent)
                 else:
                     self.assertIn("just for the owner", text)
 
@@ -367,10 +376,17 @@ class ConfirmGroupTests(unittest.TestCase):
             msg = _msg("telegram-bot", ChatKind.GROUP, GROUP, OWNER,
                        "/forget matrix-probe")
             rt._process_inner(msg)
+            # Privatized via the parity private lane: the confirm
+            # prompt lands in the owner's DM (ephemeral stamp is
+            # the other private form), the room gets only the
+            # pointer.
             eph = [t for a in rt.gateway.adapters.values()
                    for _c, _u, t in a.ephemeral]
-            self.assertTrue(any("confirm" in t.lower() for t in eph),
-                            eph)
+            dm_texts = [t for _p, k, t in rt.gateway.sent
+                        if k.endswith(f":{OWNER}")]
+            self.assertTrue(
+                any("confirm" in t.lower() for t in eph + dm_texts),
+                (eph, rt.gateway.sent))
             dm = _msg("telegram-bot", ChatKind.DM, OWNER, OWNER,
                       "/forget confirm")
             rt._process_inner(dm)

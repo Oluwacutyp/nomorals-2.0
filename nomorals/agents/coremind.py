@@ -2798,11 +2798,11 @@ class CoreMind:
         def job() -> str:
             from .coding import CodingAgent, render_step_account
 
-            started = time.time()
+            started = time.monotonic()
             result = CodingAgent(self.context).run(intent.target,
                                                    max_iterations=5,
                                                    timeout=CODING_JOB_TIMEOUT_S)
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started
             # Pass #69: the step account rides the build reply (empty
             # for step-less results — the reply is then unchanged).
             account = render_step_account(result)
@@ -4299,10 +4299,10 @@ def _dispatch_inline(mind: CoreMind, fn: Callable, intent: Intent, job_id: str) 
     if intent.kind == "build":
         from .coding import CodingAgent, render_step_account
 
-        started = time.time()
+        started = time.monotonic()
         result = CodingAgent(mind.context).run(intent.target, max_iterations=5,
                                                timeout=CODING_JOB_TIMEOUT_S)
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         ok = bool(result.ok)
         mind._job_done(job_id, ok)
         # Pass #69: the step account rides the build reply (empty for

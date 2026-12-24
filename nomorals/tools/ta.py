@@ -836,7 +836,7 @@ def _probe_keyless(source: str, symbol: str = "BTCUSDT") -> dict[str, Any]:
     raises — a failure is a reported fact, not an exception."""
     from ..ta import feeds as _feeds
 
-    started = time.time()
+    started = time.monotonic()
     try:
         fn = {"kraken": _feeds.fetch_kraken,
               "bybit": _feeds.fetch_bybit}[source]
@@ -844,11 +844,11 @@ def _probe_keyless(source: str, symbol: str = "BTCUSDT") -> dict[str, Any]:
         return {"source": source, "status": "live",
                 "bars": int(len(df)),
                 "last_close": round(float(df["close"].iloc[-1]), 2),
-                "latency_ms": round((time.time() - started) * 1000)}
+                "latency_ms": round((time.monotonic() - started) * 1000)}
     except Exception as exc:  # noqa: BLE001 - probe outcome is data
         return {"source": source, "status": "down",
                 "error": f"{type(exc).__name__}: {exc}",
-                "latency_ms": round((time.time() - started) * 1000)}
+                "latency_ms": round((time.monotonic() - started) * 1000)}
 
 
 def _probe_connector(context: Any, source: str) -> dict[str, Any]:

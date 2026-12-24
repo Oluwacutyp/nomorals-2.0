@@ -516,16 +516,30 @@ class ApkForgeA5(unittest.TestCase):
             settings=SimpleNamespace(workspace_dir=str(SESSION_ROOT)),
             extras={})
         cls.forge = ApkForge(cls.ctx, base_dir=str(cls.root))
+        # The toolchain is provisioned from the network when the
+        # local cache is cold; on an isolated/fake-legs host that
+        # download cannot land (SSRF guard, no egress), and this
+        # class's whole point is REAL toolchain evidence — skip
+        # honestly by name rather than erroring every test in
+        # setup (the bridge-artifact pin discipline).
         prov = cls.forge.toolchain_provision()
-        assert not prov.get("error"), prov
+        if prov.get("error"):
+            raise unittest.SkipTest(
+                f"apkforge toolchain not provisioned: {prov['error']}")
         prov_src = cls.forge.toolchain_provision_srcbuild()
-        assert not prov_src.get("error"), prov_src
+        if prov_src.get("error"):
+            raise unittest.SkipTest(
+                "apkforge srcbuild toolchain not provisioned: "
+                f"{prov_src['error']}")
         cls._seq = 0
 
         # ── the REAL compiled native libraries ──────────────────
-        assert shutil.which("gcc"), "host cc required for A5"
-        assert shutil.which("aarch64-linux-gnu-gcc"), \
-            "aarch64 cross cc required for A5 (gcc-aarch64-linux-gnu)"
+        if not shutil.which("gcc"):
+            raise unittest.SkipTest("host cc required for A5")
+        if not shutil.which("aarch64-linux-gnu-gcc"):
+            raise unittest.SkipTest(
+                "aarch64 cross cc required for A5 "
+                "(gcc-aarch64-linux-gnu)")
         lib_src = SESSION_ROOT / "lib-src"
         shutil.rmtree(lib_src, ignore_errors=True)
         lib_src.mkdir(parents=True)

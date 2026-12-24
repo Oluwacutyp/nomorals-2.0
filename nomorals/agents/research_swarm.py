@@ -480,7 +480,7 @@ class ResearchSwarm:
     @work_kind("io")
     def _research_angle(self, angle: str, worker_index: int,
                         domain: str = "") -> dict[str, Any]:
-        started = time.time()
+        started = time.monotonic()
         # adaptive breadth: the angle's own phrasing sets the result count
         results = self.search_engine.search(angle)
         try:
@@ -489,7 +489,7 @@ class ResearchSwarm:
             pass
         if not results:
             return {"angle": angle, "ok": False, "error": "no search results",
-                    "findings": [], "seconds": time.time() - started}
+                    "findings": [], "seconds": time.monotonic() - started}
         results = sorted(results, key=lambda r: -float(r.get("trust", 0.5)))
         findings: list[SwarmFinding] = []
         angle_words = _content_words(angle)
@@ -524,7 +524,7 @@ class ResearchSwarm:
                 for r in results[:6]
             ],
             "pages_read": pages_read,
-            "seconds": round(time.time() - started, 2),
+            "seconds": round(time.monotonic() - started, 2),
         }
 
     def _read_page(self, url: str, worker_index: int) -> str:
@@ -887,7 +887,7 @@ class ResearchSwarm:
 
     def run(self, query: str, *, angles: list[str] | None = None,
             save_memory: bool = False) -> SwarmReport:
-        started = time.time()
+        started = time.monotonic()
         query = (query or "").strip()
         if not query:
             raise ValueError("swarm needs a query")
@@ -900,7 +900,7 @@ class ResearchSwarm:
         report = SwarmReport(query=query, angles=angle_list, workers=self.workers)
         if not angle_list:
             report.synthesis = "no angles to research"
-            report.seconds = time.time() - started
+            report.seconds = time.monotonic() - started
             return report
 
         # memory first: what does the system already know about this query?
@@ -970,7 +970,7 @@ class ResearchSwarm:
             else:
                 report.failed_angles.append(pivot_angle)
 
-        report.seconds = time.time() - started
+        report.seconds = time.monotonic() - started
         if save_memory:
             self.to_memory(report)
         return report

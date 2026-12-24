@@ -882,7 +882,7 @@ class CampaignRunner:
         call and the per-step hooks serve direct callers; that seam is
         named in the slice doc.
         """
-        started = time.time()
+        started = time.monotonic()
         worklist: list[tuple[str, str]] = list(seeds)
         done: set[tuple[str, str]] = set()
         steps = 0
@@ -906,7 +906,7 @@ class CampaignRunner:
             if ((self.max_steps is not None and steps >= self.max_steps)
                     or len(done) >= self.max_entities
                     or (self.time_budget is not None
-                        and time.time() - started > self.time_budget)):
+                        and time.monotonic() - started > self.time_budget)):
                 break
             if _stop_requested():
                 cancelled = True
@@ -944,14 +944,14 @@ class CampaignRunner:
             "graph": self.graph.stats(),
             "clusters": self.graph.clusters(),
             "timeline": self.graph.timeline(limit=30),
-            "seconds": round(time.time() - started, 1),
+            "seconds": round(time.monotonic() - started, 1),
             "cancelled": cancelled,
             "stopped": "cancelled" if cancelled else (
                        "budget" if ((self.max_steps is not None
                                      and steps >= self.max_steps)
                                     or len(done) >= self.max_entities
                                     or (self.time_budget is not None
-                                        and time.time() - started
+                                        and time.monotonic() - started
                                         > self.time_budget))
                        else "exhausted"),
         }

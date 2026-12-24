@@ -250,8 +250,8 @@ def kill_pid(pid: int, timeout: float = 10.0) -> bool:
         os.kill(pid, signal.SIGTERM)
     except OSError:
         return not alive()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if not alive():
             return True
         time.sleep(0.2)
@@ -259,8 +259,8 @@ def kill_pid(pid: int, timeout: float = 10.0) -> bool:
         os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     except OSError:
         return not alive()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if not alive():
             return True
         time.sleep(0.2)
@@ -742,8 +742,8 @@ class GGUFServerManager:
                              f"{stale}`, then re-run")
                 return GGUFDiagnosis(ok=False, binary="", model_path="",
                                      problems=problems, hints=hints)
-            deadline = time.time() + 15.0
-            while port_in_use(self.host, self.port) and time.time() < deadline:
+            deadline = time.monotonic() + 15.0
+            while port_in_use(self.host, self.port) and time.monotonic() < deadline:
                 time.sleep(0.3)
             if port_in_use(self.host, self.port):
                 problems.append(
@@ -822,9 +822,9 @@ class GGUFServerManager:
                                  problems=problems, hints=hints)
 
         # Mobile loads are slow: an 8B q4 can take several minutes on a phone.
-        deadline = time.time() + self.boot_timeout
+        deadline = time.monotonic() + self.boot_timeout
         last_err = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if self._process.poll() is not None:
                 tail = _drain_tail(self._process)
                 last_err = tail[-400:] if tail else f"exited rc={self._process.returncode}"
@@ -834,7 +834,7 @@ class GGUFServerManager:
                 return GGUFDiagnosis(
                     ok=True, binary=binary, model_path=model_path, url=self.base_url,
                     pid=self._process.pid,
-                    hints=hints + [f"ready in {time.time() - (deadline - self.boot_timeout):.0f}s"],
+                    hints=hints + [f"ready in {time.monotonic() - (deadline - self.boot_timeout):.0f}s"],
                 )
             time.sleep(2.0)
         else:
@@ -911,8 +911,8 @@ class GGUFServerManager:
                     ok=False, binary="", model_path="",
                     problems=[f"could not kill frozen llama-server (pid {stale})"],
                     hints=[f"kill it manually: `kill -9 {stale}`"])
-            deadline = time.time() + 15.0
-            while port_in_use(self.host, self.port) and time.time() < deadline:
+            deadline = time.monotonic() + 15.0
+            while port_in_use(self.host, self.port) and time.monotonic() < deadline:
                 time.sleep(0.3)
         if not self.model_path:
             return GGUFDiagnosis(

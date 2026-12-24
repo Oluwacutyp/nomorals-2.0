@@ -170,7 +170,7 @@ class Fetcher:
         req_headers.update(headers or {})
         req = urllib.request.Request(url, headers=req_headers,
                                      method="GET")
-        started = time.time()
+        started = time.monotonic()
         try:
             with urllib.request.urlopen(
                     req, timeout=self.timeout_s) as resp:
@@ -181,7 +181,7 @@ class Fetcher:
                              resp.headers.items()},
                     body=body[:max_bytes],
                     final_url=resp.geturl(),
-                    elapsed_s=time.time() - started,
+                    elapsed_s=time.monotonic() - started,
                     truncated=len(body) > max_bytes)
         except urllib.error.HTTPError as exc:
             try:
@@ -194,12 +194,12 @@ class Fetcher:
                          (exc.headers.items() if exc.headers
                           else [])},
                 body=body[:max_bytes], final_url=url,
-                elapsed_s=time.time() - started,
+                elapsed_s=time.monotonic() - started,
                 truncated=len(body) > max_bytes)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return FetchResult(final_url=url,
                                error=f"{type(exc).__name__}: {exc}",
-                               elapsed_s=time.time() - started)
+                               elapsed_s=time.monotonic() - started)
 
 
 # ── finding helpers ──────────────────────────────────────────

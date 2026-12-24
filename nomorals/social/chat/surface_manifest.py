@@ -211,6 +211,7 @@ SURFACES: tuple[Surface, ...] = (
             "tools & automation",
             "platform control — updates & restarts",
             "groups & communities",
+            "living-world arena — seasons · nightlife · governance",
             "discovery",
         ),
         tests=("tests/test_living_chat_p1.py",),

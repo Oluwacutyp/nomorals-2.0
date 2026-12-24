@@ -18,7 +18,7 @@ from nomorals.anticipation.engine import AnticipationEngine
 def test_gap_ledger_only_clock_remains():
     gapped = {m for m, c in GUARD_CLAIMS.items() if c.gap}
     assert gapped == {"clock_and_expiry_skew"}
-    assert "420" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
+    assert "182" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
 
 
 # -- deploy: all-components handshake --------------------------------
@@ -146,19 +146,60 @@ def test_inventory_slices_cover_departments():
 
 
 def test_tree_wide_clock_ratchet():
-    """Ceilings measured wave 64.  Shrink by migrating duration
-    sites to monotonic per department; never grow."""
+    """Exact counts measured wave 65 (duration 420 -> 182,
+    unshaped 1,069 -> 1,063 after migrating 299 wall reads in
+    45 files to monotonic).  Shrink by migrating duration
+    sites to monotonic per department; never grow — update
+    these pins in the same wave that moves them."""
     from nomorals.core.clock import clock_inventory
     inv = clock_inventory()
     cats = inv["by_category"]
     duration = cats.get("duration_anchor", 0) \
         + cats.get("duration_elapsed", 0)
-    assert duration <= 420, f"duration-shaped wall sites grew: {duration}"
-    assert cats.get("wall_unshaped", 0) <= 1069
+    assert duration == 182, f"duration-shaped wall sites moved: {duration}"
+    assert cats.get("wall_unshaped", 0) == 1063
     # Scheduling departments contribute none of the duration count.
     for dept in ("core", "scheduler", "anticipation"):
         bucket = inv["by_department"].get(dept, {})
         assert not any(k.startswith("duration_") for k in bucket), dept
+
+
+@pytest.mark.parametrize("skew", [1_000_000.0, -1_000_000.0])
+def test_migrated_deadline_immune_to_wall_skew(monkeypatch, skew):
+    """Wave 65: WorkQueue.wait_for's deadline rides monotonic.
+
+    Fake legs: wall clock jumps by ``skew`` on every poll sleep,
+    monotonic advances only by the slept interval.  A wall-based
+    deadline would fire instantly (forward jump) or never
+    (backward jump); the migrated path must time out after
+    exactly its monotonic budget either way."""
+    import nomorals.storage.queue as queue_mod
+
+    class _SkewedTime:
+        def __init__(self):
+            self.wall = 1_700_000_000.0
+            self.mono = 100.0
+            self.slept = 0.0
+
+        def time(self):
+            return self.wall
+
+        def monotonic(self):
+            return self.mono
+
+        def sleep(self, seconds):
+            self.slept += seconds
+            self.mono += seconds
+            self.wall += skew
+
+    fake = _SkewedTime()
+    monkeypatch.setattr(queue_mod, "time", fake)
+    queue = object.__new__(queue_mod.WorkQueue)
+    queue._queue_rows = lambda: {"job-1": {"status": "ready"}}
+    with pytest.raises(TimeoutError):
+        queue.wait_for("job-1", timeout=1.0, poll=0.2)
+    assert fake.slept == pytest.approx(1.0)
+    assert abs(fake.wall - 1_700_000_000.0) >= 1_000_000.0
 
 
 # -- headline tick -----------------------------------------------------

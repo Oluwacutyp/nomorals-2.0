@@ -490,7 +490,8 @@ class SyncEngine:
         if direction not in DIRECTIONS:
             raise ValueError(f"direction must be one of {DIRECTIONS}")
         chunk_size = max(0, int(chunk_size))  # 0 = one chunk
-        started = time.time()
+        started = time.time()  # epoch: stored as history started_at
+        started_mono = time.monotonic()  # durations ride monotonic
         _emit("sync.started", {"peer_id": peer_id, "direction": direction,
                                "dry_run": dry_run})
 
@@ -500,7 +501,7 @@ class SyncEngine:
                 peer_id=peer_id, direction=direction, dry_run=True,
                 pushed=preview.push_total, pulled=preview.pull_total,
                 conflicts_resolved=len(preview.would_conflict),
-                duration_s=time.time() - started,
+                duration_s=time.monotonic() - started_mono,
             )
 
         do_push = direction in ("push", "both")
@@ -513,7 +514,7 @@ class SyncEngine:
                 pulled, conflicts = self._pull(
                     peer, peer_id, on_progress, chunk_size)
         except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
-            duration = time.time() - started
+            duration = time.monotonic() - started_mono
             self._record_run(peer_id, direction, started, duration,
                              pushed, pulled, conflicts,
                              ok=False, error=str(exc))
@@ -527,7 +528,7 @@ class SyncEngine:
                    else None)
             raise
 
-        duration = time.time() - started
+        duration = time.monotonic() - started_mono
         self._record_run(peer_id, direction, started, duration,
                          pushed, pulled, conflicts, ok=True)
         result = SyncResult(
@@ -929,9 +930,9 @@ class AutoSync:
         self._wakeup.set()
 
     def _loop(self) -> None:
-        next_due = time.time() + self._delay_s
+        next_due = time.monotonic() + self._delay_s
         while not self._stop.is_set():
-            timeout = max(0.0, next_due - time.time())
+            timeout = max(0.0, next_due - time.monotonic())
             woke = self._wakeup.wait(timeout)
             self._wakeup.clear()
             if self._stop.is_set():
@@ -944,7 +945,7 @@ class AutoSync:
             self._run_once()
             with self._lock:
                 delay = self._delay_s
-            next_due = time.time() + delay
+            next_due = time.monotonic() + delay
 
     def _run_once(self) -> None:
         try:

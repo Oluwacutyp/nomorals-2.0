@@ -309,8 +309,8 @@ def start_xvfb(number: int, width: int, height: int,
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as exc:
         raise ProvisionError(f"Xvfb would not start: {exc}") from exc
-    deadline = time.time() + 20.0
-    while time.time() < deadline:
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise ProvisionError(
                 f"Xvfb exited at once (code {proc.returncode}) for "
@@ -337,8 +337,8 @@ def stop_process(pid: int) -> bool:
         return True
     except OSError:
         return False
-    deadline = time.time() + 3.0
-    while time.time() < deadline:
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
         if not process_alive(pid):
             return True
         time.sleep(0.05)

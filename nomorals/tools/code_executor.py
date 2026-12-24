@@ -353,7 +353,7 @@ Return your plan as JSON:
         Returns:
             ExecutionResult with per-step results and replan count
         """
-        start = time.time()
+        start = time.monotonic()
         result = ExecutionResult(
             success=True,
             goal=plan.goal,
@@ -473,7 +473,7 @@ Return your plan as JSON:
             if rollback_errors:
                 result.error += f" | rollback issues: {'; '.join(rollback_errors)}"
 
-        result.duration = time.time() - start
+        result.duration = time.monotonic() - start
         result.steps_total = len(result.step_results)
         _log.info("Plan execution complete: %d/%d steps (%d replans)",
                   result.steps_completed, result.steps_total, result.replans)
@@ -482,7 +482,7 @@ Return your plan as JSON:
     async def _execute_step(self, step: ExecutionPlanStep,
                             plan: ExecutionPlan) -> StepResult:
         """Run one plan step; never raises - failures become StepResult."""
-        started = time.time()
+        started = time.monotonic()
         sr = StepResult(step_id=step.step_id, action=step.action,
                         target=step.target, description=step.description)
         try:
@@ -525,7 +525,7 @@ Return your plan as JSON:
         except Exception as e:  # noqa: BLE001 - step failures are results
             sr.success = False
             sr.error = str(e)
-        sr.duration = time.time() - started
+        sr.duration = time.monotonic() - started
         return sr
 
     async def replan(self, plan: ExecutionPlan,

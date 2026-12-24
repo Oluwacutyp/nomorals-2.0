@@ -57,7 +57,7 @@ class RuntimeBuildMixin:
                                   "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm", exc)
-        started = time.time()
+        started = time.monotonic()
         try:
             result = SwarmAgent(self.context, brain=self.brain,
                                 gateway=self.gateway,
@@ -65,7 +65,7 @@ class RuntimeBuildMixin:
                 goal, workers=workers)
         except Exception as exc:  # noqa: BLE001
             return f"swarm crashed: {exc}"
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         ok_legs = sum(1 for leg in result.legs if leg.get("ok"))
         text = (f"🐝 swarm done: {ok_legs}/{len(result.legs)} legs ok, {elapsed:.0f}s\n\n"
                 f"{result.synthesis}")
@@ -115,13 +115,13 @@ class RuntimeBuildMixin:
                                   "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm_research", exc)
-        started = time.time()
+        started = time.monotonic()
         try:
             swarm = ResearchSwarm(self.context)
             report = swarm.run(topic, save_memory=True)
         except Exception as exc:  # noqa: BLE001
             return f"research swarm crashed: {exc}"
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         text = (f"🔬 swarm: {len(report.findings)} findings, "
                 f"{len(report.angles)} angles, {len(report.sources)} sources, "
                 f"{elapsed:.0f}s\n\n" + report.to_text(3200))
@@ -155,7 +155,7 @@ class RuntimeBuildMixin:
                     "minutes.", "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm_build", exc)
-        started = time.time()
+        started = time.monotonic()
         try:
             result = BuildSwarm(self.context, brain=self.brain,
                                 gateway=self.gateway).run(
@@ -163,7 +163,7 @@ class RuntimeBuildMixin:
                 language=req["language"])
         except Exception as exc:  # noqa: BLE001
             return f"build swarm crashed: {exc}"
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         text = (f"🔨 build swarm done: {result.summary}, {elapsed:.0f}s\n\n"
                 + render_build_swarm(result))
         return self._send_long_checked(
@@ -187,12 +187,12 @@ class RuntimeBuildMixin:
                                   "code"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_code", exc)
-        started = time.time()
+        started = time.monotonic()
         try:
             result = CodingAgent(self.context).run(task, max_iterations=5, timeout=120.0)
         except Exception as exc:  # noqa: BLE001
             return f"coding bot crashed: {exc}"
-        elapsed = time.time() - started
+        elapsed = time.monotonic() - started
         # Pass #65 (W7): the run's metered token total rides the
         # outcome line — additive, absent on unmetered result shapes.
         usage = getattr(result, "usage", None) or {}
@@ -337,7 +337,7 @@ class RuntimeBuildMixin:
         verb = parts[0].lower() if parts else ""
         agent = EvolutionAgent(self.context)
         if verb == "audit":
-            started = time.time()
+            started = time.monotonic()
             # (slice 37) the audit runs as a background chat job; the
             # job sees the stage and stops before the scan on cancel.
             from ...core.jobs import job_hooks
@@ -347,7 +347,7 @@ class RuntimeBuildMixin:
                 return "🛑 stopped — evolve audit not started."
             note("evolve: auditing the codebase…")
             report = agent.audit()
-            lines = [f"🔬 audit ({time.time() - started:.1f}s): {report['summary']}"]
+            lines = [f"🔬 audit ({time.monotonic() - started:.1f}s): {report['summary']}"]
             for f in report["findings"][:10]:
                 lines.append(f"  [{f['severity']}] {f['where']} — {f['what']}")
             return self._send_long_checked(
@@ -356,7 +356,7 @@ class RuntimeBuildMixin:
                 title="evolve", frame_title="evolve")
         if verb == "research" and len(parts) >= 2:
             topic = " ".join(parts[1:])
-            started = time.time()
+            started = time.monotonic()
             # (slice 37) the research pass runs as a background chat
             # job; the job sees the stage and stops before it.
             from ...core.jobs import job_hooks
@@ -369,7 +369,7 @@ class RuntimeBuildMixin:
             if not outcome.ok:
                 return f"research failed: {getattr(outcome.error, 'message', outcome.error)}"
             v = outcome.value
-            lines = [f"📚 research: {v['topic']} ({time.time() - started:.1f}s)",
+            lines = [f"📚 research: {v['topic']} ({time.monotonic() - started:.1f}s)",
                      f"evidence: {v['evidence_summary']}"]
             for r in v.get("recommendations", [])[:5]:
                 targets = ", ".join(r.get("targets", [])[:3])
@@ -380,14 +380,14 @@ class RuntimeBuildMixin:
                 self._ref_from_key(chat_key), "\n".join(lines),
                 title="evolve", frame_title="evolve")
         if verb == "revert" and len(parts) >= 2:
-            started = time.time()
+            started = time.monotonic()
             try:
                 out = agent.revert(parts[1])
             except Exception as exc:  # noqa: BLE001
                 return f"revert failed: {exc}"
             if out.get("ok"):
                 return (f"↩️ evolution {parts[1]} rolled back via "
-                        f"{out['method']} ({time.time() - started:.0f}s, "
+                        f"{out['method']} ({time.monotonic() - started:.0f}s, "
                         f"test gate re-verified: {out.get('verified')})")
             return f"revert problem: {out.get('report', 'see logs')[-400:]}"
         if verb == "git":
@@ -407,13 +407,13 @@ class RuntimeBuildMixin:
         if verb == "publish":
             target = parts[1] if len(parts) > 1 and not parts[1].startswith("--") else ""
             want_push = any(p.startswith("--push") for p in parts[1:])
-            started = time.time()
+            started = time.monotonic()
             try:
                 out = agent.git.publish(target,
                                         push=True if want_push else None)
             except Exception as exc:  # noqa: BLE001
                 return f"publish failed: {exc}"
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started
             if not out.get("published"):
                 return f"publish: {out.get('reason', 'nothing to do')} " \
                        f"({elapsed:.0f}s)"
@@ -429,12 +429,12 @@ class RuntimeBuildMixin:
                     f"{push_note}: {out.get('commit', '')}")
         if verb == "auto":
             steps = parts[1] if len(parts) > 1 else "3"
-            started = time.time()
+            started = time.monotonic()
             outcome = self.context.tools.call("evolve_auto", steps=steps)
             if not outcome.ok:
                 return f"autopilot: {getattr(outcome.error, 'message', outcome.error)}"
             v = outcome.value
-            lines = [f"🤖 autopilot ({time.time() - started:.0f}s): "
+            lines = [f"🤖 autopilot ({time.monotonic() - started:.0f}s): "
                      f"{len(v['applied'])} applied, {len(v['reverted'])} reverted, "
                      f"stopped: {v['stopped_reason']}"]
             for a in v["applied"]:
@@ -477,12 +477,12 @@ class RuntimeBuildMixin:
         if verb == "apply" and len(parts) >= 2:
             proposal_id = parts[1]
             commit = len(parts) > 2 and parts[2].lower() in {"commit", "1", "true", "yes"}
-            started = time.time()
+            started = time.monotonic()
             try:
                 out = agent.apply(proposal_id, verify=True, commit=commit)
             except Exception as exc:  # noqa: BLE001
                 return f"evolve failed: {exc}"
-            elapsed = time.time() - started
+            elapsed = time.monotonic() - started
             if out.get("applied"):
                 return (f"🧬 evolution applied to the framework ({elapsed:.0f}s, "
                         f"full test suite passed): {', '.join(out['edits'])}\n"
@@ -505,12 +505,12 @@ class RuntimeBuildMixin:
             power = power_mode_for(self.context).active
             if power:
                 lines.append("power mode on — applying now (full test suite first)…")
-                started = time.time()
+                started = time.monotonic()
                 apply_outcome = self.context.tools.call(
                     "evolve_apply", proposal_id=proposal["id"], commit="")
                 if apply_outcome.ok and apply_outcome.value.get("applied"):
                     lines.append(
-                        f"✅ applied, all tests passed ({time.time() - started:.0f}s) — "
+                        f"✅ applied, all tests passed ({time.monotonic() - started:.0f}s) — "
                         "restart to load it")
                 elif apply_outcome.ok:
                     lines.append(
@@ -610,7 +610,7 @@ class RuntimeBuildMixin:
                 return (f"{proposal.get('id')} is "
                         f"'{proposal.get('status')}' — only 'proposed' "
                         "tickets can be approved.")
-            started = time.time()
+            started = time.monotonic()
             try:
                 done = pipeline.approve_and_implement(
                     str(proposal.get("id")), by="owner")
@@ -618,7 +618,7 @@ class RuntimeBuildMixin:
                 return (f"❌ apply failed and was recorded as failed: "
                         f"{type(exc).__name__}: {exc}")
             digest = render_applied_digest(done)
-            return f"{digest}\n  ⏱️ took {time.time() - started:.0f}s"
+            return f"{digest}\n  ⏱️ took {time.monotonic() - started:.0f}s"
 
         if verb == "deny":
             sub = rest.split(None, 1)

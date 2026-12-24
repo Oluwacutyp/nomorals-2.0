@@ -155,13 +155,13 @@ def _wait_dataset_ready(slug: str, timeout_s: int = 600) -> None:
     push a kernel against a dataset Kaggle has not finished
     publishing.
     """
-    deadline = time.time() + timeout_s
+    deadline = time.monotonic() + timeout_s
     while True:
         proc = _run_cli(["datasets", "files", slug], timeout=120)
         listed = proc.stdout + proc.stderr
         if "face.png" in listed and "voice.wav" in listed:
             return
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             raise RuntimeError(
                 f"Kaggle dataset {slug} never became listable: "
                 f"{listed.strip()[-300:]}")
@@ -208,9 +208,9 @@ def _make_kernel(prompt: str, dataset_slug: str, key: str) -> tuple[str, Path]: 
 
 def _poll(slug: str, timeout_s: int) -> str:
     """Wait for the kernel; returns its final status string."""
-    deadline = time.time() + timeout_s
+    deadline = time.monotonic() + timeout_s
     last = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         proc = _run_cli(["kernels", "status", slug], timeout=120)
         last = (proc.stdout + proc.stderr).strip()
         if "COMPLETE" in last:

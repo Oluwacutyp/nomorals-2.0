@@ -1680,12 +1680,12 @@ class AppBuilder:
         deps, no node_modules, needs a bot token) return an honest
         ``skipped`` entry instead of a fake pass.
         """
-        started = time.time()
+        started = time.monotonic()
 
         def done(ok: bool, detail: str,
                  skipped: bool = False) -> dict[str, Any]:
             return {"ok": ok, "skipped": skipped, "detail": detail,
-                    "elapsed": round(time.time() - started, 3)}
+                    "elapsed": round(time.monotonic() - started, 3)}
 
         if stack == "bot-telegram":
             return done(True, "not verifiable offline: needs BOT_TOKEN "
@@ -2607,9 +2607,9 @@ def _wait_for_http(port: int, stack: str, *, timeout: float = 20.0,
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     last = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             req = urllib.request.Request(
                 f"{scheme}://127.0.0.1:{port}{path}", method="GET")

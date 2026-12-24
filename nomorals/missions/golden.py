@@ -570,7 +570,7 @@ class GoldenRunner:
 
     def _drive(self, mission: Mission, mission_def: GoldenMission,
                *, long: bool) -> GoldenResult:
-        started = time.time()
+        started = time.monotonic()
         self._killed = False
         workdir = self._workdir(mission)
         ctx = GoldenContext(workdir=workdir, long=long)
@@ -655,7 +655,7 @@ class GoldenRunner:
         outputs: dict[str, Any],
     ) -> dict[str, Any]:
         """Execute → verify → (repair → re-verify). Returns a step report."""
-        started = time.time()
+        started = time.monotonic()
         repaired = False
         attempts = 1
         try:
@@ -663,7 +663,7 @@ class GoldenRunner:
         except Exception as exc:  # noqa: BLE001 - a step failure is a result
             return {"step": step.name, "ok": False,
                     "detail": f"{type(exc).__name__}: {exc}",
-                    "seconds": round(time.time() - started, 3),
+                    "seconds": round(time.monotonic() - started, 3),
                     "repaired": False, "attempts": attempts}
         try:
             ok, detail = step.verify(output)
@@ -689,7 +689,7 @@ class GoldenRunner:
         except (TypeError, ValueError):
             outputs[step.name] = {"_unserialisable": True}
         return {"step": step.name, "ok": bool(ok), "detail": detail,
-                "seconds": round(time.time() - started, 3),
+                "seconds": round(time.monotonic() - started, 3),
                 "repaired": repaired, "attempts": attempts}
 
     def _finish(
@@ -704,7 +704,7 @@ class GoldenRunner:
         error: str = "",
         compensations: list[dict[str, Any]] | None = None,
     ) -> GoldenResult:
-        seconds = time.time() - started
+        seconds = time.monotonic() - started
         mission.status = status
         mission.state.setdefault("golden", {})["completed"] = completed
         self.store.save(mission)

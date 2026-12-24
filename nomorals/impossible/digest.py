@@ -216,7 +216,7 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
     whole budget and starved everything behind it. The budget
     gates what STARTS; results aggregate in queue/topic order.
     """
-    started = time.time()
+    started = time.monotonic()
     queue = queue or AttemptQueue()
     ledger = ledger or HonestyLedger()
     open_items = [i for i in queue.queue("open")][:max(0, max_problems)]
@@ -238,7 +238,7 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
 
     checked = 0
     outcomes: list[dict] = []
-    if open_items and time.time() - started <= max_seconds:
+    if open_items and time.monotonic() - started <= max_seconds:
         checked = len(open_items)
         outcomes = _parallel(
             open_items,
@@ -258,7 +258,7 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
     shelved_total = sum(o["shelved"] for o in outcomes)
 
     standing: list[dict] = []
-    if topics and time.time() - started > max_seconds:
+    if topics and time.monotonic() - started > max_seconds:
         standing = [{"domain": domain, "topic": topic, "hits": 0,
                      "sources": [], "skipped": "budget"}
                     for domain, topic in topics]
@@ -278,9 +278,9 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
     record("digest_tick", bool(moved or shelved_total),
            detail=f"checked={checked} moved={len(moved)} "
                   f"shelved={shelved_total}",
-           latency_ms=(time.time() - started) * 1000,
+           latency_ms=(time.monotonic() - started) * 1000,
            status=None if (moved or shelved_total) else "pending")
-    return {"tick_seconds": round(time.time() - started, 2),
+    return {"tick_seconds": round(time.monotonic() - started, 2),
             "problems_checked": checked,
             "problems_moved": moved,
             "digestion_sources_read": sources_read_all,
