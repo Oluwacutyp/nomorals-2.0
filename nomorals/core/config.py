@@ -1397,6 +1397,12 @@ class TradingSettings:
     # NM_TRADING_MODE: default desk mode for exness actions when the
     # caller does not pass one ("paper" unless the owner says "live").
     mode: str = "paper"
+    # NM_TRADING_MODE_SOURCE: where the chat-visible trading mode lives.
+    # "file" (default) — trading_mode.json in the finance home, flipped
+    # from chat with `/trade mode live|demo`. "config" — the mode is
+    # read from settings.trading.mode above and is ops-managed: chat
+    # flips are refused with the config step instead of writing.
+    mode_source: str = "file"
     live_enabled: bool = False
     max_daily_loss_pct: float = 3.0
     min_sharpe: float = 1.0
@@ -2442,6 +2448,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_TRADING_ENABLED": "trading.enabled",
     "NM_TRADING_ALLOW_LIVE": "trading.live_enabled",
     "NM_TRADING_MODE": "trading.mode",
+    "NM_TRADING_MODE_SOURCE": "trading.mode_source",
     # Data-science workspace limits (0 = unlimited, the default):
     # NM_DATASCI_QUERY_ROWS bounds bare query/sql/aggregate rows
     # returned to a surface; NM_DATASCI_TOP_N bounds chart /

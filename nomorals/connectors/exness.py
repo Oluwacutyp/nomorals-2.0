@@ -555,6 +555,20 @@ class ExnessConnector(Connector):
         except ExnessError:
             return (None, "", b"", "")
 
+    def account_id(self) -> str | None:
+        """The vault account id this connector trades as — local only.
+
+        Best-effort, never raises, never touches the network: the id
+        is the vault credential's username. ``None`` when no usable
+        credential is stored. The desk uses this for mode/account
+        display and journal lines (never for demo detection — that
+        reads the structured account details instead)."""
+        try:
+            account_id, *_ = self._auth_or_none()
+        except Exception:  # noqa: BLE001 - display-only, fail to unknown
+            return None
+        return account_id or None
+
     def test_connection(self) -> bool:
         try:
             return self.status().connected

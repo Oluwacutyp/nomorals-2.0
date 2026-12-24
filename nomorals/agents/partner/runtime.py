@@ -16999,9 +16999,11 @@ class PartnerRuntime(
             return control_recurring(command.tail or arg,
                                      context=self.context)
         if kind == "trade":
-            # Paper-trading desk surface (audit gap R1-1): stats,
-            # positions, heat, kelly, size, open, close — paper only,
-            # the desk engine itself is live. Owner-only.
+            # Trading desk surface (audit gap R1-1): stats, positions,
+            # heat, kelly, size, open, close + the persistent demo|live
+            # mode switch (/trade mode). Demo by default; live behind
+            # the unlock phrase + live_enabled + --confirm per order.
+            # Owner-only.
             from ...finance.commands import control_trade
 
             return control_trade(command.tail or arg,

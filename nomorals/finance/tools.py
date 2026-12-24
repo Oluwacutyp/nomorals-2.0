@@ -819,13 +819,20 @@ def register(registry: Any) -> None:
     @registry.register(
         "finance_trade",
         description=(
-            "Trading desk: risk-managed paper/live trading over Exness. "
-            "Args: action (size|open|close|positions|stats|heat|kelly|"
-            "feed_status|force_include|retry|release_override), "
+            "Trading desk: risk-managed trading over Exness. The mode "
+            "comes from the persistent trading-mode state (demo by "
+            "default, flipped from chat with /trade mode live|demo). "
+            "Args: action (mode|size|open|close|positions|stats|heat|"
+            "kelly|feed_status|force_include|retry|release_override), "
             "instrument (e.g. XAUUSD), side (buy|sell), volume, entry, "
-            "stop_loss, take_profit, position_id. Paper mode is default — "
-            "live needs unlock_live + confirmation. Every market order "
-            "requires a stop-loss. Feed actions ride the signal-feed "
+            "stop_loss, take_profit, position_id, confirmed. Demo mode "
+            "opens paper (simulated) positions only — no broker order "
+            "is ever placed. Live mode opens REAL positions and needs "
+            "the unlock phrase (given in chat, /trade mode live) + "
+            "live enabled in config (NM_TRADING_ALLOW_LIVE=1) + "
+            "confirmed=true on the order; without confirmed=true a "
+            "live order is refused. Every market order requires a "
+            "stop-loss. Feed actions ride the signal-feed "
             "validation engine (per-symbol quarantine, never engine "
             "death): feed_status reports active/quarantined/"
             "force-included symbols, force_include is the recorded "
@@ -836,7 +843,7 @@ def register(registry: Any) -> None:
         ),
         capability="finance",
         parameters={
-            "action": "str — size|open|close|positions|stats|heat|kelly|feed_status|force_include|retry|release_override",
+            "action": "str — mode|size|open|close|positions|stats|heat|kelly|feed_status|force_include|retry|release_override",
             "reason": "str — owner-override reason for force_include",
             "ttl_s": "float — force_include override TTL seconds (0=no expiry)",
             "instrument": "str — e.g. XAUUSD",
@@ -847,6 +854,7 @@ def register(registry: Any) -> None:
             "take_profit": "float — optional",
             "position_id": "str — for close",
             "risk_pct": "float — for size (default: policy max)",
+            "confirmed": "bool — live orders only: true places a real order (default false = refused)",
         },
     )
     def finance_trade(
@@ -855,6 +863,7 @@ def register(registry: Any) -> None:
         stop_loss: float = 0.0, take_profit: float = 0.0,
         position_id: str = "", risk_pct: float = 0.0,
         reason: str = "", ttl_s: float = 0.0,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         # Feed-validation actions first: they need no Exness
         # connector (the quarantine state is the point), so an
@@ -867,22 +876,46 @@ def register(registry: Any) -> None:
             return feed_tool_action(verb, instrument, reason=reason,
                                     ttl_s=ttl_s)
         from .trading_desk import DeskError, TradingDesk, size_position
-        connector = getattr(context, "exness", None)
-        if connector is None:
+        from .trading_mode import TradingModeStore
+        settings = getattr(context, "settings", None)
+        # The mode is the persistent chat-visible state (demo by
+        # default), never a hardcoded "paper" — see
+        # nomorals/finance/trading_mode.py.
+        store = TradingModeStore(settings)
+        chat_mode = store.read()
+        desk_mode = store.desk_mode()
+        if verb == "mode":
+            # Read-only: current mode + account + gates. Never places
+            # an order, and answers even when the connector is down
+            # (the account is then honestly "unknown").
+            out: dict[str, Any] = {
+                "ok": True, "mode": chat_mode, "desk_mode": desk_mode,
+                "source": store.source,
+                "live_enabled": bool(getattr(
+                    getattr(settings, "trading", None),
+                    "live_enabled", False)),
+                "account_id": None, "account_kind": "unknown",
+            }
             try:
-                from ..accounts.vault import open_vault
-                from ..connectors.exness import ExnessConnector
-                vault = open_vault(getattr(context, "db", None),
-                                   context=context, actor="finance")
-                connector = ExnessConnector(vault=vault)
-            except Exception as exc:
-                return {"ok": False,
-                        "error": f"no Exness connector available: {exc}"}
-            if connector is None:
-                return {"ok": False,
-                        "error": "no Exness connector available"}
-        desk = TradingDesk(connector, mode="paper",
-                           settings=getattr(context, "settings", None))
+                desk = _trade_desk_for_tool(context, store)
+                info = desk.account_info()
+                out["account_id"] = info.get("account_id")
+                out["account_kind"] = info.get("kind")
+                out["live_unlocked"] = desk.policy.live_unlocked
+            except Exception as exc:  # noqa: BLE001 - mode still answers
+                out["account_error"] = str(exc)
+            return out
+        try:
+            desk = _trade_desk_for_tool(context, store)
+        except Exception as exc:
+            return {"ok": False,
+                    "error": f"no Exness connector available: {exc}"}
+        # Account identity for every result below (one best-effort
+        # details fetch per call; "unknown" when unreadable).
+        acct = desk.account_info()
+        base = {"mode": chat_mode, "desk_mode": desk_mode,
+                "account_id": acct.get("account_id"),
+                "account_kind": acct.get("kind")}
         action = (action or "stats").lower()
         try:
             if action == "size":
@@ -897,40 +930,95 @@ def register(registry: Any) -> None:
                     volume_min=float(spec.get("volume_min", 0.01)),
                     volume_max=float(spec.get("volume_max", 100.0)),
                     volume_step=float(spec.get("volume_step", 0.01)))
-                return {"ok": True, "equity": eq, **sized}
+                return {"ok": True, "equity": eq, **base, **sized}
             if action == "open":
+                if chat_mode == "live":
+                    if not confirmed:
+                        return {"ok": False, **base,
+                                "error": "live order needs confirmed=True — "
+                                         "the order was NOT placed; pass "
+                                         "confirmed=true to place it"}
+                    result = desk.live_open(
+                        instrument, side, float(volume),
+                        entry=float(entry) or None,
+                        stop_loss=float(stop_loss) or None,
+                        take_profit=float(take_profit) or None,
+                        confirmed=True,
+                        db=getattr(context, "db", None), context=context)
+                    resp = result.get("response") or {}
+                    return {"ok": True, **base,
+                            "position_id": (resp.get("position_id")
+                                            or resp.get("operation_id")),
+                            "instrument": instrument.upper(),
+                            "side": side, "volume": float(volume),
+                            "response": result.get("response")}
                 pos = desk.paper_open(
                     instrument, side, float(volume),
                     entry=float(entry) or None,
                     stop_loss=float(stop_loss) or None,
                     take_profit=float(take_profit) or None)
-                return {"ok": True, "position_id": pos.id,
+                return {"ok": True, **base, "position_id": pos.id,
                         "instrument": pos.instrument, "side": pos.side,
                         "volume": pos.volume, "entry": pos.entry,
                         "stop_loss": pos.stop_loss,
                         "take_profit": pos.take_profit,
                         "risk_amount": pos.risk_amount}
             if action == "close":
-                return {"ok": True, **desk.paper_close(
+                if chat_mode == "live":
+                    if not confirmed:
+                        return {"ok": False, **base,
+                                "error": "live close needs confirmed=True — "
+                                         "nothing was closed; pass "
+                                         "confirmed=true to close it"}
+                    result = desk.live_close(
+                        position_id, confirmed=True,
+                        db=getattr(context, "db", None), context=context)
+                    return {"ok": True, **base, **result}
+                return {"ok": True, **base, **desk.paper_close(
                     position_id, exit_price=float(entry) or None)}
             if action == "positions":
-                return {"ok": True, "positions": [
+                if chat_mode == "live":
+                    snap = desk.account()
+                    return {"ok": True, **base,
+                            "positions": snap.get("positions") or []}
+                return {"ok": True, **base, "positions": [
                     {"id": p.id, "instrument": p.instrument,
                      "side": p.side, "volume": p.volume, "entry": p.entry,
                      "stop_loss": p.stop_loss, "take_profit": p.take_profit,
                      "risk_amount": p.risk_amount}
                     for p in desk.paper_positions()]}
             if action == "heat":
-                return {"ok": True, **desk.portfolio_heat()}
+                return {"ok": True, **base, **desk.portfolio_heat()}
             if action == "kelly":
-                return desk.kelly_fraction()
+                return {"ok": True, **base, **desk.kelly_fraction()}
             # stats (default)
             s = desk.stats()
-            return {"ok": True, "text": desk.render_stats(), **s}
+            return {"ok": True, "text": desk.render_stats(), **s,
+                    **base}
         except DeskError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, **base, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"trade failed: {exc}"}
+            return {"ok": False, **base, "error": f"trade failed: {exc}"}
+
+
+def _trade_desk_for_tool(context: Any, store: Any) -> Any:
+    """Build the chat-mode desk for ``finance_trade``.
+
+    The connector comes from the context when present, else the vault
+    (same seam as the chat desk). Raises when no connector is
+    available — the caller turns that into the tool's error result."""
+    from .trading_desk import TradingDesk
+    connector = getattr(context, "exness", None)
+    if connector is None:
+        from ..accounts.vault import open_vault
+        from ..connectors.exness import ExnessConnector
+        vault = open_vault(getattr(context, "db", None),
+                           context=context, actor="finance")
+        connector = ExnessConnector(vault=vault)
+    if connector is None:
+        raise RuntimeError("no Exness connector available")
+    return TradingDesk(connector, mode=store.desk_mode(),
+                       settings=getattr(context, "settings", None))
 
 
 __all__ = [

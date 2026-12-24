@@ -320,31 +320,69 @@ def _fmt_day_pnl(out: dict[str, Any]) -> str:
     return f"{day:+.2f}" if isinstance(day, (int, float)) else "unknown"
 
 
+def _acct_marker(out: dict[str, Any]) -> str:
+    """Mode + account + demo/real marker for an exness result.
+
+    Empty when the result carries no account identity (older callers);
+    ``unknown`` when the kind was never verified — never claimed.
+    A live fill and a paper fill must never render identically."""
+    mode = out.get("mode")
+    aid = out.get("account_id")
+    kind = out.get("account_kind")
+    if not mode and not aid and not kind:
+        return ""
+    mark = {"demo": "DEMO account",
+            "real": "REAL account — real money",
+            "unknown": "account kind unknown"}.get(
+                str(kind or ""), str(kind or "account kind unknown"))
+    bits = []
+    if mode:
+        bits.append(f"mode={mode}")
+    bits.append(f"account {aid or '?'}")
+    bits.append(mark)
+    return " [" + " · ".join(bits) + "]"
+
+
 def _render_exness(action: str, out: dict[str, Any]) -> str:
     """One-line-ish human rendering per exness action."""
     if action == "snapshot":
         n = len(out.get("positions") or [])
         return (f"balance={out.get('balance')} equity={out.get('equity')} "
-                f"{out.get('currency')} · {n} open position(s)")
+                f"{out.get('currency')} · {n} open position(s)"
+                f"{_acct_marker(out)}")
     if action == "positions":
         poss = out.get("positions") or []
         if not poss:
-            return "no open positions"
+            return "no open positions" + _acct_marker(out)
         return "\n".join(
             f"  {p.get('id')} {p.get('side')} {p.get('volume')} "
             f"{p.get('instrument')} @ {p.get('entry')}"
-            for p in poss)
+            for p in poss) + _acct_marker(out)
     if action == "size":
         return (f"{out.get('instrument')}: volume={out.get('volume')} "
                 f"(risk {out.get('actual_risk')} = "
-                f"{out.get('actual_risk_pct')}%)")
+                f"{out.get('actual_risk_pct')}%){_acct_marker(out)}")
     if action == "open":
-        return (f"opened {out.get('position_id', '')} "
+        # Live opens carry no top-level position_id: the connector's
+        # response holds the position/operation id and fill price.
+        resp = out.get("response") or {}
+        pid = (out.get("position_id") or resp.get("position_id")
+               or resp.get("operation_id") or "?")
+        entry = (out.get("entry") or resp.get("price")
+                 or resp.get("entry") or "?")
+        return (f"opened {pid} "
                 f"{out.get('side')} {out.get('volume')} "
-                f"{out.get('instrument')} @ {out.get('entry')}")
+                f"{out.get('instrument')} @ {entry}"
+                f"{_acct_marker(out)}")
     if action == "close":
+        # Live closes carry no pnl/reason in the result — the connector
+        # reports the close, not the fill economics.
+        if out.get("pnl") is None and out.get("reason") is None:
+            return (f"closed {out.get('position_id')}"
+                    f"{_acct_marker(out)}")
         return (f"closed {out.get('position_id')}: "
-                f"pnl={out.get('pnl', 0):+.2f} ({out.get('reason')})")
+                f"pnl={out.get('pnl', 0):+.2f} ({out.get('reason')})"
+                f"{_acct_marker(out)}")
     if action == "mark":
         closes = out.get("closes") or []
         lines = [f"marked — {out.get('open')} still open"]
@@ -356,7 +394,7 @@ def _render_exness(action: str, out: dict[str, Any]) -> str:
         return (f"trades={out.get('total_trades')} "
                 f"win_rate={out.get('win_rate', 0):.0%} "
                 f"realized_pnl={out.get('realized_pnl', 0):+.2f} "
-                f"daily_pnl={_fmt_day_pnl(out)}")
+                f"daily_pnl={_fmt_day_pnl(out)}{_acct_marker(out)}")
     if action == "journal":
         entries = out.get("entries") or []
         if not entries:
@@ -366,7 +404,8 @@ def _render_exness(action: str, out: dict[str, Any]) -> str:
             f"{e.get('side', '')} pnl={e.get('pnl', '')}"
             for e in entries)
     if action == "unlock":
-        return f"live unlocked: {out.get('note', '')}"
+        return (f"live unlocked: {out.get('note', '')}"
+                f"{_acct_marker(out)}")
     if action == "risk":
         pol = out.get("policy") or {}
         return ("risk policy: "
@@ -375,5 +414,5 @@ def _render_exness(action: str, out: dict[str, Any]) -> str:
                 f"daily loss kill at {pol.get('max_daily_loss_pct')}%, "
                 f"SL required={pol.get('require_stop_loss')}, "
                 f"live_unlocked={pol.get('live_unlocked')} · "
-                f"daily pnl={_fmt_day_pnl(out)}")
+                f"daily pnl={_fmt_day_pnl(out)}{_acct_marker(out)}")
     return str(out)

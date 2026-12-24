@@ -177,6 +177,61 @@ def _journal_path(settings: Any = None) -> Path:
     return Path(budgets_path).parent / "trading_journal.jsonl"
 
 
+#: Pinned account-details fields that say demo/real — the ONLY fields
+#: demo detection reads. Exness account configuration
+#: (``GET /v1/configuration/accounts/{id}/account``) carries
+#: ``settings.trade_mode`` = ``"demo"`` | ``"real"`` (also accepted
+#: flat at the top level); some connectors expose a boolean
+#: ``demo`` / ``is_demo`` flag instead. Anything else — a server
+#: label, a nickname, any other field containing the word "demo" —
+#: is NOT demo evidence. Unknown/absent field = NOT demo (fail closed).
+#: The real payload's field set still needs one read-only check against
+#: the owner's live Exness account; until then, fail-closed is the safe
+#: direction (a live account is never granted the demo exemption).
+_DEMO_TRADE_MODE_VALUE = "demo"
+
+
+def _details_are_demo(details: Any) -> bool:
+    """Structured demo check on one account-details payload.
+
+    Exact match on a dedicated account-type field only — never a
+    substring over the payload. Returns False for anything else
+    (non-dict, missing field, unknown value, wrong type)."""
+    if not isinstance(details, dict):
+        return False
+    containers: list[Any] = [details]
+    settings = details.get("settings")
+    if isinstance(settings, dict):
+        containers.append(settings)
+    for container in containers:
+        mode = container.get("trade_mode")
+        if isinstance(mode, str) and mode.strip().lower() == _DEMO_TRADE_MODE_VALUE:
+            return True
+        if container.get("demo") is True or container.get("is_demo") is True:
+            return True
+    return False
+
+
+def _cheap_account_id(connector: Any) -> str | None:
+    """The connector's account id without a network call, or None.
+
+    Only a local ``account_id()`` accessor is consulted (the Exness
+    connector reads it from the vault credential). Connectors without
+    one report no id rather than paying for an account-details fetch
+    on every desk construction."""
+    try:
+        getter = getattr(connector, "account_id", None)
+        if callable(getter):
+            value = getter()
+        elif isinstance(getter, str):
+            value = getter
+        else:
+            return None
+    except Exception:  # noqa: BLE001 - display-only, fail to unknown
+        return None
+    return str(value).strip() or None
+
+
 def _desk_state_path(settings: Any = None) -> Path:
     _, budgets_path = finance_paths(settings)
     return Path(budgets_path).parent / "trading_desk.json"
@@ -207,6 +262,7 @@ class TradingDesk:
         self.connector = connector
         self.policy = policy or RiskPolicy()
         self.mode = mode
+        self._account_id = _cheap_account_id(connector)
         self.journal_path = (Path(journal_path) if journal_path
                              else _journal_path(settings))
         self.state_path = (Path(state_path) if state_path
@@ -252,6 +308,8 @@ class TradingDesk:
         # fdatasynced. The old buffered text append interleaved
         # across processes and merged into crash-partial lines.
         rec = {"ts": self._now(), "event": event, "mode": self.mode,
+               **({"account_id": self._account_id}
+                  if self._account_id else {}),
                **fields}
         _append_record(self.journal_path, rec)
 
@@ -760,16 +818,51 @@ class TradingDesk:
     # ── live trading (demo-first, confirmation-gated) ──────────────
 
     def _is_demo_account(self) -> bool:
-        """Best-effort demo detection from the account details/settings."""
+        """Structured demo detection from the account details.
+
+        Reads ONLY the pinned account-type fields (see
+        :func:`_details_are_demo`): ``settings.trade_mode`` /
+        ``trade_mode`` exactly ``"demo"``, or a boolean ``demo`` /
+        ``is_demo`` flag. A live account whose server or label happens
+        to contain the word "Demo" is NOT demo — the old substring
+        match over the whole payload granted it the demo exemption.
+        Any failure (connector down, unreadable payload, unknown
+        field) returns False: fail closed, the unlock is required."""
         try:
             details = self.connector.get_account_details()
         except Exception:  # noqa: BLE001
             return False
-        blob = json.dumps(details).lower()
-        return "demo" in blob
+        return _details_are_demo(details)
+
+    def account_info(self) -> dict[str, Any]:
+        """Mode + account identity for cards and order confirmations.
+
+        Best-effort, never raises: ``account_id`` (None when the
+        connector exposes none), ``demo`` (True/False, None when the
+        details could not be read), and ``kind`` (``"demo"`` | ``"real"``
+        | ``"unknown"``). ``"unknown"`` — not ``"real"`` — is the
+        answer when the details are unreadable, so no surface ever
+        claims a kind it did not verify."""
+        demo: bool | None
+        try:
+            details = self.connector.get_account_details()
+        except Exception:  # noqa: BLE001 - display-only, fail to unknown
+            demo = None
+        else:
+            demo = _details_are_demo(details)
+        kind = ("demo" if demo is True else
+                "real" if demo is False else "unknown")
+        return {"account_id": self._account_id, "demo": demo,
+                "kind": kind, "mode": self.mode}
 
     def unlock_live(self, confirm: str = "") -> dict[str, Any]:
-        """Enable live money on a NON-demo account. Explicit by design."""
+        """Enable live money on a NON-demo account. Explicit by design.
+
+        The phrase is checked first, even for demo accounts; a verified
+        demo account (structured ``trade_mode == "demo"`` check) then
+        needs no unlock, while any other account gets
+        ``live_unlocked`` persisted. Every order still needs its own
+        explicit confirmation at call time."""
         if (confirm or "").strip().lower() not in (
                 "i understand the risks", "i understand"):
             raise DeskError(
@@ -1067,8 +1160,11 @@ class TradingDesk:
         from .style import current_theme, sparkline
         th = current_theme(theme)
         s = self.stats()
-        lines = [th.paint(f"📈 trading desk — {s['mode']} · "
-                          f"{s['total_trades']} closed trades", th.bold)]
+        header = (f"📈 trading desk — {s['mode']} · "
+                  f"{s['total_trades']} closed trades")
+        if self._account_id:
+            header += f" · account {self._account_id}"
+        lines = [th.paint(header, th.bold)]
         if not s["total_trades"]:
             return "\n".join(lines + ["  no closed trades yet."])
         wr_color = th.good if s["win_rate"] >= 0.5 else th.warn

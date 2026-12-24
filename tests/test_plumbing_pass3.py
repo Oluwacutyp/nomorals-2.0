@@ -280,7 +280,8 @@ class _FlakyConnector:
                 "account_state": {"equity": 10000.0}}
 
     def get_account_details(self):
-        return {"account": "demo"}
+        # Structured shape, mirroring the real Exness account payload.
+        return {"settings": {"trade_mode": "demo"}}
 
 
 class _GoodDeskConnector:
@@ -289,7 +290,8 @@ class _GoodDeskConnector:
                 "account_state": {"equity": 10000.0}}
 
     def get_account_details(self):
-        return {"account": "demo"}
+        # Structured shape, mirroring the real Exness account payload.
+        return {"settings": {"trade_mode": "demo"}}
 
 
 def _live_desk(tmp_path, connector, name):

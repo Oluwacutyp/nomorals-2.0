@@ -297,6 +297,7 @@ function New-EnvFile {
 # -- Trading (GoldenSwing lives in its own repo; Devon never trades live) --
 # NM_TRADING_ENABLED=0
 # NM_TRADING_MODE=paper
+# NM_TRADING_MODE_SOURCE=file
 # NM_TRADING_ALLOW_LIVE=0
 
 # -- Partner / owner --------------------------------------------------------

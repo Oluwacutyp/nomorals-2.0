@@ -794,13 +794,21 @@ def control_subscriptions(tail: str, context: Any) -> str:
 # ── /trade ───────────────────────────────────────────────────────────────
 
 _TRADE_USAGE = ("usage:\n"
+                "  /trade mode                — show demo/live mode + gates\n"
+                "  /trade mode demo           — switch to demo (paper sim, always safe)\n"
+                "  /trade mode live \"I understand the risks\"  — switch to live\n"
+                "  /trade live | /trade demo  — shorthand for the above\n"
                 "  /trade size XAUUSD <entry> <stop> [risk%]  — position size\n"
-                "  /trade open XAUUSD buy 0.5 --sl 2600 --tp 2700\n"
-                "  /trade close <position_id>\n"
+                "  /trade open XAUUSD buy 0.5 --sl 2600 --tp 2700 [--confirm]\n"
+                "  /trade close <position_id> [--confirm]\n"
                 "  /trade positions\n"
                 "  /trade stats   (win rate, profit factor, expectancy…)\n"
                 "  /trade heat    (portfolio heat vs 6%)\n"
                 "  /trade kelly   (Kelly sizing from your journal)\n"
+                "  ── live gates (every live order needs ALL of them) ──\n"
+                "  mode live + the unlock phrase + live enabled in config\n"
+                "  (NM_TRADING_ALLOW_LIVE=1) + --confirm on the order.\n"
+                "  Demo mode is paper simulation — no broker order is placed.\n"
                 "  ── TA brain (paper/research, never executes) ──\n"
                 "  /trade analyze BTC/USDT [1h]  — regime + committee brief\n"
                 "  /trade backtest BTC/USDT [default]  — backtest + evidence\n"
@@ -817,8 +825,146 @@ _TRADE_USAGE = ("usage:\n"
                 "  /trade status  — feeds, live gates, paper vs live")
 
 
+def _mode_store(context: Any) -> Any:
+    from .trading_mode import TradingModeStore
+    return TradingModeStore(getattr(context, "settings", None))
+
+
+def _account_line(desk: Any) -> str:
+    """One-line mode + account identity for cards and confirmations.
+
+    Best-effort, never raises: the account kind is ``unknown`` (not
+    ``real``) when the details could not be read, and the mode is
+    ``unknown`` when the desk does not carry one (test doubles)."""
+    from .trading_mode import desk_mode_to_chat_mode
+    mode = getattr(desk, "mode", None)
+    chat = (desk_mode_to_chat_mode(mode) if isinstance(mode, str)
+            else "unknown")
+    try:
+        info = desk.account_info()
+    except Exception:  # noqa: BLE001 - display-only, fail to unknown
+        return f"mode: {chat} · account: unknown"
+    aid = (info or {}).get("account_id") or "?"
+    kind = (info or {}).get("kind") or "unknown"
+    mark = {"demo": "DEMO account",
+            "real": "REAL account — real money",
+            "unknown": "account kind unknown"}.get(kind, kind)
+    return f"mode: {chat} · account {aid} · {mark}"
+
+
+def _mode_card(context: Any) -> str:
+    """`/trade mode` — current mode, source, account, and the gates."""
+    from .trading_mode import LIVE_PHRASE
+    store = _mode_store(context)
+    desc = store.describe()
+    lines = [
+        f"trading mode: {desc['mode']} "
+        f"(desk: {desc['desk_mode']}, source: {desc['source']})",
+        f"live enabled in config: {desc['live_enabled']}",
+    ]
+    try:
+        desk = _trade_desk(context)
+        lines.append(_account_line(desk))
+        lines.append(
+            f"live unlocked on this desk: {desk.policy.live_unlocked}")
+    except Exception as exc:  # noqa: BLE001 - card still answers
+        lines.append(f"account: unreachable ({exc})")
+    if desc["mode"] == "demo":
+        lines.append("demo = paper simulation — no broker order is placed.")
+        lines.append(
+            f"to go live: /trade mode live \"{LIVE_PHRASE}\" "
+            "(also needs NM_TRADING_ALLOW_LIVE=1 unless the account "
+            "is a verified demo account)")
+    else:
+        lines.append(
+            "LIVE — orders move real money; every order needs --confirm.")
+        lines.append("to go back: /trade mode demo (no confirmation needed)")
+    return "\n".join(lines)
+
+
+def _journal_flip(context: Any, previous: str, mode: str) -> None:
+    """Record a mode flip in the trading journal (best-effort)."""
+    try:
+        desk = _trade_desk(context)
+        desk._journal("mode_flip", previous=previous, by="chat")
+    except Exception:  # noqa: BLE001 - the flip itself already landed
+        pass
+
+
+def _flip_mode(context: Any, target: str, phrase: str) -> str:
+    """Flip the persistent trading mode from chat.
+
+    Demo always works, no confirmation needed. Live goes through the
+    EXISTING explicit confirmation: the unlock phrase (validated by
+    ``TradingDesk.unlock_live``) plus ``live_enabled`` in config for
+    non-demo accounts — a flip without them is refused loudly, with
+    the exact step still needed. Nothing here weakens any gate: the
+    flip only changes which desk ``_trade_desk`` builds; every live
+    order still needs its own --confirm."""
+    from .trading_desk import DeskError
+    from .trading_mode import LIVE_PHRASE
+    settings = getattr(context, "settings", None)
+    store = _mode_store(context)
+    target = (target or "").strip().lower()
+    if target not in ("demo", "live"):
+        return "mode must be demo|live.\n" + _TRADE_USAGE
+    if store.source == "config":
+        return ("trading mode is config-managed "
+                "(NM_TRADING_MODE_SOURCE=config) — chat cannot flip it. "
+                "Change NM_TRADING_MODE=paper|live "
+                "(settings.trading.mode) instead; live orders still need "
+                "the unlock phrase + live_enabled + --confirm per order.")
+    current = store.read()
+    if target == current:
+        return f"already in {target} mode.\n" + _mode_card(context)
+    if target == "demo":
+        store.write("demo", by="chat:/trade mode demo")
+        _journal_flip(context, current, "demo")
+        return ("mode is now demo — paper simulation, no broker order "
+                "is placed.\n" + _mode_card(context))
+    # target == "live": the existing explicit confirmation.
+    phrase = (phrase or "").strip().strip("\"'")
+    if not phrase:
+        return ("LIVE IS NOT FLIPPED — the flip to live needs the explicit "
+                "confirmation phrase. Run:\n"
+                f"  /trade mode live \"{LIVE_PHRASE}\"\n"
+                "Live also needs live enabled in config "
+                "(NM_TRADING_ALLOW_LIVE=1, unless the account is a "
+                "verified demo account); every live order then still "
+                "needs --confirm.")
+    try:
+        desk = _trade_desk(context)
+    except Exception as exc:
+        return (f"couldn't reach the trading desk to verify the account: "
+                f"{exc} — refusing the flip to live (fail closed).")
+    live_enabled = bool(getattr(
+        getattr(settings, "trading", None), "live_enabled", False))
+    try:
+        is_demo = desk._is_demo_account()
+    except Exception:  # noqa: BLE001 - fail closed, not demo
+        is_demo = False
+    if not live_enabled and not is_demo:
+        return ("LIVE IS NOT FLIPPED — live trading is disabled in config. "
+                "Set NM_TRADING_ALLOW_LIVE=1 "
+                "(settings.trading.live_enabled) first, then run:\n"
+                f"  /trade mode live \"{LIVE_PHRASE}\"\n"
+                "(Demo accounts are exempt from the config gate; this "
+                "account is not a verified demo account.)")
+    try:
+        unlocked = desk.unlock_live(phrase)
+    except DeskError as exc:
+        return (f"LIVE IS NOT FLIPPED — {exc}\nRun:\n"
+                f"  /trade mode live \"{LIVE_PHRASE}\"")
+    store.write("live", by="chat:/trade mode live")
+    _journal_flip(context, current, "live")
+    note = str((unlocked or {}).get("note") or "")
+    return ("mode is now LIVE — real orders through the desk. "
+            f"{note}\n" + _mode_card(context))
+
+
 def _trade_desk(context: Any) -> Any:
     from .trading_desk import TradingDesk
+    from .trading_mode import TradingModeStore
     connector = getattr(context, "exness", None)
     if connector is None:
         from ..connectors.exness import ExnessConnector
@@ -829,8 +975,12 @@ def _trade_desk(context: Any) -> Any:
         except VaultLockedError as exc:
             raise RuntimeError(str(exc)) from exc
         connector = ExnessConnector(vault=vault)
-    return TradingDesk(connector, mode="paper",
-                       settings=getattr(context, "settings", None))
+    settings = getattr(context, "settings", None)
+    # The mode is the persistent chat-visible state (demo by default),
+    # never a hardcoded "paper" — see nomorals/finance/trading_mode.py.
+    mode = TradingModeStore(settings).desk_mode()
+    return TradingDesk(connector, mode=mode,
+                       settings=settings)
 
 
 def _trade_ta(verb: str, args: list[str], context: Any) -> str:
@@ -941,12 +1091,24 @@ def _trade_ta(verb: str, args: list[str], context: Any) -> str:
 
 
 def control_trade(tail: str, context: Any) -> str:
-    """/trade … — the trading desk's chat surface (paper by default)."""
+    """/trade … — the trading desk's chat surface.
+
+    The mode comes from the persistent trading-mode state (demo by
+    default, flipped with ``/trade mode live|demo``): demo runs the
+    paper simulator, live runs the live-mode desk behind the existing
+    gates (unlock phrase + live_enabled + --confirm per order)."""
     from .trading_desk import DeskError, size_position
 
     parts = (tail or "").split()
     if not parts:
-        return _TRADE_USAGE
+        lines = [_TRADE_USAGE]
+        try:
+            desk = _trade_desk(context)
+            lines.append(_account_line(desk))
+        except Exception:  # noqa: BLE001 - usage still answers
+            lines.append(f"mode: {_mode_store(context).read()} · "
+                         "account: unreachable")
+        return "\n".join(lines)
     verb = parts[0].lower()
     # ── TA brain verbs: delegate to nomorals.tools.ta (paper/research,
     # never executes). These run before the desk is built — they need no
@@ -954,17 +1116,42 @@ def control_trade(tail: str, context: Any) -> str:
     if verb in ("analyze", "backtest", "signal", "indicators", "risk",
                 "lessons", "meta", "evidence", "status"):
         return _trade_ta(verb, parts[1:], context)
+    # ── Mode verbs: show/flip the persistent trading mode. The flip
+    # to live goes through the existing explicit confirmation
+    # (unlock phrase + live_enabled); the flip to demo always works.
+    # Both spellings are supported: `/trade mode live|demo` and the
+    # `/trade live` / `/trade demo` shorthand.
+    if verb == "mode":
+        if len(parts) < 2:
+            return _mode_card(context)
+        return _flip_mode(context, parts[1], " ".join(parts[2:]))
+    if verb in ("live", "demo"):
+        return _flip_mode(context, verb, " ".join(parts[1:]))
     try:
         desk = _trade_desk(context)
     except Exception as exc:
         return f"couldn't reach the trading desk: {exc}"
     try:
         if verb == "stats":
-            return desk.render_stats()
+            return desk.render_stats() + "\n" + _account_line(desk)
         if verb == "positions":
+            if _mode_store(context).read() == "live":
+                snap = desk.account()
+                poss = snap.get("positions") or []
+                if not poss:
+                    return ("no open live positions.\n"
+                            + _account_line(desk))
+                lines = ["live positions (REAL money):"]
+                for p in poss:
+                    lines.append(
+                        f"  • {p.get('id')} {p.get('side')} "
+                        f"{p.get('volume')} {p.get('instrument')} @ "
+                        f"{p.get('entry')}")
+                lines.append(_account_line(desk))
+                return "\n".join(lines)
             poss = desk.paper_positions()
             if not poss:
-                return "no open paper positions."
+                return "no open paper positions.\n" + _account_line(desk)
             lines = ["paper positions:"]
             for p in poss:
                 lines.append(
@@ -972,6 +1159,7 @@ def control_trade(tail: str, context: Any) -> str:
                     f"{p.entry} (SL {p.stop_loss or '—'}, "
                     f"TP {p.take_profit or '—'}, "
                     f"risk {p.risk_amount:.2f})")
+            lines.append(_account_line(desk))
             return "\n".join(lines)
         if verb == "heat":
             h = desk.portfolio_heat()
@@ -1009,22 +1197,58 @@ def control_trade(tail: str, context: Any) -> str:
             instrument, side, volume = parts[1].upper(), parts[2].lower(), \
                 float(parts[3])
             sl = tp = None
+            confirm = False
             for i, p in enumerate(parts):
                 if p == "--sl" and i + 1 < len(parts):
                     sl = float(parts[i + 1])
                 if p == "--tp" and i + 1 < len(parts):
                     tp = float(parts[i + 1])
+                if p == "--confirm":
+                    confirm = True
+            if _mode_store(context).read() == "live":
+                if not confirm:
+                    retry = (f"/trade open {instrument} {side} {volume}"
+                             + (f" --sl {sl}" if sl is not None else "")
+                             + (f" --tp {tp}" if tp is not None else "")
+                             + " --confirm")
+                    return ("LIVE ORDER NOT PLACED — a live order needs "
+                            "--confirm. Check the instrument, side, volume, "
+                            "SL and TP, then run:\n  " + retry)
+                result = desk.live_open(
+                    instrument, side, volume, stop_loss=sl, take_profit=tp,
+                    confirmed=True, db=getattr(context, "db", None),
+                    context=context)
+                resp = result.get("response") or {}
+                pid = (resp.get("position_id")
+                       or resp.get("operation_id") or "?")
+                entry = resp.get("price") or resp.get("entry") or "?"
+                return (f"LIVE opened: {pid} {side} {volume} "
+                        f"{instrument} @ {entry} "
+                        f"(SL {sl or '—'}, TP {tp or '—'})\n"
+                        + _account_line(desk))
             pos = desk.paper_open(instrument, side, volume,
                                   stop_loss=sl, take_profit=tp)
             return (f"paper opened: {pos.id} {side} {volume} "
                     f"{instrument} @ {pos.entry} "
-                    f"(SL {sl or '—'}, TP {tp or '—'})")
+                    f"(SL {sl or '—'}, TP {tp or '—'})\n"
+                    + _account_line(desk))
         if verb == "close" and len(parts) >= 2:
+            if _mode_store(context).read() == "live":
+                if "--confirm" not in parts:
+                    return ("LIVE CLOSE NOT PLACED — a live close needs "
+                            "--confirm. Run:\n"
+                            f"  /trade close {parts[1]} --confirm")
+                desk.live_close(parts[1], confirmed=True,
+                                db=getattr(context, "db", None),
+                                context=context)
+                return (f"live closed {parts[1]}\n"
+                        + _account_line(desk))
             closed = desk.paper_close(parts[1])
             r = (f" ({closed['r_multiple']:+.2f}R)"
                  if closed.get("r_multiple") is not None else "")
             return (f"closed {closed['position_id']}: "
-                    f"{closed['pnl']:+.2f}{r} — {closed['reason']}")
+                    f"{closed['pnl']:+.2f}{r} — {closed['reason']}\n"
+                    + _account_line(desk))
     except DeskError as exc:
         return f"desk refused: {exc}"
     except (ValueError, IndexError):

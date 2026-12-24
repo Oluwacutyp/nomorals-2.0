@@ -195,8 +195,13 @@ class _FakeDesk:
     """Stands in for TradingDesk: the handler's verb routing runs for real."""
 
     def __init__(self) -> None:
+        self.mode = "paper"
         self.policy = SimpleNamespace(max_risk_pct_per_trade=1.0)
         self.positions: list[Any] = []
+
+    def account_info(self) -> dict[str, Any]:
+        return {"account_id": "EX123", "demo": True,
+                "kind": "demo", "mode": self.mode}
 
     def render_stats(self) -> str:
         return "paper stats here"
@@ -253,7 +258,9 @@ def test_trade_stats_positions_heat_kelly(tmp_path: Path) -> None:
     desk = _FakeDesk()
     with mock.patch("nomorals.finance.commands._trade_desk",
                     return_value=desk):
-        assert control_trade("stats", _ctx(tmp_path)) == "paper stats here"
+        stats = control_trade("stats", _ctx(tmp_path))
+        assert stats.startswith("paper stats here")
+        assert "mode: demo · account EX123 · DEMO account" in stats
         assert "no open paper positions" in \
             control_trade("positions", _ctx(tmp_path))
         heat = control_trade("heat", _ctx(tmp_path))

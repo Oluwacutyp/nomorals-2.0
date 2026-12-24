@@ -228,6 +228,8 @@
 # Config key read by Devon code.
 # NM_TRADING_MODE=
 # Config key read by Devon code.
+# NM_TRADING_MODE_SOURCE=file
+# Config key read by Devon code.
 # NM_TRADING_ALLOW_LIVE=
 # Config key read by Devon code.
 # NM_VOICE_STT_MODEL=

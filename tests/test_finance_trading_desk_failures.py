@@ -21,7 +21,11 @@ All three are held as exclusions:
      fail-CLOSED direction (live_open and the settings gate lose the
      demo exemption and refuse); in ``unlock_live`` the flag it sets
      is still fenced by the connector's own confirmation gate and
-     ``settings.trading.live_enabled``.
+     ``settings.trading.live_enabled``. CONVERTED by the Golden Swing
+     Focus 1 fix: the check is now structured (``settings.trade_mode``
+     exactly ``"demo"``, or a boolean ``demo``/``is_demo`` flag) —
+     a payload that merely contains the word "demo" (server label,
+     nickname) is NOT demo; the pins below assert both directions.
 """
 
 from __future__ import annotations
@@ -43,7 +47,9 @@ class _RaisingConnector:
 
 class _GoodConnector:
     def __init__(self, details=None, positions=None):
-        self.details = details if details is not None else {"account": "demo"}
+        # Structured shape, mirroring the real Exness account payload.
+        self.details = details if details is not None else {
+            "settings": {"trade_mode": "demo"}}
         self._positions = positions if positions is not None else []
 
     def get_snapshot(self):
@@ -119,12 +125,22 @@ def test_621_connector_crash_returns_false(tmp_path):
 
 
 def test_621_demo_details_return_true(tmp_path):
-    conn = _GoodConnector(details={"account": "Exness demo account"})
+    conn = _GoodConnector(details={"settings": {"trade_mode": "demo"}})
     desk = _desk(tmp_path, conn, "live", "g")
     assert desk._is_demo_account() is True
 
 
+def test_621_demo_label_without_trade_mode_is_not_demo(tmp_path):
+    # The old substring match granted the demo exemption to any payload
+    # containing the word "demo" — a live account labelled "demo" was
+    # treated as demo. The structured check reads only the pinned
+    # trade_mode field, so a bare label is NOT demo.
+    conn = _GoodConnector(details={"account": "Exness demo account"})
+    desk = _desk(tmp_path, conn, "live", "g2")
+    assert desk._is_demo_account() is False
+
+
 def test_621_non_demo_details_return_false(tmp_path):
-    conn = _GoodConnector(details={"account": "real mt5"})
+    conn = _GoodConnector(details={"settings": {"trade_mode": "real"}})
     desk = _desk(tmp_path, conn, "live", "h")
     assert desk._is_demo_account() is False

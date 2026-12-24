@@ -597,6 +597,24 @@ def _fmt_desk_error(exc: Exception) -> dict[str, Any]:
     return out
 
 
+def _desk_account(desk: Any) -> dict[str, Any]:
+    """Mode + account identity for an exness desk result.
+
+    Best-effort, never raises: desks without ``account_info`` (older
+    test doubles) report the account as unknown rather than failing
+    the action. ``account_kind`` is ``"demo"`` | ``"real"`` |
+    ``"unknown"`` — never claimed without verification."""
+    info = getattr(desk, "account_info", None)
+    if not callable(info):
+        return {"account_id": None, "account_kind": "unknown"}
+    try:
+        got = info() or {}
+    except Exception:  # noqa: BLE001 - display-only, fail to unknown
+        return {"account_id": None, "account_kind": "unknown"}
+    return {"account_id": got.get("account_id"),
+            "account_kind": got.get("kind") or "unknown"}
+
+
 def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
     """Exness desk actions. Paper-first; live is confirmation-gated."""
     from ..finance.trading_desk import DeskError, size_position
@@ -612,6 +630,10 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
         desk = _exness_desk(context, mode=mode)
     except Exception as exc:
         return _fmt_desk_error(exc)
+    # Account identity rides every result below, so a fill can never
+    # be mistaken for another account's (or another mode's) — see
+    # _render_exness in cmdline/commands/trade.py.
+    acct = _desk_account(desk)
     # Gate 1 of this module's live contract applies to the desk too:
     # settings.trading.live_enabled must be true before real money can
     # move — the desk's own unlock does not override it (the CCXT
@@ -642,7 +664,7 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
         if action == "exness_snapshot":
             snap = desk.account()
             state = snap.get("account_state") or {}
-            return {"ok": True, "mode": mode,
+            return {**acct, "ok": True, "mode": mode,
                     "balance": state.get("balance"),
                     "equity": state.get("equity"),
                     "currency": state.get("currency"),
@@ -650,13 +672,13 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
                     "orders": snap.get("orders") or []}
         if action == "exness_positions":
             if mode == "paper":
-                return {"ok": True, "mode": mode, "positions": [
+                return {**acct, "ok": True, "mode": mode, "positions": [
                     {"id": p.id, "instrument": p.instrument, "side": p.side,
                      "volume": p.volume, "entry": p.entry,
                      "stop_loss": p.stop_loss, "take_profit": p.take_profit}
                     for p in desk.paper_positions()]}
             snap = desk.account()
-            return {"ok": True, "mode": mode,
+            return {**acct, "ok": True, "mode": mode,
                     "positions": snap.get("positions") or []}
         if action == "exness_size":
             # Position sizing from real contract specs — never guessed.
@@ -683,7 +705,7 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
                 volume_min=float(cond.get("volume_min") or 0.01),
                 volume_max=float(cond.get("volume_max") or 100.0),
                 volume_step=float(cond.get("volume_step") or 0.01))
-            return {"ok": True, "instrument": instrument.upper(),
+            return {**acct, "ok": True, "instrument": instrument.upper(),
                     "equity": equity, **out}
         if action == "exness_open":
             instrument = str(kw.get("symbol") or kw.get("instrument") or "")
@@ -698,7 +720,7 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
                     entry=_num("entry"),
                     stop_loss=_num("stop_loss"),
                     take_profit=_num("take_profit"))
-                return {"ok": True, "mode": "paper",
+                return {**acct, "ok": True, "mode": "paper",
                         "position_id": pos.id, "instrument": pos.instrument,
                         "side": pos.side, "volume": pos.volume,
                         "entry": pos.entry, "stop_loss": pos.stop_loss,
@@ -711,15 +733,16 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
                 comment=str(kw.get("comment") or ""),
                 confirmed=bool(kw.get("confirmed")),
                 db=getattr(context, "db", None), context=context)
-            return {"ok": True, "mode": "live", **result}
+            return {**acct, "ok": True, "mode": "live", **result}
         if action == "exness_close":
             pid = str(kw.get("position_id") or "")
             if not pid:
                 raise bridge.SentinelError("exness_close needs position_id")
             if mode == "paper":
-                return {"ok": True, "mode": "paper",
+                return {**acct, "ok": True, "mode": "paper",
                         **desk.paper_close(pid, exit_price=_num("exit_price"))}
-            return {"ok": True, "mode": "live",
+            return {**acct, "ok": True, "mode": "live",
+                    "position_id": pid,
                     **desk.live_close(
                         pid, confirmed=bool(kw.get("confirmed")),
                         db=getattr(context, "db", None), context=context)}
@@ -733,20 +756,20 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
                 raise bridge.SentinelError(
                     "exness_mark needs instrument and price")
             closes = desk.paper_mark(instrument, price)
-            return {"ok": True, "mode": "paper", "closes": closes,
+            return {**acct, "ok": True, "mode": "paper", "closes": closes,
                     "open": len(desk.paper_positions())}
         if action == "exness_stats":
             stats = desk.stats()
             stats["daily_pnl"] = desk.daily_pnl()
-            return {"ok": True, **stats}
+            return {**acct, "ok": True, **stats}
         if action == "exness_journal":
-            return {"ok": True,
+            return {**acct, "ok": True,
                     "entries": desk.journal(limit=int(kw.get("limit") or 20))}
         if action == "exness_unlock":
-            return {"ok": True, **desk.unlock_live(
+            return {**acct, "ok": True, **desk.unlock_live(
                 str(kw.get("confirm") or ""))}
         if action == "exness_risk":
-            return {"ok": True, "mode": mode,
+            return {**acct, "ok": True, "mode": mode,
                     "policy": desk.policy.to_dict(),
                     "daily_pnl": desk.daily_pnl()}
     except Exception as exc:  # noqa: BLE001 - desk/connector errors are results

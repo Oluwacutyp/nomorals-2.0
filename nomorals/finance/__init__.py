@@ -129,6 +129,18 @@ from .trading_desk import (
     size_position,
     expected_value_r,
 )
+from .trading_mode import (
+    CHAT_MODES,
+    DEFAULT_CHAT_MODE,
+    MODE_SOURCES,
+    DEFAULT_MODE_SOURCE,
+    LIVE_PHRASE,
+    TradingModeStore,
+    chat_mode_to_desk_mode,
+    desk_mode_to_chat_mode,
+    load_mode,
+    save_mode,
+)
 # feed_validation is deliberately NOT imported here: it is a
 # standalone organ (`python -m nomorals.finance.feed_validation`)
 # and importing it in the package init makes runpy warn/re-execute.
@@ -180,4 +192,9 @@ __all__ = [
     # trading desk
     "RiskPolicy", "PaperPosition", "DeskError", "TradingDesk",
     "size_position", "expected_value_r",
+    # trading mode state (Golden Swing demo<->live chat switch)
+    "CHAT_MODES", "DEFAULT_CHAT_MODE", "MODE_SOURCES",
+    "DEFAULT_MODE_SOURCE", "LIVE_PHRASE", "TradingModeStore",
+    "chat_mode_to_desk_mode", "desk_mode_to_chat_mode",
+    "load_mode", "save_mode",
 ]

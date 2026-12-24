@@ -51,8 +51,10 @@ class FakeConnector:
                 "positions": list(self.positions)}
 
     def get_account_details(self) -> dict[str, Any]:
-        return {"account": "demo trading account" if self.demo
-                else "real trading account"}
+        # Structured shape, mirroring the real Exness account payload:
+        # settings.trade_mode is "demo" | "real" — never a substring.
+        return {"settings": {"trade_mode": "demo" if self.demo
+                             else "real"}}
 
     def get_candles(self, instrument: str, timeframe: str = "H1",
                     count: int = 200) -> list[dict[str, Any]]:
