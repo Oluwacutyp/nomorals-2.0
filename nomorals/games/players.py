@@ -2114,7 +2114,7 @@ def render_full_profile(prof: "Profile", display_name: str = "",
         if rows:
             lines.append(_stat_block(
                 [(_dname(gname), val) for gname, val in rows]))
-    # next-action CTA + copyable commands (Septorch-style output)
+    # next-action CTA + copyable commands (living-world-style output)
     lines.append("")
     if to_go > 0:
         lines.append(f"🎯 {_number(f'{to_go:,}')} XP to level "

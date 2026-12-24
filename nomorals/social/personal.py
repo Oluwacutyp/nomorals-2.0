@@ -84,7 +84,7 @@ SAVED_MAX_BYTES = register_cap(
     what="most bytes in one account's saved-media store (0 = unlimited)",
     protective=True,
 )
-#: Days a saved status/view-once item is kept (Septorch's vault
+#: Days a saved status/view-once item is kept (Empire's vault
 #: keeps a week; the owner asked for the same window): the
 #: retention rule in _prune_account, alongside the count/bytes
 #: caps, which stay as a backstop.

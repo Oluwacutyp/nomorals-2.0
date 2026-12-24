@@ -1,4 +1,4 @@
-"""Chat surface for autonomous web-game farming (Lagos Life default).
+"""Chat surface for autonomous web-game farming (Life Sim default).
 
 Verbs: target | amount | slots | maxslots | cap | start | stop |
 status | provision.  Nothing else is configurable by design.
@@ -20,7 +20,7 @@ from ..core.logging_setup import get_logger
 from .runner import RunConfig, get_runner
 
 _log = get_logger(__name__)
-USAGE = """/webgame — autonomous web-game farming (Lagos Life default)
+USAGE = """/webgame — autonomous web-game farming (Life Sim default)
 
   /webgame target <handle>   who the bonus goes to (default death4all)
   /webgame amount <n>        bonus size (default 1,050,000)

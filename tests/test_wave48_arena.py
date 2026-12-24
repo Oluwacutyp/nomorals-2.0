@@ -1,4 +1,4 @@
-"""Wave 48 Septorch surpass batch: work/tax/transport/garage/
+"""Wave 48 Empire surpass batch: work/tax/transport/garage/
 promotion/quest buttons, global land sold-out/restock/auction,
 bulk shortfall math, collect/paytax/deposit, hidden world-first,
 fake Paystack pass checkout + numbered fallback, bunker/rob/gun/
@@ -9,10 +9,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from nomorals.arena.wave48_septorch import (
-    SeptorchError, SeptorchWorld, audit_septorch, bulk_quote,
+from nomorals.arena.empire import (
+    EmpireError, EmpireWorld, audit_empire, bulk_quote,
     catalog_entries, control_entries, format_big, parity_cells,
-    septorch_integrator_bundle)
+    empire_integrator_bundle)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 DAY = datetime(2026, 1, 5, 12, tzinfo=timezone.utc).timestamp()
@@ -22,7 +22,7 @@ PHONE = "+2348012345678"
 
 @pytest.fixture()
 def world():
-    w = SeptorchWorld()
+    w = EmpireWorld()
     w.grant(T, "ada", 5_000_000, name="Ada", op_id="g1", now=DAY)
     w.grant(T, "bola", 5_000_000, name="Bola", op_id="g2", now=DAY)
     return w
@@ -127,7 +127,7 @@ def test_bulk_shortfall_math_and_build(world):
     assert q["material_shortfall"] == {"cement": 50}
     assert q["affordable_qty"] == 58  # 50000//850, cement allows 75
     assert not q["can_afford_all"]
-    with pytest.raises(SeptorchError):
+    with pytest.raises(EmpireError):
         bulk_quote(unit_price=1, qty=0, balance=0)
     # Build: shortfall refusal, then partial execution.
     t = world._tenant(T)
@@ -184,7 +184,7 @@ def test_pass_fake_paystack_numbered_fallback(world):
                                    op_id="pf3", now=DAY)
     assert cancelled["status"] == "cancelled"
     assert world.balance(T, "bola")["pass"] == "free"
-    with pytest.raises(SeptorchError):
+    with pytest.raises(EmpireError):
         world.pass_checkout(T, "ada", "free", op_id="pc3", now=DAY)
 
 
@@ -281,7 +281,7 @@ def test_tenant_isolation_privacy_dispatch(world):
     assert world.balance(T2, "ada")["wallet"] == 777
     assert world.balance(T, "ada")["wallet"] != 777
     assert PHONE not in world.balance(T2, "ada")["name"]
-    r = world.dispatch(T, "ada", "arena:w48_work", op_id="dx1",
+    r = world.dispatch(T, "ada", "arena:empire_work", op_id="dx1",
                        now=DAY)
     assert r["ok"]
     numbered = world.dispatch(T, "ada", "1", op_id="dx2", now=DAY)
@@ -300,9 +300,9 @@ def test_integrator_surface(world):
         "wa-whatsmeow", "wa-cloud", "telegram", "numbered"}
     assert all(c["status"] == "works" for c in cells
                if c["surface"] == "numbered")
-    bundle = septorch_integrator_bundle()
+    bundle = empire_integrator_bundle()
     assert bundle["fake_payment"] is True
-    audit = audit_septorch(world)
+    audit = audit_empire(world)
     assert audit["conservation"]["ok"] and audit["fake_payment"]
     for surface in ("land", "auction", "hidden", "bunker",
                     "council", "rentinfo", "monopoly", "daytime"):

@@ -22775,7 +22775,7 @@ class RuntimeGroupMixin:
 
     def _amount_arg(self, tail, wallet: int) -> int | None:  # type: ignore[no-untyped-def]
         """Parse "<n>|all" against a live balance; None = all of
-        it (the Septorch grammar the owner reached for first)."""
+        it (the living-world grammar the owner reached for first)."""
         text = str(tail or "").strip().lower()
         if not text or text == "all":
             return None
@@ -25755,7 +25755,7 @@ class RuntimeGroupMixin:
         threshold = int(surface.store.settings(
             key).get("governance_threshold") or 0)
         # Governance binds ADMINS spending the country's money;
-        # the operator is sovereign (Septorch's owner posture)
+        # the operator is sovereign (Empire's owner posture)
         # and never deadlocks against his own threshold.
         if threshold and amount > threshold \
                 and not self._operator_or_false(message):

@@ -5,7 +5,10 @@ Run it with:  pytest tests/test_infrastructure.py
 
 Each suite runs in its own subprocess (isolated, same as running it
 standalone) and must exit 0. A failure names the suite file — run that
-file directly for the detail.
+file directly for the detail. Suites are independent, so they run
+concurrently (bounded workers; failure report stays in SUITES
+order) — serially this meta-suite alone ate a whole suite-campaign
+chunk budget and timed out unnamed (wave 49).
 """
 from __future__ import annotations
 
@@ -61,17 +64,53 @@ class TestInfrastructureMeta(unittest.TestCase):
         self.assertEqual(missing, [], f"meta-suite lists missing files: {missing}")
 
     def test_all_infrastructure_suites_pass(self):
+        from concurrent.futures import ThreadPoolExecutor
+
         here = os.path.dirname(os.path.abspath(__file__))
-        failures: list[str] = []
-        for name in SUITES:
-            proc = subprocess.run(
-                [sys.executable, "-m", "pytest",
-                 os.path.join(here, name), "-q", "-p", "no:warnings"],
-                capture_output=True, text=True, timeout=600)
+
+        def run_suite(name: str) -> str | None:
+            # Per-suite home: parallel suites sharing one NM_HOME
+            # contend on the same databases (closed/readonly DB
+            # failures) — isolation is what makes concurrency safe.
+            import tempfile
+
+            with tempfile.TemporaryDirectory(
+                    prefix="nm-infra-suite-") as td:
+                env = dict(os.environ)
+                env.update({
+                    "HOME": td,
+                    "NM_HOME": os.path.join(td, "nm"),
+                    "TMPDIR": td,
+                    "XDG_CACHE_HOME": os.path.join(td, "xdg-cache"),
+                    "XDG_CONFIG_HOME": os.path.join(td, "xdg-config"),
+                })
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, "-m", "pytest",
+                         os.path.join(here, name), "-q",
+                         "-p", "no:warnings"],
+                        capture_output=True, text=True, timeout=600,
+                        env=env)
+                except subprocess.TimeoutExpired:
+                    # A timed-out suite is a named failure, not a
+                    # crash that hides every other suite's result.
+                    return f"--- {name} (timeout after 600s) ---"
             if proc.returncode != 0:
                 tail = "\n".join(
-                    proc.stdout.splitlines()[-15:] + proc.stderr.splitlines()[-5:])
-                failures.append(f"--- {name} (exit {proc.returncode}) ---\n{tail}")
+                    proc.stdout.splitlines()[-15:]
+                    + proc.stderr.splitlines()[-5:])
+                return f"--- {name} (exit {proc.returncode}) ---\n{tail}"
+            return None
+
+        try:
+            workers = int(os.environ.get(
+                "NM_INFRA_SUITE_WORKERS", "4"))
+        except ValueError:
+            workers = 4
+        workers = max(1, min(workers, len(SUITES)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_suite, SUITES))
+        failures = [r for r in results if r is not None]
         self.assertEqual(failures, [],
                          "\n\n".join(failures) or "all suites passed")
 

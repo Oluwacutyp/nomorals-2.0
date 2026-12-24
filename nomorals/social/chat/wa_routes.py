@@ -114,6 +114,7 @@ __all__ = [
     # wave 28 arena command routes
     "ARENA_WA_COMMANDS", "ARENA_WA_MENU_COMMANDS",
     "ARENA_WA_DEPARTMENT_COMMANDS", "ARENA_WA_ALL_COMMANDS",
+    "ARENA_WA_EMPIRE_COMMANDS",
     "arena_wa_route", "arena_wa_cells",
     "arena_wa_department_cells", "arena_wa_all_cells",
     # wave 28 native interactive buttons
@@ -1484,7 +1485,7 @@ ARENA_WA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
-#: Wave-33 Lagos Life primaries on WhatsApp (pinned against
+#: Wave-33 Life Sim primaries on WhatsApp (pinned against
 #: arena.departments LIFE_KINDS + control ARENA_LIFE_COMMANDS).
 ARENA_WA_LIFE_COMMANDS: tuple[str, ...] = (
     'arena_life', 'arena_life_needs', 'arena_life_career',
@@ -1493,9 +1494,22 @@ ARENA_WA_LIFE_COMMANDS: tuple[str, ...] = (
     'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
     'arena_life_politics',
 )
+#: Wave-49 Empire primaries on WhatsApp (pinned against
+#: arena.departments EMPIRE_KINDS + control
+#: ARENA_EMPIRE_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback; live tap not probed.
+ARENA_WA_EMPIRE_COMMANDS: tuple[str, ...] = (
+    'arena_empire', 'arena_empire_work', 'arena_empire_paytax',
+    'arena_empire_transport', 'arena_empire_garage', 'arena_empire_promotion',
+    'arena_empire_quest', 'arena_empire_collect', 'arena_empire_deposit',
+    'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
+    'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
+    'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
+    'arena_empire_bail',
+)
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
-    + ARENA_WA_LIFE_COMMANDS
+    + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
@@ -1512,7 +1526,9 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_contracts', 'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
-    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life'})
+    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
+    # wave 49: every Empire reply opens its menu
+    *ARENA_WA_EMPIRE_COMMANDS})
 
 
 def arena_wa_route(command: str, *, chat_kind: str = "group",
@@ -1634,8 +1650,13 @@ def arena_wa_all_cells() -> tuple[dict[str, Any], ...]:
 
 
 def arena_wa_life_cells() -> tuple[dict[str, Any], ...]:
-    """13 Lagos Life commands x WA routes, same cell law."""
+    """13 Life Sim commands x WA routes, same cell law."""
     return _arena_wa_cells_for(ARENA_WA_LIFE_COMMANDS)
+
+
+def arena_wa_empire_cells() -> tuple[dict[str, Any], ...]:
+    """19 Empire commands x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_EMPIRE_COMMANDS)
 
 
 def design_wa_cells() -> tuple[dict[str, Any], ...]:

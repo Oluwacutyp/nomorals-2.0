@@ -1,7 +1,7 @@
 """Arena quests department: starter quest, quickstart surface,
 generated daily quests (wave 29, builder A).
 
-Septorch-class onboarding, surpassed on Devon's terms:
+living-world-class onboarding, surpassed on Devon's terms:
 
 * **Starter quest** — a 5-step guided first session
   (register in a state/region -> check in -> work a shift ->

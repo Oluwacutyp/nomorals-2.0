@@ -1,6 +1,6 @@
 """Wave-30 department command surface: wave-29 intents, wired.
 
-Wave 29 built the Septorch departments (quests/careers, land,
+Wave 29 built the Empire departments (quests/careers, land,
 combat, justice/vaults, markets/casino, world) as standalone
 systems and declared their command intents for the integrator.
 This module is that integrator surface, arena-owned:
@@ -71,7 +71,7 @@ from .casino import CasinoEngine
 from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
                      dispatch_combat)
 from .justice import Justice
-from .lagos_life import LAGOS_LIFE_INTENTS, LagosLife
+from .life_sim import LIFE_SIM_INTENTS, LifeSim
 from .land import (LAND_COMMANDS, LandOffice, dispatch_land,
                    dispatch_land_action)
 from .markets import MarketEngine
@@ -89,10 +89,15 @@ __all__ = [
     "all_catalog_entries", "resolve_department_command",
     "DepartmentHub", "resolve_departments",
     "department_quest_events",
-    # wave 33: Lagos Life primaries (separate tuple; the wave-29
+    # wave 33: Life Sim primaries (separate tuple; the wave-29
     # DEPARTMENT_KINDS 58 stay pinned as their own surface)
     "LIFE_INTENTS", "LIFE_KINDS", "LIFE_VERBS",
     "LIFE_MENU_KINDS", "life_catalog_entries",
+    # wave 49: Empire primaries (separate tuple; the wave-29
+    # DEPARTMENT_KINDS 58 and wave-33 LIFE_KINDS 13 stay pinned
+    # as their own surfaces)
+    "EMPIRE_INTENTS", "EMPIRE_KINDS", "EMPIRE_VERBS",
+    "EMPIRE_MENU_KINDS", "empire_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -293,15 +298,15 @@ assert len(DEPARTMENT_KINDS) == len(set(DEPARTMENT_KINDS)), \
 assert len(DEPARTMENT_VERBS) == len(set(DEPARTMENT_VERBS)), \
     "department verbs must be unique"
 
-# ── Lagos Life catalog (wave 33) ────────────────────────────────
-# Imported from the department declaration (LAGOS_LIFE_INTENTS)
+# ── Life Sim catalog (wave 33) ────────────────────────────────
+# Imported from the department declaration (LIFE_SIM_INTENTS)
 # so the catalog cannot drift; 13 primaries, arena_life opens
 # the life menu.  Bare aliases (life/needs/study/gigs/business/
 # transport…) are NOT registered as bare kinds — several collide
 # with existing kinds (/life, /market…); they resolve only in
 # the /arena namespace (binding._LIFE_VERBS).
 LIFE_INTENTS: tuple[dict[str, Any], ...] = tuple(_from_declared(
-    LAGOS_LIFE_INTENTS, "arena-life",
+    LIFE_SIM_INTENTS, "arena-life",
     menu_opening={"arena_life"}))
 LIFE_KINDS: tuple[str, ...] = tuple(
     e["name"] for e in LIFE_INTENTS)
@@ -312,6 +317,97 @@ LIFE_MENU_KINDS: frozenset[str] = frozenset(
 assert len(LIFE_KINDS) == len(set(LIFE_KINDS))
 assert not (set(LIFE_KINDS) & set(DEPARTMENT_KINDS)), \
     "life primary collides with a department primary"
+
+
+# ── Empire catalog (wave 49) ─────────────────────────────────
+# The 19 wave-48 Empire primaries, wired the wave-33 way: a
+# separate tuple pinned against empire's integrator
+# bundle (catalog/control/parity) by tests, dispatched by
+# DepartmentHub._empire into ONE persisted EmpireWorld per
+# arena store (tenant-isolated inside the world; the global
+# land pool is the one shared surface, by design).  Bare verbs
+# are NOT registered (work/land/pass/council… belong to existing
+# kinds); the /arena empire* namespace routes through
+# arena.binding.  Every primary opens the empire menu
+# (WA buttons/list + TG keyboard + numbered), so every reply
+# is tappable and no surface is silent.  The Paystack leg is
+# fake/sandbox by construction and labelled fake in replies.
+def _empire_intent(name, args, blurb, *, phase="any",
+                     mutating=True):
+    return _intent(name, [], args, blurb, "arena-empire",
+                   phase=phase, menu="empire_home",
+                   mutating=mutating, menu_opening=True)
+
+
+EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
+    _empire_intent("arena_empire", "",
+                     "Empire home (buttons + numbered)",
+                     mutating=False),
+    _empire_intent("arena_empire_work", "",
+                     "Work a generated shift (daytime)",
+                     phase="day"),
+    _empire_intent("arena_empire_paytax", "[amount]",
+                     "Pay accrued tax"),
+    _empire_intent("arena_empire_transport", "",
+                     "Ride transport / fares", phase="day"),
+    _empire_intent("arena_empire_garage",
+                     "[okada|keke|bus|truck]",
+                     "Buy a garage vehicle", phase="day"),
+    _empire_intent("arena_empire_promotion", "",
+                     "Promotion exam"),
+    _empire_intent("arena_empire_quest", "[claim]",
+                     "Generated quest"),
+    _empire_intent("arena_empire_collect", "",
+                     "Collect pending + rent", phase="day"),
+    _empire_intent("arena_empire_deposit",
+                     "<amount> [bank|safe]",
+                     "Deposit to bank/safe"),
+    _empire_intent("arena_empire_land",
+                     "[buy <district> [qty] [bulk]]",
+                     "Global land board / sold-out"),
+    _empire_intent(
+        "arena_empire_auction",
+        "[open <district>|bid <id> <amount>|settle <id>]",
+        "Land auctions (escrow)"),
+    _empire_intent("arena_empire_rentinfo", "",
+                     "Rent breakdown", mutating=False),
+    _empire_intent("arena_empire_pass",
+                     "[silver|gold|diamond]", "Pass tiers",
+                     mutating=False),
+    _empire_intent(
+        "arena_empire_checkout",
+        "<silver|gold|diamond>|confirm <ref> [1|2]",
+        "Pass checkout (fake Paystack)"),
+    _empire_intent("arena_empire_bunker",
+                     "[stash|retrieve <diamonds>]",
+                     "Bunker diamonds"),
+    _empire_intent("arena_empire_safe",
+                     "[upgrade|deposit <amount>]",
+                     "Safe (billions)"),
+    _empire_intent("arena_empire_council",
+                     "[appoint [member]]", "Council of Six"),
+    _empire_intent(
+        "arena_empire_decree",
+        "[propose <tax_rate|rent_cap|amnesty|restock> "
+        "[value]|vote <id>]",
+        "Decrees"),
+    _empire_intent(
+        "arena_empire_bail",
+        "[<member>|pardon <member>|jail <member> [hours]]",
+        "Bail / pardon"),
+)
+EMPIRE_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in EMPIRE_INTENTS)
+EMPIRE_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in EMPIRE_INTENTS)
+EMPIRE_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in EMPIRE_INTENTS if e["menu_opening"])
+assert len(EMPIRE_KINDS) == 19
+assert len(set(EMPIRE_KINDS)) == 19
+assert not (set(EMPIRE_KINDS) & set(DEPARTMENT_KINDS)), \
+    "empire primary collides with a department primary"
+assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
+    "empire primary collides with a life primary"
 
 
 def department_catalog_entries() -> list[dict[str, Any]]:
@@ -332,7 +428,7 @@ def department_catalog_entries() -> list[dict[str, Any]]:
 
 
 def life_catalog_entries() -> list[dict[str, Any]]:
-    """Lagos Life intents as integrator catalog data, same shape
+    """Life Sim intents as integrator catalog data, same shape
     as ``department_catalog_entries``."""
     entries = []
     for e in LIFE_INTENTS:
@@ -348,11 +444,31 @@ def life_catalog_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def empire_catalog_entries() -> list[dict[str, Any]]:
+    """Empire intents as integrator catalog data, same shape
+    as ``department_catalog_entries``."""
+    entries = []
+    for e in EMPIRE_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+            "fake_payment": True,
+        })
+    return entries
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
-    """Core 43 + department 58 + Lagos Life 13, one catalog."""
+    """Core + department 58 + Life Sim 13 + Empire 19,
+    one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
-            + life_catalog_entries())
+            + life_catalog_entries()
+            + empire_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -366,8 +482,22 @@ for _e in LIFE_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in EMPIRE_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+# Wave-49 naming: pre-rename command names stay resolvable as
+# hidden aliases to the same leaf — never catalogued, never in
+# help/menus (docs/WAVE49_NAMING.md).
+for _e in EMPIRE_INTENTS:
+    _BY_TOKEN.setdefault(
+        _e["name"].replace("arena_empire", "arena_septorch"),
+        _e["name"])
+    _BY_TOKEN.setdefault(
+        _e["verb"].replace("empire", "septorch"), _e["name"])
+_BY_TOKEN.setdefault("lagoslife", "arena_life")
 _BY_NAME = {e["name"]: e
-            for e in DEPARTMENT_INTENTS + LIFE_INTENTS}
+            for e in DEPARTMENT_INTENTS + LIFE_INTENTS
+            + EMPIRE_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -438,8 +568,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("titles", "🏅 Titles", "arena_titles", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
-    # wave 33: Lagos Life menu — the department's own 10 actions
-    # (lagos_life.menu), same ids so native payloads align;
+    # wave 33: Life Sim menu — the department's own 10 actions
+    # (life_sim.menu), same ids so native payloads align;
     # study/politics ride their primaries (WA list cap is 10).
     "life_menu": ("🏙 Life", (
         ("life_needs", "❤️ Needs", "arena_life_needs", ""),
@@ -454,6 +584,24 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("life_missions", "🔥 Hustle missions",
          "arena_life_missions", ""),
         ("life_gems", "💎 Gem hunt", "arena_life_gems", ""),
+    )),
+    # wave 49: Empire home — the wave-48 hub action ids
+    # (empire_*) so world-rendered taps and hub sessions agree;
+    # WA list cap is 10, the rest ride their primaries.
+    "empire_home": ("🌍 Empire", (
+        ("empire_work", "💼 Work a shift", "arena_empire_work", ""),
+        ("empire_paytax", "🧾 Pay tax", "arena_empire_paytax", ""),
+        ("empire_transport", "🚌 Ride transport",
+         "arena_empire_transport", ""),
+        ("empire_quest", "🗺 My quest", "arena_empire_quest", ""),
+        ("empire_collect", "💰 Collect", "arena_empire_collect", ""),
+        ("empire_land", "🏞 Global land", "arena_empire_land", ""),
+        ("empire_auction", "🔨 Auctions",
+         "arena_empire_auction", ""),
+        ("empire_pass", "🎟 Pass (fake)", "arena_empire_pass", ""),
+        ("empire_council", "🏛 Council",
+         "arena_empire_council", ""),
+        ("empire_home", "🌍 Empire home", "arena_empire", ""),
     )),
 }
 _MENU_FOR = {
@@ -477,12 +625,20 @@ _MENU_FOR = {
     "arena_passport2": "world_home", "arena_visa2": "world_home",
     "arena_pass": "world_home", "arena_titles": "world_home",
     **{kind: "life_menu" for kind in LIFE_KINDS},
+    **{kind: "empire_home" for kind in EMPIRE_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
 for _menu_id, (_title, _actions) in _MENUS.items():
     for _aid, _label, _cmd, _preset in _actions:
         DEPARTMENT_ACTIONS.setdefault(_aid, (_cmd, _preset))
+# Pre-rename empire action ids (w48_*) on already-delivered
+# buttons/sessions resolve to the same leaf; new menus mint
+# empire_* only.
+for _aid, _target in list(DEPARTMENT_ACTIONS.items()):
+    if _aid.startswith("empire_"):
+        DEPARTMENT_ACTIONS.setdefault(
+            "w48_" + _aid[len("empire_"):], _target)
 
 _MENU_TTL_S = 1800.0
 
@@ -650,11 +806,17 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_titles": (("explore", "world", False),),
     # arena_landconfig / arena_depart: administration and
     # departure never farm quest progress.
-    # wave 33 Lagos Life: visiting banks explore; subverb
+    # wave 33 Life Sim: visiting banks explore; subverb
     # mutations (career work, bank deposit) feed in
     # department_quest_events below.
     **{kind: (("explore", "life", False),)
        for kind in LIFE_KINDS},
+    # wave 49 Empire: visiting banks explore (non-mutating,
+    # so the empire menu session is never clobbered by a
+    # quest menu); the world's own counters/quest live inside
+    # EmpireWorld.
+    **{kind: (("explore", "empire", False),)
+       for kind in EMPIRE_KINDS},
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -865,6 +1027,7 @@ class DepartmentHub:
                 self.data_dir, debit=hooks["debit"],
                 credit=hooks["credit"],
                 balance=hooks["balance"])
+        self.empire = self._standalone_empire(ov)
         self._load_books()
         self._load_sessions()
 
@@ -890,7 +1053,7 @@ class DepartmentHub:
         return value
 
     def _standalone_life(self, ov):
-        """LagosLife for the standalone/override hub path, with
+        """LifeSim for the standalone/override hub path, with
         the same snapshot file the tick binding uses — one state
         whichever construction path a store takes.  Bound to the
         arena's canonical GroupEconomy ledger (wave 34): this
@@ -899,15 +1062,56 @@ class DepartmentHub:
         is bound (migrating any legacy purse) before use."""
         life = ov.get("life")
         if life is None:
-            life = LagosLife(economy=self.arena.economy)
+            life = LifeSim(economy=self.arena.economy)
             from .tick_hooks import load_life_snapshot
             load_life_snapshot(life, self.data_dir)
         elif getattr(life, "economy", None) is None:
             life.bind_economy(self.arena.economy)
         return life
 
+    def _standalone_empire(self, ov):
+        """The one EmpireWorld for this arena store: an
+        explicit override (tests) or the persisted snapshot
+        beside the department books, so tenant state, global
+        land, receipts and fake checkouts survive restarts and
+        every surface shares one world.  A corrupt snapshot
+        starts a fresh world (named in docs) rather than
+        sinking the hub."""
+        world = ov.get("empire") or ov.get("septorch")
+        if world is not None:
+            return world
+        from .empire import EmpireWorld
+        data = self._read_json("empire.json")
+        if not data:
+            # Pre-rename snapshot: read legacy, persist migrates
+            # to empire.json on the next dispatch.
+            data = self._read_json("septorch.json")
+        state = data.get("state")
+        try:
+            return EmpireWorld(
+                state if isinstance(state, dict) and state
+                else None)
+        except Exception:  # noqa: BLE001 - fresh world, named
+            return EmpireWorld()
+
+    def persist_empire(self) -> None:
+        """Snapshot-persist EmpireWorld beside arena state
+        (called after every empire dispatch).  Receipt menu
+        renders are stripped: the hub re-renders menus on
+        replay, and renders would bloat the snapshot."""
+        import copy as _copy
+        state = _copy.deepcopy(self.empire.state)
+        for tenant in (state.get("tenants") or {}).values():
+            for receipt in (tenant.get("receipts")
+                            or {}).values():
+                if isinstance(receipt, dict):
+                    for key in ("whatsapp", "telegram",
+                                "numbered", "actions"):
+                        receipt.pop(key, None)
+        self._write_json("empire.json", {"state": state})
+
     def persist_life(self) -> None:
-        """Snapshot-persist Lagos Life beside arena state
+        """Snapshot-persist Life Sim beside arena state
         (tick_hooks seam; called after every life dispatch)."""
         from .tick_hooks import save_life_snapshot
         save_life_snapshot(self.life, self.data_dir)
@@ -1515,6 +1719,8 @@ class DepartmentHub:
                 self._save_books(tenant)
                 if name in LIFE_KINDS:
                     self.persist_life()
+                if name in EMPIRE_KINDS:
+                    self.persist_empire()
             except Exception as exc:  # noqa: BLE001 - named
                 out = dict(out)
                 out["persist_error"] = \
@@ -1577,6 +1783,10 @@ class DepartmentHub:
     def _dispatch_inner(self, name, tenant, member, argv, *,
                         role, op_id, now):
         dept = _BY_NAME[name]["department"]
+        if dept == "arena-empire":
+            return self._empire(name, tenant, member, argv,
+                                  role=role, op_id=op_id,
+                                  now=now)
         if dept == "arena-life":
             return self._life(name, tenant, member, argv,
                               role=role, op_id=op_id, now=now)
@@ -1593,12 +1803,12 @@ class DepartmentHub:
         return handler(tenant, member, argv, role=role,
                        op_id=op_id, now=now)
 
-    # ── Lagos Life (wave 33) ───────────────────────────────────
+    # ── Life Sim (wave 33) ───────────────────────────────────
     def _life(self, name, tenant, member, argv, *, role,
               op_id, now):
-        """Route a life primary to LagosLife.dispatch with the
+        """Route a life primary to LifeSim.dispatch with the
         tenant's own arena config (preset/regions/timezone/theme/
-        lagos_life policy) and the message-id op_id.  Every life
+        life_sim policy) and the message-id op_id.  Every life
         reply opens the life menu (buttons + numbered), so the
         next step is always tappable; refusals answer in words."""
         cfg = self._tenant_cfg(tenant)
@@ -1638,6 +1848,476 @@ class DepartmentHub:
         return self._wrap(title, result, tenant=tenant,
                           member=member, now=now,
                           menu_id="life_menu", reply=body)
+
+
+    # ── Empire (wave 49) ─────────────────────────────────────
+    def _empire(self, name, tenant, member, argv, *, role,
+                  op_id, now):
+        """Route a Empire primary to the one persisted
+        EmpireWorld with tenant/member/role and the
+        message-id op_id (exactly-once at hub AND world).
+        Every reply opens the empire menu (WA buttons/list +
+        TG keyboard + numbered, tenant+member-bound session),
+        checkout/pass replies open their dynamic menus, and
+        refusals/usage answer in words — never silent.  The
+        Paystack leg is fake/sandbox, labelled in every
+        checkout/pass payload.  Authority is tenant law:
+        council appointment is group owner/admin in-room,
+        jail/pardon/decree are council law inside the world,
+        a fake checkout confirms only for its own member."""
+        from .empire import (DECREE_KINDS, PASS_TIERS,
+                                      VEHICLES, EmpireError,
+                                      format_big)
+        world = self.empire
+        verb = name[len("arena_empire"):]
+        verb = verb[1:] if verb.startswith("_") else "home"
+        args = [str(a) for a in argv]
+        sub = args[0].lower() if args else ""
+        # No message id = each dispatch is a distinct operation
+        # under a fresh id (wave-33 life law), never false-deduped.
+        op = op_id or f"empire:anon:{secrets.token_hex(12)}"
+        actions = None
+        title = "🌍 Empire"
+        menu_id = "empire_home"
+
+        def usage(extra=""):
+            entry = _BY_NAME[name]
+            body = (f"Usage: /arena {entry['verb']} "
+                    f"{entry['args']}".strip()
+                    + f"\n{entry['blurb']}")
+            if extra:
+                body = extra + "\n" + body
+            return {"ok": False, "reason": "usage",
+                    "reply": body}
+
+        def checkout_actions(ref):
+            return [
+                {"id": "empire_pay_fake", "label": "Pay (fake)",
+                 "command": "arena_empire_checkout",
+                 "args": f"confirm {ref} 1", "handler": "command"},
+                {"id": "empire_pay_cancel", "label": "Cancel",
+                 "command": "arena_empire_checkout",
+                 "args": f"confirm {ref} 2", "handler": "command"},
+                {"id": "empire_pass", "label": "Other tiers",
+                 "command": "arena_empire_pass", "args": "",
+                 "handler": "command"}]
+
+        def pass_actions():
+            return [
+                {"id": f"empire_checkout_{tier}",
+                 "label": f"{spec['label']} (fake)",
+                 "command": "arena_empire_checkout",
+                 "args": tier, "handler": "command"}
+                for tier, spec in PASS_TIERS.items()
+                if tier != "free"] + [
+                {"id": "empire_home", "label": "🌍 Empire home",
+                 "command": "arena_empire", "args": "",
+                 "handler": "command"}]
+
+        def do_checkout(tier):
+            nonlocal actions, title, menu_id
+            result = dict(world.pass_checkout(
+                tenant, member, tier, op_id=op, now=now))
+            if result.get("ok") and result.get("ref"):
+                actions = checkout_actions(result["ref"])
+                title = "🎟 Pass checkout (fake Paystack)"
+                menu_id = "empire_checkout"
+            return result
+
+        try:
+            if verb == "home":
+                bal = world.balance(tenant, member)
+                hidden = world.hidden_status(tenant)
+                result = {
+                    "ok": True, "balance": bal,
+                    "hidden": hidden, "fake_payment": True,
+                    "reply": (
+                        "🌍 Empire — work, land, council, pass "
+                        "(fake Paystack).\n"
+                        f"👛 {format_big(bal['wallet'])} sparks · "
+                        f"bank {format_big(bal['bank'])} · "
+                        f"safe {bal['safe_fmt']} · "
+                        f"pending {format_big(bal['pending'])} · "
+                        f"tax due {format_big(bal['tax_due'])} · "
+                        f"pass {bal['pass']} · rank {bal['rank']}"
+                        + ("\n🔎 " + hidden["hint"]
+                           if not hidden.get("revealed")
+                           else "\n🏆 World-first claimed."))}
+            elif verb == "work":
+                result = dict(world.work(tenant, member,
+                                         op_id=op, now=now))
+            elif verb == "paytax":
+                amount = _amount(args[0]) if args else 0
+                result = usage("Tax amount must be a number.") \
+                    if amount is None else dict(world.paytax(
+                        tenant, member, amount, op_id=op,
+                        now=now))
+            elif verb == "transport":
+                result = dict(world.transport_ride(
+                    tenant, member, op_id=op, now=now))
+            elif verb == "garage":
+                if not args:
+                    bal = world.balance(tenant, member)
+                    lines = ["🚌 Garage — buy with "
+                             "/arena empire_garage <vehicle>:"]
+                    lines += [
+                        f"• {key}: {spec['label']} "
+                        f"{format_big(spec['price'])} sparks"
+                        for key, spec in VEHICLES.items()]
+                    lines.append(
+                        f"👛 wallet {format_big(bal['wallet'])}")
+                    result = {"ok": True, "vehicles": {
+                        k: dict(v) for k, v in VEHICLES.items()},
+                        "reply": "\n".join(lines)}
+                else:
+                    result = dict(world.garage_buy(
+                        tenant, member, sub, op_id=op, now=now))
+            elif verb == "promotion":
+                result = dict(world.promotion(
+                    tenant, member, op_id=op, now=now))
+            elif verb == "quest":
+                if sub == "claim":
+                    result = dict(world.quest_claim(
+                        tenant, member, op_id=op, now=now))
+                elif sub in ("", "status"):
+                    result = dict(world.quest(
+                        tenant, member, op_id=op, now=now))
+                else:
+                    result = usage()
+            elif verb == "collect":
+                result = dict(world.collect(
+                    tenant, member, op_id=op, now=now))
+            elif verb == "deposit":
+                amount = _amount(args[0]) if args else None
+                dest = args[1].lower() if len(args) > 1 \
+                    else "bank"
+                if amount is None or amount <= 0:
+                    bal = world.balance(tenant, member)
+                    result = usage(
+                        f"👛 wallet {format_big(bal['wallet'])}"
+                        f" · bank {format_big(bal['bank'])}"
+                        f" · safe {bal['safe_fmt']}")
+                elif dest not in ("bank", "safe"):
+                    result = usage("Deposit to bank or safe.")
+                else:
+                    result = dict(world.deposit(
+                        tenant, member, amount, to=dest,
+                        op_id=op, now=now))
+            elif verb == "land":
+                if sub == "buy":
+                    if len(args) < 2:
+                        result = usage(
+                            "Name a district: "
+                            + ", ".join(world.state[
+                                "global_land"]))
+                    else:
+                        qty = 1
+                        bulk = False
+                        for extra in args[2:]:
+                            if extra.lower() == "bulk":
+                                bulk = True
+                            elif extra.isdigit():
+                                qty = int(extra)
+                        result = dict(world.land_buy(
+                            tenant, member, args[1].lower(),
+                            qty=qty, bulk=bulk, op_id=op,
+                            now=now))
+                elif sub in ("", "board", "list"):
+                    result = dict(world.land_board(
+                        tenant, now=now))
+                else:
+                    result = usage()
+            elif verb == "auction":
+                if sub == "open" and len(args) > 1:
+                    result = dict(world.auction_open(
+                        tenant, member, args[1].lower(),
+                        op_id=op, now=now))
+                elif sub == "bid" and len(args) > 2:
+                    amount = _amount(args[2])
+                    result = usage("Bid must be a number.") \
+                        if amount is None else dict(
+                            world.auction_bid(
+                                tenant, member, args[1],
+                                amount, op_id=op, now=now))
+                elif sub == "settle" and len(args) > 1:
+                    result = dict(world.auction_settle(
+                        tenant, args[1], op_id=op, now=now))
+                elif sub in ("", "list"):
+                    rows = []
+                    for pool in world.state[
+                            "global_land"].values():
+                        for auc in pool["auctions"].values():
+                            if not auc.get("settled"):
+                                rows.append(auc)
+                    lines = ["🔨 Open auctions (escrow):"]
+                    lines += [
+                        f"• {a['id']} {a['district']} high "
+                        f"{format_big(a['high_bid'])} reserve "
+                        f"{format_big(a['reserve'])}"
+                        for a in rows] or [
+                        "none — open one: /arena "
+                        "empire_auction open <district>"]
+                    result = {"ok": True,
+                              "auctions": [dict(a)
+                                           for a in rows],
+                              "reply": "\n".join(lines)}
+                else:
+                    result = usage()
+            elif verb == "rentinfo":
+                result = dict(world.rentinfo(
+                    tenant, member, now=now))
+            elif verb == "pass":
+                if sub in PASS_TIERS and sub != "free":
+                    result = do_checkout(sub)
+                elif sub in ("", "tiers", "list"):
+                    actions = pass_actions()
+                    title = "🎟 Pass tiers (fake Paystack)"
+                    menu_id = "empire_pass"
+                    result = {
+                        "ok": True, "fake_payment": True,
+                        "reply": "🎟 Pass tiers (fake Paystack "
+                                 "— no real payment): "
+                                 + ", ".join(
+                                     f"{k} ₦{v['price_kobo'] / 100:,.0f}"
+                                     for k, v in
+                                     PASS_TIERS.items()
+                                     if k != "free")
+                                 + ". Tap a tier or /arena "
+                                   "empire_checkout <tier>."}
+                else:
+                    result = usage()
+            elif verb == "checkout":
+                if sub == "confirm":
+                    if len(args) < 2:
+                        result = usage(
+                            "Confirm needs your checkout ref.")
+                    else:
+                        ref = args[1]
+                        reply = args[2] if len(args) > 2 \
+                            else "1"
+                        tenant_state = world.state[
+                            "tenants"].get(str(tenant)) or {}
+                        checkout = (tenant_state.get(
+                            "checkouts") or {}).get(ref)
+                        if checkout is None:
+                            result = {
+                                "ok": False,
+                                "reason": "unknown_checkout",
+                                "fake_payment": True,
+                                "reply": "That checkout ref "
+                                         "isn't live in this "
+                                         "room (fake Paystack). "
+                                         "Open /arena "
+                                         "empire_pass for a "
+                                         "fresh tier."}
+                        elif checkout.get("member") != \
+                                canonical_member_key(member):
+                            result = {
+                                "ok": False,
+                                "reason": "not_your_checkout",
+                                "fake_payment": True,
+                                "reply": "That fake checkout "
+                                         "belongs to another "
+                                         "member — only they "
+                                         "can confirm it."}
+                        else:
+                            result = dict(world.pass_confirm(
+                                tenant, ref, reply=reply,
+                                op_id=op, now=now))
+                elif sub in PASS_TIERS and sub != "free":
+                    result = do_checkout(sub)
+                elif sub in ("", "tiers"):
+                    actions = pass_actions()
+                    title = "🎟 Pass checkout (fake Paystack)"
+                    menu_id = "empire_pass"
+                    result = {
+                        "ok": True, "fake_payment": True,
+                        "reply": "🎟 Choose a pass tier — "
+                                 "checkout is fake/sandbox "
+                                 "Paystack, no real payment."}
+                else:
+                    result = usage(
+                        "Tier is silver, gold or diamond "
+                        "(fake Paystack).")
+            elif verb == "bunker":
+                if sub in ("stash", "retrieve") \
+                        and len(args) > 1:
+                    amount = _amount(args[1])
+                    if amount is None or amount <= 0:
+                        result = usage(
+                            "Diamonds must be a positive "
+                            "number.")
+                    else:
+                        result = dict(world.bunker_stash(
+                            tenant, member,
+                            amount if sub == "stash"
+                            else -amount, op_id=op))
+                elif sub in ("", "status"):
+                    result = dict(world.bunker_stash(
+                        tenant, member, 0, op_id=""))
+                else:
+                    result = usage()
+            elif verb == "safe":
+                if sub == "upgrade":
+                    result = dict(world.safe_upgrade(
+                        tenant, member, op_id=op))
+                elif sub == "deposit" and len(args) > 1:
+                    amount = _amount(args[1])
+                    result = usage(
+                        "Deposit amount must be a number.") \
+                        if amount is None else dict(
+                            world.deposit(
+                                tenant, member, amount,
+                                to="safe", op_id=op, now=now))
+                elif sub in ("", "status"):
+                    bal = world.balance(tenant, member)
+                    result = {
+                        "ok": True, "balance": bal,
+                        "reply": f"🔐 Safe holds "
+                                 f"{bal['safe_fmt']} sparks "
+                                 f"(exact, billions-safe). "
+                                 f"Wallet "
+                                 f"{format_big(bal['wallet'])}. "
+                                 "Deposit: /arena "
+                                 "empire_safe deposit "
+                                 "<amount> · upgrade: /arena "
+                                 "empire_safe upgrade"}
+                else:
+                    result = usage()
+            elif verb == "council":
+                tenant_state = world._tenant(tenant)  # noqa: SLF001
+                if sub == "appoint":
+                    if role not in ("group_owner",
+                                    "group_admin"):
+                        result = {
+                            "ok": False,
+                            "reason": "admin_only",
+                            "reply": "Council seats are "
+                                     "appointed by this "
+                                     "room's owner/admins — "
+                                     "ask an admin, or run "
+                                     "it in your own DM "
+                                     "world."}
+                    else:
+                        target = args[1] if len(args) > 1 \
+                            else member
+                        result = dict(world.council_appoint(
+                            tenant, target, op_id=op))
+                elif sub in ("", "roster", "list"):
+                    names = [
+                        world._member(tenant_state, key)["name"]  # noqa: SLF001
+                        for key in tenant_state["council"]]
+                    result = {
+                        "ok": True, "council": names,
+                        "reply": "🏛 Council of Six: "
+                                 + (", ".join(names)
+                                    if names else
+                                    "no seats yet — a room "
+                                    "admin appoints with "
+                                    "/arena empire_council "
+                                    "appoint")}
+                else:
+                    result = usage()
+            elif verb == "decree":
+                tenant_state = world._tenant(tenant)  # noqa: SLF001
+                if sub == "propose" and len(args) > 1:
+                    value = _amount(args[2]) \
+                        if len(args) > 2 else 0
+                    if args[1].lower() not in DECREE_KINDS:
+                        result = usage(
+                            "Decree kind: "
+                            + ", ".join(DECREE_KINDS))
+                    elif value is None:
+                        result = usage(
+                            "Decree value must be a number.")
+                    else:
+                        result = dict(world.decree_propose(
+                            tenant, member, args[1].lower(),
+                            value, op_id=op))
+                elif sub == "vote" and len(args) > 1:
+                    result = dict(world.decree_vote(
+                        tenant, member, args[1], op_id=op,
+                        now=now))
+                elif sub in ("", "list"):
+                    decrees = list(
+                        tenant_state["decrees"].values())
+                    lines = ["📣 Decrees:"]
+                    lines += [
+                        f"• {d['id']} {d['kind']}={d['value']} "
+                        f"votes {len(d['votes'])}"
+                        + (" ENACTED" if d["enacted"] else "")
+                        for d in decrees] or [
+                        "none — council proposes: /arena "
+                        "empire_decree propose tax_rate 500"]
+                    result = {"ok": True,
+                              "decrees": decrees,
+                              "reply": "\n".join(lines)}
+                else:
+                    result = usage()
+            elif verb == "bail":
+                if sub == "pardon" and len(args) > 1:
+                    result = dict(world.pardon(
+                        tenant, member, args[1], op_id=op,
+                        now=now))
+                elif sub == "jail" and len(args) > 1:
+                    hours = 12.0
+                    if len(args) > 2:
+                        try:
+                            hours = float(args[2])
+                        except ValueError:
+                            hours = -1.0
+                    result = usage(
+                        "Jail hours must be a number.") \
+                        if hours <= 0 else dict(world.jail(
+                            tenant, member, args[1],
+                            hours=hours, op_id=op, now=now))
+                elif args:
+                    result = dict(world.bail(
+                        tenant, member, args[0], op_id=op,
+                        now=now))
+                else:
+                    tenant_state = world._tenant(tenant)  # noqa: SLF001
+                    rec = tenant_state["jail"].get(
+                        canonical_member_key(member))
+                    jailed = bool(rec
+                                  and not rec.get("released")
+                                  and rec.get("until", 0) > now)
+                    result = {
+                        "ok": True, "jailed": jailed,
+                        "reply": (
+                            f"⛓ You are jailed; bail "
+                            f"{format_big(rec['bail'])} — an "
+                            "ally pays /arena empire_bail "
+                            "<you>." if jailed else
+                            "🕊 You are not jailed. Bail an "
+                            "ally: /arena empire_bail "
+                            "<member> · council pardon: "
+                            "/arena empire_bail pardon "
+                            "<member>")}
+            else:  # catalog/handler drift: loud, never silent
+                result = usage(f"Unknown Empire verb {verb!r}.")
+        except EmpireError as exc:
+            result = usage(f"⚠️ {exc}")
+        body = str(result.pop("reply", "") or "").strip()
+        for key in ("whatsapp", "telegram", "numbered",
+                    "actions"):
+            result.pop(key, None)
+        if verb in ("pass", "checkout"):
+            result["fake_payment"] = True
+            result.setdefault("provider", "paystack")
+            result.setdefault("mode", "fake")
+        if not body:
+            body = _humanize(f"🌍 {_BY_NAME[name]['blurb']}",
+                             result)
+        opened = self._open_menu(
+            tenant, member, menu_id, "", now,
+            actions=actions, title=title)
+        result.update(opened)
+        return {"ok": bool(result.get("ok", True)),
+                "result": result,
+                "reply": (body + "\n\n"
+                          + opened["numbered"]).strip(),
+                "notify": []}
 
     # ── land / combat (native dispatch) ────────────────────────
     def _land(self, name, tenant, member, argv, *, role,
@@ -2671,7 +3351,10 @@ class DepartmentHub:
                               menu_id="world_home")
         for prefix, menu_id in (("justice:", "justice_home"),
                                 ("vault:", "vault_home"),
-                                ("life:", "life_menu")):
+                                ("life:", "life_menu"),
+                                ("empire:", "empire_home"),
+                                # pre-rename button payloads
+                                ("septorch:", "empire_home")):
             if raw.startswith(prefix):
                 action = raw[len(prefix):].split(":")[0]
                 cmd = DEPARTMENT_ACTIONS.get(action)
@@ -2761,8 +3444,12 @@ class DepartmentHub:
                 action["id"], tenant, member, op_id=op_id,
                 now=now)
         command = str(action.get("command") or "")
+        if command.startswith("arena_septorch"):
+            # pre-rename session action: same leaf, new name
+            command = "arena_empire" + command[len("arena_septorch"):]
         args = str(action.get("args") or "").split()
-        if command in DEPARTMENT_KINDS or command in LIFE_KINDS:
+        if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
+                or command in EMPIRE_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller

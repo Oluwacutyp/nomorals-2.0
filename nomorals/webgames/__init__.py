@@ -1,4 +1,4 @@
-"""Autonomous web-game farming (Lagos Life default).
+"""Autonomous web-game farming (Life Sim default).
 
 The runner mints accounts through a browser, registers them, captures
 the app's own save payload, qualifies the account, and gifts the bonus

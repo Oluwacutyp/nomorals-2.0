@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-48 working tree
-- **Test files:** 2,897 (`tests/test_*.py`)
-- **Test functions:** 59,046 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-49 working tree
+- **Test files:** 2,901 (`tests/test_*.py`)
+- **Test functions:** 59,098 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,735,982 non-blank, non-comment lines across 6,946 files (1,835,809 lines in `nomorals/` across 4,006 files)
+- **Python in repo :** 2,739,499 non-blank, non-comment lines across 6,951 files (1,837,912 lines in `nomorals/` across 4,007 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 943 chat commands (495 public) — pinned in
+  commands / 131 aliases; 962 chat commands (514 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -947,3 +947,7 @@ errors 15, skipped 160. Queue 59 new failures root-fixed
 (secprobe/songrecon caps, /arena verb-judged public scope,
 ACP principal, mission kill shape). shard0-chunk021 timed
 out 600s, bisects next resume. Details: `docs/WAVE48_SUITE.md`.
+
+## Wave-49 — campaign resume + queue 20 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** 62/156 chunks, 903/2,279 files, executed 18,941, passed 18,438, failed 319, errors 15, skipped 169. Details: `docs/WAVE49_SUITE.md`.

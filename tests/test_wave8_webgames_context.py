@@ -28,7 +28,7 @@ from nomorals.context.sections import Section
 from nomorals.context.snapshots import SnapshotStore, snapshot_diff
 from nomorals.context.waste import simhash
 from nomorals.webgames import department as wg_dept
-from nomorals.webgames import lagos
+from nomorals.webgames import life_sim
 from nomorals.webgames.chat import handle_game
 from nomorals.webgames.runner import RunConfig, Runner
 
@@ -457,7 +457,7 @@ class WebgamesRunnerTest(unittest.TestCase):
             self.assertTrue(state.is_file())
 
 
-class WebgamesLagosTest(unittest.TestCase):
+class WebgamesLifeSimTest(unittest.TestCase):
     def test_resolve_target_missing_id_is_none_not_string(self):
         class Resp:
             status = 200
@@ -470,8 +470,8 @@ class WebgamesLagosTest(unittest.TestCase):
             def request(self, *a, **k):
                 return Resp()
 
-        with mock.patch.object(lagos, "HttpClient", Client):
-            self.assertIsNone(lagos.resolve_target("death4all"))
+        with mock.patch.object(life_sim, "HttpClient", Client):
+            self.assertIsNone(life_sim.resolve_target("death4all"))
 
     def test_resolve_target_malformed_rows(self):
         class Resp:
@@ -485,8 +485,8 @@ class WebgamesLagosTest(unittest.TestCase):
             def request(self, *a, **k):
                 return Resp()
 
-        with mock.patch.object(lagos, "HttpClient", Client):
-            self.assertEqual(lagos.resolve_target("x"), "7")
+        with mock.patch.object(life_sim, "HttpClient", Client):
+            self.assertEqual(life_sim.resolve_target("x"), "7")
 
     def test_register_null_result_is_failure_not_crash(self):
         from contextlib import contextmanager
@@ -503,30 +503,30 @@ class WebgamesLagosTest(unittest.TestCase):
         def fake_with_page(*a, **k):
             yield Page(), Ctx()
 
-        account = lagos.Account(username="u")
-        with mock.patch.object(lagos, "with_page", fake_with_page):
-            result = lagos.register(account, root=Path("/tmp"),
+        account = life_sim.Account(username="u")
+        with mock.patch.object(life_sim, "with_page", fake_with_page):
+            result = life_sim.register(account, root=Path("/tmp"),
                                     slot=0)
         self.assertEqual(result.state, "register_failed")
 
     def test_account_cookies_not_shared(self):
-        a, b = lagos.Account(), lagos.Account()
+        a, b = life_sim.Account(), life_sim.Account()
         a.cookies["x"] = "1"
         self.assertEqual(b.cookies, {})
 
     def test_gift_and_qualify_guards(self):
-        self.assertFalse(lagos.gift(lagos.Account(), "None", 5)["ok"])
-        self.assertFalse(lagos.gift(lagos.Account(), "42", 0)["ok"])
-        self.assertFalse(lagos.qualify(lagos.Account(), {}))
+        self.assertFalse(life_sim.gift(life_sim.Account(), "None", 5)["ok"])
+        self.assertFalse(life_sim.gift(life_sim.Account(), "42", 0)["ok"])
+        self.assertFalse(life_sim.qualify(life_sim.Account(), {}))
 
     def test_capture_cache_atomic_and_corrupt_recapture(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "save_payload.json"
             cache.write_text("{torn json", encoding="utf-8")
-            self.assertIsNone(lagos._read_payload_cache(cache))
+            self.assertIsNone(life_sim._read_payload_cache(cache))
             cache.write_text('{"owner":"x"}', encoding="utf-8")
-            payload = lagos.capture_payload(
-                lagos.Account(), root=Path(tmp), slot=0, cache=cache)
+            payload = life_sim.capture_payload(
+                life_sim.Account(), root=Path(tmp), slot=0, cache=cache)
             self.assertEqual(payload, {"owner": "x"})
 
     def test_profile_dir_per_account_sanitized(self):

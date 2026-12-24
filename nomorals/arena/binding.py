@@ -101,9 +101,11 @@ __all__ = [
     "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
     "DEPARTMENT_KINDS", "DEPARTMENT_MENU_KINDS",
     "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
-    # wave 33: Lagos Life + Design/UX primaries
+    # wave 33: Life Sim + Design/UX primaries
     "LIFE_KINDS", "LIFE_MENU_KINDS",
     "DESIGN_KINDS", "DESIGN_MENU_KINDS",
+    # wave 49: Empire primaries
+    "EMPIRE_KINDS", "EMPIRE_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -154,8 +156,8 @@ DEPARTMENT_MENU_KINDS: frozenset[str] = frozenset({
     'arena_quickstart', 'arena_ring', 'arena_safe', 'arena_ticket',
     'arena_world'})
 
-#: Wave-33 Lagos Life primaries (13), pinned against
-#: departments.LIFE_KINDS / lagos_life.LAGOS_LIFE_INTENTS by
+#: Wave-33 Life Sim primaries (13), pinned against
+#: departments.LIFE_KINDS / life_sim.LIFE_SIM_INTENTS by
 #: tests.  Literal here so binding stays import-light.
 LIFE_KINDS: tuple[str, ...] = (
     'arena_life', 'arena_life_needs', 'arena_life_career',
@@ -166,6 +168,20 @@ LIFE_KINDS: tuple[str, ...] = (
     'arena_life_politics',
 )
 LIFE_MENU_KINDS: frozenset[str] = frozenset({"arena_life"})
+#: Wave-49 Empire primaries (19), pinned against
+#: departments.EMPIRE_KINDS / wave48 integrator bundle by
+#: tests.  Literal here so binding stays import-light.  Every
+#: primary opens the empire menu (buttons + numbered).
+EMPIRE_KINDS: tuple[str, ...] = (
+    'arena_empire', 'arena_empire_work', 'arena_empire_paytax',
+    'arena_empire_transport', 'arena_empire_garage', 'arena_empire_promotion',
+    'arena_empire_quest', 'arena_empire_collect', 'arena_empire_deposit',
+    'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
+    'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
+    'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
+    'arena_empire_bail',
+)
+EMPIRE_MENU_KINDS: frozenset[str] = frozenset(EMPIRE_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -178,10 +194,12 @@ DESIGN_KINDS: tuple[str, ...] = (
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 
 ALL_ARENA_KINDS: tuple[str, ...] = \
-    ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS
+    ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
+    + EMPIRE_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
-}) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS
+}) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS \
+    | EMPIRE_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -261,11 +279,11 @@ _DEPARTMENT_VERBS: dict[str, str] = {
     'titles': 'arena_titles',
 }
 
-#: /arena <verb|alias> -> Lagos Life primary (declared aliases
+#: /arena <verb|alias> -> Life Sim primary (declared aliases
 #: only; bare kinds are never stolen — /life stays the personal
 #: life command, /market the game).
 _LIFE_VERBS: dict[str, str] = {
-    'life': 'arena_life', 'lagoslife': 'arena_life',
+    'life': 'arena_life', 'lifesim': 'arena_life',
     'life_needs': 'arena_life_needs', 'needs': 'arena_life_needs',
     'life_career': 'arena_life_career',
     'lifecareer': 'arena_life_career',
@@ -285,6 +303,39 @@ _LIFE_VERBS: dict[str, str] = {
     'life_politics': 'arena_life_politics',
     'lifepolitics': 'arena_life_politics',
 }
+#: /arena <verb> -> Empire primary (wave 49; bare verbs are
+#: never stolen — /work, /land, /pass stay their existing
+#: kinds, only the empire* namespace routes here).
+_EMPIRE_VERBS: dict[str, str] = {
+    'empire': 'arena_empire',
+    'empire_work': 'arena_empire_work',
+    'empire_paytax': 'arena_empire_paytax',
+    'empire_transport': 'arena_empire_transport',
+    'empire_garage': 'arena_empire_garage',
+    'empire_promotion': 'arena_empire_promotion',
+    'empire_quest': 'arena_empire_quest',
+    'empire_collect': 'arena_empire_collect',
+    'empire_deposit': 'arena_empire_deposit',
+    'empire_land': 'arena_empire_land',
+    'empire_auction': 'arena_empire_auction',
+    'empire_rentinfo': 'arena_empire_rentinfo',
+    'empire_pass': 'arena_empire_pass',
+    'empire_checkout': 'arena_empire_checkout',
+    'empire_bunker': 'arena_empire_bunker',
+    'empire_safe': 'arena_empire_safe',
+    'empire_council': 'arena_empire_council',
+    'empire_decree': 'arena_empire_decree',
+    'empire_bail': 'arena_empire_bail',
+}
+# Pre-rename /arena verbs: hidden aliases to the same primaries,
+# never catalogued (docs/WAVE49_NAMING.md).
+_EMPIRE_VERBS.update({
+    verb.replace("empire", "septorch"): kind
+    for verb, kind in list(_EMPIRE_VERBS.items())})
+#: Pre-rename primary kinds -> current kind (hidden aliases).
+LEGACY_EMPIRE_KINDS: dict[str, str] = {
+    kind.replace("arena_empire", "arena_septorch"): kind
+    for kind in EMPIRE_KINDS}
 #: ``/arena <verb>`` forms the living world owns beyond the 43
 #: verbs: wave 26 declared ``menu``/``clock`` in the catalog
 #: section; ``home`` is the menu verb proper.
@@ -316,6 +367,14 @@ assert not (set(LIFE_KINDS) & set(ARENA_KINDS)), \
     "life primary collides with a core primary"
 assert not (set(LIFE_KINDS) & set(DEPARTMENT_KINDS)), \
     "life primary collides with a department primary"
+assert not (set(_EMPIRE_VERBS) & PRESERVED_ARENA_VERBS), \
+    "empire verb collides with a preserved /arena verb"
+assert not (set(EMPIRE_KINDS) & set(ARENA_KINDS)), \
+    "empire primary collides with a core primary"
+assert not (set(EMPIRE_KINDS) & set(DEPARTMENT_KINDS)), \
+    "empire primary collides with a department primary"
+assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
+    "empire primary collides with a life primary"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -325,7 +384,8 @@ DEFAULT_TICK_BUDGET = 128
 
 
 def is_arena_kind(kind: str) -> bool:
-    return str(kind or "").strip().lower() in ALL_ARENA_KINDS
+    token = str(kind or "").strip().lower()
+    return token in ALL_ARENA_KINDS or token in LEGACY_EMPIRE_KINDS
 
 
 def classify_arena_verb(verb: str) -> str | None:
@@ -341,7 +401,9 @@ def classify_arena_verb(verb: str) -> str | None:
     entry = resolve_command(token)
     if entry is not None and entry["verb"] == token:
         return entry["name"]
-    return _DEPARTMENT_VERBS.get(token) or _LIFE_VERBS.get(token)
+    return (_DEPARTMENT_VERBS.get(token)
+            or _LIFE_VERBS.get(token)
+            or _EMPIRE_VERBS.get(token))
 
 
 # ── command context / result ────────────────────────────────────
@@ -783,6 +845,9 @@ def handle_arena_command(
         if command is None:
             return None
         args = parts[1:]
+    elif token in LEGACY_EMPIRE_KINDS:
+        command = LEGACY_EMPIRE_KINDS[token]
+        args = str(tail or "").strip().split()
     elif token in ALL_ARENA_KINDS or token in DESIGN_KINDS:
         command = token
         args = str(tail or "").strip().split()
@@ -823,7 +888,8 @@ def handle_arena_command(
         return _finish(out, ctx, context=context,
                        ledger=ledger, gateway=gateway,
                        transport=transport, now=now)
-    if command in DEPARTMENT_KINDS or command in LIFE_KINDS:
+    if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
+            or command in EMPIRE_KINDS:
         hub = _resolve_hub(context, engine, departments)
         out = hub.dispatch(command, ctx.tenant, ctx.member,
                            args, role=ctx.role,
@@ -844,7 +910,7 @@ def handle_arena_command(
 #: Native department button payload prefixes (wave 29 menus).
 _DEPARTMENT_PAYLOAD_PREFIXES = (
     "mkt:", "casino:", "world:", "justice:", "vault:", "land:",
-    "life:")
+    "life:", "empire:", "septorch:")  # last: pre-rename payloads
 
 
 def _hub_session_claims(session, raw: str) -> bool:

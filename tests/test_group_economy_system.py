@@ -1,6 +1,6 @@
 """The economy as a SYSTEM (owner, 2026-11-03: "the group
 economy is incomplete and broken" — /deposit all answered "not
-sure what that does").  Pins the full Septorch-class loop on the
+sure what that does").  Pins the full living-world-class loop on the
 group ledger: bank vault (deposit/withdraw), daily + streaks,
 rob → jail → bail, casino sinks feeding treasury + jackpot,
 treasury-funded drops with reservation accounting, governance

@@ -1,18 +1,17 @@
-"""Arena Lagos Life department: a complete life-sim living world
+"""Arena Life Sim department: a complete life-sim living world
 (wave 32, builder F).
 
-Benchmark class: "Lagos Life"-style WhatsApp/Telegram life bots —
-needs bars, jobs/degrees, gigs, buy-and-resell markets, rented
+Needs bars, jobs/degrees, gigs, buy-and-resell markets, rented
 homes with furniture, player businesses, transport companies, a
 bank with savings/bonds under a central bank, daily hustle
 missions with streaks, gem hunts, and a governor whose wage laws
-bend everyone's pay.  The benchmark ships those verbs shallow and
-global: one hardcoded city/catalogue/prices for every group, flat
-wages, money minted from nowhere on every tap, redelivered taps
-paying twice, staff/till/price as decoration, and a governor who
-is a title with no law behind it.
+bend everyone's pay — never shallow or global: no hardcoded
+city/catalogue/prices for every group, no flat wages, no money
+minted from nowhere on a tap, no redelivered tap paying twice,
+no staff/till/price as decoration, and no governor who is a
+title with no law behind it.
 
-Devon surpasses it on the standing terms:
+On Devon's standing terms:
 
 * **Generated per tenant, never hardcoded to one city.**  The
   world (districts from the tenant's configured regions, goods,
@@ -43,7 +42,7 @@ Devon surpasses it on the standing terms:
   (or, for a pre-binding snapshot, the legacy purse migrated
   account-by-account under deterministic migration op ids — the
   purse is then dropped, never double-counted).
-  :meth:`LagosLife.conservation` proves it from the canonical
+  :meth:`LifeSim.conservation` proves it from the canonical
   ledger itself: seed total, every transfer op paired net-zero,
   no negative ``lagos:*`` account, no purse in state.  Unbound
   construction keeps the internal conserved mirror purely so
@@ -74,7 +73,7 @@ Devon surpasses it on the standing terms:
   wages; the policy rate is read by the bank on every tick.
 * **Buttons + intents.**  Declared ``arena_life_*`` intents and a
   menu tree rendered through the existing WA/TG/numbered model;
-  :meth:`LagosLife.dispatch` routes an intent (or a numbered/
+  :meth:`LifeSim.dispatch` routes an intent (or a numbered/
   button reply via the menu payload) to the same code a command
   would call.  Surface parity is structural.
 
@@ -100,11 +99,11 @@ from .quests import Refuse, menu_payloads
 
 __all__ = [
     "DEFAULT_LIFE_POLICY", "resolve_life_policy",
-    "LAGOS_LIFE_INTENTS", "NEED_ACTIONS", "SKILLS", "DEGREES",
+    "LIFE_SIM_INTENTS", "NEED_ACTIONS", "SKILLS", "DEGREES",
     "CAREER_TRACKS", "HOME_LADDER", "FURNITURE", "BUSINESS_TYPES",
     "VEHICLE_TYPES", "GEM_RARITIES",
-    "generate_life_world", "skill_level", "LagosLife",
-    "SYSTEM_ACCOUNTS", "lagos_canonical_account",
+    "generate_life_world", "skill_level", "LifeSim",
+    "SYSTEM_ACCOUNTS", "life_canonical_account",
 ]
 
 #: Named system accounts of the life world.  Bound, each lives in
@@ -118,7 +117,7 @@ _FLOAT_SPLIT = {"treasury": 25, "central_bank": 20, "employer": 20,
                 "landlord": 5, "university": 5}
 
 
-def lagos_canonical_account(account: str) -> str:
+def life_canonical_account(account: str) -> str:
     """Map a Lagos logical account onto its canonical-ledger
     member: cash -> the member's wallet, savings -> their bank
     vault, everything else (system, tills, escrows) -> a named
@@ -155,12 +154,12 @@ DEFAULT_LIFE_POLICY: dict[str, Any] = {
     "referendum_quorum_pct": 20,
 }
 
-LAGOS_LIFE_INTENTS: tuple[dict[str, Any], ...] = tuple(
+LIFE_SIM_INTENTS: tuple[dict[str, Any], ...] = tuple(
     {"name": f"arena_life_{name}", "aliases": list(aliases),
      "args": args, "phase": "any", "menu": "life_menu",
      "blurb": blurb}
     for name, aliases, args, blurb in (
-        ("", ("life", "lagoslife"), "", "Lagos Life home: needs, cash, home, missions"),
+        ("", ("life", "lifesim"), "", "Life Sim home: needs, cash, home, missions"),
         ("needs", ("needs",), "[sleep|eat|shower|party|gym|stroll|clinic]",
          "Needs bars and care actions"),
         ("career", ("lifecareer",), "[apply <track>|work|promote]",
@@ -189,9 +188,9 @@ LAGOS_LIFE_INTENTS: tuple[dict[str, Any], ...] = tuple(
          "Governor wage laws, central-bank politics"),
     ))
 # Fix the home intent name (arena_life, not arena_life_).
-LAGOS_LIFE_INTENTS = (
-    {**LAGOS_LIFE_INTENTS[0], "name": "arena_life"},
-) + LAGOS_LIFE_INTENTS[1:]
+LIFE_SIM_INTENTS = (
+    {**LIFE_SIM_INTENTS[0], "name": "arena_life"},
+) + LIFE_SIM_INTENTS[1:]
 
 SKILLS = ("coding", "sales", "driving", "care", "finance",
           "craft", "cooking", "fitness")
@@ -359,14 +358,18 @@ def resolve_life_policy(cfg: dict[str, Any] | None = None,
                         overrides: dict[str, Any] | None = None,
                         ) -> dict[str, Any]:
     policy = copy.deepcopy(DEFAULT_LIFE_POLICY)
-    for source in ((cfg or {}).get("lagos_life"), overrides):
+    # Canonical key life_sim; the pre-rename key still reads
+    # (tenant configs persisted before wave 49).
+    _cfg = cfg or {}
+    for source in (_cfg.get("life_sim", _cfg.get("lagos_life")),
+                   overrides):
         if not source:
             continue
         if not isinstance(source, dict):
-            raise ValueError("lagos_life policy must be an object")
+            raise ValueError("life_sim policy must be an object")
         for key, value in source.items():
             if key not in DEFAULT_LIFE_POLICY:
-                raise ValueError(f"unknown lagos_life policy key: {key}")
+                raise ValueError(f"unknown life_sim policy key: {key}")
             policy[key] = copy.deepcopy(value)
     for key in ("starting_grant", "world_float", "wage_tax_pct",
                 "min_wage_default", "bond_early_penalty_pct",
@@ -375,7 +378,7 @@ def resolve_life_policy(cfg: dict[str, Any] | None = None,
                 "election_hours", "term_days",
                 "referendum_quorum_pct"):
         if not isinstance(policy[key], int) or policy[key] < 0:
-            raise ValueError(f"lagos_life policy {key} must be int >= 0")
+            raise ValueError(f"life_sim policy {key} must be int >= 0")
     lo, hi = policy["min_wage_band"]
     if not (0 <= lo <= policy["min_wage_default"] <= hi):
         raise ValueError("min_wage_default outside min_wage_band")
@@ -403,6 +406,8 @@ def generate_life_world(tenant: str, cfg: dict[str, Any]) -> dict[str, Any]:
     regions = [str(r) for r in (cfg.get("regions") or
                                 ["North", "South"])]
     theme = cfg.get("theme") or {}
+    # Seed tag is persisted world-gen input: kept byte-identical
+    # across the wave-49 rename so existing worlds never reshuffle.
     rng = _rng("lagos_life", tenant, cfg.get("preset", ""),
                ",".join(regions), theme.get("world_name", ""))
     districts = [{"id": f"d{i}", "name": name,
@@ -438,7 +443,7 @@ def generate_life_world(tenant: str, cfg: dict[str, Any]) -> dict[str, Any]:
                 f"{tenant}|{regions}".encode()).hexdigest()[:16]}
 
 
-class LagosLife:
+class LifeSim:
     """Multi-tenant life-sim department, canonical-ledger bound.
 
     One state slice per tenant; ``configs`` maps tenant -> arena
@@ -467,7 +472,7 @@ class LagosLife:
     def bound(self) -> bool:
         return self.economy is not None
 
-    def bind_economy(self, economy: Any) -> "LagosLife":
+    def bind_economy(self, economy: Any) -> "LifeSim":
         """Bind to the canonical ledger after construction
         (hub override seam).  A legacy standalone purse in any
         restored state is migrated into the ledger exactly once
@@ -478,7 +483,7 @@ class LagosLife:
                 return self
             if self.economy is not None:
                 raise ValueError(
-                    "LagosLife already bound to another economy")
+                    "LifeSim already bound to another economy")
             self.economy = economy
             for tenant, st in list(self._states.items()):
                 self._migrate_legacy(tenant, st, time.time())
@@ -591,7 +596,7 @@ class LagosLife:
         if op_id in known_op_ids:
             return False
         entry = self.economy.wager_credit(
-            tenant, lagos_canonical_account(account), amount,
+            tenant, life_canonical_account(account), amount,
             reason, ref=ref, now=float(now), op_id=op_id)
         if entry is None:
             raise Refuse("ledger_issue_failed", account=account)
@@ -628,7 +633,7 @@ class LagosLife:
                 # The stage's balance view predates the seed;
                 # fold newly issued float into it so this very
                 # operation can spend from it.
-                canon = lagos_canonical_account(name)
+                canon = life_canonical_account(name)
                 stage["balances"][canon] = stage["balances"].get(
                     canon, 0) + split[name]
                 stage["known_op_ids"].add(
@@ -683,7 +688,7 @@ class LagosLife:
         this operation's staged legs) bound, mirror unbound."""
         if not self.bound:
             return int((st.get("accounts") or {}).get(account, 0))
-        canon = lagos_canonical_account(account)
+        canon = life_canonical_account(account)
         stage = self._stage
         if stage is not None and stage["tenant"] == st["tenant"]:
             return int(stage["balances"].get(canon, 0)
@@ -962,8 +967,8 @@ class LagosLife:
                          needed=amount, balance=balance)
         leg = {"src": src, "dst": dst, "amount": amount,
                "reason": reason, "op_id": op_id,
-               "src_canon": lagos_canonical_account(src),
-               "dst_canon": lagos_canonical_account(dst)}
+               "src_canon": life_canonical_account(src),
+               "dst_canon": life_canonical_account(dst)}
         if in_stage:
             stage["legs"].append(leg)
             stage["known_op_ids"].add(op_id)
@@ -2838,7 +2843,7 @@ class LagosLife:
         args = list(args or [])
         name = str(intent).strip().lower()
         aliases = {}
-        for entry in LAGOS_LIFE_INTENTS:
+        for entry in LIFE_SIM_INTENTS:
             aliases[entry["name"]] = entry["name"]
             for alias in entry["aliases"]:
                 aliases[alias] = entry["name"]
@@ -3018,4 +3023,21 @@ class LagosLife:
                     "detail": str(exc)[:160]}
         return {"ok": False, "reason": "unknown_intent",
                 "intent": intent,
-                "intents": [i["name"] for i in LAGOS_LIFE_INTENTS]}
+                "intents": [i["name"] for i in LIFE_SIM_INTENTS]}
+
+
+# -- wave-49 naming: legacy aliases (hidden, not catalogued) -------
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".lagos_life",
+                        _sys.modules[__name__])
+_LEGACY_NAMES = {"LagosLife": LifeSim,
+                 "LAGOS_LIFE_INTENTS": LIFE_SIM_INTENTS,
+                 "lagos_canonical_account": life_canonical_account}
+
+
+def __getattr__(name: str):  # PEP 562 legacy name aliases
+    if name in _LEGACY_NAMES:
+        return _LEGACY_NAMES[name]
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

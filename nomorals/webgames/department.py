@@ -1,6 +1,6 @@
 """The webgames department: a complete corporation, one system.
 
-Web-game farming was a runner, a browser driver, a Lagos Life
+Web-game farming was a runner, a browser driver, a Life Sim
 adapter and a chat surface with no department around them: no
 learning loop, no metrics/health/doctor surface, slot lifecycle
 bugs (stop→start resurrected the old generation, cap-exited
@@ -10,7 +10,7 @@ This module is the corporation around those specialists,
 composed into the one system, never parallel truth:
 
 - **Specialist registry** — named sub-departments covering EVERY
-  module (chat, department, driver, lagos, runner).  QA verifies
+  module (chat, department, driver, life_sim, runner).  QA verifies
   every capability is owned and every module covered.
 - **Supervision** — generation-scoped slot lifecycle, atomic
   daily-cap claims with day rollover, persisted config+counters,
@@ -67,7 +67,7 @@ DEPARTMENT = "webgames"
 SCHEMA = "nomorals.webgames.department/v1"
 PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
                  "workstation")
-MODULES = ('chat', 'department', 'driver', 'lagos', 'runner')
+MODULES = ('chat', 'department', 'driver', 'life_sim', 'runner')
 CAPABILITIES = ('account_minting', 'registration', 'payload_capture', 'qualification', 'gifting', 'target_resolution', 'proxy_rotation', 'browser_provisioning', 'wall_handling', 'supervision', 'persistence', 'chat_surface', 'pipeline', 'learning', 'metrics', 'doctor')
 
 
@@ -99,10 +99,10 @@ SPECIALISTS: tuple[Specialist, ...] = (
                ('playwright', 'stealth', 'wall-detector'),
                'nomorals.webgames.driver.mint',
                'Provision once per process under lock, fresh profile per mint, bot-wall detection/wait with named Wall kinds, token harvest.'),
-    Specialist('lagos-adapter', 'lagos', ('registration', 'payload_capture', 'qualification', 'gifting', 'target_resolution'),
+    Specialist('life-sim-adapter', 'life_sim', ('registration', 'payload_capture', 'qualification', 'gifting', 'target_resolution'),
                ('browser-register', 'http-gift', 'payload-cache'),
-               'nomorals.webgames.lagos.register',
-               'Lagos Life target: register, capture+atomically cache the app save payload, personalise, qualify, gift, balance, handle resolution with honest missing-id handling.'),
+               'nomorals.webgames.life_sim.register',
+               'Life Sim target: register, capture+atomically cache the app save payload, personalise, qualify, gift, balance, handle resolution with honest missing-id handling.'),
     Specialist('chat-surface', 'chat', ('chat_surface', 'supervision'),
                ('slash-verbs',),
                'nomorals.webgames.chat.handle_game',
@@ -816,7 +816,7 @@ def qa_self_check() -> dict[str, Any]:
 
 def self_test() -> dict[str, Any]:
     """Standalone QA on fakes — no browser, no network, no accounts."""
-    from . import lagos
+    from . import life_sim
     from .chat import handle_game
     from .runner import RunConfig, Runner
 
@@ -891,16 +891,16 @@ def self_test() -> dict[str, Any]:
         def request(self, *a: Any, **k: Any) -> Any:
             return _Resp()
 
-    original = lagos.HttpClient
-    lagos.HttpClient = _Client  # type: ignore[misc]
+    original = life_sim.HttpClient
+    life_sim.HttpClient = _Client  # type: ignore[misc]
     try:
         check("resolve-missing-id-not-none",
-              lagos.resolve_target("death4all") is None)
+              life_sim.resolve_target("death4all") is None)
     finally:
-        lagos.HttpClient = original  # type: ignore[misc]
+        life_sim.HttpClient = original  # type: ignore[misc]
     check("gift-guards",
-          lagos.gift(lagos.Account(), "None", 100)["ok"] is False
-          and lagos.gift(lagos.Account(), "42", -5)["ok"] is False)
+          life_sim.gift(life_sim.Account(), "None", 100)["ok"] is False
+          and life_sim.gift(life_sim.Account(), "42", -5)["ok"] is False)
     batch = slot_batch(6, synthetic_cycle(0.01), record=False)
     check("slot-batch-parallel",
           len(batch) == 6 and all(r["ok"] for r in batch))

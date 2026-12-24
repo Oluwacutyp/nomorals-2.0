@@ -627,7 +627,7 @@ def test_living_seasonal_arc(arena):
 
 def test_living_culture_preset_names(arena):
     arena.configure(T, "boss", "group_admin",
-                    {"preset": "septorch_wat"}, now=DAY)
+                    {"preset": "empire_wat"}, now=DAY)
     arena.tick(T, now=DAY)
     world = arena.living_world(T, now=DAY)
     assert world["world"]  # themed world name rides along

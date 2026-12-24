@@ -220,7 +220,7 @@ func (b *bridge) handleCommand(cc *clientConn, req request) {
 		if b.cli.IsLoggedIn() {
 			state = "open"
 		}
-		b.reply(cc, id, map[string]any{"ok": true, "program": bridgeVersion, "port": b.port, "user": b.meJID, "user_name": b.myPushName(), "lid": b.myLID(), "state": state})
+		b.reply(cc, id, map[string]any{"ok": true, "program": bridgeVersion, "build": bridgeBuildInfo(), "port": b.port, "user": b.meJID, "user_name": b.myPushName(), "lid": b.myLID(), "state": state})
 	default:
 		if b.handleGroupCommand(ctx, cc, id, req) {
 			return
@@ -256,13 +256,13 @@ func textOf(m *waE2E.Message) string {
 		btnID = m.GetListResponseMessage().GetSingleSelectReply().GetSelectedRowID()
 	}
 	if btnID != "" {
-		return "/" + btnID
+		return "/" + strings.TrimPrefix(btnID, "/")
 	}
 	if flow := m.GetInteractiveResponseMessage().GetNativeFlowResponseMessage().GetParamsJSON(); flow != "" {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(flow), &parsed); err == nil {
 			if fid, ok := parsed["id"].(string); ok && fid != "" {
-				return "/" + fid
+				return "/" + strings.TrimPrefix(fid, "/")
 			}
 		}
 	}

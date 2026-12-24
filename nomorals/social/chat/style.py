@@ -1,4 +1,4 @@
-"""Septorch-style output design for Devon's chat messages.
+"""living-world-style output design for Devon's chat messages.
 
 The patterns: emoji section headers, monospace commands, progress bars,
 and an explicit next-action CTA.  Outputs are HTML-formatted for

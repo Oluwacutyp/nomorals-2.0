@@ -32,7 +32,7 @@ def reg(world, member, place="", tenant=T, now=NOW, op=""):
 # ── geography / assignment ───────────────────────────────────────
 
 def test_six_state_preset_and_global():
-    six = build_places("septorch_six")
+    six = build_places("empire_six")
     states = [p for p in six.values() if p["kind"] == "state"]
     assert len(states) == 6
     assert six["enugu"]["epithet"] == "Coal City Highlands"
@@ -40,7 +40,7 @@ def test_six_state_preset_and_global():
     for country in ("uk", "usa", "uae", "ghana", "kenya", "japan",
                     "monaco", "canada"):
         assert glob[country]["visa_required"] is True
-    assert set(PLACES_PRESETS) >= {"septorch_six", "global",
+    assert set(PLACES_PRESETS) >= {"empire_six", "global",
                                    "generic"}
 
 

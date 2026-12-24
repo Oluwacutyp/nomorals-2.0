@@ -1,10 +1,9 @@
-"""Septorch surpass batch: the whole living-world surface, one system.
+"""Devon Arena Empire: the whole living-world surface, one system.
 
-Wave 48 (builder A).  Septorch Season 3 is the benchmark; this is
-the department that meets it surface for surface and goes past it,
-extending the arena modules that already own pieces (careers
+Wave 48 (builder A), renamed wave 49 (docs/WAVE49_NAMING.md).
+This is Devon's own empire department, extending the arena modules that already own pieces (careers
 promotion, justice council/jail/bail/pardon/decree, vaults
-bunker/safe, land rent, lagos_life transport, monopoly, quests)
+bunker/safe, land rent, life_sim transport, monopoly, quests)
 instead of duplicating them: one tenant-isolated world state, one
 exactly-once receipt ledger, one conserved-money audit, and every
 reply carrying buttons *and* a numbered fallback from the one
@@ -54,10 +53,10 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 
 Money is conserved and auditable: ``minted - burned`` always
 equals wallets+banks+safes+pending+treasury+escrow across all
-tenants (:meth:`SeptorchWorld.audit_conservation`).  Display
+tenants (:meth:`EmpireWorld.audit_conservation`).  Display
 names are phone/JID-redacted; member keys never appear in
 replies.  No shared registries are edited; the integrator plugs
-:func:`septorch_integrator_bundle` in.
+:func:`empire_integrator_bundle` in.
 """
 from __future__ import annotations
 
@@ -73,11 +72,11 @@ from .menus import Menu, MenuAction, render_numbered, render_telegram, \
     render_whatsapp
 
 __all__ = [
-    "SeptorchError", "SeptorchWorld", "PASS_TIERS", "VEHICLES",
+    "EmpireError", "EmpireWorld", "PASS_TIERS", "VEHICLES",
     "GUNS", "DISTRICTS", "DECREE_KINDS", "bulk_quote",
     "format_big", "redact_phones", "safe_name", "day_phase",
     "catalog_entries", "control_entries", "parity_cells",
-    "septorch_integrator_bundle", "audit_septorch",
+    "empire_integrator_bundle", "audit_empire",
 ]
 
 _PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
@@ -132,7 +131,7 @@ _SAFE_TIERS = ((0, 1_000_000), (1, 100_000_000),
 DAY_START, DAY_END = 6, 18
 
 
-class SeptorchError(ValueError):
+class EmpireError(ValueError):
     """Refused loudly, never silently defaulted."""
 
 
@@ -179,7 +178,7 @@ def bulk_quote(*, unit_price: int, qty: int, balance: int,
     materials), money shortfall for the full qty, and per-material
     shortfall.  Pure integer math."""
     if qty <= 0 or unit_price < 0 or balance < 0:
-        raise SeptorchError("qty>0, unit_price>=0, balance>=0 required")
+        raise EmpireError("qty>0, unit_price>=0, balance>=0 required")
     discount = 0
     for min_qty, bps in (tiers or [(10, 500), (50, 1000),
                                    (100, 1500)]):
@@ -215,7 +214,7 @@ def _seeded(*parts: Any) -> int:
         "|".join(str(p) for p in parts).encode()).hexdigest()[:16], 16)
 
 
-class SeptorchWorld:
+class EmpireWorld:
     """One world, many tenants, conserved money, exactly-once."""
 
     def __init__(self, state: dict[str, Any] | None = None):
@@ -247,7 +246,7 @@ class SeptorchWorld:
                 name: str = "") -> dict[str, Any]:
         key = canonical_member_key(member)
         if not key:
-            raise SeptorchError("member required")
+            raise EmpireError("member required")
         m = t["members"].setdefault(key, {
             "name": safe_name(name), "wallet": 0, "bank": 0,
             "safe": 0, "safe_tier": 0, "pending": 0, "diamonds": 0,
@@ -300,39 +299,39 @@ class SeptorchWorld:
     def _hub_menu(self, hub: str) -> dict[str, Any]:
         hubs = {
             "work": ("💼 Work & Tax", [
-                ("w48_work", "Work a shift", "arena_septorch_work"),
-                ("w48_paytax", "Pay tax", "arena_septorch_paytax"),
-                ("w48_promotion", "Promotion", "arena_septorch_promotion")]),
+                ("empire_work", "Work a shift", "arena_empire_work"),
+                ("empire_paytax", "Pay tax", "arena_empire_paytax"),
+                ("empire_promotion", "Promotion", "arena_empire_promotion")]),
             "transport": ("🚌 Transport & Garage", [
-                ("w48_transport", "Ride / routes", "arena_septorch_transport"),
-                ("w48_garage", "Garage", "arena_septorch_garage"),
-                ("w48_collect", "Collect fares", "arena_septorch_collect")]),
+                ("empire_transport", "Ride / routes", "arena_empire_transport"),
+                ("empire_garage", "Garage", "arena_empire_garage"),
+                ("empire_collect", "Collect fares", "arena_empire_collect")]),
             "quest": ("🗺 Quests", [
-                ("w48_quest", "My quest", "arena_septorch_quest"),
-                ("w48_quest_claim", "Claim quest", "arena_septorch_quest_claim"),
-                ("w48_home", "Home", "arena_septorch")]),
+                ("empire_quest", "My quest", "arena_empire_quest"),
+                ("empire_quest_claim", "Claim quest", "arena_empire_quest_claim"),
+                ("empire_home", "Home", "arena_empire")]),
             "land": ("🏞 Global Land", [
-                ("w48_land", "Districts", "arena_septorch_land"),
-                ("w48_auction", "Auctions", "arena_septorch_auction"),
-                ("w48_rentinfo", "Rent info", "arena_septorch_rentinfo")]),
+                ("empire_land", "Districts", "arena_empire_land"),
+                ("empire_auction", "Auctions", "arena_empire_auction"),
+                ("empire_rentinfo", "Rent info", "arena_empire_rentinfo")]),
             "vault": ("🔐 Safe & Bunker", [
-                ("w48_safe", "Safe", "arena_septorch_safe"),
-                ("w48_bunker", "Bunker", "arena_septorch_bunker"),
-                ("w48_deposit", "Deposit", "arena_septorch_deposit")]),
+                ("empire_safe", "Safe", "arena_empire_safe"),
+                ("empire_bunker", "Bunker", "arena_empire_bunker"),
+                ("empire_deposit", "Deposit", "arena_empire_deposit")]),
             "gov": ("🏛 Council & Justice", [
-                ("w48_council", "Council", "arena_septorch_council"),
-                ("w48_decree", "Decrees", "arena_septorch_decree"),
-                ("w48_bail", "Bail / pardon", "arena_septorch_bail")]),
+                ("empire_council", "Council", "arena_empire_council"),
+                ("empire_decree", "Decrees", "arena_empire_decree"),
+                ("empire_bail", "Bail / pardon", "arena_empire_bail")]),
             "pass": ("🎟 Pass", [
-                ("w48_pass", "Pass tiers", "arena_septorch_pass"),
-                ("w48_checkout", "Checkout (fake)", "arena_septorch_checkout"),
-                ("w48_home", "Home", "arena_septorch")]),
+                ("empire_pass", "Pass tiers", "arena_empire_pass"),
+                ("empire_checkout", "Checkout (fake)", "arena_empire_checkout"),
+                ("empire_home", "Home", "arena_empire")]),
         }
-        title, actions = hubs.get(hub, ("🌍 Septorch", [
-            ("w48_work", "Work", "arena_septorch_work"),
-            ("w48_land", "Land", "arena_septorch_land"),
-            ("w48_pass", "Pass", "arena_septorch_pass")]))
-        return self._menu(f"w48_{hub}", title, "", actions)
+        title, actions = hubs.get(hub, ("🌍 Empire", [
+            ("empire_work", "Work", "arena_empire_work"),
+            ("empire_land", "Land", "arena_empire_land"),
+            ("empire_pass", "Pass", "arena_empire_pass")]))
+        return self._menu(f"empire_{hub}", title, "", actions)
 
     def _bump(self, t: dict, m: dict, counter: str,
               now: float, tenant: str = "") -> dict | None:
@@ -378,7 +377,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if int(amount) <= 0:
-            raise SeptorchError("grant amount must be positive")
+            raise EmpireError("grant amount must be positive")
         m = self._member(t, member, name)
         m["wallet"] += int(amount)
         self._mint(int(amount))
@@ -528,7 +527,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if vehicle not in VEHICLES:
-            raise SeptorchError(f"unknown vehicle {vehicle!r}")
+            raise EmpireError(f"unknown vehicle {vehicle!r}")
         m = self._member(t, member)
         if day_phase(now, t["tz_offset"]) != "day":
             return self._result(t, op_id, False,
@@ -672,7 +671,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if to not in ("bank", "safe") or int(amount) <= 0:
-            raise SeptorchError("deposit amount>0 to bank|safe")
+            raise EmpireError("deposit amount>0 to bank|safe")
         m = self._member(t, member)
         amount = int(amount)
         if m["wallet"] < amount:
@@ -774,7 +773,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if gun not in GUNS:
-            raise SeptorchError(f"unknown gun {gun!r}")
+            raise EmpireError(f"unknown gun {gun!r}")
         m = self._member(t, member)
         price = GUNS[gun]["price"]
         if m["wallet"] < price:
@@ -880,7 +879,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if district not in DISTRICTS:
-            raise SeptorchError(f"unknown district {district!r}")
+            raise EmpireError(f"unknown district {district!r}")
         self._maybe_restock(now)
         pool = self.state["global_land"][district]
         spec = DISTRICTS[district]
@@ -990,7 +989,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if district not in DISTRICTS:
-            raise SeptorchError(f"unknown district {district!r}")
+            raise EmpireError(f"unknown district {district!r}")
         pool = self.state["global_land"][district]
         t["seq"] += 1
         aid = f"auc-{district}-{t['seq']}"
@@ -1010,7 +1009,7 @@ class SeptorchWorld:
         for pool in self.state["global_land"].values():
             if auction_id in pool["auctions"]:
                 return pool, pool["auctions"][auction_id]
-        raise SeptorchError(f"unknown auction {auction_id!r}")
+        raise EmpireError(f"unknown auction {auction_id!r}")
 
     def auction_bid(self, tenant: str, member: str, auction_id: str,
                     amount: int, *, op_id: str = "",
@@ -1171,7 +1170,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if tier not in PASS_TIERS or tier == "free":
-            raise SeptorchError("choose silver|gold|diamond")
+            raise EmpireError("choose silver|gold|diamond")
         m = self._member(t, member)
         t["seq"] += 1
         ref = f"fake-paystack-{_seeded(tenant, member, t['seq']):x}"[:32]
@@ -1181,14 +1180,14 @@ class SeptorchWorld:
             "provider": "paystack", "mode": "fake",
             "status": "pending", "created_at": now}
         menu = self._menu(
-            "w48_checkout",
+            "empire_checkout",
             f"🎟 {PASS_TIERS[tier]['label']} checkout",
             f"₦{PASS_TIERS[tier]['price_kobo'] / 100:,.2f} via "
             "Paystack (FAKE/sandbox — no real payment). "
             f"Ref {ref}",
-            [("w48_pay_fake", "Pay (fake)", "arena_septorch_pay"),
-             ("w48_pay_cancel", "Cancel", "arena_septorch_pass"),
-             ("w48_pass", "Other tiers", "arena_septorch_pass")])
+            [("empire_pay_fake", "Pay (fake)", "arena_empire_pay"),
+             ("empire_pay_cancel", "Cancel", "arena_empire_pass"),
+             ("empire_pass", "Other tiers", "arena_empire_pass")])
         return self._result(t, op_id, True,
                             menu["numbered"], menu, ref=ref,
                             provider="paystack", mode="fake",
@@ -1207,11 +1206,11 @@ class SeptorchWorld:
             return dup
         co = t["checkouts"].get(ref)
         if not co:
-            raise SeptorchError("unknown checkout ref")
-        action = {"1": "pay", "w48_pay_fake": "pay",
-                  "arena:w48_pay_fake": "pay", "pay": "pay",
-                  "2": "cancel", "w48_pay_cancel": "cancel",
-                  "arena:w48_pay_cancel": "cancel",
+            raise EmpireError("unknown checkout ref")
+        action = {"1": "pay", "empire_pay_fake": "pay",
+                  "arena:empire_pay_fake": "pay", "pay": "pay",
+                  "2": "cancel", "empire_pay_cancel": "cancel",
+                  "arena:empire_pay_cancel": "cancel",
                   "cancel": "cancel"}.get(str(reply).strip(), "pay")
         if co["status"] == "paid":
             return self._result(t, op_id, True,
@@ -1264,7 +1263,7 @@ class SeptorchWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         if kind not in DECREE_KINDS:
-            raise SeptorchError(f"decree kind in {DECREE_KINDS}")
+            raise EmpireError(f"decree kind in {DECREE_KINDS}")
         if canonical_member_key(member) not in t["council"]:
             return self._result(t, op_id, False,
                                 "Only council seats propose decrees.",
@@ -1289,7 +1288,7 @@ class SeptorchWorld:
             return dup
         dec = t["decrees"].get(decree_id)
         if not dec:
-            raise SeptorchError("unknown decree")
+            raise EmpireError("unknown decree")
         key = canonical_member_key(member)
         if key not in t["council"]:
             return self._result(t, op_id, False,
@@ -1416,7 +1415,12 @@ class SeptorchWorld:
         """One entry for button ids, numbered picks and verbs."""
         args = args or {}
         a = str(action).strip().lower()
-        a = a.removeprefix("arena:").removeprefix("w48_")
+        a = a.removeprefix("arena:")
+        # Pre-rename button ids (w48_*/arena_septorch_*/septorch_*)
+        # on already-delivered cards resolve to the same leaf.
+        for _legacy in ("arena_septorch_", "septorch_", "w48_"):
+            a = a.removeprefix(_legacy)
+        a = a.removeprefix("empire_")
         routes = {
             "work": lambda: self.work(tenant, member, name=name,
                                       op_id=op_id, now=now),
@@ -1450,7 +1454,7 @@ class SeptorchWorld:
                 self._hub_menu("pass")),
             "home": lambda: self._result(
                 self._tenant(tenant), "", True,
-                "🌍 Septorch — work, land, council, pass.",
+                "🌍 Empire — work, land, council, pass.",
                 self._hub_menu("home")),
         }
         if a.isdigit():  # numbered fallback against home hub
@@ -1461,38 +1465,38 @@ class SeptorchWorld:
         if a not in routes:
             t = self._tenant(tenant)
             return self._result(t, "", False,
-                                f"Unknown Septorch action {a!r}.",
+                                f"Unknown Empire action {a!r}.",
                                 self._hub_menu("home"))
         return routes[a]()
 
 
 # -- integrator surface -------------------------------------------
 _COMMANDS = [
-    ("arena_septorch", "Septorch home (buttons + numbered)"),
-    ("arena_septorch_work", "Work a generated shift (daytime)"),
-    ("arena_septorch_paytax", "Pay accrued tax"),
-    ("arena_septorch_transport", "Ride transport / fares"),
-    ("arena_septorch_garage", "Buy a garage vehicle"),
-    ("arena_septorch_promotion", "Promotion exam"),
-    ("arena_septorch_quest", "Generated quest"),
-    ("arena_septorch_collect", "Collect pending + rent"),
-    ("arena_septorch_deposit", "Deposit to bank/safe"),
-    ("arena_septorch_land", "Global land board / sold-out"),
-    ("arena_septorch_auction", "Land auctions (escrow)"),
-    ("arena_septorch_rentinfo", "Rent breakdown"),
-    ("arena_septorch_pass", "Pass tiers"),
-    ("arena_septorch_checkout", "Pass checkout (fake Paystack)"),
-    ("arena_septorch_bunker", "Bunker diamonds"),
-    ("arena_septorch_safe", "Safe (billions)"),
-    ("arena_septorch_council", "Council of Six"),
-    ("arena_septorch_decree", "Decrees"),
-    ("arena_septorch_bail", "Bail / pardon"),
+    ("arena_empire", "Empire home (buttons + numbered)"),
+    ("arena_empire_work", "Work a generated shift (daytime)"),
+    ("arena_empire_paytax", "Pay accrued tax"),
+    ("arena_empire_transport", "Ride transport / fares"),
+    ("arena_empire_garage", "Buy a garage vehicle"),
+    ("arena_empire_promotion", "Promotion exam"),
+    ("arena_empire_quest", "Generated quest"),
+    ("arena_empire_collect", "Collect pending + rent"),
+    ("arena_empire_deposit", "Deposit to bank/safe"),
+    ("arena_empire_land", "Global land board / sold-out"),
+    ("arena_empire_auction", "Land auctions (escrow)"),
+    ("arena_empire_rentinfo", "Rent breakdown"),
+    ("arena_empire_pass", "Pass tiers"),
+    ("arena_empire_checkout", "Pass checkout (fake Paystack)"),
+    ("arena_empire_bunker", "Bunker diamonds"),
+    ("arena_empire_safe", "Safe (billions)"),
+    ("arena_empire_council", "Council of Six"),
+    ("arena_empire_decree", "Decrees"),
+    ("arena_empire_bail", "Bail / pardon"),
 ]
 
 
 def catalog_entries() -> list[dict[str, Any]]:
     return [{"command": c, "what": w, "usage": f"/{c}",
-             "example": f"/{c}", "group": "septorch"}
+             "example": f"/{c}", "group": "empire"}
             for c, w in _COMMANDS]
 
 
@@ -1500,7 +1504,7 @@ def control_entries() -> list[dict[str, Any]]:
     return [{"command": c, "arity": (0, None), "admin": False,
              "help": {"what": w, "usage": f"/{c}",
                       "example": f"/{c}",
-                      "related": ["arena_septorch"]}}
+                      "related": ["arena_empire"]}}
             for c, w in _COMMANDS]
 
 
@@ -1519,19 +1523,19 @@ def parity_cells() -> list[dict[str, Any]]:
     return cells
 
 
-def septorch_integrator_bundle() -> dict[str, Any]:
+def empire_integrator_bundle() -> dict[str, Any]:
     return {"catalog": catalog_entries(),
             "control": control_entries(),
             "parity": parity_cells(),
-            "world_factory": SeptorchWorld,
+            "world_factory": EmpireWorld,
             "fake_payment": True,
             "note": "Paystack leg is fake/sandbox; wire a real "
                     "provider only behind explicit owner setup."}
 
 
-def audit_septorch(world: SeptorchWorld | None = None,
+def audit_empire(world: EmpireWorld | None = None,
                    ) -> dict[str, Any]:
-    world = world or SeptorchWorld()
+    world = world or EmpireWorld()
     return {"conservation": world.audit_conservation(),
             "commands": len(_COMMANDS),
             "districts": list(DISTRICTS),
@@ -1544,3 +1548,25 @@ def audit_septorch(world: SeptorchWorld | None = None,
                          "diamonds", "council", "jail", "decree",
                          "bail", "pardon", "safe", "rentinfo",
                          "monopoly", "daytime"]}
+
+
+# -- wave-49 naming: legacy aliases (hidden, not catalogued) -------
+# Old import/name spellings resolve to the same objects so stored
+# references and external callers keep working; nothing here is
+# user-facing or in any catalog (docs/WAVE49_NAMING.md).
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".wave48_septorch",
+                        _sys.modules[__name__])
+_LEGACY_NAMES = {"SeptorchWorld": EmpireWorld,
+                 "SeptorchError": EmpireError,
+                 "septorch_integrator_bundle":
+                     empire_integrator_bundle,
+                 "audit_septorch": audit_empire}
+
+
+def __getattr__(name: str):  # PEP 562 legacy name aliases
+    if name in _LEGACY_NAMES:
+        return _LEGACY_NAMES[name]
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

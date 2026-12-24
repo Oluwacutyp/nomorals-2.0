@@ -34,7 +34,7 @@ from typing import Any, Optional
 
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from . import lagos
+from . import life_sim
 from .driver import Wall, mint  # noqa: F401  (mint: driver surface)
 
 _log = get_logger(__name__)
@@ -63,7 +63,7 @@ def max_slots_setting() -> int:
 @dataclass
 class RunConfig:
     target: str = "death4all"
-    amount: int = lagos.GIFT_AMOUNT
+    amount: int = life_sim.GIFT_AMOUNT
     slots: int = 2
     headless: bool = True
     daily_cap: int = 0            # 0 = unlimited
@@ -314,7 +314,7 @@ class Runner:
             if cached:
                 return cached
             for attempt in range(3):
-                found = lagos.resolve_target(
+                found = life_sim.resolve_target(
                     self.config.target, proxy=self._acquire())
                 if found:
                     with self._lock:
@@ -363,13 +363,13 @@ class Runner:
         if not target_id:
             raise RuntimeError("target handle not resolvable")
         proxy = self._acquire()
-        account = lagos._random_account()
+        account = life_sim._random_account()
         # One browser profile per account: register→capture share
         # the session, the next account never inherits cookies or
         # storage fingerprints from the previous one.
         profile_key = f"{index}-{account.username}"
         try:
-            lagos.register(account, root=self.root / "profiles",
+            life_sim.register(account, root=self.root / "profiles",
                            slot=index, proxy=proxy,
                            headless=self.config.headless,
                            profile_key=profile_key)
@@ -381,7 +381,7 @@ class Runner:
             self._bump("created")
             _record("register", True)
 
-            payload = lagos.capture_payload(
+            payload = life_sim.capture_payload(
                 account, root=self.root / "profiles", slot=index,
                 cache=self.cache, proxy=proxy,
                 headless=self.config.headless,
@@ -392,7 +392,7 @@ class Runner:
                         detail="no save payload captured")
                 return
             _record("capture_payload", True)
-            if not lagos.qualify(account, payload, proxy=proxy):
+            if not life_sim.qualify(account, payload, proxy=proxy):
                 self._bump("failed")
                 _record("qualify", False,
                         detail=account.note or "save rejected")
@@ -404,7 +404,7 @@ class Runner:
                 return
             gifted = False
             try:
-                result = lagos.gift(account, target_id,
+                result = life_sim.gift(account, target_id,
                                     self.config.amount, proxy=proxy)
                 gifted = bool(result.get("ok"))
             finally:
@@ -423,7 +423,7 @@ class Runner:
                     self.root / "profiles" / f"slot-{profile_key}",
                     ignore_errors=True)
 
-    def _persist(self, account: lagos.Account) -> None:
+    def _persist(self, account: life_sim.Account) -> None:
         path = self.root / "accounts.jsonl"
         with self._lock:
             with open(path, "a", encoding="utf-8") as f:

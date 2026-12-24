@@ -59,8 +59,8 @@ _VERB_BLURBS = {
     "audit": ("[text...]",
               "Accessibility audit of text (or a sample card)"),
     "benchmark": ("[season]",
-                  "Design benchmark vs Septorch/LagosLife/"
-                  "SilentTech archetypes"),
+                  "Design benchmark vs Empire/LifeSim/"
+                  "RichCards archetypes"),
     "preview": ("[platform] [season]",
                 "Preview the composed card on a platform "
                 "(fake sender)"),

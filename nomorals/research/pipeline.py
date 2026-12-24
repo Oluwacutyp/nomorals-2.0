@@ -363,7 +363,7 @@ DEFAULT_GOAL_KEYWORDS: dict[str, list[str]] = {
         "fine-tune", "qlora", "local llm",
     ],
     "arena": [
-        "lagos life", "browser game", "webgl game", "multiplayer game",
+        "life sim", "browser game", "webgl game", "multiplayer game",
         "indie game nigeria",
     ],
 }

@@ -1,4 +1,4 @@
-"""``nm webgame`` — autonomous web-game farming (Lagos Life default).
+"""``nm webgame`` — autonomous web-game farming (Life Sim default).
 
 Same verbs as chat ``/webgame`` and the ``webgame`` brain tool, over
 the same runner state:

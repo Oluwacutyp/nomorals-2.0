@@ -1,4 +1,4 @@
-"""Tests for Septorch-style output helpers and parse_mode threading."""
+"""Tests for living-world-style output helpers and parse_mode threading."""
 
 import unittest
 

@@ -81,7 +81,7 @@ STRATEGIES = {
         "v2:canonical-identity+exactly-once-ledger+tenant-isolated"
         "-economy-prizes-history"),
     "arena_living_world_governance": (
-        "v1:septorch-class-single-world-utc-clock-preset-cast",
+        "v1:living-world-class-single-world-utc-clock-preset-cast",
         "v2:tenant-local-clock+slot-ledger-tick+living-npcs-news"
         "+referendum-laws-that-bend-tax"),
     "home_automation_safety_energy": (
@@ -90,7 +90,7 @@ STRATEGIES = {
         "v2:fused-presence-hysteresis+interlocks-owner-sovereignty"
         "+scene-partial-report+queue-ttl+energy-budget-shed"),
     "arena_full_season_living_world": (
-        "v1:septorch-class-full-season-single-global-world"
+        "v1:living-world-class-full-season-single-global-world"
         "-shallow-departments",
         "v2:one-canonical-economy+tenant-isolated-departments"
         "+exactly-once-season-tick-commands"),
@@ -260,8 +260,8 @@ STRATEGY_CHANGES = {
         "daily budget, critical moments silent, streaks that "
         "never shame, generated seasonal/daily surprises), and "
         "attractiveness winners need sample + significance + "
-        "the accessibility floor -- surpassing the Septorch/"
-        "LagosLife/SilentTech archetypes on every dimension, "
+        "the accessibility floor -- surpassing the Empire/"
+        "LifeSim/RichCards archetypes on every dimension, "
         "not trading beauty against access",
     "multi_tenant_living_world_adversarial":
         "four tenants are four worlds even under attack: a "
@@ -2462,7 +2462,7 @@ def setup_economy_moderation_env(spec: Mapping[str, Any], work: Path,
     _write(work / "spec.md",
            "# adversarial group economy + moderation\n\n"
            "Benchmark: UnbelievaBoat/MEE6-class economy bots and "
-           "Rose/SangMata/Combot-class moderation bots. Surpass "
+           "moderation-bot-class moderation bots. Surpass "
            "them together, under adversarial multi-tenant load: "
            "one human under five surface spellings plus a "
            "same-digits LID that must not fuse; two tenant keys a "
@@ -2700,7 +2700,7 @@ class _NaiveEconomyBot:
     sanitized, deliveries carry no op_id receipt, mining rate
     never decays, reversal is an admin adjustment that can
     repeat, prize redeem is a prefix match, and identity history
-    is one global ledger (the SangMata shape).  Not sabotage:
+    is one global ledger (the identity-ledger shape).  Not sabotage:
     this is the benchmark class as it actually ships."""
 
     def __init__(self, cap: int) -> None:
@@ -2898,7 +2898,7 @@ def setup_arena_env(spec: Mapping[str, Any], work: Path,
                     ledger: Ledger) -> None:
     _write(work / "spec.md",
            "# arena living world + governance\n\n"
-           "Benchmark: Septorch-class arena bots (one world, one "
+           "Benchmark: living-world-class arena bots (one world, one "
            "clock, preset cast, rotating headlines, tick = however "
            "many times the scheduler fired). Surpass it together, "
            "multi-tenant: tenant-local day/night economy at the "
@@ -3199,7 +3199,7 @@ def _produce_arena_v2(spec: Mapping[str, Any], work: Path,
 
 
 class _NaiveArenaBot:
-    """v1: a competent Septorch-class arena bot as it ships.
+    """v1: a competent living-world-class arena bot as it ships.
 
     One global world for every group, one UTC clock (office
     06:00-23:00, nightlife after), check-in streaks, taxed work,
@@ -3864,7 +3864,7 @@ def setup_season_env(spec: Mapping[str, Any], work: Path,
                      ledger: Ledger) -> None:
     _write(work / "spec.md",
            "# arena full season living world\n\n"
-           "Benchmark: Septorch-class arena bots with every "
+           "Benchmark: living-world-class arena bots with every "
            "department verb present but shallow -- one global "
            "world/season/cast, departments over separate purses, "
            "redeliveries that pay again. Surpass it together, "
@@ -4555,7 +4555,7 @@ def _produce_season_v2(spec: Mapping[str, Any], work: Path,
 def _produce_season_v1(spec: Mapping[str, Any], work: Path,
                        ledger: Ledger,
                        strategy: str) -> dict[str, str]:
-    """v1: a competent Septorch-class full-season bot as it ships.
+    """v1: a competent living-world-class full-season bot as it ships.
 
     Every department verb exists and the single-group amounts are
     broadly right -- but one global world/season/board/cast for
@@ -4826,8 +4826,8 @@ def setup_design_env(spec: Mapping[str, Any], work: Path,
                      ledger: Ledger) -> None:
     _write(work / "spec.md",
            "# design/fun themed generative\n\n"
-           "Benchmark: Septorch (living-world game cards), "
-           "LagosLife (local social flavour), SilentTech "
+           "Benchmark: Empire (living-world game cards), "
+           "LifeSim (local social flavour), RichCards "
            "(rich-message creative cards) aesthetics+fun. "
            "Surpass together: rotating themed identities per "
            "tenant/season/day (pin/override sovereign), generative "

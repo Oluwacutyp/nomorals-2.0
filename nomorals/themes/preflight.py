@@ -1,6 +1,6 @@
 """Pre-send permission preflight for shared chat themes (wave 25).
 
-The rule this module exists for (third-party 'Silent Tech' snippet
+The rule this module exists for (third-party 'Rich Cards' snippet
 logic, credited in docs/WAVE25_THEMES.md): WhatsApp *silently
 discards* a group ``CHAT_THEME_SETTING`` unless the **sending
 account** can edit the group's info -- i.e. the sender is a group

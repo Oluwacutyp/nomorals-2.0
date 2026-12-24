@@ -266,7 +266,7 @@ class TestExporterExclusions(unittest.TestCase):
             blocked, reason = is_excluded_dialog(title)
             self.assertTrue(blocked, title)
             self.assertTrue(reason, title)
-        self.assertFalse(is_excluded_dialog("Ada — Lagos Life")[0])
+        self.assertFalse(is_excluded_dialog("Ada — Life Sim")[0])
         self.assertFalse(is_excluded_dialog("Mum")[0])
 
     def test_filter_excluded_dialogs(self):

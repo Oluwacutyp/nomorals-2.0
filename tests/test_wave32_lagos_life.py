@@ -1,4 +1,4 @@
-"""Wave 32 builder F: Lagos Life living-world department.
+"""Wave 32 builder F: Life Sim living-world department.
 
 Fake/simulated surfaces only: tenant/member ids + injected clocks.
 No network, no live transport, no credentials.
@@ -6,8 +6,8 @@ No network, no live transport, no credentials.
 import copy
 import unittest
 
-from nomorals.arena.lagos_life import (
-    GEM_RARITIES, LAGOS_LIFE_INTENTS, LagosLife, generate_life_world)
+from nomorals.arena.life_sim import (
+    GEM_RARITIES, LIFE_SIM_INTENTS, LifeSim, generate_life_world)
 from nomorals.arena.config import resolve_config
 
 T = "whatsapp:120363000001@g.us"
@@ -21,7 +21,7 @@ HOUR = 3600.0
 
 
 def make():
-    return LagosLife({T: {"preset": "nigeria_gta"},
+    return LifeSim({T: {"preset": "nigeria_gta"},
                       T2: {"preset": "london"}})
 
 
@@ -211,8 +211,8 @@ class BusinessTransportTests(unittest.TestCase):
     def _rich(self, life):
         # Earn legitimately-ish: repeated gigs across days is slow;
         # use the market with a big starting grant tenant instead.
-        return LagosLife({T: {"preset": "nigeria_gta",
-                              "lagos_life": {"starting_grant": 60000}}})
+        return LifeSim({T: {"preset": "nigeria_gta",
+                              "life_sim": {"starting_grant": 60000}}})
 
     def test_business_staff_prices_till_wages(self):
         life = self._rich(None)
@@ -282,8 +282,8 @@ class BankPoliticsTests(unittest.TestCase):
                                    op_id=f"c-{office}", force=True)
 
     def test_savings_bonds_and_central_bank_rate(self):
-        life = LagosLife({T: {"preset": "nigeria_gta",
-                              "lagos_life": {"starting_grant": 20000}}})
+        life = LifeSim({T: {"preset": "nigeria_gta",
+                              "life_sim": {"starting_grant": 20000}}})
         for m in (M, M2, M3):
             life.join(T, m, now=NOW, op_id=f"j-{m}")
         self._elect(life, "central_governor", M2, [M, M3])
@@ -474,7 +474,7 @@ class MissionsGemsTickTests(unittest.TestCase):
 
 class MenuDispatchTests(unittest.TestCase):
     def test_intents_menu_payloads_and_dispatch(self):
-        names = [i["name"] for i in LAGOS_LIFE_INTENTS]
+        names = [i["name"] for i in LIFE_SIM_INTENTS]
         self.assertEqual(len(names), len(set(names)))
         self.assertIn("arena_life", names)
         life = make()

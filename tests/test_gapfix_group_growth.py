@@ -439,7 +439,7 @@ class ToolTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
-    KNOWN = ("Lagos Life", WA)
+    KNOWN = ("Life Sim", WA)
 
     def test_how_is_group_doing_phrasings(self):
         from nomorals.tools.group_health import (
@@ -447,27 +447,27 @@ class ParserTests(unittest.TestCase):
         )
 
         for text in (
-            "how is Lagos Life doing?",
+            "how is Life Sim doing?",
             "how's the group doing",
-            "is Lagos Life growing?",
-            "what is Lagos Life talking about?",
+            "is Life Sim growing?",
+            "what is Life Sim talking about?",
             "what's the group talking about",
         ):
             with self.subTest(text=text):
                 self.assertIsNotNone(
                     parse_group_health_question(text, self.KNOWN), text)
         self.assertEqual(
-            parse_group_health_question("how is Lagos Life doing?",
+            parse_group_health_question("how is Life Sim doing?",
                                         self.KNOWN),
-            ("report", "Lagos Life"))
+            ("report", "Life Sim"))
         self.assertEqual(
             parse_group_health_question(
-                "what is Lagos Life talking about?", self.KNOWN),
-            ("topics", "Lagos Life"))
+                "what is Life Sim talking about?", self.KNOWN),
+            ("topics", "Life Sim"))
         self.assertEqual(
-            parse_group_health_question("is Lagos Life growing?",
+            parse_group_health_question("is Life Sim growing?",
                                         self.KNOWN),
-            ("growth", "Lagos Life"))
+            ("growth", "Life Sim"))
 
     def test_unrelated_questions_are_not_stolen(self):
         from nomorals.tools.group_health import (

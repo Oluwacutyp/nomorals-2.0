@@ -503,8 +503,8 @@ class TenantTests(_Case):
         self.assertEqual(self.step(a, "checkin")["progress"], 1)
         self.assertEqual(self.step(b, "checkin")["progress"], 1)
         # tenant preset drives quickstart regions (multi-tenant,
-        # never hardcoded): Septorch WAT preset, fresh member
-        self.handle("arena_config", "preset=septorch_wat",
+        # never hardcoded): Empire WAT preset, fresh member
+        self.handle("arena_config", "preset=empire_wat",
                     ctx=_ctx(tenant=TENANT2, message_id="cfg-1",
                              admin=True), now=DAY + 60)
         qs = self.handle(

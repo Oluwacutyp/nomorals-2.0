@@ -315,7 +315,7 @@ def render_numbered(menu: Menu) -> str:
 def menu_interactive_spec(menu: Menu):
     """The menu as a native interactive spec (wave 28): <=3
     actions = NativeFlow quick_reply buttons, wider = a
-    single_select list — the Septorch-style tappable surface.
+    single_select list — the living-world-style tappable surface.
     Each action routes to ``arena:<action_id>`` so the existing
     menu-reply dispatch owns the leaf; binding (tenant/room/
     member/expiry) happens in :func:`bind_menu` at send time."""

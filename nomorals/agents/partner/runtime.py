@@ -2716,8 +2716,19 @@ class PartnerRuntime(
         # this chat without reporting (crashed worker, heartbeat
         # silence).  The happy path delivers itself from the job
         # thread; this only handles outcomes the job never posted.
+        # Wave 49 sibling audit: the harvest scans the job
+        # registry and sends per dead job — background
+        # single-flight per chat (coalesced), never inline.
         try:
-            self._harvest_play_downloads(message.chat.key, message.chat)
+            spawn = getattr(self, "_spawn_background_beat", None)
+            if spawn is not None:
+                _chat = message.chat
+                spawn(f"harvest:{_chat.key}",
+                      lambda: self._harvest_play_downloads(
+                          _chat.key, _chat))
+            else:
+                self._harvest_play_downloads(
+                    message.chat.key, message.chat)
         except Exception as e:
             record_failure("runtime.PartnerRuntime._process_inner", e)
         # Startup journey (doc 4): if boot could not deliver the
@@ -2738,11 +2749,16 @@ class PartnerRuntime(
         # never passes — a paired WhatsApp account stayed dark
         # from cold start until a /pair or /start triggered the
         # reconcile by hand.  Failure-isolated, like every cycle
-        # here: housekeeping never breaks intake.
+        # here: housekeeping never breaks intake.  Wave 49: the
+        # beat is SCHEDULED on its labelled background thread —
+        # throttle-check + spawn only on this message path.  It
+        # used to run inline here, and its disk-watch leg walked
+        # the home tree unbounded: a group actor stalled 602 s
+        # on the owner's RDP (watchdog threshold 600 s).
         try:
             beat = getattr(self, "_housekeeping_beat", None)
             if beat is not None:
-                beat()
+                beat(background=True)
         except Exception as e:  # noqa: BLE001
             record_failure(
                 "runtime.PartnerRuntime._housekeeping_beat", e)
@@ -2817,13 +2833,22 @@ class PartnerRuntime(
                         exc)
             return
         # Page-watch beat (§20b): due webshot watches re-shoot
-        # on the message cycle (throttled inside; no daemon).
-        # The driver owns its sends (§33 re-checked per alert);
-        # a failure here never breaks intake.
+        # (throttled inside).  Wave 49 sibling audit: a re-shoot
+        # is network + render work per due watch — unbounded on
+        # this message path it was the same stall class as the
+        # housekeeping disk leg, so the drive is spawned
+        # single-flight in the background (throttle pre-checked
+        # in the spawner).  The driver owns its sends (§33
+        # re-checked per alert); a failure never breaks intake.
         try:
             watch_drive = getattr(self, "_drive_webshot_watches",
                                   None)
-            if watch_drive is not None:
+            spawn = getattr(self, "_spawn_background_beat", None)
+            if watch_drive is not None and spawn is not None:
+                spawn("webshot_watches", watch_drive,
+                      throttle_s=float(getattr(
+                          self, "_WATCH_DRIVE_THROTTLE_S", 120.0)))
+            elif watch_drive is not None:
                 watch_drive()
         except Exception as e:  # noqa: BLE001
             record_failure(
@@ -2831,11 +2856,19 @@ class PartnerRuntime(
                 e)
         # Security-audit beat: queued /scan + /audit jobs run
         # one per cycle and deliver their report to the DM they
-        # were requested from — no daemon, the watch discipline.
+        # were requested from.  Wave 49: a full audit job is
+        # minutes of network work — background single-flight,
+        # never inline on the message that happened to arrive.
         try:
             audit_drive = getattr(self, "_drive_security_audits",
                                   None)
-            if audit_drive is not None:
+            spawn = getattr(self, "_spawn_background_beat", None)
+            if audit_drive is not None and spawn is not None:
+                spawn("security_audits", audit_drive,
+                      throttle_s=float(getattr(
+                          self, "_SECAUDIT_DRIVE_THROTTLE_S", 15.0)),
+                      lease_s=1800.0)
+            elif audit_drive is not None:
                 audit_drive()
         except Exception as e:  # noqa: BLE001
             record_failure(
@@ -2860,7 +2893,19 @@ class PartnerRuntime(
             note = getattr(self, "_channel_note_and_drive", None)
             if note is not None:
                 try:
-                    note(message)
+                    # Wave 49 sibling audit: the drive samples
+                    # adapter analytics and posts due queue
+                    # entries — network work that must not stall
+                    # the channel actor.  Background single-flight
+                    # per channel (coalesced); the silence
+                    # posture is unchanged.
+                    spawn = getattr(
+                        self, "_spawn_background_beat", None)
+                    if spawn is not None:
+                        spawn(f"channel:{message.chat.key}",
+                              lambda: note(message))
+                    else:
+                        note(message)
                 except Exception as e:  # noqa: BLE001 - the
                     # control plane never breaks the silence
                     record_failure(
@@ -17937,7 +17982,7 @@ class PartnerRuntime(
                     "arena_register_world", "arena_travel",
                     "arena_relocate", "arena_passport2", "arena_visa2",
                     "arena_pass", "arena_titles",
-                    # wave 33: 13 Lagos Life primaries
+                    # wave 33: 13 Life Sim primaries
                     "arena_life", "arena_life_needs",
                     "arena_life_career", "arena_life_study",
                     "arena_life_gigs", "arena_life_market",
@@ -17945,6 +17990,18 @@ class PartnerRuntime(
                     "arena_life_transport", "arena_life_bank",
                     "arena_life_missions", "arena_life_gems",
                     "arena_life_politics",
+                    # wave 49: 19 Empire primaries (fake
+                    # Paystack labelled in-reply)
+                    "arena_empire", "arena_empire_work",
+                    "arena_empire_paytax", "arena_empire_transport",
+                    "arena_empire_garage", "arena_empire_promotion",
+                    "arena_empire_quest", "arena_empire_collect",
+                    "arena_empire_deposit", "arena_empire_land",
+                    "arena_empire_auction", "arena_empire_rentinfo",
+                    "arena_empire_pass", "arena_empire_checkout",
+                    "arena_empire_bunker", "arena_empire_safe",
+                    "arena_empire_council", "arena_empire_decree",
+                    "arena_empire_bail",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -19148,7 +19205,7 @@ class PartnerRuntime(
                 pass
         dept_prefixes = ("mkt:", "casino:", "world:",
                          "justice:", "vault:", "land:", "life:",
-                         "design:")
+                         "empire:", "septorch:", "design:")
         if not is_tap and not bare.startswith("arena:") \
                 and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():

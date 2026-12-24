@@ -1,6 +1,6 @@
 """One-call poster pipeline: generated art + exact typography.
 
-Septorch-grade posters need two things no generative model does alone:
+arena-grade posters need two things no generative model does alone:
 the art, and HEAVY EXACT TEXT. The model renders the scene without
 text; real typography is composited on top with PIL — the upgrade
 tier's "text composited never generated" invariant

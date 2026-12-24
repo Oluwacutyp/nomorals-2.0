@@ -40,14 +40,14 @@ __all__ = [
 _GENERIC_NAMES = ("the group", "this group", "the room", "this room")
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # "how is Lagos Life doing?" / "how's the group doing?"
+    # "how is <group> doing?" / "how's the group doing?"
     (re.compile(r"^how(?:'s| is) (.+?) doing[?.!]*$", re.IGNORECASE),
      "report"),
-    # "is Lagos Life growing?" / "is the group shrinking?"
+    # "is <group> growing?" / "is the group shrinking?"
     (re.compile(r"^is (.+?) (?:growing|shrinking|churning)[?.!]*$",
                 re.IGNORECASE),
      "growth"),
-    # "what is Lagos Life talking about?" / "what's the group talking about?"
+    # "what is <group> talking about?" / "what's the group talking about?"
     (re.compile(r"^what(?:'s| is) (.+?) talking about[?.!]*$",
                 re.IGNORECASE),
      "topics"),

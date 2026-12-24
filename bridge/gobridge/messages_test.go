@@ -648,3 +648,40 @@ func TestViewOnceWithheldEventShape(t *testing.T) {
 		t.Fatalf("ts = %v", ev["ts"])
 	}
 }
+
+// Wave 49: nav tokens never leak into text degradations, and taps
+// (list row / native-flow params, slash-prefixed or not, wa_page
+// nav included) route back as exactly one-slash commands.
+func TestButtonLinesDropsNavTokens(t *testing.T) {
+	lines := buttonLines([]waButton{
+		{"Games", "help games"},
+		{"Next ›", "wa_page abc123 2"},
+		{"‹ Back", "/wa_page abc123 1"},
+	})
+	if contains(lines, "wa_page") {
+		t.Fatalf("nav token leaked into text lines: %q", lines)
+	}
+	if !contains(lines, "Games") {
+		t.Fatalf("real button dropped: %q", lines)
+	}
+	if !isNavData("wa_page k 2") || isNavData("wa_page k x") ||
+		isNavData("help wa_page") {
+		t.Fatalf("isNavData verdicts wrong")
+	}
+}
+
+func TestTextOfTapRouting(t *testing.T) {
+	listTap := &waE2E.Message{ListResponseMessage: &waE2E.ListResponseMessage{
+		SingleSelectReply: &waE2E.ListResponseMessage_SingleSelectReply{
+			SelectedRowID: proto.String("/help games")}}}
+	if got := textOf(listTap); got != "/help games" {
+		t.Fatalf("list tap = %q, want /help games (one slash)", got)
+	}
+	flowTap := &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
+		NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+			ParamsJSON: proto.String(
+				`{"id":"wa_page abc123 2","display_text":"Next"}`)}}}
+	if got := textOf(flowTap); got != "/wa_page abc123 2" {
+		t.Fatalf("nav tap = %q, want /wa_page abc123 2", got)
+	}
+}

@@ -135,7 +135,7 @@ def test_creative_card_bundle_beats_screenshot(tmp_path):
     studio = RichMessageStudio(Ledger(tmp_path / "l.db"))
     bundle = studio.creative_payment_card(
         tenant_id="t1", amount_minor=HUGE_BRL_MINOR, currency="BRL", request_from="owner",
-        note="Silent Tech could never", seed="devon-1", personal={"name": "Stephanie"})
+        note="Rich Cards could never", seed="devon-1", personal={"name": "Stephanie"})
     spec = bundle["spec"]
     assert spec["meta"]["amount_display"] == "99,999,999.00 BRL"
     assert spec["meta"]["design"]["contrast_text_bg"] >= 4.5

@@ -200,7 +200,13 @@ def test_1484_stale_job_remove_failure_still_registers():
     out = modes.ensure_agent_modes_tick_job(sched)
     assert sched.removed == ["old1"]  # the remove was actually attempted
     assert sched.added == [modes.AGENT_MODES_TICK_JOB]
-    assert out == {"id": "new1", "name": modes.AGENT_MODES_TICK_JOB}
+    # ensure_job seam contract: a status dict, and a failed remove
+    # is reported (remove_failed), never vetoing the replacement.
+    assert out["id"] == "new1"
+    assert out["name"] == modes.AGENT_MODES_TICK_JOB
+    assert out["status"] == "updated"
+    assert out["remove_failed"] is True
+    assert "spec" in out["changed"]
     assert _snap() == before
 
 
@@ -222,8 +228,12 @@ def test_1490_tick_job_failure_returns_none():
             return {"id": "x"}
 
     sched = Sched()
-    assert modes.ensure_agent_modes_tick_job(sched) is None
-    assert sched.calls == 1 and sched.added == []  # list attempted, no add
+    # ensure_job seam: a list_jobs failure reads as "no existing
+    # job" (recorded via on_error when supplied) and registration
+    # still lands — a broken list must not silently drop the tick.
+    out = modes.ensure_agent_modes_tick_job(sched)
+    assert sched.calls == 1 and len(sched.added) == 1
+    assert out["id"] == "x" and out["status"] == "created"
 
     class SchedOK:
         def list_jobs(self):
@@ -232,7 +242,19 @@ def test_1490_tick_job_failure_returns_none():
         def add(self, name, spec, kind, payload, **k):
             return {"id": "j1", "name": name}
 
-    assert modes.ensure_agent_modes_tick_job(SchedOK()) == {
-        "id": "j1", "name": modes.AGENT_MODES_TICK_JOB}  # control
+    control = modes.ensure_agent_modes_tick_job(SchedOK())
+    assert control["id"] == "j1"
+    assert control["name"] == modes.AGENT_MODES_TICK_JOB
+    assert control["status"] == "created"
+
+    class SchedDead:
+        def list_jobs(self):
+            return []
+
+        def add(self, *a, **k):
+            raise RuntimeError("add boom")
+
+    # A registration that truly cannot land returns None, never raises.
+    assert modes.ensure_agent_modes_tick_job(SchedDead()) is None
     assert modes.ensure_agent_modes_tick_job(None) is None
     assert _snap() == before

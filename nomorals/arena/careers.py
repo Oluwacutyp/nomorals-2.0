@@ -2,7 +2,7 @@
 ladder with level-cap pass, paycheck roles/shifts/daily limits,
 departure data handling, composed quickstart (wave 29, A).
 
-Septorch-class onboarding + work loop, surpassed on Devon's
+living-world-class onboarding + work loop, surpassed on Devon's
 terms, multi-tenant and public-first:
 
 * **Registration with state/region assignment + welcome

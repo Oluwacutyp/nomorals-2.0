@@ -43,7 +43,7 @@ ENTRIES = [
 def _packet(**kw):
     kw.setdefault("now", NOW)
     return build_forbes_packet(ENTRIES, tenant="whatsapp:arena-a",
-                               edition=7, world_name="Septorch", **kw)
+                               edition=7, world_name="Empire", **kw)
 
 
 # ── badges ───────────────────────────────────────────────────────

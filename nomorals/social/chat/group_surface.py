@@ -5975,7 +5975,7 @@ class GroupSurface:
                 "active_7d": len(active - {None, ""})}
 
     # ---- the full loop: bank / daily / crime / gambling / boards
-    # (the Septorch-class surface on this ledger — every verb is a
+    # (the living-world-class surface on this ledger — every verb is a
     # real state change, journaled, with honest refusals) ---------
 
     def reserved_treasury(self, group_key: str) -> int:

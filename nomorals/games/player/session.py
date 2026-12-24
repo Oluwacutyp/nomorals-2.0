@@ -225,7 +225,7 @@ def handle_autopilot_command(tail: str) -> str:
     if len(parts) < 2:
         return (
             "usage: /autopilot <game> <url> [moves=N] [--dry-run] [--live] [--yes]\n"
-            "example: /autopilot lagos_life https://example.com/game moves=10"
+            "example: /autopilot life_sim https://example.com/game moves=10"
         )
     game, url = parts[0], parts[1]
     from ...core.profiles import profile_value

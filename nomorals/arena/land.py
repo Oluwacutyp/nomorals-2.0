@@ -1,6 +1,6 @@
 """Land department: districts, plots, buildings, rent, blackmarket.
 
-Wave 29 (builder B).  The Septorch-class surface has land districts
+Wave 29 (builder B).  The living-world-class surface has land districts
 with finite plots that sell out, buildings (gem mine, oil rig,
 bungalow, duplex, mansion, safehouse, nightclub, hotel), bulk
 buy/build-all, gift/sell land, my-plots, rent collection and a
@@ -191,7 +191,7 @@ DISTRICT_PRESETS: dict[str, tuple[dict[str, Any], ...]] = {
         _d("Old Town", "standard", 20, _M),
         _d("Uptown", "emerging", 28, _H),
         _d("Outskirts", "frontier", 40, _I)),
-    "septorch_wat": (
+    "empire_wat": (
         _d("Victoria Island", "prime", 12, _R),
         _d("Lekki", "standard", 20, _M),
         _d("Ikeja", "emerging", 28, _H),
@@ -638,6 +638,8 @@ class LandOffice:
             raw = explicit
         else:
             preset = str(cfg.get("preset") or "global")
+            if preset == "septorch_wat":  # pre-rename preset key
+                preset = "empire_wat"
             raw = DISTRICT_PRESETS.get(preset) \
                 or DISTRICT_PRESETS["global"]
             regions = [str(r) for r in (cfg.get("regions") or [])]

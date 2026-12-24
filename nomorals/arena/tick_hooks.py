@@ -1,7 +1,7 @@
 """Arena tick hooks + canonical economy binding (wave 30, B;
-Lagos Life bound wave 34).
+Life Sim bound wave 34).
 
-Wave 29 built the Septorch departments (combat, justice, vaults,
+Wave 29 built the Empire departments (combat, justice, vaults,
 careers/quests, land, markets, casino, world) as standalone
 systems, each naming the same two integrator seams: (1) call its
 ``advance``/sweep from the arena tick, (2) bind its money to the
@@ -70,7 +70,7 @@ __all__ = [
     "departments_for", "run_department_ticks",
     "world_season_reset_hook", "career_slice", "quest_slice",
     "tick_base_op",
-    # wave 33: Lagos Life snapshot persist seam
+    # wave 33: Life Sim snapshot persist seam
     "life_snapshot_path", "load_life_snapshot",
     "save_life_snapshot",
 ]
@@ -309,7 +309,7 @@ class ArenaDepartments:
     casino: Any
     quests: Any
     careers: Any
-    # wave 33/34: Lagos Life department, bound to the arena's
+    # wave 33/34: Life Sim department, bound to the arena's
     # canonical GroupEconomy ledger (wave 34): cash = wallet,
     # savings = bank vault, system/till/escrow = lagos:* ledger
     # accounts, no standalone purse in its snapshot state.
@@ -361,9 +361,9 @@ class ArenaDepartments:
         }
 
 
-# ── Lagos Life snapshot persist seam (wave 33) ──────────────────
+# ── Life Sim snapshot persist seam (wave 33) ──────────────────
 # One file beside the other department state
-# (``_departments/lagos_life.json``), atomic tmp+replace, written
+# (``_departments/life_sim.json``), atomic tmp+replace, written
 # after every life dispatch (hub) and every life tick advance
 # (here) so command and tick surfaces share ONE state + receipts.
 # A corrupt snapshot is never silently overwritten: it is moved
@@ -371,7 +371,7 @@ class ArenaDepartments:
 # (``snapshot_recovery``) and in ``binding_report``.
 
 def life_snapshot_path(data_dir: Any) -> Path:
-    return Path(data_dir) / "_departments" / "lagos_life.json"
+    return Path(data_dir) / "_departments" / "life_sim.json"
 
 
 def load_life_snapshot(life: Any, data_dir: Any) -> bool:
@@ -381,14 +381,21 @@ def load_life_snapshot(life: Any, data_dir: Any) -> bool:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError:
-        return False
+        # Pre-rename snapshot file: read legacy; the next save
+        # migrates state to life_sim.json.
+        legacy = path.with_name("lagos_life.json")
+        try:
+            raw = legacy.read_text(encoding="utf-8")
+            path = legacy
+        except OSError:
+            return False
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("snapshot is not an object")
     except ValueError as exc:
         aside = path.with_name(
-            f"lagos_life.corrupt-{int(time.time())}.json")
+            f"{path.stem}.corrupt-{int(time.time())}.json")
         try:
             os.replace(path, aside)
         except OSError:
@@ -416,14 +423,14 @@ _DEPARTMENTS_LOCK = threading.Lock()
 
 
 def _build_life(arena: Any) -> Any:
-    """LagosLife over the arena store, bound to the arena's
+    """LifeSim over the arena store, bound to the arena's
     canonical GroupEconomy ledger (wave 34 — no standalone
     purse; a legacy purse in the snapshot migrates into the
     ledger on restore, exactly once).  Tenant config applied
-    per dispatch/tick (preset/regions/timezone/theme/lagos_life
+    per dispatch/tick (preset/regions/timezone/theme/life_sim
     policy from the tenant's own arena config)."""
-    from .lagos_life import LagosLife
-    life = LagosLife(economy=arena.economy)
+    from .life_sim import LifeSim
+    life = LifeSim(economy=arena.economy)
     load_life_snapshot(life, arena.data_dir)
     return life
 
@@ -443,7 +450,7 @@ def build_departments(arena: Any) -> ArenaDepartments:
         from .justice import Justice
         from .land import LandOffice
         from .markets import MarketEngine
-        from .lagos_life import LagosLife
+        from .life_sim import LifeSim
         from .quests import QuestBook
         from .vaults import Vaults
         from .world import World
@@ -544,7 +551,7 @@ def _fresh(result: dict[str, Any]) -> bool:
 def run_department_ticks(arena: Any, tenant: str, *,
                          now: float, base_op: str
                          ) -> dict[str, Any]:
-    """Advance boss/clash, jail, bunker, Lagos Life and departure
+    """Advance boss/clash, jail, bunker, Life Sim and departure
     for one
     tenant.  Each hook is receipt-idempotent under
     ``<base_op>:<hook>``; failures are isolated per department
@@ -605,9 +612,9 @@ def run_department_ticks(arena: Any, tenant: str, *,
     else:
         hooks["vaults"] = {"ok": True, "skipped": "no_state",
                            "events": 0, "notify": 0}
-    # Lagos Life (wave 33): daily settlement (rent/interest/
+    # Life Sim (wave 33): daily settlement (rent/interest/
     # wages/trading/routes/drift/spoilage/wear/term expiry) via
-    # LagosLife.advance — day-bucketed + receipt-idempotent under
+    # LifeSim.advance — day-bucketed + receipt-idempotent under
     # <base_op>:life, snapshot persisted after.  Only for tenants
     # that ever entered the life world: the tick mints no life
     # state (and no world float) for a room that never played.

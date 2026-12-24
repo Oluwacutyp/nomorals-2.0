@@ -1,6 +1,6 @@
 """Wave 24 builder C: adversarial group economy + moderation mission.
 
-Benchmark class: UnbelievaBoat/MEE6 economy bots + Rose/SangMata/
+Benchmark class: UnbelievaBoat/MEE6 economy bots + Rose/identity-ledger/
 Combot moderation bots.  v1 is that competent class as it ships
 (raw-id identity, lossy group sanitizer, no op_id receipts, flat
 mining rate, prefix prize redeem, global identity history); v2

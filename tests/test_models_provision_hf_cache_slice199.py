@@ -60,6 +60,10 @@ def isolated_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(nm_home))
     monkeypatch.delenv("HF_HOME", raising=False)
     monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    # XDG_CACHE_HOME is part of HF's own resolution (the suite
+    # runner sets it per shard); "no HF env" must clear it too or
+    # the default legitimately lands under the XDG cache.
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     return fake_home, nm_home
 
 

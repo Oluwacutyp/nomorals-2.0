@@ -194,14 +194,22 @@ def test_job_report_docs_carry_the_stamp():
         job_report_doc,
         tool_result_doc,
     )
-    from nomorals.social.chat.typography import DEFAULT_STAMP_TEXT
-    doc = job_report_doc("greeter", "hello")
-    assert (doc.footer or "") == DEFAULT_STAMP_TEXT
-    doc = tool_result_doc("w", {"count": 2})
-    assert (doc.footer or "") == DEFAULT_STAMP_TEXT
-    doc = command_report_doc(
-        "w", "ls", {"exit_code": 0, "stdout": "x", "stderr": ""})
-    assert (doc.footer or "") == DEFAULT_STAMP_TEXT
+    from nomorals.social.chat.typography import (
+        DEFAULT_STAMP_TEXT,
+        STAMP_TEXT_STYLED,
+    )
+    # The doc footer carries the styled stamp; its NFKC fold is
+    # the plain stamp text.
+    import unicodedata
+
+    for doc in (job_report_doc("greeter", "hello"),
+                tool_result_doc("w", {"count": 2}),
+                command_report_doc(
+                    "w", "ls",
+                    {"exit_code": 0, "stdout": "x", "stderr": ""})):
+        assert (doc.footer or "") == STAMP_TEXT_STYLED
+        assert unicodedata.normalize(
+            "NFKC", doc.footer or "") == DEFAULT_STAMP_TEXT
 
 
 # ── grid buttons ─────────────────────────────────────────────────────
@@ -308,7 +316,13 @@ def test_original_outranks_the_nightcore_copy():
     # The canonical recording was attempted FIRST (and won) — the
     # Nightcore copy was never downloaded behind the plain request.
     assert attempted == ["https://youtu.be/clean"], attempted
-    assert out == "🎵 FEAR — NF"
+    # The delivery is the decorative music card now; NFKC-folded
+    # it names the canonical recording with no edit label.
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", out)
+    assert "FEAR" in folded and "NF" in folded
+    assert "nightcore edit" not in folded.lower()
 
 
 def test_edit_win_is_labeled_as_an_edit():
@@ -322,10 +336,14 @@ def test_edit_win_is_labeled_as_an_edit():
         match=("FEAR", "NF"), query="fear by nf")
     assert sent is True
     # Delivered under the request's identity, labeled as the edit
-    # it is — never passed off as the original.
-    assert out == ("🎵 FEAR — NF · nightcore edit — "
-                   "the original wasn't obtainable")
-    caption = rt.gateway.files[0][1]
+    # it is — never passed off as the original. The card is
+    # decorative script; NFKC-fold before matching its content.
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", out)
+    assert "FEAR (nightcore edit)" in folded
+    assert "the original recording wasn't obtainable" in folded
+    caption = unicodedata.normalize("NFKC", rt.gateway.files[0][1])
     assert "nightcore edit" in caption
 
 

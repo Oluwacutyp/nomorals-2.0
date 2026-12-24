@@ -2,7 +2,7 @@
 
 PROVENANCE DISCIPLINE: every proto name / field claim below is labelled
 ``unverified``.  These names come from public reverse-engineering folklore
-(Baileys / whatsmeow type names as commonly cited) and from the Silent Tech
+(Baileys / whatsmeow type names as commonly cited) and from the Rich Cards
 screenshot that motivated this wave (a ``requestPaymentMessage`` creative
 card).  Nothing here was verified against a live WhatsApp client, a captured
 wire frame, or official Meta documentation in this wave, and no field

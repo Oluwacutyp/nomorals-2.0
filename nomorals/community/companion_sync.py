@@ -16,7 +16,7 @@ and promotes her to admin gets roster enumeration — silent
 pre-existing members included — with no extra account, no
 userbot, and nobody's personal account involved.
 
-On top of enumeration sits the SangMata model: a **global
+On top of enumeration sits the identity-ledger model: a **global
 identity ledger** (display-name / username / status-class
 history per user, fed by roster syncs and peer updates),
 roster-diff detection (joins, leaves, admin changes), and
@@ -1602,7 +1602,7 @@ def render_coverage(report: Mapping[str, Any]) -> str:
 # Roster sync on the bot route needs no opt-in beyond the bot
 # being admin (the group's own admins promoted her; they can
 # switch it off).  Identity history and announcements are the
-# SangMata layer and are opt-in per group, opt-out per user.
+# identity-ledger layer and are opt-in per group, opt-out per user.
 
 _POLICY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS group_policies (
@@ -1811,7 +1811,7 @@ class GroupSyncPolicyStore:
         return row is not None
 
 
-# -- global identity ledger (the SangMata layer) ---------------------
+# -- global identity ledger (the identity-ledger layer) ---------------------
 
 _IDENTITY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS identity_current (

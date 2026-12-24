@@ -1,4 +1,4 @@
-"""Septorch Forbes screenshot benchmark: generated leaderboard card.
+"""Empire Forbes screenshot benchmark: generated leaderboard card.
 
 Wave 47 (builder F).  The benchmark surface is a *generated image
 card* — not a text list wearing a crown: ranked tycoons with

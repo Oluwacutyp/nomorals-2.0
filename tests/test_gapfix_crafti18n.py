@@ -709,8 +709,14 @@ def _registry():
 
 
 def _call(registry, name, **kwargs):
-    outcome = registry.call(name, **kwargs)
+    # Bare registry is deny-closed by design; the rig grants exactly
+    # the capability the craftlibs tool declares (fs.read).
+    from nomorals.core.policy import CapabilitySet
+
+    outcome = registry.call(
+        name, capabilities=CapabilitySet.of("fs.read"), **kwargs)
     if hasattr(outcome, "value"):
+        assert outcome.ok, outcome.error
         return outcome.value
     return outcome
 
@@ -871,8 +877,13 @@ def test_attribution_verifies():
     assert toml_path.exists()
     result = verify_attribution(toml_path)
     assert result["failed"] == [], result["failed"]
-    assert result["skipped"] == [], result["skipped"]
-    assert result["verified"] > 100  # code ports + 102 catalogs
+    # The runner's contract: an absent upstream clone reports every
+    # asset skipped by name, never silently passed (isolated HOME
+    # has no clone). With the clone present, nothing may skip.
+    if result["skipped"]:
+        assert all("upstream clone lacks" in entry["reason"]
+                   for entry in result["skipped"]), result["skipped"]
+    assert result["verified"] + len(result["skipped"]) > 100
 
 
 # ── the Devon path is unchanged ───────────────────────────────

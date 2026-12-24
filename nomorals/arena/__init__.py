@@ -1,6 +1,6 @@
 """Arena: living-world economy/governance department.
 
-Wave 26 benchmarked Septorch-class arena bots and surpassed them
+Wave 26 benchmarked living-world-class arena bots and surpassed them
 globally: tenant-configured clock/theme/currency/locale with
 world presets as seeds, seasons, check-in streaks, jobs,
 nightlife, co-op heists, monopoly, wallet/bank with clean/dirty
@@ -56,6 +56,7 @@ from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
                       DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS,
                       DESIGN_KINDS, DESIGN_MENU_KINDS,
                       LIFE_KINDS, LIFE_MENU_KINDS,
+                      EMPIRE_KINDS, EMPIRE_MENU_KINDS,
                       PRESERVED_ARENA_VERBS, ArenaCommandContext,
                       ArenaResult, classify_arena_verb,
                       deliver_arena_notifications,
@@ -87,12 +88,14 @@ from .vaults import Vaults
 from .markets import MarketEngine
 from .casino import CasinoEngine
 from .world import World
-from .lagos_life import (LAGOS_LIFE_INTENTS, LagosLife,
+from .life_sim import (LIFE_SIM_INTENTS, LifeSim,
                          generate_life_world)
 from .departments import (DEPARTMENT_INTENTS, LIFE_INTENTS,
-                          DepartmentHub, all_catalog_entries,
+                          EMPIRE_INTENTS, DepartmentHub,
+                          all_catalog_entries,
                           department_catalog_entries,
                           life_catalog_entries,
+                          empire_catalog_entries,
                           resolve_department_command,
                           resolve_departments)
 from .wave46_saga import (SAGA_COMMAND_INTENTS, advance_saga,
@@ -115,7 +118,7 @@ __all__ = [
     "departments_for", "run_department_ticks", "career_slice",
     "quest_slice",
     "QuestBook", "CareerBook", "LandOffice", "CombatDepartment",
-    "LagosLife", "LAGOS_LIFE_INTENTS", "generate_life_world",
+    "LifeSim", "LIFE_SIM_INTENTS", "generate_life_world",
     "Justice", "Vaults", "MarketEngine", "CasinoEngine", "World",
     "Arena", "ArenaError", "PRESETS", "resolve_config",
     "format_money", "phase_at", "local_date",
@@ -142,9 +145,12 @@ __all__ = [
     "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
     "DEPARTMENT_INTENTS", "DepartmentHub",
     "department_catalog_entries", "all_catalog_entries",
-    # wave 33: Lagos Life + Design/UX wiring
+    # wave 33: Life Sim + Design/UX wiring
     "LIFE_KINDS", "LIFE_MENU_KINDS", "LIFE_INTENTS",
     "life_catalog_entries", "DESIGN_KINDS",
+    # wave 49: Empire wiring
+    "EMPIRE_KINDS", "EMPIRE_MENU_KINDS",
+    "EMPIRE_INTENTS", "empire_catalog_entries",
     "DESIGN_MENU_KINDS", "life_snapshot_path",
     "load_life_snapshot", "save_life_snapshot",
     "resolve_department_command", "resolve_departments",

@@ -1,6 +1,6 @@
 """Wave 31 builder: arena full-season living-world mission.
 
-Benchmark class: Septorch-class arena bots with every department
+Benchmark class: living-world-class arena bots with every department
 verb present but shallow (v1: one global world/season/cast,
 departments over separate purses, redeliveries pay again, boss
 bounty to the killing blow, jail/land/portfolio shared across

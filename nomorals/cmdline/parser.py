@@ -533,7 +533,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('exec', ('e',), 'run code in the sandbox'),
     ('apps', ('ap',), 'build and manage local web apps'),
     ('build', ('bld',), 'scaffold -> verify (-> deliver) a builder template project'),
-    ('webgame', ('wg',), 'autonomous web-game farming (Lagos Life default)'),
+    ('webgame', ('wg',), 'autonomous web-game farming (Life Sim default)'),
     ('craft', (), 'the craft cooperative board: capability levels from records, intake previews, and run to open contracts'),
     ('connectors', ('conn',), 'Manage external service connectors'),
     ('integrations', (), 'Show the integrations index: email, calendar, smart home, twin, shopping, routines, voice, market, payments'),
@@ -9567,7 +9567,7 @@ def _build_cmd_webgame_207(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: webgame."""
     webgame_cmd = sub.add_parser(
         "webgame", aliases=CLI_ALIASES["webgame"],
-        help="autonomous web-game farming (Lagos Life default)")
+        help="autonomous web-game farming (Life Sim default)")
     webgame_cmd.add_argument(
         "webgame_action", nargs="?", default="status",
         choices=["status", "start", "stop", "provision", "target",

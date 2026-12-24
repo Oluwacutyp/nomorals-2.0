@@ -257,7 +257,7 @@ def test_benchmark_surpasses_archetypes():
     for name in ARCHETYPES:
         assert report["archetypes"][name]["surpasses"], name
         assert "accessibility" in report["archetypes"][name]["wins"]
-    assert surpasses(report["ours"], ARCHETYPES["SilentTech"])
+    assert surpasses(report["ours"], ARCHETYPES["RichCards"])
 
 
 def test_department_compose_pipeline_fake_only():

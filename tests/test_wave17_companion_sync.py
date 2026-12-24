@@ -1,5 +1,5 @@
 """Wave-17 N: MTProto roster sync — bot-token primary, companion
-fallback, SangMata identity layer.
+fallback, identity-ledger identity layer.
 
 Pins the corrected platform truth: the HTTP Bot API cannot list
 members (bot-only tracking starts when Devon is added, inactive
@@ -349,7 +349,7 @@ def test_roster_sync_can_be_disabled_by_group_admins(tmp_path):
                                    roster_sync_enabled=True)
 
 
-# -- identity ledger: SangMata layer, privacy gates ------------------
+# -- identity ledger: identity-ledger layer, privacy gates ------------------
 
 def _identity_setup(tmp_path, clock):
     """Two groups sharing user 11; history+announce on in G,

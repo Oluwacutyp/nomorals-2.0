@@ -102,7 +102,23 @@ const (
 var (
 	bridgeCommit = "dev"
 	bridgeBuilt  = "unknown"
+	// bridgeSourceHash is the sha256 of the exact bridge sources
+	// (nomorals/social/chat/whatsapp_bridge_rebuild.py source_hash
+	// over gobridge/*.go non-test + go.mod/go.sum), stamped by the
+	// rebuild pipeline.  "unknown" = a binary that cannot prove it
+	// matches the sources on disk: stale by definition (wave 49 —
+	// the committed binary sat a month behind its sources with
+	// nothing able to tell).
+	bridgeSourceHash = "unknown"
 )
+
+// bridgeCapabilities names the behaviours a current bridge proves
+// in its handshake.  The Python stale check refuses a binary that
+// does not report every one.
+var bridgeCapabilities = []string{
+	"unwrap_inbound", "buttons_native", "buttons_list",
+	"nav_token_filter", "biz_node",
+}
 
 // bridgeBuildInfo is the build block the status payload carries.
 func bridgeBuildInfo() map[string]any {
@@ -110,16 +126,25 @@ func bridgeBuildInfo() map[string]any {
 		"program":        bridgeVersion,
 		"commit":         bridgeCommit,
 		"built":          bridgeBuilt,
-		"unwrap_inbound": true,
-		"whatsmeow":      whatsmeowPin,
+		"unwrap_inbound":   true,
+		"buttons_native":   true,
+		"buttons_list":     true,
+		"nav_token_filter": true,
+		// whatsmeow's GenerateWABinary adds the <biz> node
+		// WhatsApp requires beside interactive/list messages;
+		// the Node bridge adds it explicitly (relayContent).
+		"biz_node":    true,
+		"source_hash": bridgeSourceHash,
+		"whatsmeow":   whatsmeowPin,
 	}
 }
 
 // versionString is what --version / -version prints (and what the
 // supervisor's probe reads).
 func versionString() string {
-	return fmt.Sprintf("devon-whatsapp-bridge %s (commit %s, built %s, whatsmeow %s)",
-		bridgeVersion, bridgeCommit, bridgeBuilt, whatsmeowPin)
+	return fmt.Sprintf("devon-whatsapp-bridge %s (commit %s, built %s, source %s, caps %s, whatsmeow %s)",
+		bridgeVersion, bridgeCommit, bridgeBuilt, bridgeSourceHash,
+		strings.Join(bridgeCapabilities, "+"), whatsmeowPin)
 }
 
 // logf writes one supervisor-visible log line to stdout in the

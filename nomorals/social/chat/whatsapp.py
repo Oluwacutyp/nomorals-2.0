@@ -804,6 +804,14 @@ class WhatsAppAdapter(ChatAdapter):
         # as a current binary.
         self.bridge_program: str = ""
         self.bridge_build: dict[str, Any] = {}
+        # Wave 49 stale-bridge verdict: reasons the RUNNING bridge
+        # does not match the bridge sources on disk ([] = current
+        # or not yet assessed).  A stale bridge is named here and
+        # in the log, never silently served as current — the
+        # committed binary sat a month behind its sources while
+        # every probe verified it.
+        self.bridge_stale: list[str] = []
+        self._bridge_stale_key: tuple[str, str] = ("", "")
         # Outbound resilience: sends while the bridge is down are queued to
         # disk and flushed on reconnect, so a bridge restart doesn't eat
         # the reply the brain already composed.
@@ -2478,6 +2486,51 @@ class WhatsAppAdapter(ChatAdapter):
             error="bridge not connected — queued for delivery on reconnect",
         )
 
+    def _note_bridge_staleness(self) -> None:
+        """Wave 49: compare the running bridge's reported source
+        hash + capabilities against the bridge sources on disk.
+        Cached per (program, source_hash) so status broadcasts do
+        not re-hash the tree; a mismatch logs once per identity
+        and lands on ``bridge_stale`` for /health and /pair."""
+        build = self.bridge_build or {}
+        key = (self.bridge_program,
+               str(build.get("source_hash") or ""))
+        if key == self._bridge_stale_key and key != ("", ""):
+            return
+        self._bridge_stale_key = key
+        reasons: list[str] = []
+        try:
+            from .whatsapp_bridge_rebuild import (
+                CAPABILITIES, go_source_files, node_source_files,
+                repo_root_default, source_hash)
+            root = repo_root_default()
+            files = node_source_files(root) \
+                if "nomorals-whatsapp-bridge" in self.bridge_program \
+                else go_source_files(root)
+            expected = source_hash(files)
+            reported = key[1].lower()
+            if not reported or reported == "unknown":
+                reasons.append(
+                    "running bridge carries no source stamp "
+                    "(pre-wave-49 build) — rebuild via "
+                    "bridge/rebuild.sh and restart it")
+            elif reported != expected:
+                reasons.append(
+                    f"running bridge source {reported[:12]}… != "
+                    f"sources on disk {expected[:12]}… — rebuild "
+                    "via bridge/rebuild.sh and restart it")
+            missing = [c for c in CAPABILITIES if not build.get(c)]
+            if missing:
+                reasons.append(
+                    "running bridge lacks capabilities: "
+                    + ", ".join(missing))
+        except Exception:  # noqa: BLE001 - assessment must not break status
+            reasons = []
+        self.bridge_stale = reasons
+        if reasons:
+            _log.warning("whatsapp bridge STALE: %s",
+                         "; ".join(reasons))
+
     def _flush_outbox_async(self) -> None:
         """Flush the outbox on a side thread — never on the reader thread."""
         def _job() -> None:
@@ -2843,6 +2896,7 @@ class WhatsAppAdapter(ChatAdapter):
             _build = obj.get("build")
             self.bridge_build = (
                 dict(_build) if isinstance(_build, dict) else {})
+            self._note_bridge_staleness()
             # An older bridge reports no user_name — never let its
             # empty value clobber a name already learned.
             self.user_name = str(obj.get("user_name") or "") or self.user_name

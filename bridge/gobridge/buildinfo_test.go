@@ -62,3 +62,33 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// Wave 49: the handshake must carry the source stamp + every
+// capability the Python stale check requires, or a rebuilt binary
+// would (correctly) still read stale.
+func TestBuildInfoCarriesWave49Handshake(t *testing.T) {
+	build := bridgeBuildInfo()
+	for _, key := range []string{
+		"buttons_native", "buttons_list", "nav_token_filter",
+		"biz_node",
+	} {
+		if build[key] != true {
+			t.Errorf("build.%s = %v, want true", key, build[key])
+		}
+	}
+	if build["source_hash"] == nil || build["source_hash"] == "" {
+		t.Errorf("build.source_hash empty: %#v", build)
+	}
+	s := versionString()
+	for _, want := range []string{"source ", "caps ",
+		"nav_token_filter", "biz_node"} {
+		if !contains(s, want) {
+			t.Errorf("version string lacks %q: %q", want, s)
+		}
+	}
+	for _, cap := range bridgeCapabilities {
+		if !contains(s, cap) {
+			t.Errorf("version caps lack %q: %q", cap, s)
+		}
+	}
+}

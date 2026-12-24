@@ -65,7 +65,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "ARENA_COMMANDS",
            "ARENA_DEPARTMENT_COMMANDS", "ARENA_ALL_COMMANDS",
            "ARENA_MENU_COMMANDS",
-           "ARENA_LIFE_COMMANDS", "DESIGN_COMMANDS",
+           "ARENA_LIFE_COMMANDS", "ARENA_EMPIRE_COMMANDS",
+           "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
@@ -261,7 +262,7 @@ ARENA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
-#: Wave-33 Lagos Life primaries (13) — same public-first
+#: Wave-33 Life Sim primaries (13) — same public-first
 #: multi-tenant law; the department enforces needs/career/
 #: politics law in-room.  Bare aliases are NOT registered
 #: (/life, /market… belong to existing kinds); the
@@ -275,6 +276,24 @@ ARENA_LIFE_COMMANDS: tuple[str, ...] = (
     'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
     'arena_life_politics',
 )
+#: Wave-49 Empire primaries (19) — same public-first
+#: multi-tenant law; the department enforces council/admin/
+#: checkout-owner law in-room and the Paystack leg is
+#: fake/sandbox, labelled.  Bare verbs are NOT registered
+#: (/work, /land, /pass… belong to existing kinds); the
+#: ``/arena empire*`` namespace routes through
+#: arena.binding + DepartmentHub.  Pinned against
+#: arena.departments.EMPIRE_KINDS + the wave-48 integrator
+#: bundle by tests.
+ARENA_EMPIRE_COMMANDS: tuple[str, ...] = (
+    'arena_empire', 'arena_empire_work', 'arena_empire_paytax',
+    'arena_empire_transport', 'arena_empire_garage', 'arena_empire_promotion',
+    'arena_empire_quest', 'arena_empire_collect', 'arena_empire_deposit',
+    'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
+    'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
+    'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
+    'arena_empire_bail',
+)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions) — public-first, per-tenant identity;
 #: compose() rides a fake sender until live proof, and replies
@@ -284,9 +303,15 @@ DESIGN_COMMANDS: tuple[str, ...] = (
     'design_benchmark', 'design_preview',
 )
 DESIGN_MENU_COMMANDS: frozenset[str] = frozenset(DESIGN_COMMANDS)
+#: Pre-rename empire command names (wave 49 naming): hidden
+#: aliases resolving to the same leaf in parse_control /
+#: command_scope — never in the catalog, help, or menus.
+LEGACY_COMMAND_ALIASES: dict[str, str] = {
+    kind.replace("arena_empire", "arena_septorch"): kind
+    for kind in ARENA_EMPIRE_COMMANDS}
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
-    + ARENA_LIFE_COMMANDS
+    + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -295,7 +320,9 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_contracts', 'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
-    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life'})
+    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
+    # wave 49: every Empire reply opens its menu
+    *ARENA_EMPIRE_COMMANDS})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -388,8 +415,11 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     *ARENA_COMMANDS,
     # wave 30: wave-29 department primaries, public-first
     *ARENA_DEPARTMENT_COMMANDS,
-    # wave 33: Lagos Life + Design/UX primaries, public-first
+    # wave 33: Life Sim + Design/UX primaries, public-first
     *ARENA_LIFE_COMMANDS,
+    # wave 49: Empire primaries, public-first (strangers in
+    # groups included; council/admin law enforces in-room)
+    *ARENA_EMPIRE_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -552,6 +582,7 @@ def command_scope(kind: str, tail: str = "") -> str:
       :func:`private_reply_required`), never whether it runs.
     """
     kind = str(kind or "").strip().lower()
+    kind = LEGACY_COMMAND_ALIASES.get(kind, kind)
     if kind == "arena":
         # /arena is three arenas in one verb namespace: living-world
         # verbs (and PvP challenge/raid/accept) are public-first,
@@ -752,6 +783,29 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
         # gate must not kill public members' taps (the same class
         # as list/read continuations above).
         return True
+    if text.startswith("arena:"):
+        # Arena menu tap (wave 49, incl. Empire empire_*): the
+        # payload names a menu action, not a command kind.
+        # Resolve the leaf command and judge ITS scope — every
+        # arena leaf is public-first, and the tenant/member
+        # menu session + in-room authority (council/admin/
+        # checkout-owner) enforce at dispatch, so the adapter
+        # gate must not kill a stranger's tap in their own
+        # group.  Unknown action ids fail closed.
+        action = text.split(":", 1)[1].strip()
+        try:
+            from ...arena.departments import DEPARTMENT_ACTIONS
+            leaf = (DEPARTMENT_ACTIONS.get(action)
+                    or (None,))[0]
+            if leaf is None:
+                from ...arena.menus import MENUS
+                leaf = next(
+                    (a.command for spec in MENUS.values()
+                     for a in spec["actions"]
+                     if a.id == action), None)
+        except Exception:  # noqa: BLE001 - fail closed below
+            leaf = None
+        return bool(leaf) and caller_may_run(leaf, is_owner)
     if caller_may_run(kind, is_owner, tail):
         return True
     return command_scope(kind, tail) in (
@@ -1112,7 +1166,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_visa2': (0, None),  # /arena_visa2 <country> [type] · /arena visa2
     'arena_pass': (0, None),  # /arena_pass buy [tier]|gift <member> [tier]|status · /arena pass
     'arena_titles': (0, None),  # /arena_titles [member] · /arena titles
-    # wave 33: Lagos Life (13) + Design/UX (6) primaries
+    # wave 33: Life Sim (13) + Design/UX (6) primaries
     'arena_life': (0, None),  # /arena_life  · /arena life
     'arena_life_needs': (0, None),  # /arena_life_needs [sleep|eat|shower|party|gym|stroll|clinic] · /arena life_needs [sleep|eat|shower|party|gym|stroll|clinic]
     'arena_life_career': (0, None),  # /arena_life_career [apply <track>|work|promote] · /arena life_career [apply <track>|work|promote]
@@ -1126,6 +1180,27 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_life_missions': (0, None),  # /arena_life_missions [claim] · /arena life_missions [claim]
     'arena_life_gems': (0, None),  # /arena_life_gems [dig <district>|sell <rarity>|set] · /arena life_gems [dig <district>|sell <rarity>|set]
     'arena_life_politics': (0, None),  # /arena_life_politics [nominate|vote|wage <n>|rate <pct>|law ...] · /arena life_politics [nominate|vote|wage <n>|rate <pct>|law ...]
+    # wave 49: Empire primaries (19; DepartmentHub dispatch;
+    # arity 0..n — dispatch owns usage/authority, fake Paystack)
+    'arena_empire': (0, None),  # /arena_empire · /arena empire
+    'arena_empire_work': (0, None),  # /arena_empire_work · /arena empire_work
+    'arena_empire_paytax': (0, None),  # /arena_empire_paytax [amount] · /arena empire_paytax [amount]
+    'arena_empire_transport': (0, None),  # /arena_empire_transport · /arena empire_transport
+    'arena_empire_garage': (0, None),  # /arena_empire_garage [okada|keke|bus|truck] · /arena empire_garage [okada|keke|bus|truck]
+    'arena_empire_promotion': (0, None),  # /arena_empire_promotion · /arena empire_promotion
+    'arena_empire_quest': (0, None),  # /arena_empire_quest [claim] · /arena empire_quest [claim]
+    'arena_empire_collect': (0, None),  # /arena_empire_collect · /arena empire_collect
+    'arena_empire_deposit': (0, None),  # /arena_empire_deposit <amount> [bank|safe] · /arena empire_deposit <amount> [bank|safe]
+    'arena_empire_land': (0, None),  # /arena_empire_land [buy <district> [qty] [bulk]] · /arena empire_land [buy <district> [qty] [bulk]]
+    'arena_empire_auction': (0, None),  # /arena_empire_auction [open <district>|bid <id> <amount>|settle <id>] · /arena empire_auction [open <district>|bid <id> <amount>|settle <id>]
+    'arena_empire_rentinfo': (0, None),  # /arena_empire_rentinfo · /arena empire_rentinfo
+    'arena_empire_pass': (0, None),  # /arena_empire_pass [silver|gold|diamond] · /arena empire_pass [silver|gold|diamond]
+    'arena_empire_checkout': (0, None),  # /arena_empire_checkout <silver|gold|diamond>|confirm <ref> [1|2] · /arena empire_checkout <silver|gold|diamond>|confirm <ref> [1|2]
+    'arena_empire_bunker': (0, None),  # /arena_empire_bunker [stash|retrieve <diamonds>] · /arena empire_bunker [stash|retrieve <diamonds>]
+    'arena_empire_safe': (0, None),  # /arena_empire_safe [upgrade|deposit <amount>] · /arena empire_safe [upgrade|deposit <amount>]
+    'arena_empire_council': (0, None),  # /arena_empire_council [appoint [member]] · /arena empire_council [appoint [member]]
+    'arena_empire_decree': (0, None),  # /arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>] · /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]
+    'arena_empire_bail': (0, None),  # /arena_empire_bail [<member>|pardon <member>|jail <member> [hours]] · /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -1646,7 +1721,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "runs": (0, None),        # /runs [list] | <n> | stop <n> [reason] | coverage — the live-work ticket board: execution tickets (delegations, missions, jobs, browser/media runs) + healing tickets (incidents, cases, antibodies); stops route through the one cancellation facade and mint a receipt (owner-only)
     "jobs": (0, 2),          # /jobs | <id> | cancel <id> | collect <id> | all — the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run here behind one ack; status, cancel and result collection per job, owned by the chat that started it (owner-only)
     "craft": (0, None),       # /craft [board] | coverage | intake <goal> | run <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; run composes the same plan, creates a real mission, and opens its contracts through the delegation seam onto that mission, which the mission runner then executes; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
-    "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Lagos Life default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
+    "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Life Sim default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
     "glossary": (0, None),    # /glossary [list [glossary] [scope]] | set <glossary> <scope> <term> = <translation> | del <glossary> [scope] <term> — the translation glossary board: every named glossary in the shipped store with its per-scope counts (owner/domain/global, empty scopes named), the entries themselves, and add/replace/remove through the store's own write path; an edit changes the glossary's fingerprint, so translations cached under the old fingerprint stop matching (owner-only)
     "read": (0, None),        # /read [list] | open <n> | go <token> <verb> | get <token> <html|pdf|epub|txt> — routed long outputs in the reader, editions + raw downloads (desk forms personal; go/get are chat-bound continuations anyone in the chat may page — see command_scope)
@@ -2673,6 +2748,7 @@ def parse_control(text: str) -> ControlCommand | None:
         # alongside the bot and contradicted it in the room).
         kind, _, addressee = kind.partition("@")
         addressee = addressee.strip().lower()
+    kind = LEGACY_COMMAND_ALIASES.get(kind, kind)
     if kind not in CONTROL_COMMANDS:
         return None  # unknown slash: treat as a normal message, let her answer
     tail = words[1].strip() if len(words) > 1 else ""
@@ -2734,6 +2810,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_COMMANDS,
     *ARENA_DEPARTMENT_COMMANDS,
     *ARENA_LIFE_COMMANDS,
+    *ARENA_EMPIRE_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -4993,58 +5070,134 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_titles [member]· /arena titles [member]',
                 "example": '/arena titles',
                 "related": "/arena_home · /arena"},
-    'arena_life': {"what": "Lagos Life home: needs, cash, home, missions. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life': {"what": "Life Sim home: needs, cash, home, missions. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life \u00b7 /arena life",
                 "example": '/arena life',
                 "related": "/arena_life · /arena"},
-    'arena_life_needs': {"what": "Needs bars and care actions. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_needs': {"what": "Needs bars and care actions. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_needs [sleep|eat|shower|party|gym|stroll|clinic]\u00b7 /arena life_needs [sleep|eat|shower|party|gym|stroll|clinic]",
                 "example": '/arena life_needs',
                 "related": "/arena_life · /arena"},
-    'arena_life_career': {"what": "Career tracks, shifts, promotion. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_career': {"what": "Career tracks, shifts, promotion. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_career [apply <track>|work|promote]\u00b7 /arena life_career [apply <track>|work|promote]",
                 "example": '/arena life_career',
                 "related": "/arena_life · /arena"},
-    'arena_life_study': {"what": "Skills and degrees. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_study': {"what": "Skills and degrees. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_study [train <skill>|enroll <degree>|study]\u00b7 /arena life_study [train <skill>|enroll <degree>|study]",
                 "example": '/arena life_study',
                 "related": "/arena_life · /arena"},
-    'arena_life_gigs': {"what": "Daily gig board + player-posted gigs. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_gigs': {"what": "Daily gig board + player-posted gigs. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_gigs [do <id>|post <pay> <title>|take <id>]\u00b7 /arena life_gigs [do <id>|post <pay> <title>|take <id>]",
                 "example": '/arena life_gigs',
                 "related": "/arena_life · /arena"},
-    'arena_life_market': {"what": "Buy-and-resell market. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_market': {"what": "Buy-and-resell market. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_market [buy|sell <good> <qty>]\u00b7 /arena life_market [buy|sell <good> <qty>]",
                 "example": '/arena life_market',
                 "related": "/arena_life · /arena"},
-    'arena_life_home': {"what": "Homes, rent ladder, furniture, repairs. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_home': {"what": "Homes, rent ladder, furniture, repairs. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_home [move <tier>|rent|furniture <id>|repair]\u00b7 /arena life_home [move <tier>|rent|furniture <id>|repair]",
                 "example": '/arena life_home',
                 "related": "/arena_life · /arena"},
-    'arena_life_business': {"what": "Your business: staff, prices, till. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_business': {"what": "Your business: staff, prices, till. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_business [found <type>|hire|price <x>|stock <n>|serve|collect]\u00b7 /arena life_business [found <type>|hire|price <x>|stock <n>|serve|collect]",
                 "example": '/arena life_business',
                 "related": "/arena_life · /arena"},
-    'arena_life_transport': {"what": "Transport companies and rides. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_transport': {"what": "Transport companies and rides. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_transport [ride <district>|found|fare <n>|collect]\u00b7 /arena life_transport [ride <district>|found|fare <n>|collect]",
                 "example": '/arena life_transport',
                 "related": "/arena_life · /arena"},
-    'arena_life_bank': {"what": "Savings, bonds, central bank. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_bank': {"what": "Savings, bonds, central bank. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>]\u00b7 /arena life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>]",
                 "example": '/arena life_bank',
                 "related": "/arena_life · /arena"},
-    'arena_life_missions': {"what": "Daily hustle missions and streak. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_missions': {"what": "Daily hustle missions and streak. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_missions [claim]\u00b7 /arena life_missions [claim]",
                 "example": '/arena life_missions',
                 "related": "/arena_life · /arena"},
-    'arena_life_gems': {"what": "Gem hunt. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_gems': {"what": "Gem hunt. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_gems [dig <district>|sell <rarity>|set]\u00b7 /arena life_gems [dig <district>|sell <rarity>|set]",
                 "example": '/arena life_gems',
                 "related": "/arena_life · /arena"},
-    'arena_life_politics': {"what": "Governor wage laws, central-bank politics. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+    'arena_life_politics': {"what": "Governor wage laws, central-bank politics. Life Sim living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
                 "usage": "/arena_life_politics [nominate|vote|wage <n>|rate <pct>|law ...]\u00b7 /arena life_politics [nominate|vote|wage <n>|rate <pct>|law ...]",
                 "example": '/arena life_politics',
                 "related": "/arena_life · /arena"},
+    'arena_empire': {"what": "Empire home (buttons + numbered). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire· /arena empire',
+                "example": '/arena empire',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_work': {"what": "Work a generated shift (daytime). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_work· /arena empire_work',
+                "example": '/arena empire_work',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_paytax': {"what": "Pay accrued tax. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_paytax [amount]· /arena empire_paytax [amount]',
+                "example": '/arena empire_paytax',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_transport': {"what": "Ride transport / fares. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_transport· /arena empire_transport',
+                "example": '/arena empire_transport',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_garage': {"what": "Buy a garage vehicle. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_garage [okada|keke|bus|truck]· /arena empire_garage [okada|keke|bus|truck]',
+                "example": '/arena empire_garage',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_promotion': {"what": "Promotion exam. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_promotion· /arena empire_promotion',
+                "example": '/arena empire_promotion',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_quest': {"what": "Generated quest. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_quest [claim]· /arena empire_quest [claim]',
+                "example": '/arena empire_quest',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_collect': {"what": "Collect pending + rent. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_collect· /arena empire_collect',
+                "example": '/arena empire_collect',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_deposit': {"what": "Deposit to bank/safe. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_deposit <amount> [bank|safe]· /arena empire_deposit <amount> [bank|safe]',
+                "example": '/arena empire_deposit',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_land': {"what": "Global land board / sold-out. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_land [buy <district> [qty] [bulk]]· /arena empire_land [buy <district> [qty] [bulk]]',
+                "example": '/arena empire_land',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_auction': {"what": "Land auctions (escrow). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_auction [open <district>|bid <id> <amount>|settle <id>]· /arena empire_auction [open <district>|bid <id> <amount>|settle <id>]',
+                "example": '/arena empire_auction',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_rentinfo': {"what": "Rent breakdown. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_rentinfo· /arena empire_rentinfo',
+                "example": '/arena empire_rentinfo',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_pass': {"what": "Pass tiers. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_pass [silver|gold|diamond]· /arena empire_pass [silver|gold|diamond]',
+                "example": '/arena empire_pass',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_checkout': {"what": "Pass checkout (fake Paystack). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_checkout <silver|gold|diamond>|confirm <ref> [1|2]· /arena empire_checkout <silver|gold|diamond>|confirm <ref> [1|2]',
+                "example": '/arena empire_checkout',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_bunker': {"what": "Bunker diamonds. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_bunker [stash|retrieve <diamonds>]· /arena empire_bunker [stash|retrieve <diamonds>]',
+                "example": '/arena empire_bunker',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_safe': {"what": "Safe (billions). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_safe [upgrade|deposit <amount>]· /arena empire_safe [upgrade|deposit <amount>]',
+                "example": '/arena empire_safe',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_council': {"what": "Council of Six. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_council [appoint [member]]· /arena empire_council [appoint [member]]',
+                "example": '/arena empire_council',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_decree': {"what": "Decrees. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]· /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]',
+                "example": '/arena empire_decree',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_bail': {"what": "Bail / pardon. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_bail [<member>|pardon <member>|jail <member> [hours]]· /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]',
+                "example": '/arena empire_bail',
+                "related": "/arena_empire · /arena"},
     'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
                 "usage": "/design [identity|card|audit|benchmark|preview] [season]",
                 "example": '/design',
@@ -5061,7 +5214,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/design_audit [text...]\u00b7 /design audit [text...]",
                 "example": '/design_audit',
                 "related": "/design · /richmsg"},
-    'design_benchmark': {"what": "Design benchmark vs Septorch/LagosLife/SilentTech archetypes. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+    'design_benchmark': {"what": "Design benchmark vs Empire/LifeSim/RichCards archetypes. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
                 "usage": "/design_benchmark [season]\u00b7 /design benchmark [season]",
                 "example": '/design_benchmark',
                 "related": "/design · /richmsg"},
@@ -6017,7 +6170,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/craft [board] | coverage | intake <goal> | status <field> | run <goal>",
               "example": "/craft run ship the weekly digest",
               "related": "/runs /delegate /skills"},
-    "webgame": {"what": ("autonomous web-game farming (Lagos Life default): the runner mints accounts through a browser, registers them, captures the app's own save payload, qualifies the account, and gifts the bonus to the target handle — everything after the browser steps runs over plain HTTP with the harvested cookies. Status shows running/idle, the target, the bonus size, the slot count and ceiling, the daily cap, and the created/gifted/failed/walls counters. Slots have no hard cap; maxslots sets the slot ceiling (0 = unlimited) and cap sets the daily gift ceiling (0 = unlimited). Provision installs the browser once. /game stays the social games engine — this organ never shared that verb."),
+    "webgame": {"what": ("autonomous web-game farming (Life Sim default): the runner mints accounts through a browser, registers them, captures the app's own save payload, qualifies the account, and gifts the bonus to the target handle — everything after the browser steps runs over plain HTTP with the harvested cookies. Status shows running/idle, the target, the bonus size, the slot count and ceiling, the daily cap, and the created/gifted/failed/walls counters. Slots have no hard cap; maxslots sets the slot ceiling (0 = unlimited) and cap sets the daily gift ceiling (0 = unlimited). Provision installs the browser once. /game stays the social games engine — this organ never shared that verb."),
               "usage": "/webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision",
               "example": "/webgame start",
               "related": "/proxy /browser /runs"},
@@ -8011,7 +8164,14 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_life_study', 'arena_life_gigs', 'arena_life_market',
       'arena_life_home', 'arena_life_business', 'arena_life_transport',
       'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
-      'arena_life_politics',]),
+      'arena_life_politics',
+      'arena_empire', 'arena_empire_work', 'arena_empire_paytax',
+      'arena_empire_transport', 'arena_empire_garage', 'arena_empire_promotion',
+      'arena_empire_quest', 'arena_empire_collect', 'arena_empire_deposit',
+      'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
+      'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
+      'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
+      'arena_empire_bail',      ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
@@ -8035,7 +8195,7 @@ _HELP_GROUP_TITLES = {
 _HELP_GROUPS = [(_HELP_GROUP_TITLES.get(title, title), list(kinds))
                 for title, kinds in LIST_GROUPS]
 
-#: Septorch-style emoji headers for the menu groups
+#: living-world-style emoji headers for the menu groups
 _GROUP_EMOJI = {
     "her day — state & control": "🎛️",
     "search & research": "🔍",
@@ -8312,7 +8472,7 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_visa2': 'Visa application — /arena_visa2',
     'arena_pass': 'Pass tiers: shifts, level cap, perks — /arena_pass',
     'arena_titles': 'Titles + hierarchy — /arena_titles',
-    'arena_life': "Lagos Life home: needs, cash, home, missions \u2014 /arena_life",
+    'arena_life': "Life Sim home: needs, cash, home, missions \u2014 /arena_life",
     'arena_life_needs': "Needs bars and care actions \u2014 /arena_life_needs",
     'arena_life_career': "Career tracks, shifts, promotion \u2014 /arena_life_career",
     'arena_life_study': "Skills and degrees \u2014 /arena_life_study",
@@ -8325,11 +8485,30 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_life_missions': "Daily hustle missions and streak \u2014 /arena_life_missions",
     'arena_life_gems': "Gem hunt \u2014 /arena_life_gems",
     'arena_life_politics': "Governor wage laws, central-bank politics \u2014 /arena_life_politics",
+    'arena_empire': "Empire home (buttons + numbered) — /arena_empire",
+    'arena_empire_work': "Work a generated shift (daytime) — /arena_empire_work",
+    'arena_empire_paytax': "Pay accrued tax — /arena_empire_paytax",
+    'arena_empire_transport': "Ride transport / fares — /arena_empire_transport",
+    'arena_empire_garage': "Buy a garage vehicle — /arena_empire_garage",
+    'arena_empire_promotion': "Promotion exam — /arena_empire_promotion",
+    'arena_empire_quest': "Generated quest — /arena_empire_quest",
+    'arena_empire_collect': "Collect pending + rent — /arena_empire_collect",
+    'arena_empire_deposit': "Deposit to bank/safe — /arena_empire_deposit",
+    'arena_empire_land': "Global land board / sold-out — /arena_empire_land",
+    'arena_empire_auction': "Land auctions (escrow) — /arena_empire_auction",
+    'arena_empire_rentinfo': "Rent breakdown — /arena_empire_rentinfo",
+    'arena_empire_pass': "Pass tiers — /arena_empire_pass",
+    'arena_empire_checkout': "Pass checkout (fake Paystack) — /arena_empire_checkout",
+    'arena_empire_bunker': "Bunker diamonds — /arena_empire_bunker",
+    'arena_empire_safe': "Safe (billions) — /arena_empire_safe",
+    'arena_empire_council': "Council of Six — /arena_empire_council",
+    'arena_empire_decree': "Decrees — /arena_empire_decree",
+    'arena_empire_bail': "Bail / pardon — /arena_empire_bail",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",
     'design_audit': "Accessibility audit of text (or a sample card) \u2014 /design_audit",
-    'design_benchmark': "Design benchmark vs Septorch/LagosLife/SilentTech archetypes \u2014 /design_benchmark",
+    'design_benchmark': "Design benchmark vs Empire/LifeSim/RichCards archetypes \u2014 /design_benchmark",
     'design_preview': "Preview the composed card on a platform (fake sender) \u2014 /design_preview",
     "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
@@ -8635,7 +8814,7 @@ LIST_ONELINERS: dict[str, str] = {
     "runs": "the live-work ticket board: delegations, missions, jobs, browser/media runs + healing tickets — full detail, field coverage, receipted stops",
     "jobs": "background chat jobs: long verbs run here behind one ack — status, cancel, collect the result",
     "craft": "the craft cooperative board: capability levels derived from records, pack states, open items — coverage detail, read-only intake previews, per-field claim status, and run to open contracts onto a mission",
-    "webgame": "autonomous web-game farming (Lagos Life): mint, qualify and gift the bonus to a target handle — status, start/stop, slots with no hard cap",
+    "webgame": "autonomous web-game farming (Life Sim): mint, qualify and gift the bonus to a target handle — status, start/stop, slots with no hard cap",
     "worldmodel": "the world model board: versioned facts with provenance (observed / inferred / proposed / unverified), fed as work settles — stale facts labelled, empty areas never claimed",
     "glossary": "translation glossaries: every named glossary with per-scope counts, the entries, and add/replace/remove through the store",
     "read": "long outputs in the reader: page through them, contents, the HTML, PDF and EPUB editions and the raw download — nothing truncated",

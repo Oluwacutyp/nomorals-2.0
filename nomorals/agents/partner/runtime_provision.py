@@ -43,6 +43,13 @@ _log = get_logger(__name__)
 _INTAKE_TTL_S = 300.0
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
 def _provision_failure_head(result: Any) -> str:
     """The one-line failure head for the live view's ❌ frame.
 
@@ -2404,46 +2411,273 @@ class RuntimeProvisionMixin:
                 "runtime_provision.start_telegram", exc)
             return None
 
-    def _housekeeping_beat(self) -> None:
-        """The throttled §15 housekeeping cycle, drivable by ANY
-        inbound message.
+    # ── housekeeping beat (wave 49: off the message path) ───────
+    #
+    # The 602 s stall (2026-12-24, owner's RDP): _process_inner
+    # called this beat synchronously on the group-actor thread;
+    # the disk-watch leg walked the whole home tree several
+    # times unbounded and the actor watchdog fired at 600 s.
+    # Root fix, three layers:
+    #   1. message paths call _housekeeping_beat(background=True)
+    #      — throttle-check + spawn a labelled daemon thread,
+    #      nothing else (microseconds, never the legs);
+    #   2. single-flight with a lease + generation: a beat stuck
+    #      in a leg past its lease does not block housekeeping
+    #      forever — the next due beat starts a new generation
+    #      and the zombie aborts its remaining legs when its
+    #      current leg finally returns;
+    #   3. each leg is deadline-checked between legs (total beat
+    #      budget), and the disk/media legs are internally
+    #      bounded (core.diskspace budgets + cheap disk watch).
+    # The synchronous form stays for direct callers (doctor,
+    # tests, /pair flows): it joins an in-flight background beat
+    # instead of double-running, then runs inline if still due.
 
-        One beat, three jobs: the supervision sweep (dropped
-        sessions flip honestly, dead bridges relaunch, stale
-        pairing flows expire), the always-online keepalive (which
-        runs FIRST, through the adapters live right now, so an
-        owner stop releases presence before the reconciles kill
-        the adapter), the WhatsApp live-attach reconcile (a bridge
-        the sweep just relaunched, or a probe-earned "linked",
-        raises the conversational surface in this process — no
-        restart), and the Telegram story sweep.
-        Message-driven, like every other cycle in this runtime —
-        no new daemon.
+    def _housekeeping_state(self) -> dict[str, Any]:
+        state = getattr(self, "_housekeeping_beat_state", None)
+        if state is None:
+            import threading as _threading
 
-        The beat used to live inside ``_personal_surface_turn``,
-        behind its whatsapp/telegram platform gate: in a bot-only
-        deployment no inbound message ever passes that gate
-        (WhatsApp cannot message without an adapter, and bot
-        traffic carries a bot platform), so the reconcile never
-        ran and a paired account stayed conversationally dark
-        until a /pair or /start happened to call it directly.
-        ``PartnerRuntime._process_inner`` now drives the beat for
-        every platform, and the personal turn still calls it so
-        direct callers keep the cadence — the 60s throttle state
-        lives on the shared service bundle (``last_cycle``), so
-        the two call sites can never double-sweep: whichever
-        fires first in a window does the work.  Each job is
-        failure-isolated; housekeeping never breaks intake."""
-        svc = self._pairing_personal()
-        now = time.time()
-        if now - float(svc.get("last_cycle") or 0.0) <= 60.0:
-            return
-        svc["last_cycle"] = now
+            state = {
+                "lock": _threading.Lock(),
+                "thread": None,
+                "generation": 0,
+                "lease_until": 0.0,     # monotonic
+                "started_at": 0.0,      # wall
+                "finished_at": 0.0,     # wall
+                "last_leg": "",
+                "leg_seconds": {},
+                "skipped_legs": [],
+                "spawned": 0,
+                "skipped_single_flight": 0,
+                "lease_recoveries": 0,
+                "pending": False,
+            }
+            self._housekeeping_beat_state = state
+        return state
+
+    @staticmethod
+    def _housekeeping_env_float(name: str, default: float) -> float:
+        return _env_float(name, default)
+
+    def _housekeeping_stopped(self) -> bool:
+        """Owner/runtime stop: a stopped runtime spawns no beat
+        and a running beat abandons its remaining legs.  (Per-
+        platform owner stops are honoured inside the presence /
+        reconcile legs themselves, as before.)"""
+        stopped = getattr(self, "_stopped", None)
         try:
-            svc["supervision"].sweep()
-        except Exception as e:  # noqa: BLE001 - housekeeping
-            record_failure(           # never breaks intake
-                "runtime_provision.supervision_sweep", e)
+            return bool(stopped is not None and stopped.is_set())
+        except Exception:  # noqa: BLE001 - a flag read never breaks
+            return False
+
+    def _housekeeping_due(self, now: float) -> bool:
+        """Throttle check WITHOUT building the service bundle:
+        the shared ``last_cycle`` stamp is read only when the
+        bundle already exists (building it on the message path
+        was part of the old hot-path cost).  A rewound stamp
+        (tests, manual re-drive) is honoured exactly as before."""
+        svc = getattr(self, "_pair_personal_svc", None)
+        if svc is None:
+            return True
+        return now - float(svc.get("last_cycle") or 0.0) > 60.0
+
+    def _housekeeping_beat(self, *, background: bool = False) -> bool:
+        """The throttled §15 housekeeping cycle.
+
+        ``background=True`` (every message path): throttle-check
+        + single-flight spawn of the labelled daemon thread
+        ``housekeeping-beat-<generation>``; returns immediately
+        whether or not a beat was spawned.  ``background=False``
+        (direct callers): run the beat inline, joining an
+        in-flight background beat first rather than double-
+        running it.  Returns True when a beat was spawned/ran.
+
+        One beat, the same jobs as always, in the same order:
+        supervision sweep, always-online keepalive (FIRST among
+        the surface legs, through the adapters live right now,
+        so an owner stop releases presence before the reconciles
+        kill the adapter), WhatsApp + Telegram live-attach
+        reconciles, Telegram story sweep (+ presence watch),
+        WhatsApp channel sweep, WhatsApp status coverage sweep,
+        disk watch, media-cache sweep.  Each leg failure-isolated;
+        housekeeping never breaks intake.  The 60 s throttle
+        stamp lives on the shared service bundle (``last_cycle``)
+        so the _process_inner and personal-turn call sites can
+        never double-sweep."""
+        if self._housekeeping_stopped():
+            return False
+        now = time.time()
+        if not self._housekeeping_due(now):
+            return False
+        state = self._housekeeping_state()
+        lease_s = self._housekeeping_env_float(
+            "NM_HOUSEKEEPING_LEASE_S", 180.0)
+        with state["lock"]:
+            thread = state["thread"]
+            alive = thread is not None and thread.is_alive()
+            if alive and time.monotonic() < state["lease_until"]:
+                state["skipped_single_flight"] += 1
+                # Coalesce: if this window is still due when the
+                # running beat finishes, it re-runs once.
+                state["pending"] = True
+                join_thread = thread if not background else None
+            elif alive:
+                # Lease expired: the running beat is wedged in a
+                # leg.  Recover — a new generation takes over and
+                # the zombie abandons its remaining legs (its
+                # generation check) when its leg returns.  This
+                # is the housekeeping-class watchdog: 180 s lease
+                # on a background thread, far below the 600 s
+                # group-actor stall threshold, which is unchanged
+                # and now unreachable from housekeeping.
+                state["lease_recoveries"] += 1
+                record_failure(
+                    "runtime_provision.housekeeping_lease",
+                    TimeoutError(
+                        f"housekeeping beat generation "
+                        f"{state['generation']} exceeded its "
+                        f"{lease_s:.0f}s lease in leg "
+                        f"{state['last_leg'] or '?'}; starting a "
+                        f"new generation"))
+                join_thread = None
+                alive = False
+            else:
+                join_thread = None
+            if alive and background:
+                return False
+            if not alive:
+                state["generation"] += 1
+                generation = state["generation"]
+                state["lease_until"] = time.monotonic() + lease_s
+                state["started_at"] = now
+                state["pending"] = False
+                if background:
+                    import threading as _threading
+
+                    worker = _threading.Thread(
+                        target=self._housekeeping_run,
+                        args=(generation,),
+                        name=f"housekeeping-beat-{generation}",
+                        daemon=True)
+                    state["thread"] = worker
+                    state["spawned"] += 1
+                    worker.start()
+                    return True
+                # Synchronous direct caller: claim the generation
+                # so a background spawn cannot double-run us.
+                import threading as _threading
+
+                state["thread"] = _threading.current_thread()
+                run_generation: int | None = generation
+            else:
+                run_generation = None
+        if join_thread is not None:
+            import threading as _threading
+
+            if join_thread is _threading.current_thread():
+                return False  # re-entrant call from inside a leg
+            # Direct caller while a background beat runs: wait for
+            # it (bounded by the lease), then re-check the
+            # throttle — a rewound stamp means run once more.
+            join_thread.join(timeout=max(1.0, lease_s))
+            if join_thread.is_alive():
+                return False
+            if not self._housekeeping_due(time.time()):
+                return False
+            return self._housekeeping_beat(background=False)
+        if run_generation is not None:
+            self._housekeeping_run(run_generation)
+            return True
+        return False
+
+    def _schedule_housekeeping_beat(self) -> bool:
+        """Message-path entry: non-blocking beat (see
+        :meth:`_housekeeping_beat`)."""
+        return self._housekeeping_beat(background=True)
+
+    def _housekeeping_join(self, timeout: float | None = None) -> bool:
+        """Wait for the in-flight beat (tests/doctor/shutdown).
+        True when no beat is running afterwards."""
+        state = self._housekeeping_state()
+        thread = state.get("thread")
+        if thread is None or not thread.is_alive():
+            return True
+        import threading as _threading
+
+        if thread is _threading.current_thread():
+            return False
+        thread.join(timeout=timeout)
+        return not thread.is_alive()
+
+    def _housekeeping_status(self) -> dict[str, Any]:
+        """Labelled beat state for doctor/status surfaces."""
+        state = self._housekeeping_state()
+        thread = state.get("thread")
+        return {
+            "running": bool(thread is not None and thread.is_alive()),
+            "generation": state["generation"],
+            "started_at": state["started_at"],
+            "finished_at": state["finished_at"],
+            "last_leg": state["last_leg"],
+            "leg_seconds": dict(state["leg_seconds"]),
+            "skipped_legs": list(state["skipped_legs"]),
+            "spawned": state["spawned"],
+            "skipped_single_flight": state["skipped_single_flight"],
+            "lease_recoveries": state["lease_recoveries"],
+        }
+
+    def _housekeeping_run(self, generation: int) -> None:
+        """The beat body (background thread, or inline for direct
+        callers).  Legs run in the historical order, each
+        failure-isolated, deadline-checked between legs: past
+        the total budget (``NM_HOUSEKEEPING_BUDGET_S``, default
+        150 s) remaining legs are skipped THIS beat — labelled in
+        the status, retried next window — never silently dropped
+        forever.  A superseded generation (lease recovery) or a
+        runtime stop abandons remaining legs."""
+        state = self._housekeeping_state()
+        budget_s = self._housekeeping_env_float(
+            "NM_HOUSEKEEPING_BUDGET_S", 150.0)
+        deadline = time.monotonic() + budget_s
+        try:
+            svc = self._pairing_personal()
+        except Exception as e:  # noqa: BLE001 - never breaks intake
+            record_failure(
+                "runtime_provision.housekeeping_bundle", e)
+            self._housekeeping_finish(state, generation)
+            return
+        svc["last_cycle"] = time.time()
+
+        def leg(name: str, fn: Any) -> Any:
+            if generation != state["generation"] \
+                    or self._housekeeping_stopped():
+                state["skipped_legs"] = [name]
+                return None
+            if time.monotonic() >= deadline:
+                state["skipped_legs"].append(name)
+                record_failure(
+                    "runtime_provision.housekeeping_budget",
+                    TimeoutError(
+                        f"housekeeping beat over its "
+                        f"{budget_s:.0f}s budget; leg {name} "
+                        f"deferred to the next beat"))
+                return None
+            state["last_leg"] = name
+            started = time.monotonic()
+            try:
+                return fn()
+            except Exception as e:  # noqa: BLE001 - isolated leg
+                record_failure(
+                    f"runtime_provision.{name}", e)
+                return None
+            finally:
+                state["leg_seconds"][name] = round(
+                    time.monotonic() - started, 3)
+
+        state["skipped_legs"] = []
+        leg("supervision_sweep",
+            lambda: svc["supervision"].sweep())
         # Always-online keepalive FIRST (§15 presence pack) — it
         # asserts/releases presence THROUGH the adapters that are
         # live right now, so it runs before the reconciles below
@@ -2452,26 +2686,20 @@ class RuntimeProvisionMixin:
         # instead of the reconcile killing the adapter first and
         # the release verb dying with it.  A keepalive re-sent
         # every beat tolerates the one-beat lag on a fresh attach.
-        try:
-            svc["personal"].cycle_presence()
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.presence_cycle", e)
+        leg("presence_cycle",
+            lambda: svc["personal"].cycle_presence())
         # Same beat: a bridge the sweep just relaunched, or a
         # probe-earned "linked", raises the conversational
         # surface in this process — no restart (live-attach).
-        self._sync_whatsapp_surface()
+        leg("whatsapp_sync", self._sync_whatsapp_surface)
         # Same beat, Telegram half: a session the sweep just
         # probe-earned "linked", or a primary switch, re-points
         # the userbot adapter at the resolved account's session
         # file — no restart (live-attach).
-        self._sync_telegram_surface()
-        try:
-            new_stories = svc["personal"].cycle_stories("telegram") or []
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.story_cycle", e)
-            new_stories = []
+        leg("telegram_sync", self._sync_telegram_surface)
+        new_stories = leg(
+            "story_cycle",
+            lambda: svc["personal"].cycle_stories("telegram")) or []
         # Presence watch (census §6 #4): the sweep returns only the
         # newly saved stories, each carrying its poster and story
         # id — a Telegram story watch fires on those.  Stories
@@ -2491,11 +2719,8 @@ class RuntimeProvisionMixin:
         # Same beat: the WhatsApp channel sweep (channel
         # stories build) — followed channels' new posts saved /
         # marked viewed per the account's status toggles.
-        try:
-            svc["personal"].cycle_channel_posts("whatsapp")
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.channel_cycle", e)
+        leg("channel_cycle",
+            lambda: svc["personal"].cycle_channel_posts("whatsapp"))
         # Same beat: the WhatsApp status coverage sweep
         # (2026-11-08 truth fix) — status posts observed
         # earlier but still owed a view/react attempt (toggle
@@ -2503,21 +2728,16 @@ class RuntimeProvisionMixin:
         # arrived while the surface was down) get their one
         # sweep attempt from the arrival ledger, inside their
         # 24h life.  The live path alone never revisits a post.
-        try:
-            svc["personal"].cycle_statuses("whatsapp")
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.status_cycle", e)
+        leg("status_cycle",
+            lambda: svc["personal"].cycle_statuses("whatsapp"))
         # Same beat: the disk watch (2026-11-08 disk discipline) —
         # free space on the install volume vs. what one update
         # needs. A crossing journals one disk_low row per day, so
         # a filling disk is visible in /pair journal long before
-        # an /update trips over it at its snapshot step.
-        try:
-            self._disk_watch(svc)
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.disk_watch", e)
+        # an /update trips over it at its snapshot step.  Wave 49:
+        # cheap free_bytes + cached need estimate (see
+        # _disk_watch) — never a home-tree walk.
+        leg("disk_watch", lambda: self._disk_watch(svc))
         # Same beat: the WhatsApp download-cache sweep
         # (media-cache discipline, 2026-11-08) — each paired
         # account's bridge media directory is held to its cap,
@@ -2525,12 +2745,95 @@ class RuntimeProvisionMixin:
         # The cache that filled the owner's disk grew between
         # beats for weeks because nothing ever evicted; the
         # sweep rides the same throttled beat as the disk watch
-        # that now watches it.
-        try:
-            svc["personal"].cycle_media_cache()
-        except Exception as e:  # noqa: BLE001
-            record_failure(
-                "runtime_provision.media_cache_cycle", e)
+        # that now watches it.  Its listing walk is bounded in
+        # core.diskspace.evict_cache_dir (wave 49).
+        leg("media_cache_cycle",
+            lambda: svc["personal"].cycle_media_cache())
+        self._housekeeping_finish(state, generation)
+
+    def _housekeeping_finish(self, state: dict[str, Any],
+                             generation: int) -> None:
+        """Release the single-flight slot — only our own
+        generation's; a zombie finishing late must not clear the
+        generation that replaced it.  A coalesced pending beat
+        that is still due re-runs immediately (background)."""
+        rerun = False
+        with state["lock"]:
+            if generation != state["generation"]:
+                return
+            state["thread"] = None
+            state["finished_at"] = time.time()
+            if state["pending"] and not self._housekeeping_stopped() \
+                    and self._housekeeping_due(time.time()):
+                rerun = True
+            state["pending"] = False
+        if rerun:
+            self._housekeeping_beat(background=True)
+
+    def _spawn_background_beat(self, name: str, fn: Any, *,
+                               throttle_s: float = 0.0,
+                               lease_s: float = 300.0) -> bool:
+        """Generic single-flight background spawn for sibling
+        message-path beats (wave 49 audit: webshot page-watch,
+        security-audit drive).  Throttle pre-check here so a
+        message never spawns a thread just to discover the
+        drive's own throttle; lease expiry recovers a wedged
+        drive the same way the housekeeping beat recovers.
+        Returns True when spawned."""
+        if self._housekeeping_stopped():
+            return False
+        beats = getattr(self, "_background_beats", None)
+        if beats is None:
+            import threading as _threading
+
+            beats = {"lock": _threading.Lock(), "by_name": {}}
+            self._background_beats = beats
+        now = time.time()
+        with beats["lock"]:
+            slot = beats["by_name"].setdefault(
+                name, {"thread": None, "last_spawn": 0.0,
+                       "lease_until": 0.0, "generation": 0})
+            if throttle_s > 0 and \
+                    now - float(slot["last_spawn"] or 0.0) < throttle_s:
+                return False
+            thread = slot["thread"]
+            if thread is not None and thread.is_alive() and \
+                    time.monotonic() < slot["lease_until"]:
+                # Coalesce: run once more after the current
+                # drive, with the latest callable (a harvest /
+                # channel drive that arrived mid-drive is not
+                # lost, it is deferred by one drive).
+                slot["pending_fn"] = fn
+                return False
+            slot["generation"] += 1
+            generation = slot["generation"]
+            slot["last_spawn"] = now
+            slot["lease_until"] = time.monotonic() + lease_s
+
+            def _run() -> None:
+                current = fn
+                while current is not None:
+                    try:
+                        current()
+                    except Exception as e:  # noqa: BLE001
+                        record_failure(
+                            f"runtime_provision.background_beat."
+                            f"{name}", e)
+                    with beats["lock"]:
+                        if slot["generation"] != generation:
+                            return  # superseded (lease recovery)
+                        current = slot.pop("pending_fn", None)
+                        if current is None:
+                            slot["thread"] = None
+
+            import threading as _threading
+
+            worker = _threading.Thread(
+                target=_run, name=f"background-beat-{name}",
+                daemon=True)
+            slot["thread"] = worker
+            worker.start()
+            return True
 
     def _disk_watch(self, svc: dict[str, Any]) -> None:
         """Journal a ``disk_low`` row when the install volume's
@@ -2538,26 +2841,60 @@ class RuntimeProvisionMixin:
         per day. ``svc`` carries the day stamp; recovery (free
         space back above the need) clears it, so a later
         re-crossing journals again instead of being swallowed by
-        a stale stamp."""
+        a stale stamp.
+
+        Wave 49: CHEAP.  The old form ran the full
+        ``diskspace.disk_report`` — several unbounded home-tree
+        walks — and was the leg that stalled the group actor for
+        602 s.  Now: ``free_bytes`` (one syscall, always fresh)
+        against a cached need estimate (db/WAL stats + a BOUNDED
+        blob walk, refreshed at most every
+        ``NM_DISK_WATCH_NEED_TTL_S`` seconds, default 900, on
+        this background beat).  The full area accounting report
+        belongs to doctor/preflight, not the beat.  A partial
+        (budget-cut) need is a lower bound: low is journalled
+        only when free is under even that bound — never a
+        fabricated crossing."""
         import datetime as _datetime
 
         from ...core import diskspace
 
         settings = self.context.settings
-        rep = diskspace.disk_report(
-            settings.home_path, settings.db_path,
-            getattr(settings, "blob_dir", None))
-        if not rep["low"]:
+        home = settings.home_path
+        free = diskspace.free_bytes(home)
+        ttl = _env_float("NM_DISK_WATCH_NEED_TTL_S", 900.0)
+        cache = svc.get("disk_need_cache") or {}
+        now = time.time()
+        if not cache or now - float(cache.get("ts") or 0.0) >= ttl:
+            # Bounded snapshot estimate: db/WAL are stats; the
+            # blob walk carries diskspace's entry/time budget.
+            # Partial-ness is derived by comparing against the
+            # same walk's labelling via a tiny bounded report
+            # only when a blob dir exists — no: keep it simple
+            # and honest, the estimate function is bounded and
+            # the need is labelled an estimate everywhere it is
+            # journalled ("needs ~").
+            need = diskspace.update_need_bytes(
+                settings.db_path,
+                getattr(settings, "blob_dir", None),
+                max_entries=100_000, time_budget_s=10.0)
+            cache = {"need_bytes": int(need), "ts": now}
+            svc["disk_need_cache"] = cache
+        need = int(cache.get("need_bytes") or 0)
+        if free >= need:
             svc.pop("disk_low_day", None)
             return
         today = _datetime.date.today().isoformat()
         if svc.get("disk_low_day") == today:
             return
         svc["disk_low_day"] = today
+        # Store footprint only on the journal path (once a day at
+        # most), bounded like every other walk now.
+        store_count, store_bytes = diskspace.snapshot_store_stats(
+            home, max_entries=100_000, time_budget_s=10.0)
         svc["personal"].note_disk_low(
-            free_bytes=rep["free_bytes"], need_bytes=rep["need_bytes"],
-            store_count=rep["store_count"],
-            store_bytes=rep["store_bytes"])
+            free_bytes=free, need_bytes=need,
+            store_count=store_count, store_bytes=store_bytes)
 
     def _personal_surface_turn(self, message: Any) -> bool:
         """Observe one inbound message for the §15 personal surfaces.
@@ -2586,9 +2923,11 @@ class RuntimeProvisionMixin:
         # deployments never reached it; the generic inbound path
         # drives it for every platform, and this call keeps the
         # cadence for direct callers (the shared throttle makes
-        # the second call in a window a no-op).  It still runs
-        # BEFORE the observation logic below, as it always did.
-        self._housekeeping_beat()
+        # the second call in a window a no-op).  Wave 49: the
+        # beat is SCHEDULED (background thread), never run on
+        # this message path — the 602 s actor stall was this
+        # beat's disk leg running inline.
+        self._housekeeping_beat(background=True)
         now = time.time()
         chat_key = str(getattr(message.chat, "key", "") or "")
         counterpart = str(getattr(message.chat, "peer", "")

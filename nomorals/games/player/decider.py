@@ -27,7 +27,7 @@ __all__ = [
     "decide",
     "heuristic_strategy",
     "interpret_freeform",
-    "lagos_life_strategy",
+    "life_sim_strategy",
     "register_strategy",
     "strategies",
 ]
@@ -114,8 +114,8 @@ def heuristic_strategy(state: GameState) -> Move | None:
     return _first_gain(state)
 
 
-def lagos_life_strategy(state: GameState) -> Move | None:
-    """Lagos Life: keep the hustle loop running.
+def life_sim_strategy(state: GameState) -> Move | None:
+    """Life Sim: keep the hustle loop running.
 
     Priority: daily bonus / claims first (free naira), then work shifts
     (steady income), then career progression. Property and rent actions are
@@ -131,7 +131,7 @@ def lagos_life_strategy(state: GameState) -> Move | None:
                 kind = "submit" if el.kind == "form" else "click"
                 return Move(
                     action=Action(kind=kind, target=el.id, label=el.label),
-                    reason=f"lagos life free naira: {el.label!r}",
+                    reason=f"life sim free naira: {el.label!r}",
                     irreversible=False,
                     confidence=0.8,
                 )
@@ -144,15 +144,18 @@ def lagos_life_strategy(state: GameState) -> Move | None:
             kind = "submit" if el.kind == "form" else "click"
             return Move(
                 action=Action(kind=kind, target=el.id, label=el.label),
-                reason=f"lagos life income: {el.label!r}",
+                reason=f"life sim income: {el.label!r}",
                 irreversible=False,
                 confidence=0.6,
             )
     return None
 
 
-register_strategy("lagos_life", lagos_life_strategy)
-register_strategy("lagoslife", lagos_life_strategy)
+register_strategy("life_sim", life_sim_strategy)
+register_strategy("lifesim", life_sim_strategy)
+# Pre-rename strategy names (hidden aliases, same leaf).
+register_strategy("lagos_life", life_sim_strategy)
+register_strategy("lagoslife", life_sim_strategy)
 register_strategy("generic", heuristic_strategy)
 
 

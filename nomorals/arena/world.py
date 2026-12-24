@@ -1,6 +1,6 @@
 """Arena world department: geography, travel, passes, council.
 
-Wave 29 (builder G).  Septorch's complete surface (video frames
+Wave 29 (builder G).  Empire's complete surface (video frames
 v1-v7) shows systems waves 26-28 named but never built: citizens
 *assigned to one of 6 Nigerian states* on registration, a Council
 of Six Flames whose elders survive the season restart and issue
@@ -17,8 +17,8 @@ This module is that department, standalone and global:
 
 * **Geography as data.**  Countries -> states/regions -> districts,
   with epithets, capitals, modifiers (work/rent/tax/danger), entry
-  rules and aliases.  The Septorch six-state Nigeria is ONE preset
-  (``septorch_six``); ``global`` ships the frame's land countries
+  rules and aliases.  The Empire six-state Nigeria is ONE preset
+  (``empire_six``); ``global`` ships the frame's land countries
   (UK/USA/Dubai/Ghana/Kenya/...); a tenant may define its own
   places wholesale.  Nothing is hardcoded to Nigeria.
 * **Residence + travel.**  Balanced state assignment on register
@@ -202,7 +202,7 @@ _GLOBAL_EXTRA = [
 
 PLACES_PRESETS: dict[str, list[dict[str, Any]]] = {
     # The frame preset: registration places you in one of 6 states.
-    "septorch_six": _SIX,
+    "empire_six": _SIX,
     # Six states + every country the frame land market names.
     "global": _SIX + _GLOBAL_EXTRA,
     "generic": [
@@ -223,6 +223,8 @@ def build_places(preset: str = "global",
     """Validate + index a place set.  Custom places replace the
     preset wholesale (tenant sovereignty); parents must exist,
     ids unique, at least one country and one state/region."""
+    if preset == "septorch_six":  # pre-rename places preset
+        preset = "empire_six"
     raw = custom if custom is not None else PLACES_PRESETS.get(preset)
     if raw is None:
         raise WorldError(f"unknown places preset: {preset!r} "
@@ -411,7 +413,7 @@ WORLD_COMMANDS: tuple[dict[str, Any], ...] = tuple(
 #: Infrastructure gap audit rows (docs/WAVE29_AUDIT.md mirrors this;
 #: evidence = grep over nomorals/ at wave-29 base b99ad77f).
 INFRA_AUDIT: tuple[dict[str, str], ...] = tuple(
-    {"system": s, "septorch": sep, "existing": ex, "verdict": v,
+    {"system": s, "empire": sep, "existing": ex, "verdict": v,
      "evidence": ev}
     for s, sep, ex, v, ev in (
         ("Buttons/menus", "WA quick actions everywhere",
@@ -1603,7 +1605,7 @@ class World:
 def dispatch_text(world: World, tenant: str, member: str, text: str,
                   *, role: str = "member", now=None,
                   op_id: str = "") -> dict[str, Any]:
-    """Septorch-style text surface: ``.register``, ``.pass buy
+    """living-world-style text surface: ``.register``, ``.pass buy
     executive``, ``.travel london``, ``.visa uk work``,
     ``.council ledger``, ``.kingmakers``, ``.bail @ally``,
     ``.decree jail @x 60``.  Returns {ok, reply, result}."""

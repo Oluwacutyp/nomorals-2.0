@@ -1,4 +1,4 @@
-"""Septorch land card: header imagery, personalized price, scarcity,
+"""Empire land card: header imagery, personalized price, scarcity,
 auto bank fallback — the screenshot surface, as a department.
 
 Wave 47 (builder E).  The benchmark screenshot sells land with four

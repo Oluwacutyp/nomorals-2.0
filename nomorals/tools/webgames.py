@@ -33,7 +33,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "webgame",
         description=(
-            "Autonomous web-game farming (Lagos Life default): mint "
+            "Autonomous web-game farming (Life Sim default): mint "
             "accounts through a browser, qualify them, and gift the "
             "bonus to a target handle. action=status (default) | start "
             "| stop | provision | target | amount | slots | maxslots | "

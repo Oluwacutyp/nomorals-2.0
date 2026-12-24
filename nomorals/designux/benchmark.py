@@ -1,9 +1,9 @@
-"""Aesthetics benchmark (Wave 32): Septorch / LagosLife / SilentTech
+"""Aesthetics benchmark (Wave 32): Empire / LifeSim / RichCards
 archetypes, scored on one rubric, and the bar Devon must clear.
 
 Honesty note: these are *archetype profiles* distilled from what
-Stephanie has shown us of those systems (Septorch: living-world
-game cards; LagosLife: Lagos social-life flavour; Silent Tech:
+Stephanie has shown us of those systems (Empire: living-world
+game cards; LifeSim: Lagos social-life flavour; Rich Cards:
 rich-message/creative-card tricks) — not measurements of their live
 products.  Scores are rubric judgements, labelled as such; the
 surpass check is against the archetype bar, and live side-by-side
@@ -24,15 +24,15 @@ DIMENSIONS = ("typography", "identity", "rich_media", "motion",
 
 # Rubric judgements (0..10) of the archetypes as shown to us.
 ARCHETYPES: dict[str, dict[str, float]] = {
-    "Septorch": {   # living-world economy/governance game surface
+    "Empire": {   # living-world economy/governance game surface
         "typography": 7, "identity": 8, "rich_media": 7, "motion": 6,
         "delight": 8, "accessibility": 4, "platform_parity": 5,
         "personalisation": 7},
-    "LagosLife": {  # Lagos social-life flavour, local voice
+    "LifeSim": {  # Lagos social-life flavour, local voice
         "typography": 6, "identity": 8, "rich_media": 6, "motion": 5,
         "delight": 9, "accessibility": 4, "platform_parity": 5,
         "personalisation": 8},
-    "SilentTech": {  # rich-message creative cards, theme tricks
+    "RichCards": {  # rich-message creative cards, theme tricks
         "typography": 7, "identity": 6, "rich_media": 9, "motion": 6,
         "delight": 8, "accessibility": 3, "platform_parity": 4,
         "personalisation": 5},

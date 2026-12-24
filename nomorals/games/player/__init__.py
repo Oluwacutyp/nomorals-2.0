@@ -25,7 +25,7 @@ from .decider import (
     Strategy,
     decide,
     heuristic_strategy,
-    lagos_life_strategy,
+    life_sim_strategy,
     register_strategy,
     strategies,
 )
@@ -76,7 +76,7 @@ __all__ = [
     "handle_autopilot_command",
     "heuristic_strategy",
     "is_forbidden",
-    "lagos_life_strategy",
+    "life_sim_strategy",
     "register_strategy",
     "run_session",
     "state_from_page",

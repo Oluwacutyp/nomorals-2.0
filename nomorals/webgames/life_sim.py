@@ -1,4 +1,4 @@
-"""Lagos Life target adapter.
+"""Life Sim target adapter.
 
 Endpoints, the payload capture, the register flow and the gift. Written
 against the live app; every shape carries a `verified` note.
@@ -28,6 +28,7 @@ _log = get_logger(__name__)
 __all__ = ["BASE", "GIFT_AMOUNT", "Account", "register", "capture_payload",
            "gift", "qualify", "fetch_balance"]
 
+# Live target endpoint: byte-identical across renames.
 BASE = "https://lagoslife.app"
 GIFT_AMOUNT = 1_050_000
 
@@ -295,3 +296,10 @@ def resolve_target(handle: str, *, proxy: str = "",
                 if raw_id not in (None, ""):
                     return str(raw_id)
     return None
+
+
+# Wave-49 naming: legacy module alias (hidden, not catalogued).
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".lagos",
+                        _sys.modules[__name__])

@@ -1,6 +1,6 @@
 """Wave 22 builder E: capability vertical slices, proven.
 
-Moderation (Rose/SangMata/Combot benchmark): resumable
+Moderation (moderation-bot benchmark): resumable
 exactly-once /rminactive plan execution after process death,
 concurrent-confirm honesty, tenant-scoped timestamped identity
 history.  Economy: cross-tenant storage collision + path escape

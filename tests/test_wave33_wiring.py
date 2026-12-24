@@ -1,4 +1,4 @@
-"""Wave 33 builder C: LagosLife + DesignUX command/boot wiring.
+"""Wave 33 builder C: LifeSim + DesignUX command/boot wiring.
 
 Isolated fakes only: arena state in tmp dirs, fake design sender,
 no network, no live transport.  Catalogs are pinned across
@@ -64,10 +64,10 @@ class _ArenaCase(unittest.TestCase):
 class CatalogPinningTests(unittest.TestCase):
     def test_life_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.lagos_life import LAGOS_LIFE_INTENTS
+        from nomorals.arena.life_sim import LIFE_SIM_INTENTS
         from nomorals.social.chat import control, parity, wa_routes
 
-        kinds = [e["name"] for e in LAGOS_LIFE_INTENTS]
+        kinds = [e["name"] for e in LIFE_SIM_INTENTS]
         self.assertEqual(len(kinds), 13)
         self.assertEqual(list(departments.LIFE_KINDS), kinds)
         self.assertEqual(list(binding.LIFE_KINDS), kinds)
@@ -75,11 +75,11 @@ class CatalogPinningTests(unittest.TestCase):
         self.assertEqual(
             list(wa_routes.ARENA_WA_LIFE_COMMANDS), kinds)
         self.assertEqual(set(parity.ARENA_LIFE_KINDS), set(kinds))
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 132)
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 132)
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 132)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 151)  # +19 empire wave 49
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 151)
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 151)
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 132)
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 151)
         self.assertIn("arena_life", control.ARENA_MENU_COMMANDS)
         self.assertIn("arena_life", parity.ARENA_MENU_KINDS)
         self.assertIn("arena_life",
@@ -87,7 +87,7 @@ class CatalogPinningTests(unittest.TestCase):
         entries = departments.life_catalog_entries()
         self.assertEqual([e["name"] for e in entries], kinds)
         self.assertEqual(
-            len(departments.all_catalog_entries()), 132)
+            len(departments.all_catalog_entries()), 151)
         for entry in entries:
             self.assertNotIn(
                 entry["verb"], binding.PRESERVED_ARENA_VERBS)
@@ -156,7 +156,7 @@ class CatalogPinningTests(unittest.TestCase):
                          "arena_life")
         self.assertEqual(classify_arena_verb("needs"),
                          "arena_life_needs")
-        self.assertEqual(classify_arena_verb("lagoslife"),
+        self.assertEqual(classify_arena_verb("lifesim"),
                          "arena_life")
         self.assertEqual(classify_arena_verb("gemhunt"),
                          "arena_life_gems")
@@ -293,9 +293,9 @@ class LifeDispatchTests(_ArenaCase):
         self.assertNotIn("minted", data[TENANT])
         self.assertEqual(
             self.arena.economy.bank_balance(TENANT, MEMBER), 250)
-        from nomorals.arena.lagos_life import LagosLife
+        from nomorals.arena.life_sim import LifeSim
         from nomorals.arena.tick_hooks import load_life_snapshot
-        fresh = LagosLife(economy=self.arena.economy)
+        fresh = LifeSim(economy=self.arena.economy)
         self.assertTrue(
             load_life_snapshot(fresh, self.arena.data_dir))
         self.assertEqual(
@@ -303,13 +303,13 @@ class LifeDispatchTests(_ArenaCase):
         self.assertTrue(fresh.conservation(TENANT)["ok"])
 
     def test_corrupt_snapshot_moved_aside_named(self):
-        from nomorals.arena.lagos_life import LagosLife
+        from nomorals.arena.life_sim import LifeSim
         from nomorals.arena.tick_hooks import (
             life_snapshot_path, load_life_snapshot)
         path = life_snapshot_path(self.arena.data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json")
-        life = LagosLife()
+        life = LifeSim()
         self.assertFalse(
             load_life_snapshot(life, self.arena.data_dir))
         self.assertTrue(life.snapshot_recovery["moved_to"])
@@ -349,13 +349,13 @@ class LifeTickTests(_ArenaCase):
 
     def test_life_policy_config_key(self):
         from nomorals.arena.config import validate_patch
-        from nomorals.arena.lagos_life import DEFAULT_LIFE_POLICY
+        from nomorals.arena.life_sim import DEFAULT_LIFE_POLICY
         patch = validate_patch(
-            {"lagos_life": {"starting_grant": 5000}})
+            {"life_sim": {"starting_grant": 5000}})
         self.assertEqual(
-            patch["lagos_life"]["starting_grant"], 5000)
+            patch["life_sim"]["starting_grant"], 5000)
         with self.assertRaises(ValueError):
-            validate_patch({"lagos_life": {"bogus": 1}})
+            validate_patch({"life_sim": {"bogus": 1}})
         # key set pinned against the department policy
         import nomorals.arena.config as config_mod
         src = Path(config_mod.__file__).read_text()

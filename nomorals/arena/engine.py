@@ -1,6 +1,6 @@
 """Arena engine: the living-world economy/governance department.
 
-Wave 26 (builder F) — benchmarked against the Septorch-class
+Wave 26 (builder F) — benchmarked against the living-world-class
 WhatsApp arena bot (button menus, Season 3, daily streak, office
 hours, nightlife, wallet/deposit; amendment: dirty/clean money,
 enforcement heat, laundering, snitching/raids, daily caps,

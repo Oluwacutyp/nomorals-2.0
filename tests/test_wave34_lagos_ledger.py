@@ -1,4 +1,4 @@
-"""Wave 34 builder B: Lagos Life canonical-ledger binding.
+"""Wave 34 builder B: Life Sim canonical-ledger binding.
 
 Lagos money through the arena GroupEconomy canonical ledger:
 cash = wallet, savings = bank vault, system/till/escrow =
@@ -13,7 +13,7 @@ import os
 import tempfile
 import unittest
 
-from nomorals.arena.lagos_life import LagosLife
+from nomorals.arena.life_sim import LifeSim
 from nomorals.community.group_economy import GroupEconomy
 
 T = "whatsapp:120363000001@g.us"
@@ -24,10 +24,10 @@ NOW = 1767225600.0  # 2026-01-01 00:00 UTC
 DAY = 86400.0
 HOUR = 3600.0
 CFG = {T: {"preset": "nigeria_gta",
-           "lagos_life": {"world_float": 400000,
+           "life_sim": {"world_float": 400000,
                           "starting_grant": 20000}},
        T2: {"preset": "london",
-            "lagos_life": {"world_float": 100000,
+            "life_sim": {"world_float": 100000,
                            "starting_grant": 3000}}}
 
 
@@ -36,7 +36,7 @@ class BoundCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.econ = GroupEconomy(os.path.join(self._tmp.name, "e"))
-        self.life = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        self.life = LifeSim(copy.deepcopy(CFG), economy=self.econ)
 
     def supply(self, tenant=T):
         return sum(self.econ.balances(tenant).values())
@@ -81,7 +81,7 @@ class BindingTests(BoundCase):
         self.life.join(T, M, now=NOW, op_id="j1")
         self.life.join(T, M2, now=NOW, op_id="j2")
         snap = self.life.snapshot()
-        fresh = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        fresh = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         fresh.restore(snap)
         fresh.join(T, M, now=NOW, op_id="j3")
         seed_legs = [e for e in self.lagos_entries()
@@ -98,7 +98,7 @@ class BindingTests(BoundCase):
         # Snapshot lost entirely: a fresh department over the
         # same ledger re-creates the citizen record but the
         # deterministic grant leg stands.
-        fresh = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        fresh = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         fresh.join(T, M, now=NOW, op_id="j-other")
         self.assertEqual(self.econ.balance(T, M), 20000)
         self.assertTrue(fresh.conservation(T)["ok"])
@@ -158,7 +158,7 @@ class ExactlyOnceTests(BoundCase):
         wallet = self.econ.balance(T, M)
         # Crash after ledger commit, before snapshot persist:
         # redelivery replays against the pre-op state.
-        fresh = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        fresh = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         fresh.restore(pre)
         replay = fresh.work_shift(T, M, now=NOW, op_id="w1")
         self.assertTrue(replay["ok"], replay)
@@ -188,7 +188,7 @@ class ExactlyOnceTests(BoundCase):
                 return super()._move(*a, **kw)
 
         econ = FlakyEconomy(os.path.join(self._tmp.name, "flaky"))
-        life = LagosLife(copy.deepcopy(CFG), economy=econ)
+        life = LifeSim(copy.deepcopy(CFG), economy=econ)
         life.join(T, M, now=NOW, op_id="j")
         life.apply_career(T, M, "tech", now=NOW, op_id="a")
         failed = life.work_shift(T, M, now=NOW, op_id="w1")
@@ -225,7 +225,7 @@ class TickAndConservationTests(BoundCase):
         self.assertEqual(dict(self.econ.balances(T)), balances)
         # Lost snapshot + new slot: the day re-settles in state
         # but day-keyed ledger legs dedupe every payment.
-        fresh = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        fresh = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         fresh.restore(pre)
         replay = fresh.advance(T, now=NOW + DAY, op_id="slot-3")
         self.assertEqual(len(replay["settled_days"]), 1)
@@ -286,7 +286,7 @@ class TickAndConservationTests(BoundCase):
                 return None
 
         econ = BlacklistEconomy(os.path.join(self._tmp.name, "bl"))
-        life = LagosLife(copy.deepcopy(CFG), economy=econ)
+        life = LifeSim(copy.deepcopy(CFG), economy=econ)
         life.join(T, M, now=NOW, op_id="j")
         # Pre-existing vault balance (arena-side) earns interest;
         # explicit Lagos deposit into the blacklisted vault is
@@ -310,14 +310,14 @@ class TickAndConservationTests(BoundCase):
 
 class MigrationAndWiringTests(BoundCase):
     def test_legacy_purse_migrates_exactly_once(self):
-        legacy = LagosLife(copy.deepcopy(CFG))  # standalone mirror
+        legacy = LifeSim(copy.deepcopy(CFG))  # standalone mirror
         legacy.join(T, M, now=NOW, op_id="j")
         legacy.deposit(T, M, 3000, now=NOW, op_id="d")
         legacy.needs_action(T, M, "eat", now=NOW, op_id="eat")
         cash = legacy.balance(T, M)["cash"]
         snap = legacy.snapshot()
         self.assertIn("accounts", snap[T])
-        bound = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        bound = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         bound.restore(snap)
         self.assertEqual(self.econ.balance(T, M), cash)
         self.assertEqual(self.econ.bank_balance(T, M), 3000)
@@ -328,7 +328,7 @@ class MigrationAndWiringTests(BoundCase):
         self.assertEqual(cons["accounts_total"], 400000)
         # Restoring the same legacy snapshot again (crash before
         # the migrated snapshot persisted) mints nothing twice.
-        again = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        again = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         again.restore(snap)
         self.assertEqual(self.econ.balance(T, M), cash)
         self.assertEqual(self.supply(), 400000)
@@ -384,7 +384,7 @@ class MigrationAndWiringTests(BoundCase):
         self.assertTrue(collected["ok"], collected)
         self.assertGreater(collected["collected"], 0)
         wallet = self.econ.balance(T, M)
-        fresh = LagosLife(copy.deepcopy(CFG), economy=self.econ)
+        fresh = LifeSim(copy.deepcopy(CFG), economy=self.econ)
         fresh.restore(pre)
         replay = fresh.collect_till(T, M, now=NOW, op_id="ct")
         self.assertTrue(replay["ok"], replay)
@@ -394,7 +394,7 @@ class MigrationAndWiringTests(BoundCase):
         self.assertTrue(fresh.conservation(T)["ok"])
 
     def test_unbound_mirror_still_stands_alone(self):
-        life = LagosLife(copy.deepcopy(CFG))
+        life = LifeSim(copy.deepcopy(CFG))
         life.join(T, M, now=NOW, op_id="j")
         dep = life.deposit(T, M, 100, now=NOW)  # no op_id: mirror
         self.assertTrue(dep["ok"], dep)

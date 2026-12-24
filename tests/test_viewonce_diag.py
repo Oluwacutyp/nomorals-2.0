@@ -398,7 +398,7 @@ def test_platforms_line_without_build_says_unknown(tmp_path):
 # ── 6. the vault fix (2026-11-23): group capture, status kind,
 #    7-day retention, redownload, today + reply fallback ──────
 #
-# The owner's Septorch screenshots proved the old approach dead:
+# The owner's Empire screenshots proved the old approach dead:
 # the reply command ("No view-once media found") fails on a
 # textbook-correct invocation, and the new approach is capture
 # at arrival into a vault — no command needed.  Devon's capture

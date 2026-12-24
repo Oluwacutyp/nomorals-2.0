@@ -116,8 +116,8 @@ def test_row_from_group_without_sender_falls_back_to_id():
         _msg(text="gm", sender="", sender_id="4242",
              message_id="21", ts=T0,
              chat=ChatRef(platform="telegram", chat_id="-100555",
-                          kind=ChatKind.GROUP, title="Lagos Life")),
-        platform="telegram", conv_id="-100555", conv_name="Lagos Life")
+                          kind=ChatKind.GROUP, title="Life Sim")),
+        platform="telegram", conv_id="-100555", conv_name="Life Sim")
     assert row["kind"] == "conversation_post"
     assert row["poster_name"] == "sender 4242"
 
@@ -306,7 +306,7 @@ def test_telegram_history_populates_sender(tmp_path):
     ad, loop, thread = _tg_adapter(tmp_path, client)
     try:
         ref = ChatRef(platform="telegram", chat_id="-100555",
-                      kind=ChatKind.GROUP, title="Lagos Life")
+                      kind=ChatKind.GROUP, title="Life Sim")
         rows = ad.history(ref, limit=10)
     finally:
         _stop_loop(loop, thread)
@@ -330,7 +330,7 @@ def test_telegram_download_gate_uses_chat_kind(tmp_path):
         # a group pull respects the media_in_groups flood guard
         # (False here): the download is refused, never attempted
         ref = ChatRef(platform="telegram", chat_id="-100555",
-                      kind=ChatKind.GROUP, title="Lagos Life")
+                      kind=ChatKind.GROUP, title="Life Sim")
         assert ad.download_message_media(ref, "7", str(dest)) == ""
         assert client.downloads == []
         # the same file from a DM downloads fine
@@ -622,21 +622,21 @@ def test_command_exports_tg_group_as_file(tmp_path):
                  message_id="21", ts=T0,
                  chat=ChatRef(platform="telegram", chat_id=TG_GROUP,
                               kind=ChatKind.GROUP,
-                              title="Lagos Life")),
+                              title="Life Sim")),
             _msg(text="gm Ada", incoming=False, message_id="22",
                  ts=T0 + 60,
                  chat=ChatRef(platform="telegram", chat_id=TG_GROUP,
                               kind=ChatKind.GROUP,
-                              title="Lagos Life")),
+                              title="Life Sim")),
         ]}
     rt, _personal, _vault, files = _runtime(
         tmp_path, tg=_FakeTG2(rows),
-        db=_FakeDB({"telegram:-100555": "Lagos Life"}))
-    out = _cmd(rt, "Lagos Life")
+        db=_FakeDB({"telegram:-100555": "Life Sim"}))
+    out = _cmd(rt, "Life Sim")
     assert len(files) == 1
     assert "2 message(s)" in out
     body = files[0]["body"]
-    assert "Conversation texts — Lagos Life" in body
+    assert "Conversation texts — Life Sim" in body
     assert "gm all" in body
     assert "] Ada\n" in body
     assert "] You\n" in body

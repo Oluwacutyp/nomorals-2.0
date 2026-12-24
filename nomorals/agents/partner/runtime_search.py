@@ -16,7 +16,7 @@ READING_PAGE_CHARS = 3000
 
 def _reading_pager_ok(chat_key: str) -> bool:
     """True when this chat's surface can hold the live reading pager:
-    buttons AND text edit, per the platform limits — and never
+    in-place text edit, per the platform limits — and never
     WhatsApp (its edit verb is text-only, so its keyboard cannot
     follow the page; the menu session sets the same precedent).
     Everywhere else, reading falls back to the chunked send — the
@@ -30,8 +30,13 @@ def _reading_pager_ok(chat_key: str) -> bool:
         limits = for_platform(platform)
     except Exception:  # noqa: BLE001 - unknown platform: no pager
         return False
-    return bool(limits is not None and limits.supports_buttons
-                and limits.supports_text_edit)
+    # Native keyboards are NOT required (buttons everywhere,
+    # 2026-12-12; output_router.transport_caps is the same rule):
+    # a surface without them — the Telegram userbot — renders
+    # authored buttons as tappable action lines, so gating on
+    # supports_buttons silently dropped the pager's verbs there.
+    # What the pager truly needs is in-place text edit.
+    return bool(limits is not None and limits.supports_text_edit)
 
 
 def _page_ref(kind: str, slug: str) -> str:
@@ -302,6 +307,15 @@ def _read_epub_bytes(manifest, text: str) -> bytes:
 class RuntimeSearchMixin:
     """RuntimeSearchMixin for :class:`PartnerRuntime`."""
 
+    @staticmethod
+    def _ref_from_key(key: str):
+        """ChatRef for a ``platform:chat_id`` key. Defined here as
+        well as on PartnerRuntime so the mixin stands alone (its
+        novel/book surfaces call it); identical construction."""
+        from ...social.chat.base import ChatRef
+
+        plat, _, cid = (key or "").partition(":")
+        return ChatRef(platform=plat or "local", chat_id=cid or key)
 
     def _control_search(self, tail: str, mode: str, chat_key: str) -> str:
         from ..features import feature_enabled

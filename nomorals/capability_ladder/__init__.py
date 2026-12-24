@@ -33,7 +33,7 @@ generated living events over one canonical economy in two tenants,
 exactly-once tick + department command hub), and wave-34's
 (design/fun: rotating themed generative identities, rich cards,
 platform parity, WCAG contrast and engineered delight against the
-Septorch/LagosLife/SilentTech aesthetics benchmark), and wave-35's
+Empire/LifeSim/RichCards aesthetics benchmark), and wave-35's
 (multi-tenant living world adversarial: four tenants incl. a
 sanitizer-collision pair, cross-tenant citizen/config attacks,
 concurrent exactly-once money/tick, restart durability; home/away

@@ -78,7 +78,7 @@ def test_generation_is_seeded_and_crosses_departments():
     other = generate_saga(T2, cfg, {}, NOW, era=1)
     assert other["id"] != a["id"]
     # tenant theme/regions shape the story, not a preset script
-    lagos = resolve_config({"preset": "septorch_wat"})
+    lagos = resolve_config({"preset": "empire_wat"})
     saga = generate_saga(T, lagos, {}, NOW, era=1)
     assert saga["world"] == lagos["theme"]["world_name"]
     assert {c["region"] for c in saga["chapters"]} <= \

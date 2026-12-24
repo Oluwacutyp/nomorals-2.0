@@ -10,9 +10,9 @@ goal-class ship never landed on his box:
   webgames/driver.py:25 (L0) imports nomorals.core.errors (L1)
   webgames/driver.py:26 (L0) imports nomorals.core.logging_setup (L1)
   webgames/driver.py:84 (L0) imports nomorals.core.shell (L1)
-  webgames/lagos.py:20 (L0) imports nomorals.core.errors (L1)
-  webgames/lagos.py:21 (L0) imports nomorals.core.http (L1)
-  webgames/lagos.py:22 (L0) imports nomorals.core.logging_setup (L1)
+  webgames/life_sim.py:20 (L0) imports nomorals.core.errors (L1)
+  webgames/life_sim.py:21 (L0) imports nomorals.core.http (L1)
+  webgames/life_sim.py:22 (L0) imports nomorals.core.logging_setup (L1)
   webgames/runner.py:21 (L0) imports nomorals.core.logging_setup (L1)
   webgames/runner.py:59 (L0) imports nomorals.tools.proxy_rotate (L4)
 
@@ -58,9 +58,9 @@ WEBGAMES_PAIRS = frozenset({
     ("nomorals.webgames.driver", "nomorals.core.errors"),
     ("nomorals.webgames.driver", "nomorals.core.logging_setup"),
     ("nomorals.webgames.driver", "nomorals.core.shell"),
-    ("nomorals.webgames.lagos", "nomorals.core.errors"),
-    ("nomorals.webgames.lagos", "nomorals.core.http"),
-    ("nomorals.webgames.lagos", "nomorals.core.logging_setup"),
+    ("nomorals.webgames.life_sim", "nomorals.core.errors"),
+    ("nomorals.webgames.life_sim", "nomorals.core.http"),
+    ("nomorals.webgames.life_sim", "nomorals.core.logging_setup"),
     ("nomorals.webgames.runner", "nomorals.core.logging_setup"),
     ("nomorals.webgames.runner", "nomorals.tools.proxy_rotate"),
 })
@@ -83,7 +83,7 @@ def _health_layering():
 
 class TestWebgamesLayer(unittest.TestCase):
     def test_webgames_modules_are_L4(self) -> None:
-        for name in ("chat.py", "driver.py", "lagos.py", "runner.py"):
+        for name in ("chat.py", "driver.py", "life_sim.py", "runner.py"):
             with self.subTest(module=name):
                 self.assertEqual(
                     test_layering.module_layer(Path("webgames") / name),

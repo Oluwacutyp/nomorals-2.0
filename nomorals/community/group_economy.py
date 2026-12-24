@@ -167,7 +167,7 @@ EARN_CAPS: dict[str, int] = {"daily": 200, "weekly": 800}
 BANK_PREFIX = "bank:"
 JACKPOT_MEMBER = "jackpot:"
 
-#: The daily claim (Septorch-loop staple): once per day, streaks
+#: The daily claim (Empire-loop staple): once per day, streaks
 #: grow the amount modestly — showing up is the faucet's front door.
 #: The streak bonus cap is per-group (``daily_streak_cap`` in the
 #: group limits, unlimited by default) — the old module constant
@@ -1489,7 +1489,7 @@ class GroupEconomy:
             return True
 
     # ── bank vaults / jackpot / gambling / robbery ──
-    # The Septorch loop, on this ledger's mechanics: every move is
+    # The living-world loop, on this ledger's mechanics: every move is
     # paired legs between ledger members (real or pseudo), so the
     # group's total is conserved except at named issuance points
     # (awards, quest bonuses, gambling payouts) — all journaled.

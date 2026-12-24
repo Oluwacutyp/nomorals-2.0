@@ -6497,7 +6497,7 @@ class RuntimeSystemMixin:
                 "status <field>")
 
     def _control_webgame(self, tail: str) -> Any:
-        """``/webgame`` — autonomous web-game farming (Lagos Life default).
+        """``/webgame`` — autonomous web-game farming (Life Sim default).
 
         The same verbs as the ``webgame`` brain tool and ``nm webgame``,
         over the same runner state.  ``/game`` stays the social games

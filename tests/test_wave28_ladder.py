@@ -1,6 +1,6 @@
 """Wave 28 builder E: arena living-world + home automation missions.
 
-Benchmark classes: Septorch-class single-world arena bots and
+Benchmark classes: living-world-class single-world arena bots and
 HA/Alexa/HomeKit-class home hubs, as they ship (v1).  v2 drives
 the real departments -- ``nomorals.arena`` (engine, tick
 scheduling, living world, command dispatch) and

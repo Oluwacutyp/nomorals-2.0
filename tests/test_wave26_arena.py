@@ -1,4 +1,4 @@
-"""Wave 26 arena: living-world economy/governance vs Septorch-class.
+"""Wave 26 arena: living-world economy/governance vs living-world-class.
 
 Fake transport only; isolated tmp dirs; no network; no phone
 numbers (member ids are synthetic).  Deterministic clocks/RNG.
@@ -76,13 +76,13 @@ def admin_config(arena, patch, tenant=T):
 # ── presets / config / tenancy ───────────────────────────────────
 
 def test_global_presets_not_nigeria_hardcoded(arena):
-    assert {"septorch_wat", "nigeria_gta", "london", "new_york",
+    assert {"empire_wat", "nigeria_gta", "london", "new_york",
             "tokyo", "dubai", "sao_paulo", "mumbai",
             "fantasy_realm", "cyberpunk"} <= set(PRESETS)
     zones = {resolve_config({"preset": p})["timezone"]
              for p in PRESETS}
     assert len(zones) >= 7  # genuinely global clocks
-    wat = resolve_config({"preset": "septorch_wat"})
+    wat = resolve_config({"preset": "empire_wat"})
     assert wat["timezone"] == "Africa/Lagos"
     assert wat["day_window"] == ["06:00", "23:00"]
     assert wat["theme"]["enforcement"] == "EFCC"
@@ -120,7 +120,7 @@ def test_config_admin_only_and_validated(arena):
 
 
 def test_clock_per_tenant_timezone_and_windows(arena):
-    admin_config(arena, {"preset": "septorch_wat"})
+    admin_config(arena, {"preset": "empire_wat"})
     admin_config(arena, {"preset": "new_york"}, tenant=T2)
     moment = ts(hour=22, minute=30)  # 23:30 Lagos, 17:30 New York
     lagos = arena.clock(T, now=moment)
@@ -174,7 +174,7 @@ def test_checkin_freeze_and_milestone(arena):
 
 
 def test_checkin_tenant_local_day_boundary(arena):
-    admin_config(arena, {"preset": "septorch_wat"})  # UTC+1
+    admin_config(arena, {"preset": "empire_wat"})  # UTC+1
     # 23:30 UTC = 00:30 next day in Lagos
     late = ts(hour=23, minute=30)
     out = arena.checkin(T, "ada", now=late, op_id="tz-1")
@@ -466,7 +466,7 @@ def test_property_rent_daily(arena):
 
 
 def test_passport_visa_daytime_and_forex_gate(arena):
-    admin_config(arena, {"preset": "septorch_wat"})
+    admin_config(arena, {"preset": "empire_wat"})
     fund(arena, T, "ada", 2000)
     # 23:30 UTC = 00:30 Lagos: office closed
     closed = arena.apply_passport(T, "ada", now=ts(hour=23,
@@ -738,7 +738,7 @@ def test_button_menus_wa_tg_numbered(arena):
 # ── generative living-world events ───────────────────────────────
 
 def test_events_generated_daily_novel_and_cultural(arena):
-    admin_config(arena, {"preset": "septorch_wat"})
+    admin_config(arena, {"preset": "empire_wat"})
     admin_config(arena, {"preset": "fantasy_realm"}, tenant=T2)
     titles = []
     for i in range(14):

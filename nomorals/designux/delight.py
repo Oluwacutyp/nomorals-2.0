@@ -46,7 +46,7 @@ EGGS: tuple[EasterEgg, ...] = (
     EasterEgg("lagos-nights", r"\blagos\b",
               "Lagos nights: generator hum, suya smoke, endless gist.",
               "moon", rarity=0.6),
-    EasterEgg("torch", r"\bseptorch\b",
+    EasterEgg("torch", r"\bempire\b",
               "A torch is just a question that learned to glow.", "bolt",
               rarity=0.6),
 )

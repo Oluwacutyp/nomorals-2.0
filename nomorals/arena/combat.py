@@ -1,7 +1,7 @@
 """Arena combat department: boss raids, contracts, citizen
 clashes, scammer-ring busts and heist defence (wave 29, builder C).
 
-Septorch-class arena bots ship these as separate shallow verbs.
+living-world-class arena bots ship these as separate shallow verbs.
 Devon's version is one composed department inside the arena
 state, so it inherits everything the arena already guarantees
 instead of re-inventing it:

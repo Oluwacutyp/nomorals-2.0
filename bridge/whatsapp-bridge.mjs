@@ -149,6 +149,37 @@ const opt = (name, def) => {
 // it did not spawn by what the bridge says it is — this marker,
 // the account JID and the port served — never by spawn parentage.
 const BRIDGE_PROGRAM = 'nomorals-whatsapp-bridge/1.0.0';
+// Wave 49 handshake: the sha256 of this bridge's exact sources
+// (bridge/*.mjs + package.json, `name \0 bytes \0` sorted — the
+// identical digest whatsapp_bridge_rebuild.py computes), so the
+// supervisor can prove the RUNNING script matches the sources on
+// disk; a long-lived process from before an edit reports the old
+// hash and reads stale instead of verifying forever.
+const bridgeSourceHash = (() => {
+  try {
+    const names = fs.readdirSync(here)
+      .filter((n) => n.endsWith('.mjs') || n === 'package.json')
+      .sort();
+    const digest = createHash('sha256');
+    for (const name of names) {
+      digest.update(name); digest.update('\0');
+      digest.update(fs.readFileSync(path.join(here, name)));
+      digest.update('\0');
+    }
+    return digest.digest('hex');
+  } catch { return 'unknown'; }
+})();
+const bridgeBuildBlock = () => ({
+  program: BRIDGE_PROGRAM,
+  commit: 'script',
+  built: 'script',
+  unwrap_inbound: true,
+  buttons_native: true,
+  buttons_list: true,
+  nav_token_filter: true,
+  biz_node: true,
+  source_hash: bridgeSourceHash,
+});
 const PORT = parseInt(opt('--port', process.env.WA_BRIDGE_PORT || '8787'), 10);
 const CREDS_DIR = path.resolve(here, opt('--creds', process.env.WA_CREDS_DIR || './.creds'));
 const MEDIA_DIR = path.resolve(here, opt('--media', process.env.WA_MEDIA_DIR || './media'));
@@ -290,12 +321,7 @@ function statusPayload(state) {
     // has no build step, so commit/built read "script" — the
     // capability flag is the signal, and the block keeps the
     // Python surface uniform across engines.
-    build: {
-      program: BRIDGE_PROGRAM,
-      commit: 'script',
-      built: 'script',
-      unwrap_inbound: true,
-    },
+    build: bridgeBuildBlock(),
     port: PORT,
     state,                 // open | closed | reconnecting | parked
     user: meJid,
@@ -797,13 +823,13 @@ function textOf(m) {
     || msg.templateButtonReplyMessage?.selectedId
     || msg.listResponseMessage?.singleSelectReply?.selectedRowId
     || '';
-  if (btnId) return `/${btnId}`;
+  if (btnId) return `/${String(btnId).replace(/^\//, '')}`;
   const flow = msg.interactiveResponseMessage
     ?.nativeFlowResponseMessage?.paramsJson;
   if (flow) {
     try {
       const parsed = JSON.parse(flow);
-      if (parsed && parsed.id) return `/${parsed.id}`;
+      if (parsed && parsed.id) return `/${String(parsed.id).replace(/^\//, '')}`;
     } catch { /* not a button payload — fall through to text */ }
   }
   return (
@@ -1714,13 +1740,48 @@ function attachButtonsMeta(sent, form, pages, ids) {
   return sent;
 }
 
+// The <biz> binary node WhatsApp requires BESIDE an interactive /
+// list message (wave 49): receivers show no buttons without it —
+// the protobuf alone is not enough, and pinned Baileys 6.7.24's
+// relay adds nothing (upstream Baileys later grew
+// getBizNodeForMessage for exactly this; whatsmeow's
+// GenerateWABinary adds its own, so the Go bridge needs none).
+// Interactive: biz > interactive[type=native_flow v=1] >
+// native_flow[v=9 name=mixed]; list: biz > list[type=single_select
+// v=2] (receivers drop a list without it).  Private chats also
+// carry the bot node official clients emit; groups do not.
+function bizNodesFor(chat, content) {
+  const inner = content?.protocolMessage?.editedMessage || content;
+  let biz = null;
+  if (inner?.interactiveMessage) {
+    biz = { tag: 'biz', attrs: {}, content: [{
+      tag: 'interactive',
+      attrs: { type: 'native_flow', v: '1' },
+      content: [{ tag: 'native_flow',
+                  attrs: { v: '9', name: 'mixed' } }],
+    }] };
+  } else if (inner?.listMessage) {
+    biz = { tag: 'biz', attrs: {}, content: [{
+      tag: 'list', attrs: { type: 'single_select', v: '2' },
+    }] };
+  }
+  if (!biz) return [];
+  const nodes = [biz];
+  if (!String(chat).endsWith('@g.us')) {
+    nodes.push({ tag: 'bot', attrs: { biz_bot: '1' } });
+  }
+  return nodes;
+}
+
 // Relay one generated content message (interactive/list/edit
 // shapes Baileys' sendMessage does not build directly).
 async function relayContent(chat, content, opts) {
   const waMsg = await generateWAMessageFromContent(
     chat, content, opts || {});
+  const additionalNodes = bizNodesFor(chat, content);
   await wa.relayMessage(chat, waMsg.message, {
     messageId: waMsg.key.id,
+    ...(additionalNodes.length ? { additionalNodes } : {}),
   });
   return waMsg;
 }
@@ -2927,7 +2988,7 @@ async function handleCommand(sock, req) {
         return reply(sock, id, { ok: true, chats: list });
       }
       case 'status': {
-        return reply(sock, id, { ok: true, program: BRIDGE_PROGRAM, port: PORT, user: meJid, lid: meLid, state: wa ? 'open' : 'closed' });
+        return reply(sock, id, { ok: true, program: BRIDGE_PROGRAM, build: bridgeBuildBlock(), port: PORT, user: meJid, lid: meLid, state: wa ? 'open' : 'closed' });
       }
       // Own identity (parity G3, census bundle #5). Baileys
       // carries a first-class verb for each act; refusals

@@ -874,7 +874,7 @@ class MemberRegistry:
         row = self._db.execute(
             "SELECT * FROM memberships WHERE group_key=?"
             " AND canonical_id=?", (group_key, canonical)).fetchone()
-        # Identity history (SangMata-class, tenant-scoped): every
+        # Identity history (identity-ledger-class, tenant-scoped): every
         # observed display-name / username change in THIS group is
         # timestamped.  The old code overwrote username and kept
         # only undated name aliases, so "who was @alice_old?" was
@@ -1559,7 +1559,7 @@ class MemberRegistry:
         """Timestamped name/username history for one member, as
         observed in THIS group only.
 
-        Benchmark bots (SangMata class) answer name history from a
+        Benchmark bots (identity-ledger class) answer name history from a
         global ledger — one group's admin learns what a person
         called themselves in groups that admin has never seen.
         Here history is tenant-scoped: rows exist only where the

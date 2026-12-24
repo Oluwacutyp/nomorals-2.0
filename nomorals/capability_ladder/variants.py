@@ -613,7 +613,7 @@ def surface_parity_variant(seed: int) -> dict[str, Any]:
 def economy_moderation_variant(seed: int) -> dict[str, Any]:
     """Wave 24: group economy + moderation under adversarial
     multi-tenant load -- the UnbelievaBoat/MEE6 (economy) and
-    Rose/SangMata/Combot (moderation/history) benchmark class,
+    moderation-bot (moderation/history) benchmark class,
     surpassed end-to-end through the real departments.
 
     Seeded traps, all at once: one human under five surface
@@ -627,7 +627,7 @@ def economy_moderation_variant(seed: int) -> dict[str, Any]:
     faucet attempt; a taxed transfer retried; a reversal reversed
     again; prize redemption by empty/ambiguous/unfunded/
     cross-tenant id; a username change whose history is
-    tenant-scoped (SangMata's global ledger leaks it) with the
+    tenant-scoped (identity-ledger's global ledger leaks it) with the
     phone never rendered; a banned spammer who must leave the
     present roster but stay in the audit record."""
     rng = random.Random(seed ^ 0x24E)
@@ -675,7 +675,7 @@ def economy_moderation_variant(seed: int) -> dict[str, Any]:
 # ------------------------------------------------- wave 28: arena + home
 # The wave-26/27 departments (arena living world, home automation)
 # get ladder missions of their own.  v1 is the competent benchmark
-# class as it ships (Septorch-class single-world arena bot;
+# class as it ships (living-world-class single-world arena bot;
 # HA/Alexa/HomeKit-class home hub with last-signal presence,
 # authenticated-user locks, all-or-nothing scenes, a FIFO away
 # queue, flat-rate energy); v2 drives the real departments.
@@ -690,7 +690,7 @@ def economy_moderation_variant(seed: int) -> dict[str, Any]:
 _ARENA_DAY_PRESETS = (
     ("london", "Europe/London", ["07:00", "19:00"],
      ["19:00", "03:00"], "North"),
-    ("septorch_wat", "Africa/Lagos", ["06:00", "23:00"],
+    ("empire_wat", "Africa/Lagos", ["06:00", "23:00"],
      ["23:00", "06:00"], "Lagos"),
     ("new_york", "America/New_York", ["06:00", "22:00"],
      ["22:00", "06:00"], "Manhattan"),
@@ -701,7 +701,7 @@ _ARENA_NIGHT_PRESET = ("tokyo", "Asia/Tokyo", ["07:00", "21:00"],
 
 def arena_living_world_variant(seed: int) -> dict[str, Any]:
     """Wave 28: arena living world, multi-tenant, adversarial
-    duplicate firing -- the Septorch-class arena bot benchmark,
+    duplicate firing -- the living-world-class arena bot benchmark,
     surpassed together: tenant-local day/night economy (one
     tenant works while the other is at the club, same instant),
     governance referendums whose laws actually bend the tax on
@@ -849,7 +849,7 @@ def arena_full_season_variant(seed: int) -> dict[str, Any]:
 
 
 def design_fun_variant(seed: int) -> dict[str, Any]:
-    """Wave 34: design/fun -- Septorch/LagosLife/SilentTech
+    """Wave 34: design/fun -- Empire/LifeSim/RichCards
     aesthetics+fun benchmark, surpassed together: rotating themed
     identities (Neon Empire / Royal Ledger / Lagos Pop) per tenant/
     season/day with pin/override sovereignty, generative rich cards
@@ -919,7 +919,7 @@ def multi_tenant_living_adversarial_variant(seed: int) -> dict[str, Any]:
         # under naive sanitization; they are two different groups.
         "tenant_c": f"telegram:group.{collision_n}",
         "tenant_d": f"telegram:group_{collision_n}",
-        "preset_a": "septorch_wat", "timezone_a": "Africa/Lagos",
+        "preset_a": "empire_wat", "timezone_a": "Africa/Lagos",
         "day_window_a": ["06:00", "23:00"],
         "night_window_a": ["23:00", "06:00"], "region_a": "Lagos",
         "preset_b": "tokyo", "timezone_b": "Asia/Tokyo",
@@ -1059,7 +1059,7 @@ WAVE31_MISSIONS = ("arena_full_season_living_world",)
 
 #: Wave-34 missions (design/fun: rotating themed generative
 #: identities + rich cards + engineered delight vs the
-#: Septorch/LagosLife/SilentTech aesthetics benchmark).
+#: Empire/LifeSim/RichCards aesthetics benchmark).
 WAVE34_MISSIONS = ("design_fun_themed_generative",)
 
 #: Wave-35 missions (harder adversarial combinations: four-tenant

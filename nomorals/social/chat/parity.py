@@ -101,7 +101,7 @@ __all__ = [
     # wave 20: remedies wired into dispatch/send
     "ARENA_KINDS", "ARENA_MENU_KINDS",
     "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
-    "ARENA_LIFE_KINDS", "DESIGN_KINDS", "DESIGN_MENU_KINDS",
+    "ARENA_LIFE_KINDS", "ARENA_EMPIRE_KINDS", "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -373,15 +373,19 @@ ARENA_KINDS: frozenset[str] = frozenset(
 #: Wave-30 department primaries + the full arena surface.
 ARENA_DEPARTMENT_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_DEPARTMENT_COMMANDS", ()))
-#: Wave-33 Lagos Life primaries + Design/UX primaries.
+#: Wave-33 Life Sim primaries + Design/UX primaries.
 ARENA_LIFE_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_LIFE_COMMANDS", ()))
+#: Wave-49 Empire primaries (every reply menu-opening).
+ARENA_EMPIRE_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_EMPIRE_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_MENU_COMMANDS", ()))
 ARENA_ALL_KINDS: frozenset[str] = \
-    ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS
+    ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
+    | ARENA_EMPIRE_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",

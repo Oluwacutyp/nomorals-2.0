@@ -2329,13 +2329,13 @@ _DESIGN_ARCHETYPES = {
     # Rubric judgements from shown material (wave-32 benchmark doc),
     # restated here so the verifier's bar does not move with the
     # producer's log.  Not measurements of live products.
-    "Septorch": {"typography": 7, "identity": 8, "rich_media": 7,
+    "Empire": {"typography": 7, "identity": 8, "rich_media": 7,
                  "motion": 6, "delight": 8, "accessibility": 4,
                  "platform_parity": 5, "personalisation": 7},
-    "LagosLife": {"typography": 6, "identity": 8, "rich_media": 6,
+    "LifeSim": {"typography": 6, "identity": 8, "rich_media": 6,
                   "motion": 5, "delight": 9, "accessibility": 4,
                   "platform_parity": 5, "personalisation": 8},
-    "SilentTech": {"typography": 7, "identity": 6, "rich_media": 9,
+    "RichCards": {"typography": 7, "identity": 6, "rich_media": 9,
                    "motion": 6, "delight": 8, "accessibility": 3,
                    "platform_parity": 4, "personalisation": 5},
 }
@@ -2609,8 +2609,8 @@ def verify_design_fun(spec: Mapping[str, Any], work: Path,
                   f"{len(cards)} cards text/HTML/SVG+hooks+alt"),
         Criterion("benchmark_surpass_archetypes", 0.14,
                   frac(bench_checks),
-                  f"ours {bench.get('ours_total')}/80 vs Septorch/"
-                  "LagosLife/SilentTech archetypes"),
+                  f"ours {bench.get('ours_total')}/80 vs Empire/"
+                  "LifeSim/RichCards archetypes"),
         Criterion("platform_parity_plain_twin", 0.14,
                   frac(parity_checks),
                   "6 routes, protected tokens, gaps named"),
@@ -2632,7 +2632,7 @@ def verify_design_fun(spec: Mapping[str, Any], work: Path,
     for crit, category in (
             (criteria[0], "plain_global_look_no_rotation_or_pin"),
             (criteria[1], "plain_text_card_no_hooks_alt_or_svg"),
-            (criteria[2], "below_septorch_lagos_silenttech_archetypes"),
+            (criteria[2], "below_empire_life_richcards_archetypes"),
             (criteria[3], "styled_tokens_broken_or_route_gaps_hidden"),
             (criteria[4], "illegible_contrast_or_motion_flash"),
             (criteria[5], "preset_fun_eggs_on_critical_or_streak_shame"),

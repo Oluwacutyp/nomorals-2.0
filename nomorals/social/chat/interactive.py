@@ -1,6 +1,6 @@
 """Native WhatsApp interactive buttons, properly (wave 28, builder F).
 
-Stephanie's report: Septorch-style groups have tappable WhatsApp
+Stephanie's report: living-world-style groups have tappable WhatsApp
 buttons; Devon did not — not on the arena/economy menus members
 actually see.  The bridges could already send ONE shape (NativeFlow
 ``quick_reply``, <=3, plus a <=10-row ListMessage) for keyboards
@@ -264,7 +264,7 @@ def quick_reply_message(body: str, buttons, *, header: str = "",
 def cta_message(body: str, buttons, *, header: str = "",
                 footer: str = "") -> InteractiveSpec:
     """Mixed native-flow set: quick_reply + cta_url/cta_call/cta_copy
-    (the Septorch-style card).  At most one cta_url per card is the
+    (the living-world-style card).  At most one cta_url per card is the
     shape clients render reliably; enforced here."""
     actions = _actions(buttons, ButtonKind.QUICK_REPLY)
     urls = [a for a in actions if a.kind is ButtonKind.CTA_URL]
@@ -398,7 +398,7 @@ _BRIDGE_QR = ("bridge implements NativeFlow quick_reply (<=3) + "
               "personal-account rendering is flaky and unacked-"
               "interactive learning degrades it (whatsapp.py)")
 _NO_VERB = ("native-flow params shape is known from the Baileys/"
-            "Septorch ecosystem, but neither bridge verb accepts "
+            "Empire ecosystem, but neither bridge verb accepts "
             "typed buttons yet — spec only until an `interactive` "
             "bridge verb lands and a live render is proven")
 

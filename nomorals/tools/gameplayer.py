@@ -1,7 +1,7 @@
 """Game autopilot tool: play browser games via the agent.
 
 Exposes :func:`autopilot_play` to the tool registry so the brain can invoke
-browser game playing from natural language ("play lagos life for me").
+browser game playing from natural language ("play life sim for me").
 Defaults to dry-run: looking is free, touching needs an explicit flag.
 
 Capability: ``net.browser`` — game pages are interactive web origins.
@@ -27,7 +27,7 @@ def register(registry: Any) -> None:
         "autopilot_play",
         description=(
             "Play a browser game: capture state, decide moves, execute them. "
-            "game is a strategy name (e.g. lagos_life, generic). "
+            "game is a strategy name (e.g. life_sim, generic). "
             "Defaults to dry-run (no state-changing actions). "
             "Set live=true to really act, max_moves caps the session."
         ),

@@ -461,7 +461,12 @@ def test_brain_tool_registered():
     reg = ToolRegistry()
     reg.register_builtins()
     assert "free_learning" in reg._tools
+    # Bare registry is deny-closed by design; grant exactly the
+    # capability free_learning declares (net.out).
+    from nomorals.core.policy import CapabilitySet
+
     outcome = reg.call("free_learning", actor="test",
+                       capabilities=CapabilitySet.of("net.out"),
                        subject="economics", limit=3)
     assert outcome.ok, outcome.error
     result = outcome.value

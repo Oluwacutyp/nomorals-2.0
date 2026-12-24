@@ -11,7 +11,7 @@ show ₦, a London tenant £ and a fantasy tenant ◈ over the same
 ledger without a second money supply.
 
 Caps: ``None`` = unlimited, the standing user rule for economy
-limits.  Presets may set finite daily caps (the Septorch loop);
+limits.  Presets may set finite daily caps (the living-world loop);
 admins can raise/remove them.  Structural limits (exactly-once
 per local day, cooldowns, one vote) are not caps and always bind.
 """
@@ -171,13 +171,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "daily_caps": {"work": None, "hustle": None, "heist": None,
                    "launder": None, "spray": None, "market_gain": None,
                    "rent": None, "checkin": None},
-    # Lagos Life department policy overrides (wave 33 wiring):
-    # validated by lagos_life.resolve_life_policy at use; the key
+    # Life Sim department policy overrides (wave 33 wiring):
+    # validated by life_sim.resolve_life_policy at use; the key
     # set is pinned against DEFAULT_LIFE_POLICY by tests.
-    "lagos_life": {},
+    "life_sim": {},
 }
 
-_SEPTORCH_CAPS = {"work": 600, "hustle": 500, "heist": 3000,
+_EMPIRE_CAPS = {"work": 600, "hustle": 500, "heist": 3000,
                   "launder": 2000, "spray": 5000, "market_gain": 5000,
                   "rent": None, "checkin": None}
 
@@ -189,19 +189,19 @@ def _preset(**kw: Any) -> dict[str, Any]:
 #: Global presets — countries, cities and fantasy worlds.  A preset
 #: is a starting point a tenant admin then edits; none of it is law.
 PRESETS: dict[str, dict[str, Any]] = {
-    "septorch_wat": _preset(
+    "empire_wat": _preset(
         timezone="Africa/Lagos", locale="en-NG",
         currency={"code": "NGN", "symbol": "₦", "decimals": 0,
                   "position": "prefix"},
         day_window=["06:00", "23:00"], night_window=["23:00", "06:00"],
-        theme={"world_name": "The Arena", "club_name": "Club Septorch",
+        theme={"world_name": "The Arena", "club_name": "Club Empire",
                "enforcement": "EFCC", "president_title": "President",
                "governor_title": "Governor", "citizen_name": "citizen",
                "council_name": "Council", "passport_name": "Passport",
                "dirty_name": "dirty money",
                "clean_name": "clean money", "heat_name": "EFCC heat"},
         regions=["Lagos", "Abuja", "Kano", "Port Harcourt"],
-        daily_caps=dict(_SEPTORCH_CAPS),
+        daily_caps=dict(_EMPIRE_CAPS),
         markets={"fee_pct": 1.0, "require_passport_for_forex": True},
     ),
     "nigeria_gta": _preset(
@@ -217,7 +217,7 @@ PRESETS: dict[str, dict[str, Any]] = {
                "dirty_name": "dirty cash", "clean_name": "clean cash",
                "heat_name": "wanted heat"},
         regions=["Lagos Island", "Mainland", "Abuja", "PH City"],
-        daily_caps=dict(_SEPTORCH_CAPS),
+        daily_caps=dict(_EMPIRE_CAPS),
     ),
     "london": _preset(
         timezone="Europe/London", locale="en-GB",
@@ -358,8 +358,13 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 def resolve_config(overrides: dict[str, Any] | None) -> dict[str, Any]:
     """Defaults <- preset <- tenant overrides.  Pure."""
     cfg = copy.deepcopy(DEFAULT_CONFIG)
-    ov = overrides or {}
+    ov = dict(overrides or {})
+    if "lagos_life" in ov:  # pre-rename stored tenant config
+        ov.setdefault("life_sim", ov.pop("lagos_life"))
+        ov.pop("lagos_life", None)
     preset = str(ov.get("preset") or "")
+    if preset == "septorch_wat":  # pre-rename preset key
+        preset = "empire_wat"
     if preset in PRESETS:
         cfg = _deep_merge(cfg, PRESETS[preset])
         cfg["preset"] = preset
@@ -386,6 +391,14 @@ def validate_patch(patch: Any) -> dict[str, Any]:
     typo cannot silently do nothing."""
     if not isinstance(patch, dict) or not patch:
         raise ValueError("config patch must be a non-empty object")
+    # Wave-49 naming: pre-rename keys/preset normalize to the
+    # canonical names (stored tenant configs keep working).
+    patch = dict(patch)
+    if "lagos_life" in patch:
+        patch.setdefault("life_sim", patch.pop("lagos_life"))
+        patch.pop("lagos_life", None)
+    if str(patch.get("preset") or "") == "septorch_wat":
+        patch["preset"] = "empire_wat"
     unknown = set(patch) - set(DEFAULT_CONFIG)
     if unknown:
         raise ValueError(f"unknown config keys: {sorted(unknown)}")
@@ -439,10 +452,10 @@ def validate_patch(patch: Any) -> dict[str, Any]:
             raise ValueError("currency.position: prefix|suffix")
         if "decimals" in cur and cur["decimals"] not in (0, 2):
             raise ValueError("currency.decimals: 0|2")
-    if "lagos_life" in patch:
-        life_cfg = patch["lagos_life"]
+    if "life_sim" in patch:
+        life_cfg = patch["life_sim"]
         if not isinstance(life_cfg, dict):
-            raise ValueError("lagos_life must be an object")
+            raise ValueError("life_sim must be an object")
         unknown_life = set(life_cfg) - {
             "starting_grant", "world_float", "wage_tax_pct",
             "min_wage_default", "min_wage_band",
@@ -454,7 +467,7 @@ def validate_patch(patch: Any) -> dict[str, Any]:
             "referendum_quorum_pct"}
         if unknown_life:
             raise ValueError(
-                f"unknown lagos_life policy keys: "
+                f"unknown life_sim policy keys: "
                 f"{sorted(unknown_life)}")
     for dotted, (lo, hi) in _NUMERIC_RANGES.items():
         node: Any = patch

@@ -206,7 +206,7 @@ def register(registry: Any) -> None:
         "poster_generate",
         description=("Make a finished poster in one call: generated art as "
                      "the background with EXACT typography composited on "
-                     "top (Septorch-grade — the text is real PIL type, "
+                     "top (arena-grade — the text is real PIL type, "
                      "never model-generated lettering). prompt = the art "
                      "prompt; texts = the text layers, each a string (a "
                      "footer line) or an object with text + position "

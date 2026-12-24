@@ -1,6 +1,6 @@
 """Wave 34 builder D: design/fun themed-generative ladder mission.
 
-Benchmark: Septorch / LagosLife / SilentTech aesthetics+fun
+Benchmark: Empire / LifeSim / RichCards aesthetics+fun
 archetypes.  v1 is the plain global look (one unthemed card for
 every group/season, preset surprise, eggs on critical moments,
 winner crowned on ten exposures, illegible accent shipped).
@@ -24,7 +24,7 @@ MISSION = "design_fun_themed_generative"
 CATEGORIES = (
     "plain_global_look_no_rotation_or_pin",
     "plain_text_card_no_hooks_alt_or_svg",
-    "below_septorch_lagos_silenttech_archetypes",
+    "below_empire_life_richcards_archetypes",
     "styled_tokens_broken_or_route_gaps_hidden",
     "illegible_contrast_or_motion_flash",
     "preset_fun_eggs_on_critical_or_streak_shame",
