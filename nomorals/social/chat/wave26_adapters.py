@@ -963,6 +963,11 @@ BRIDGE_VERBS = frozenset({
     # Wave-35 invite-link lifecycle: real bridge admin verbs
     # (whatsapp.py group_info/group_revoke_invite/group_join_link).
     "group_info", "group_revoke_invite", "group_join_link",
+    # Wave-36/37: channel stats + block/report bridge verbs
+    # (whatsapp.py channel_info/fetch_channel_posts/block_user;
+    # report_contact shape unprobed, labelled on the cmd).
+    "channel_info", "channel_fetch", "blocklist",
+    "report_contact",
 })
 
 _RICH_PROTO_FIELD = {
@@ -1864,6 +1869,10 @@ _VERB_REQUIRED: dict[str, tuple[str, ...]] = {
     "group_info": ("chat",),
     "group_revoke_invite": ("chat",),
     "group_join_link": ("code",),
+    "channel_info": ("chat",),
+    "channel_fetch": ("chat",),
+    "blocklist": ("jid", "action"),
+    "report_contact": ("chat", "reason"),
 }
 
 

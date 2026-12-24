@@ -323,7 +323,11 @@ class ChatSurfaceTests(unittest.TestCase):
     def test_seed_and_bin_round_trips(self):
         with mock.patch.object(seed_mod, "HttpClient", FakeClient), \
                 mock.patch.object(cards_mod, "HttpClient", FakeClient):
-            reg = ToolRegistry(SimpleNamespace())
+            # Owner context grant: a bare registry is deny-closed
+            # (net.out refused); /seed runs under the owner context.
+            from nomorals.core.policy import CapabilitySet
+            reg = ToolRegistry(SimpleNamespace(
+                capabilities=CapabilitySet.all()))
             reg.register_builtins()
             rt = _FakeRuntime(reg, "/nonexistent")
             out = RuntimeSystemMixin._control_seed(rt, "example.com")

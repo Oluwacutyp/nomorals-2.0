@@ -805,7 +805,9 @@ def wa_gap_bridge_cmd(method: str,
     if method == "wa.send_text":
         cmd: dict[str, Any] = {"cmd": "send", "chat": chat,
                                "text": str(p.get("text") or "")}
-        for key in ("saved_reply", "automation"):
+        for key in ("saved_reply", "automation",
+                    "broadcast_fanout", "transcript_of",
+                    "reply_to"):
             if p.get(key):
                 cmd[key] = p[key]
         return cmd
@@ -867,7 +869,30 @@ def wa_gap_bridge_cmd(method: str,
                "caption": str(p.get("caption") or "")}
         if p.get("media_kind"):
             cmd["media_kind"] = p["media_kind"]
+        if p.get("sticker_pack"):   # wave-37 sticker maker
+            cmd["sticker_pack"] = p["sticker_pack"]
+            cmd["stickers"] = p.get("stickers") or []
         return cmd
+    # Wave-36 next-ten WhatsApp rows: channel stats ride the
+    # bridges' real channel_info verb; channel_posts rides
+    # channel_fetch (whatsapp.py fetch_channel_posts);
+    # block rides the real blocklist verb; report is the
+    # unprobed shape, labelled shape_unverified on the cmd so a
+    # bridge refusal is definitive, never a silent block.
+    if method == "wa.channel_info":
+        return {"cmd": "channel_info", "chat": chat}
+    if method == "wa.channel_posts":
+        return {"cmd": "channel_fetch", "chat": chat,
+                "count": int(p.get("limit") or 20)}
+    if method == "wa.blocklist":
+        return {"cmd": "blocklist",
+                "jid": str(p.get("jid") or chat),
+                "action": str(p.get("action") or "block")}
+    if method == "wa.report_contact":
+        return {"cmd": "report_contact",
+                "chat": str(p.get("jid") or chat),
+                "reason": str(p.get("reason") or "spam"),
+                "shape_unverified": True}
     if method == "wa.flow_message.send":
         raise RouteUnsupported(
             "WhatsApp Flows are a Cloud API surface; companion "
@@ -1720,6 +1745,91 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               status="implemented",
               live_owed="voice-message send/playback on the bot "
                         "route"),
+    # Wave-36 rows (platform_gaps/next_partial.py), registered
+    # wave 37: honest partials, each leg named.
+    GapWiring("wa.channel_stats", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"),
+              ("wa.channel_info", "wa.channel_posts"),
+              live_owed="channel counts on both bridges; native "
+                        "insights absent by name"),
+    GapWiring("wa.block_report", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"),
+              ("wa.blocklist", "wa.report_contact"),
+              live_owed="report-contact shape proof on both "
+                        "bridges (block verb is real)"),
+    GapWiring("tg.stars_payments", "telegram", ("tg-bot",),
+              ("sendInvoice", "createInvoiceLink",
+               "editUserStarSubscription", "refundStarPayment",
+               "getStarTransactions"),
+              live_owed="live Stars subscription/cancel/refund"),
+    GapWiring("tg.payments_fiat", "telegram", ("tg-bot",),
+              ("sendInvoice", "createInvoiceLink",
+               "answerShippingQuery", "answerPreCheckoutQuery"),
+              live_owed="provider-token checkout + shipping/"
+                        "pre-checkout proof"),
+    GapWiring("tg.business_connection", "telegram", ("tg-bot",),
+              ("getBusinessConnection", "sendMessage",
+               "readBusinessMessage", "deleteBusinessMessages"),
+              live_owed="live business can_reply send proof"),
+    GapWiring("tg.premium_gift", "telegram", ("tg-bot",),
+              ("giftPremiumSubscription",),
+              live_owed="owner-approved live Premium gift"),
+    GapWiring("dc.stickers_emoji", "discord", ("discord-bot",),
+              ("GET /guilds/{id}/emojis",
+               "GET /guilds/{id}/stickers",
+               "POST /channels/{id}/messages"),
+              live_owed="sticker send + inventory in a live guild"),
+    GapWiring("dc.forward", "discord", ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              live_owed="native forward + snapshot intake live"),
+    GapWiring("dc.presence_status", "discord", ("discord-bot",),
+              ("gateway op3 presence_update",),
+              live_owed="gateway presence binding + proof"),
+    GapWiring("dc.history_search", "discord", ("discord-bot",),
+              ("GET /guilds/{id}/messages/search",
+               "GET /channels/{id}/messages"),
+              live_owed="guild search + history paging live"),
+    # Wave-37 rows (platform_gaps/deeper_partial.py).
+    GapWiring("wa.sticker_maker", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_media",),
+              live_owed="native-maker pack metadata + bridge "
+                        "pack send proof"),
+    GapWiring("wa.view_once_receive", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), (),
+              live_owed="view-once receive both bridges, "
+                        "no-persist audit"),
+    GapWiring("wa.broadcast_lists", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="native broadcast-list probe; fan-out "
+                        "is the labelled equivalent"),
+    GapWiring("wa.voice_transcription", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="inline Devon transcript on a live "
+                        "voice note"),
+    GapWiring("tg.gifts", "telegram", ("tg-bot",),
+              ("getAvailableGifts", "sendGift"),
+              live_owed="owner-approved live gift send"),
+    GapWiring("tg.boosts", "telegram", ("tg-bot", "tg-userbot"),
+              ("getUserChatBoosts",),
+              live_owed="boost update intake + userbot "
+                        "give-boost probe"),
+    GapWiring("tg.view_once_ttl", "telegram",
+              ("tg-bot", "tg-userbot"),
+              ("sendPhoto", "sendVideo"),
+              live_owed="TTL send/receive per route, "
+                        "no-persist audit"),
+    GapWiring("tg.translation", "telegram", ("tg-bot",),
+              ("sendMessage", "editMessageText"),
+              live_owed="one-tap translate on the live bot"),
+    GapWiring("dc.voice_transcription", "discord",
+              ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              live_owed="voice-message transcript live guild"),
+    GapWiring("dc.new_member_welcome", "discord",
+              ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              live_owed="join-triggered welcome + buttons "
+                        "live guild"),
 )
 
 
@@ -1743,6 +1853,12 @@ class GapServices:
     whatsapp_top: Any = None        # wave-35 partial->implemented
     telegram_top: Any = None
     discord_top: Any = None
+    whatsapp_next: Any = None       # wave-36 next-ten partials
+    telegram_next: Any = None
+    discord_next: Any = None
+    whatsapp_deeper: Any = None     # wave-37 deeper-ten partials
+    telegram_deeper: Any = None
+    discord_deeper: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1783,7 +1899,13 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                                   WhatsAppExtendedGapService,
                                   WhatsAppGapService,
                                   WhatsAppRemainingGapService,
-                                  WhatsAppTopService)
+                                  WhatsAppTopService,
+                                  DiscordDeeperService,
+                                  DiscordNextService,
+                                  TelegramDeeperService,
+                                  TelegramNextService,
+                                  WhatsAppDeeperService,
+                                  WhatsAppNextService)
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -1854,6 +1976,24 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
             bot_token_ref=(cfg.secret_refs["discord-bot"].ref
                            if "discord-bot" in cfg.secret_refs
                            else ""))
+            if "discord" in present else None),
+        whatsapp_next=(WhatsAppNextService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_next=(TelegramNextService(
+            pool.gap_transport("telegram"))
+            if "telegram" in present else None),
+        discord_next=(DiscordNextService(
+            pool.gap_transport("discord"))
+            if "discord" in present else None),
+        whatsapp_deeper=(WhatsAppDeeperService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_deeper=(TelegramDeeperService(
+            pool.gap_transport("telegram"))
+            if "telegram" in present else None),
+        discord_deeper=(DiscordDeeperService(
+            pool.gap_transport("discord"))
             if "discord" in present else None),
         missing_platforms=missing)
 

@@ -1429,7 +1429,7 @@ def route_router_routes(*, cloud_provisioned: bool = False,
 
 # ── living-world arena command routes (wave 28) ─────────────────
 #
-# The 43 arena primaries on WhatsApp: every one is a text
+# The 53 arena primaries on WhatsApp: every one is a text
 # command in + text reply out (any programmable route); the
 # menu-opening kinds additionally render buttons/list where
 # the route supports lists_buttons, with the numbered text
@@ -1440,7 +1440,7 @@ def route_router_routes(*, cloud_provisioned: bool = False,
 # group arena traffic never picks it; the official client is a
 # capability reference, never a send route.
 
-#: The 43 primaries (pinned against arena catalog + control
+#: The 53 primaries (pinned against arena catalog + control
 #: ARENA_COMMANDS by tests; literal here so this module stays
 #: import-light).
 ARENA_WA_COMMANDS: tuple[str, ...] = (
@@ -1459,6 +1459,7 @@ ARENA_WA_COMMANDS: tuple[str, ...] = (
     "arena_visa", "arena_monopoly", "arena_monopoly_join",
     "arena_monopoly_roll", "arena_monopoly_buy",
     "arena_config",
+    "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
 )
 
 #: Wave-30 department primaries on WhatsApp (pinned against

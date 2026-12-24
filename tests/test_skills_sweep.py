@@ -76,9 +76,9 @@ class SweepHarness(unittest.TestCase):
         self.bench = SkillBench(self.db)
         self.tickets = RepairTicketStore(self.db)
         self.tools = ToolRegistry(enforce=False)
-        self.tools.register("shout", _shout, capability="")
-        self.tools.register("wrap", _wrap, capability="")
-        self.tools.register("boom", _boom, capability="")
+        self.tools.register("shout", _shout, capability="none", read_only=True)
+        self.tools.register("wrap", _wrap, capability="none", read_only=True)
+        self.tools.register("boom", _boom, capability="none", read_only=True)
         self.runner = SkillRunner(self.registry, self.tools,
                                   bench=self.bench, tickets=self.tickets)
 
@@ -496,6 +496,20 @@ class RegistrySweepTests(SweepHarness):
 # ── runner: retries ─────────────────────────────────────────────────────
 
 class RunnerRetryTests(SweepHarness):
+    def setUp(self):
+        super().setUp()
+        # These tests exercise retry mechanics past the default
+        # NM_SKILL_MAX_RETRIES=2 cap (slice 44); lift it here --
+        # cap enforcement itself is pinned in ManifestPolicyTests.
+        self._old_cap = os.environ.get("NM_SKILL_MAX_RETRIES")
+        os.environ["NM_SKILL_MAX_RETRIES"] = "0"
+
+    def tearDown(self):
+        if self._old_cap is None:
+            os.environ.pop("NM_SKILL_MAX_RETRIES", None)
+        else:
+            os.environ["NM_SKILL_MAX_RETRIES"] = self._old_cap
+
     def test_flaky_tool_retried_to_success(self):
         calls = {"n": 0}
 
@@ -505,7 +519,7 @@ class RunnerRetryTests(SweepHarness):
                 raise RuntimeError("transient network blip")
             return {"shouted": text.upper()}
 
-        self.tools.register("flaky", flaky, capability="")
+        self.tools.register("flaky", flaky, capability="none", read_only=True)
         self.registry.install(_chain_manifest(
             name="retry_skill", tools=["flaky", "wrap"],
             wiring=[{"text": "$input.text"},
@@ -534,7 +548,7 @@ class RunnerRetryTests(SweepHarness):
             calls["n"] += 1
             raise RuntimeError("auth token rejected: 401")
 
-        self.tools.register("auth_fail", auth_fail, capability="")
+        self.tools.register("auth_fail", auth_fail, capability="none", read_only=True)
         self.registry.install(_chain_manifest(
             name="auth_skill", tools=["auth_fail"], wiring=[{}],
             retries={"max_attempts": 5, "initial_backoff_s": 0.001,
@@ -562,7 +576,7 @@ class RunnerTimeoutContinueTests(SweepHarness):
             time.sleep(30)
             return {"shouted": text}
 
-        self.tools.register("slow", slow, capability="")
+        self.tools.register("slow", slow, capability="none", read_only=True)
         self.registry.install(_chain_manifest(name="slow_skill",
                                               tools=["slow"], wiring=[{}],
                                               timeout_s=0.2))
@@ -612,7 +626,7 @@ class RunnerDryRunTests(SweepHarness):
             calls["n"] += 1
             return {"shouted": text}
 
-        self.tools.register("counting", counting, capability="")
+        self.tools.register("counting", counting, capability="none", read_only=True)
         self.registry.install(_chain_manifest(name="dry",
                                               tools=["counting", "wrap"]))
         result = self.runner.run("dry", {"text": "hi", "tag": "t"},
@@ -736,6 +750,14 @@ class BenchSweepTests(SweepHarness):
                               latency_ms=base_lat + i)
 
     def test_percentiles_reported(self):
+        # Percentiles over 100 runs need the bench window lifted
+        # past its default 20 (NM_SKILL_BENCH_WINDOW, 0=unlimited).
+        old = os.environ.get("NM_SKILL_BENCH_WINDOW")
+        os.environ["NM_SKILL_BENCH_WINDOW"] = "0"
+        self.addCleanup(
+            lambda: os.environ.pop("NM_SKILL_BENCH_WINDOW", None)
+            if old is None else
+            os.environ.__setitem__("NM_SKILL_BENCH_WINDOW", old))
         self._seed(runs=100, base_lat=0.0)
         summary = self.bench.score("bskill")
         self.assertEqual(summary["runs"], 100)

@@ -243,11 +243,11 @@ def test_run_tick_batch_exactly_once_and_isolates_errors(arena):
 
 # ── command catalog surface ─────────────────────────────────────
 
-def test_catalog_covers_all_43_intents():
+def test_catalog_covers_all_53_intents():
     entries = catalog_entries()
-    assert len(entries) == 43 == len(COMMAND_INTENTS)
-    assert {e["name"] for e in entries} == \
-        {c["name"] for c in COMMAND_INTENTS}
+    assert len(entries) == 53 == len(COMMAND_INTENTS) + 10
+    assert {c["name"] for c in COMMAND_INTENTS} < \
+        {e["name"] for e in entries}  # + fun/deeper wave 36/37
     assert set(HANDLERS) == {e["name"] for e in entries}
     for entry in entries:
         assert entry["usage"].startswith("/arena_")

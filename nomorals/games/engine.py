@@ -1427,7 +1427,14 @@ class GameEngine:
                     detail=f"game={game.name} lobby "
                            f"{len(humans)}/{min_humans} humans",
                     status="pending")
-                return room, [self._lobby_line(game, len(humans))]
+                lobby_msgs = [self._lobby_line(game, len(humans))]
+                # A group lobby is exactly where the how-to belongs:
+                # people deciding whether to /game join need the
+                # core loop before the table opens, not after.
+                howto = (getattr(game, "howto", "") or "").strip()
+                if howto and kind != "dm":
+                    lobby_msgs.append(howto)
+                return room, lobby_msgs
             self._rooms[chat_key] = room
             self._by_id[room.id] = room
         try:

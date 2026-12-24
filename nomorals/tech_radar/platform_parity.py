@@ -48,7 +48,7 @@ import json
 import re
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
@@ -1048,6 +1048,125 @@ _ROWS += [
        "wave33 wired code-side via social/chat/transport_seams pool (fake default, injected live legs, still partial); live-proof owed; live Clyde intake recognition; radar: Clyde/native AI availability; never send as Clyde",
        r"parse_clyde_message|route_ai_mention", ('nomorals/platform_gaps/remaining.py',)),
 ]
+
+
+# Wave-36/37 re-judge: the next-ten (wave 36) and deeper-ten
+# (wave 37) partial rows now have departments wired code-side
+# over the transport-seams pool (GAP_WIRING, registered wave 37)
+# with bridge-verb translation for the new wa.* verbs.  Status
+# stays partial for every row -- each names the leg code alone
+# cannot close; evidence/probe now point at the department so
+# verify_evidence re-greps the real implementation.
+_REJUDGE: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    fid: (evidence, remedy, probe, (module,))
+    for fid, evidence, remedy, probe, module in (
+        ("wa.channel_stats",
+         "nomorals/platform_gaps/next_partial.py:channel_stats/parse_channel_stats (honest counts, insights absent)",
+         "wave36 wired + wave37 GAP_WIRING/bridge verbs (channel_info/channel_fetch); live-proof owed: counts on both bridges, native insights still absent",
+         r"channel_stats|parse_channel_stats",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("wa.block_report",
+         "nomorals/platform_gaps/next_partial.py:block_contact/report_contact (separate acts, confirm gate)",
+         "wave36 wired + wave37 bridge verbs (blocklist real, report_contact shape_unverified); live-proof owed: report shape both bridges",
+         r"block_contact|report_contact",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("tg.stars_payments",
+         "nomorals/platform_gaps/next_partial.py:send_stars_subscription/refund_stars/star_transactions",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: real Stars subscription/cancel/refund",
+         r"stars_subscription|refund_stars",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("tg.payments_fiat",
+         "nomorals/platform_gaps/next_partial.py:send_fiat_invoice/answer_pre_checkout (secret:// token only)",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: provider-token checkout + shipping/pre-checkout",
+         r"send_fiat_invoice|answer_pre_checkout",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("tg.business_connection",
+         "nomorals/platform_gaps/next_partial.py:reply_as_business (rights-gated)",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: connected business can_reply send",
+         r"reply_as_business|parse_business_connection",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("tg.premium_gift",
+         "nomorals/platform_gaps/next_partial.py:gift_premium (owner-spend guard + ledger)",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: owner-approved Premium gift",
+         r"gift_premium|premium_gift",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("dc.stickers_emoji",
+         "nomorals/platform_gaps/next_partial.py:sticker send/inventory/custom_emoji_markup",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: sticker send in a live guild (bot provisioning owed)",
+         r"custom_emoji_markup|parse_sticker_items",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("dc.forward",
+         "nomorals/platform_gaps/next_partial.py:native forward reference + parse_forward_snapshot; copy-forward labelled",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: native forward send + snapshot intake live",
+         r"parse_forward_snapshot|copy_forward",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("dc.presence_status",
+         "nomorals/platform_gaps/next_partial.py:presence_payload (gateway op3, owner-gated)",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: gateway presence binding on bot route",
+         r"presence_payload|parse_presence_update",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("dc.history_search",
+         "nomorals/platform_gaps/next_partial.py:guild search (indexing-aware) + history paging",
+         "wave36 wired + wave37 GAP_WIRING; live-proof owed: guild search + paging in a live guild",
+         r"parse_search_results|history_search|search_messages",
+         "nomorals/platform_gaps/next_partial.py"),
+        ("wa.sticker_maker",
+         "nomorals/platform_gaps/deeper_partial.py:validate_sticker_pack/send_sticker_pack (native-law parity check)",
+         "wave37 wired via transport_seams pool (fake default, still partial); live-proof owed: native-maker metadata + bridge pack send",
+         r"validate_sticker_pack|send_sticker_pack",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("wa.view_once_receive",
+         "nomorals/platform_gaps/deeper_partial.py:open-once guard (never persist/re-forward, hash-only audit)",
+         "wave37 wired code-side (still partial); live-proof owed: view-once receive both bridges + no-persist audit",
+         r"note_view_once|open_view_once",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("wa.broadcast_lists",
+         "nomorals/platform_gaps/deeper_partial.py:broadcast_send labelled fan-out (receipts, opt-out, pacing)",
+         "wave37 wired code-side (still partial, native_broadcast=False); live-proof owed: native broadcast-list probe both bridges",
+         r"broadcast_send|broadcast_opt_out",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("wa.voice_transcription",
+         "nomorals/platform_gaps/deeper_partial.py:surface_transcript (Devon STT labelled, buttons)",
+         "wave37 wired code-side (still partial); live-proof owed: inline transcript on a live voice note",
+         r"surface_transcript",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("tg.gifts",
+         "nomorals/platform_gaps/deeper_partial.py:available_gifts/send_gift (spend guard) + parse_received_gift",
+         "wave37 wired code-side (still partial); live-proof owed: owner-approved live gift send + intake",
+         r"send_gift|parse_received_gift",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("tg.boosts",
+         "nomorals/platform_gaps/deeper_partial.py:user_boosts/parse_chat_boost/perk_gate",
+         "wave37 wired code-side (still partial; giving is userbot-only); live-proof owed: boost update intake + give-boost probe",
+         r"user_boosts|parse_chat_boost",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("tg.view_once_ttl",
+         "nomorals/platform_gaps/deeper_partial.py:send_ttl_media + TTL receive guard",
+         "wave37 wired code-side (still partial); live-proof owed: TTL send/receive per route + no-persist audit",
+         r"send_ttl_media|note_ttl_received",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("tg.translation",
+         "nomorals/platform_gaps/deeper_partial.py:translate_affordance/translate_text (Devon labelled, tokens protected)",
+         "wave37 wired code-side (still partial); live-proof owed: one-tap translate on the live bot",
+         r"translate_affordance|translate_text",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("dc.voice_transcription",
+         "nomorals/platform_gaps/deeper_partial.py:parse_voice_message + transcript surface with components",
+         "wave37 wired code-side (still partial); live-proof owed: voice-message transcript in a live guild",
+         r"parse_voice_message",
+         "nomorals/platform_gaps/deeper_partial.py"),
+        ("dc.new_member_welcome",
+         "nomorals/platform_gaps/deeper_partial.py:welcome_member (generated copy, buttons, raid throttle)",
+         "wave37 wired code-side (still partial); live-proof owed: join-triggered welcome + buttons live guild",
+         r"welcome_member|welcome_copy",
+         "nomorals/platform_gaps/deeper_partial.py"),
+    )}
+_ROWS = [
+    replace(row, evidence=_REJUDGE[row.id][0],
+            remedy=_REJUDGE[row.id][1], probe=_REJUDGE[row.id][2],
+            probe_files=_REJUDGE[row.id][3])
+    if row.id in _REJUDGE else row
+    for row in _ROWS]
 
 CATALOG: tuple[Feature, ...] = tuple(_ROWS)
 

@@ -1,7 +1,7 @@
 """Part 2d: public bottom menu — bare /start and bare /menu.
 
-* The keyboard is 13 rows, every button a PUBLIC_COMMAND, no
-  owner-only command anywhere on it.
+* The keyboard is 5 named rows + game rows, every button a
+  PUBLIC_COMMAND, no owner-only command anywhere on it.
 * The menu text lists the public commands (grouped names, no
   descriptions) and never owner-only ones.
 * handle_control: bare /start and bare /menu return the menu text
@@ -18,7 +18,8 @@ import unittest
 from types import SimpleNamespace
 
 from nomorals.agents.partner_runtime import PartnerRuntime
-from nomorals.social.chat.control import PUBLIC_COMMANDS, public_menu_text
+from nomorals.social.chat.control import (
+    PUBLIC_COMMANDS, PUBLIC_GAME_COMMANDS, public_menu_text)
 from nomorals.social.chat.tgbot_buttons import public_menu_keyboard
 from nomorals.storage.db import Database
 
@@ -41,10 +42,11 @@ def _msg(chat, text):
 class PublicMenuKeyboardTests(unittest.TestCase):
     def test_shape(self):
         kb = public_menu_keyboard()
-        self.assertEqual(len(kb), 13)  # 5 named rows + 8 game rows
+        game_rows = -(-len(PUBLIC_GAME_COMMANDS) // 4)
+        self.assertEqual(len(kb), 5 + game_rows)
         flat = [b for row in kb for b in row]
-        self.assertEqual(len(flat), 52)
-        self.assertEqual(len(set(flat)), 52)  # no duplicates
+        self.assertEqual(len(flat), 20 + len(PUBLIC_GAME_COMMANDS))
+        self.assertEqual(len(set(flat)), len(flat))  # no dupes
         for button in flat:
             self.assertTrue(button.startswith("/"), button)
             self.assertIn(button[1:], PUBLIC_COMMANDS, button)
@@ -56,14 +58,18 @@ class PublicMenuKeyboardTests(unittest.TestCase):
         self.assertEqual(kb[2], ["/tts", "/stt", "/look", "/image"])
         self.assertEqual(kb[3], ["/lens", "/decode", "/dns", "/whois"])
         self.assertEqual(kb[4], ["/cipher", "/wisdom", "/think", "/game"])
-        # Games: 32 across 8 rows of 4.
-        self.assertEqual([len(row) for row in kb[5:]], [4] * 8)
+        # Games: every PUBLIC_GAME_COMMAND, 4 per row.
+        self.assertEqual(
+            [b[1:] for row in kb[5:] for b in row],
+            list(PUBLIC_GAME_COMMANDS))
 
     def test_no_owner_only_on_menu(self):
         flat = {b for row in public_menu_keyboard() for b in row}
+        # /pvp /raid /blackjack are public games now (in
+        # PUBLIC_GAME_COMMANDS); owner-only means not public.
         for owner_only in ("/quit", "/exec", "/status", "/db", "/power",
-                           "/say", "/trial", "/arena", "/start", "/menu",
-                           "/list", "/pvp", "/raid", "/blackjack"):
+                           "/say", "/trial", "/start", "/menu",
+                           "/list"):
             self.assertNotIn(owner_only, flat, owner_only)
 
 
@@ -76,8 +82,10 @@ class PublicMenuTextTests(unittest.TestCase):
 
     def test_no_owner_only_in_text(self):
         text = public_menu_text()
+        # /arena is a public command (content arena + living
+        # world); owner-only means not in PUBLIC_COMMANDS.
         for owner_only in ("/quit", "/exec", "/status", "/db", "/power",
-                           "/say", "/trial", "/arena", "/platforms"):
+                           "/say", "/trial", "/platforms"):
             self.assertNotIn(f"{owner_only} ", text + " ", owner_only)
 
 
@@ -89,7 +97,9 @@ class HandleControlMenuTests(unittest.TestCase):
         out = self.rt.handle_control(
             "/start", "telegram:999",
             message=_msg(STRANGER_CHAT, "/start"))
-        self.assertEqual(out, public_menu_text())
+        # menu text + first-run onboarding note (public wins)
+        self.assertTrue(str(out).startswith(public_menu_text()))
+        self.assertIn("new here?", str(out))
 
     def test_bare_menu_returns_menu_for_stranger(self):
         out = self.rt.handle_control(
@@ -101,7 +111,8 @@ class HandleControlMenuTests(unittest.TestCase):
         out = self.rt.handle_control(
             "/start", "telegram:1",
             message=_msg(OWNER_CHAT, "/start"))
-        self.assertEqual(out, public_menu_text())
+        self.assertTrue(str(out).startswith(public_menu_text()))
+        self.assertIn("new here?", str(out))
 
     def test_menu_with_group_is_public_catalog_navigation(self):
         # /menu <group> is catalog navigation (the menu's own

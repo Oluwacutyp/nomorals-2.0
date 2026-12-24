@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-36 working tree
-- **Test files:** 2,838 (`tests/test_*.py`)
-- **Test functions:** 58,282 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-37 working tree
+- **Test files:** 2,841 (`tests/test_*.py`)
+- **Test functions:** 58,315 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,679,577 non-blank, non-comment lines across 6,843 files (1,795,063 lines in `nomorals/` across 3,962 files)
+- **Python in repo:** 2,682,582 non-blank, non-comment lines across 6,849 files (1,797,454 lines in `nomorals/` across 3,965 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 848 chat commands (401 public) — pinned in
+  commands / 131 aliases; 935 chat commands (488 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -851,6 +851,34 @@ Verification: 17 queue files, 411 collected, 402 passed,
 Resume: `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w36/campaign --files-from
 ~/workspace/suite-runs-w36/files-todo.txt --shards 6 --parallel 3
+--chunk-files 15 --chunk-timeout 600 --resume`. Until a campaign
+lands complete executed == collected with zero failures/errors:
+**not green, not claimed green.**
+
+## Wave-37 — campaign slice + queue 69 root-fixed (2026-12-23/24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `703f4f92`
+(wave 36). Advance-not-replay todo (wave-36 todo 2,543 − 154
+executed + 3 new wave-36 files = 2,392 files) on a snapshot at
+`~/workspace/suite-runs-w37/`: 8/162 chunks, 117/2,392 files,
+executed 2,513, passed 2,437, failed 69, errors 0, skipped 7,
+wall 1,052 s, exit 2 INCOMPLETE (`--shards 6 --parallel 3
+--chunk-files 15 --chunk-timeout 600 --deadline-seconds 660`).
+`shard0-chunk002` timed out at 600 s with 0 executed — bisect
+first on resume.
+
+Queue 69/69 addressed: product fixes — group lobby carries the
+how-to-play blurb, justice base store `_empty` implemented
+(no NotImplementedError on a live path), shared agency turn
+allowance remainder is zero-turns (negative), never unlimited;
+harness/stale-pin root fixes for the rest (skills capability
+declarations + env caps, wa identity self-chat stamp/plain
+twin/live-edit fallback/MTProto edit truth, seed owner grant,
+artist env cap + media.gen, entry surface, triggers warmup),
+llm_learning load-only named. Details: `docs/WAVE37_SUITE.md`.
+Resume: `scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w37/campaign --files-from
+~/workspace/suite-runs-w37/files-todo.txt --shards 6 --parallel 3
 --chunk-files 15 --chunk-timeout 600 --resume`. Until a campaign
 lands complete executed == collected with zero failures/errors:
 **not green, not claimed green.**

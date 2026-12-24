@@ -209,7 +209,7 @@ GAME_START_COMMANDS: frozenset[str] = frozenset(
                  "skill", "title", "stats", "daily", "mastery", "gift"}
 )
 
-#: The 43 living-world arena primaries (wave 28): public-first,
+#: The 53 living-world arena primaries (wave 28 + fun/deeper wave 37): public-first,
 #: multi-tenant — every group/DM tenant runs its own world, the
 #: engine enforces phase/role law in-room (arena_config is
 #: group-admin there, never a blanket owner gate).  Bare verbs are
@@ -229,6 +229,8 @@ ARENA_COMMANDS: tuple[str, ...] = (
     "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
     "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
     "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+    # wave 37: fun (wave 36) + deeper intents, integrator-wired
+    "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
 )
 
 #: Wave-30: the 58 wave-29 department primaries (quests/careers,
@@ -376,7 +378,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "audiosticker", "saudio",
     "birthday", "bday", "birthdays", "bdays",
     "richmsg", "card", "arena",
-    # wave 28: the 43 living-world arena primaries — public-first,
+    # wave 28/37: the 53 living-world arena primaries — public-first,
     # tenant-scoped, engine role/phase gates enforce in-room.
     *ARENA_COMMANDS,
     # wave 30: wave-29 department primaries, public-first
@@ -986,6 +988,16 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_monopoly_roll": (0, None),  # /arena_monopoly_roll · /arena monopoly_roll
     "arena_monopoly_buy": (0, None),  # /arena_monopoly_buy · /arena monopoly_buy
     "arena_config": (0, None),  # /arena_config <key> <value> · /arena config
+    "arena_fun": (0, None),  # /arena_fun  · /arena fun
+    "arena_minigame": (0, None),  # /arena_minigame [kind] · /arena minigame [kind]
+    "arena_minigame_answer": (0, None),  # /arena_minigame_answer <game> <answer> · /arena minigame_answer <game> <answer>
+    "arena_streak": (0, None),  # /arena_streak  · /arena streak
+    "arena_theme": (0, None),  # /arena_theme [neon|royal|lagos_pop|rotate] · /arena theme [neon|royal|lagos_pop|rotate]
+    "arena_fun_event": (0, None),  # /arena_fun_event  · /arena fun_event
+    "arena_season_arc": (0, None),  # /arena_season_arc [days] · /arena season_arc [days]
+    "arena_coop": (0, None),  # /arena_coop [member...] · /arena coop [member...]
+    "arena_duel": (0, None),  # /arena_duel [member] · /arena duel [member]
+    "arena_fonts": (0, None),  # /arena_fonts [text] · /arena fonts [text]
     # wave 30: 58 department primaries (DepartmentHub dispatch;
     # arity 0..n — dispatch owns usage/implicit ids)
     'arena_quest': (0, None),  # /arena_quest [claim|daily|reset] · /arena quest
@@ -4623,6 +4635,46 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_config <key> <value>· /arena config <key> <value>',
                 "example": "/arena config",
                 "related": "/arena_home · /arena"},
+    "arena_fun": {"what": "Today's fun: mini-game, event, theme, streak. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_fun · /arena fun',
+                "example": "/arena fun",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_minigame": {"what": "Play today's generated mini-game. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_minigame [kind]· /arena minigame [kind]',
+                "example": "/arena minigame",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_minigame_answer": {"what": "Answer a mini-game (number, letter, or text). Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_minigame_answer <game> <answer>· /arena minigame_answer <game> <answer>',
+                "example": "/arena minigame_answer",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_streak": {"what": "Streak, next milestone, celebration card. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_streak · /arena streak',
+                "example": "/arena streak",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_theme": {"what": "Seasonal theme rotation (Neon/Royal/Lagos Pop). Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_theme [neon|royal|lagos_pop|rotate]· /arena theme [neon|royal|lagos_pop|rotate]',
+                "example": "/arena theme",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_fun_event": {"what": "Today's generated fun event. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_fun_event · /arena fun_event',
+                "example": "/arena fun_event",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_season_arc": {"what": "This season generated tournament arc. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_season_arc [days]· /arena season_arc [days]',
+                "example": "/arena season_arc",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_coop": {"what": "Group co-op quest: everyone holds a clue. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_coop [member...]· /arena coop [member...]',
+                "example": "/arena coop",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_duel": {"what": "Head-to-head duel bracket. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_duel [member]· /arena duel [member]',
+                "example": "/arena duel",
+                "related": "/arena_home · /arena_fun · /arena"},
+    "arena_fonts": {"what": "Generated font pairing specimen. Living-world arena fun, per-tenant generated world; rewards are capped specs paid via the arena ledger.",
+                "usage": '/arena_fonts [text]· /arena fonts [text]',
+                "example": "/arena fonts",
+                "related": "/arena_home · /arena_fun · /arena"},
     'arena_quest': {"what": "Starter/daily quest progress and claim buttons. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_quest [claim|daily|reset]· /arena quest [claim|daily|reset]',
                 "example": '/arena quest',
@@ -7850,6 +7902,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
       "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
       "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+      "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
       'arena_quest', 'arena_quickstart', 'arena_register',
       'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
       'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
@@ -8095,6 +8148,16 @@ LIST_ONELINERS: dict[str, str] = {
     "arena_monopoly_roll": 'Roll the dice — /arena_monopoly_roll',
     "arena_monopoly_buy": 'Buy the tile you landed on — /arena_monopoly_buy',
     "arena_config": 'Group-admin arena config (preset/tz/windows/theme) — /arena_config',
+    "arena_fun": "Today's fun: mini-game, event, theme, streak — /arena_fun",
+    "arena_minigame": "Play today's generated mini-game — /arena_minigame",
+    "arena_minigame_answer": 'Answer a mini-game (number, letter, or text) — /arena_minigame_answer',
+    "arena_streak": 'Streak, next milestone, celebration card — /arena_streak',
+    "arena_theme": 'Seasonal theme rotation (Neon/Royal/Lagos Pop) — /arena_theme',
+    "arena_fun_event": "Today's generated fun event — /arena_fun_event",
+    "arena_season_arc": 'This season generated tournament arc — /arena_season_arc',
+    "arena_coop": 'Group co-op quest: everyone holds a clue — /arena_coop',
+    "arena_duel": 'Head-to-head duel bracket — /arena_duel',
+    "arena_fonts": 'Generated font pairing specimen — /arena_fonts',
     'arena_quest': 'Starter/daily quest progress and claim buttons — /arena_quest',
     'arena_quickstart': 'One-tap onboarding: register, welcome bonus, starter quest, first-shift menu — /arena_quickstart',
     'arena_register': 'Register as a citizen of a state/region (welcome bonus, balanced assignment) — /arena_register',

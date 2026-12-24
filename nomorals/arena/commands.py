@@ -1,4 +1,4 @@
-"""Command catalog surface: all 43 arena intents, dispatched.
+"""Command catalog surface: all 53 arena intents, dispatched.
 
 Wave 27 (builder A).  Wave 26 declared ``menus.COMMAND_INTENTS``
 (43) and left wiring to an integrator who owns the shared
@@ -46,7 +46,19 @@ from typing import Any, Iterable
 
 from .config import ASSETS, BOTTLES, HEIST_ROLES, HEIST_TARGETS, \
     JOB_LADDER, PROPERTIES
+from .fun import (FUN_COMMAND_INTENTS, ArenaFunEngine,
+                  daily_delight_packet, grade_minigame,
+                  minigame_card, streak_celebration,
+                  streak_progress)
+from .fun_deeper import (DEEPER_COMMAND_INTENTS, CoopQuest,
+                         font_specimen, generate_coop_quest,
+                         generate_duel, generate_season)
 from .menus import COMMAND_INTENTS, MENUS
+
+#: Wave 36/37 fun intents join the catalog (integrator wiring):
+#: 43 living-world + 6 fun + 4 deeper = 53 dispatched intents.
+ALL_INTENTS = tuple(COMMAND_INTENTS) + tuple(FUN_COMMAND_INTENTS) \
+    + tuple(DEEPER_COMMAND_INTENTS)
 
 __all__ = [
     "catalog_entries", "resolve_command", "parse_command_text",
@@ -58,7 +70,8 @@ _ADMIN = {"arena_config"}
 _READ_ONLY = {
     "arena_wallet", "arena_jobs", "arena_markets",
     "arena_portfolio", "arena_season", "arena_offices",
-    "arena_tax",
+    "arena_tax", "arena_streak", "arena_theme", "arena_fonts",
+    "arena_season_arc",
 }
 # menu-opening intents (also mutating: they set the menu session)
 _MENU_FOR = {
@@ -84,9 +97,9 @@ def _arity(args: str) -> tuple[int, int | None]:
 
 
 def catalog_entries() -> list[dict[str, Any]]:
-    """All 43 intents as integrator-ready catalog data."""
+    """All 53 intents as integrator-ready catalog data."""
     entries = []
-    for intent in COMMAND_INTENTS:
+    for intent in ALL_INTENTS:
         name = intent["name"]
         verb = _verb(name)
         entries.append({
@@ -206,7 +219,7 @@ def dispatch(arena: Any, tenant: str, member: str,
              command: str, args: Iterable[Any] = (), *,
              role: str = "member", now: float | None = None,
              op_id: str = "", rng: Any = None) -> dict[str, Any]:
-    """Execute one of the 43 arena commands against the engine."""
+    """Execute one of the 53 arena commands against the engine."""
     entry = resolve_command(command)
     if entry is None:
         return {"ok": False, "command": str(command),
@@ -269,6 +282,8 @@ def _reply(entry: dict[str, Any] | None,
            result: dict[str, Any]) -> str:
     if result.get("numbered"):
         return str(result["numbered"])
+    if result.get("reply_text"):
+        return str(result["reply_text"])
     if not result.get("ok"):
         reason = str(result.get("reason") or "refused")
         detail = result.get("detail")
@@ -351,7 +366,7 @@ def _reply(entry: dict[str, Any] | None,
     return "\n".join(lines)
 
 
-# ── handlers (one per intent; HANDLERS proves 43/43) ───────────
+# ── handlers (one per intent; HANDLERS proves 53/53) ───────────
 
 def _menu(menu_id: str):
     def handler(arena, tenant, member, argv, **kw):
@@ -815,6 +830,195 @@ def _config(arena, tenant, member, argv, **kw):
                            now=kw["now"], op_id=kw["op_id"])
 
 
+# ── fun / deeper handlers (wave 36/37 intents, integrator-wired) ──
+# Fun state is tenant-sealed module state: one ArenaFunEngine
+# (novelty memory per tenant+member), live mini-games and co-op
+# quests keyed by tenant first.  Rewards stay capped specs; the
+# arena ledger pays, this layer never moves money.
+
+_FUN = ArenaFunEngine()
+_LIVE_GAMES: dict[tuple[str, str, str], Any] = {}
+_LIVE_COOP: dict[str, CoopQuest] = {}
+
+
+def _fun_day(kw):
+    import datetime as _dt
+    now = kw.get("now")
+    if now:
+        return _dt.datetime.fromtimestamp(
+            float(now), _dt.timezone.utc).date()
+    return _dt.date.today()
+
+
+def _arena_streak(arena, tenant, member, kw):
+    try:
+        wallet = arena.wallet(tenant, member, now=kw["now"])
+        return int(wallet.get("streak") or 0)
+    except Exception:  # noqa: BLE001 - fun never breaks on wallet
+        return 0
+
+
+def _fun_home(arena, tenant, member, argv, **kw):
+    day = _fun_day(kw)
+    packet = daily_delight_packet(
+        tenant, member, day=day, engine=_FUN,
+        streak=_arena_streak(arena, tenant, member, kw))
+    game = packet["minigames"][0]
+    event = packet["fun_event"]
+    return {"ok": True, "packet": packet,
+            "reply_text": (
+                f"🎉 {event['announcement']}\n"
+                f"🎮 {game['title']}: {game['prompt']}\n"
+                + "\n".join(f"{i + 1}. {c}" for i, c in
+                             enumerate(game["choices"]))
+                + f"\nAnswer: /arena_minigame_answer "
+                  f"{game['id']} <n>")}
+
+
+def _fun_minigame(arena, tenant, member, argv, **kw):
+    day = _fun_day(kw)
+    kind = argv[0].lower() if argv else None
+    try:
+        game = _FUN.minigame(tenant, member, day=day, kind=kind,
+                             streak=_arena_streak(
+                                 arena, tenant, member, kw))
+    except ValueError as exc:
+        return {"ok": False, "reason": "unknown_kind",
+                "detail": str(exc)}
+    _LIVE_GAMES[(tenant, member, game.id)] = game
+    while len(_LIVE_GAMES) > 512:
+        _LIVE_GAMES.pop(next(iter(_LIVE_GAMES)))
+    card = minigame_card(game, day=day)
+    return {"ok": True, "game": game.to_public_dict(),
+            "card": card,
+            "reply_text": (
+                f"🎮 {game.title}\n{game.prompt}\n"
+                + "\n".join(f"{i + 1}. {c}" for i, c in
+                             enumerate(game.choices))
+                + f"\n💡 {game.hint}\nAnswer: "
+                  f"/arena_minigame_answer {game.id} <n>")}
+
+
+def _fun_answer(arena, tenant, member, argv, **kw):
+    if len(argv) < 2:
+        return _usage_error(kw["entry"], "<game> <answer>")
+    game = _LIVE_GAMES.get((tenant, member, argv[0]))
+    if game is None:
+        return {"ok": False, "reason": "unknown_game",
+                "detail": "no live game with that id for this "
+                          "member in this tenant; /arena_minigame "
+                          "deals a fresh one"}
+    grade = grade_minigame(game, " ".join(argv[1:]))
+    return {"ok": True, "correct": grade.correct,
+            "grade": grade.to_dict(),
+            "reply_text": (
+                f"✅ {grade.verdict} (+{grade.score})"
+                if grade.correct else
+                f"💡 {grade.verdict} Answer: {grade.expected}")}
+
+
+def _fun_streak(arena, tenant, member, argv, **kw):
+    streak = _arena_streak(arena, tenant, member, kw)
+    celebration = streak_celebration(
+        streak, member=member, tenant=tenant, day=_fun_day(kw),
+        daily=True)
+    return {"ok": True, "streak": streak,
+            "progress": streak_progress(streak),
+            "celebration": (celebration.to_dict()
+                            if celebration else None),
+            "reply_text": (celebration.message if celebration
+                           else f"🔥 streak {streak}")}
+
+
+def _fun_theme(arena, tenant, member, argv, **kw):
+    day = _fun_day(kw)
+    packet = _FUN.menu("home", tenant, day=day)
+    return {"ok": True, "theme": packet.get("theme"),
+            "menu": packet,
+            "reply_text": packet.get("numbered")
+            or packet.get("text") or "🎨 theme rotation"}
+
+
+def _fun_event(arena, tenant, member, argv, **kw):
+    event = _FUN.fun_event(tenant, day=_fun_day(kw))
+    return {"ok": True, "event": event.to_dict(),
+            "reply_text": f"🎉 {event.announcement}"}
+
+
+def _fun_season_arc(arena, tenant, member, argv, **kw):
+    days = 7
+    if argv:
+        try:
+            days = int(argv[0])
+        except ValueError:
+            return _usage_error(kw["entry"], "[days]")
+    season = generate_season(tenant, start=_fun_day(kw),
+                             days=days)
+    lines = [f"🏆 {season.title} ({len(season.days)} days, "
+             f"pool {season.prize_pool_coins} coins)"]
+    lines += [f"{d.day} · {d.shape} · {d.theme} · "
+              f"{d.event_name}" for d in season.days]
+    return {"ok": True, "season": season.to_dict(),
+            "reply_text": "\n".join(lines)}
+
+
+def _fun_coop(arena, tenant, member, argv, **kw):
+    quest = _LIVE_COOP.get(tenant)
+    if quest is None or quest.complete:
+        others = [a for a in argv if a != member]
+        roster = [member] + others
+        if len(roster) < 2:
+            return {"ok": False, "reason": "needs_members",
+                    "detail": "name at least one other member: "
+                              "/arena_coop <member> [member...]"}
+        try:
+            quest = generate_coop_quest(tenant, roster,
+                                        day=_fun_day(kw))
+        except ValueError as exc:
+            return {"ok": False, "reason": "bad_roster",
+                    "detail": str(exc)}
+        _LIVE_COOP[tenant] = quest
+    clue = quest.clue_for(member)
+    public = quest.public_dict()
+    text = f"🧩 {quest.title} — {quest.goal}"
+    if clue.get("ok"):
+        game = clue["game"]
+        text += (f"\nYour clue ({clue['role']}): "
+                 f"{game['prompt']}\n"
+                 + "\n".join(f"{i + 1}. {c}" for i, c in
+                              enumerate(game["choices"])))
+    return {"ok": True, "quest": public, "clue": clue,
+            "reply_text": text}
+
+
+def _fun_duel(arena, tenant, member, argv, **kw):
+    roster = [member] + [a for a in argv if a != member]
+    if len(roster) < 2:
+        return {"ok": False, "reason": "needs_members",
+                "detail": "name an opponent: /arena_duel <member>"}
+    duel = generate_duel(tenant, roster, day=_fun_day(kw))
+    lines = [f"⚔️ Duel at the {duel['arena']}"]
+    lines += [f"{p['a']} vs {p['b']} ({p['game_kind']})"
+              for p in duel["pairs"]]
+    if duel["bye"]:
+        lines.append(f"Bye: {duel['bye']}")
+    return {"ok": True, "duel": duel,
+            "reply_text": "\n".join(lines)}
+
+
+def _fun_fonts(arena, tenant, member, argv, **kw):
+    text = " ".join(argv) or "The Arena"
+    specimen = font_specimen(tenant, text, day=_fun_day(kw))
+    lines = [f"🎨 Font specimen: {text}"]
+    lines += [f"{s['styled']}  ({s['font']}, "
+              f"{s['readability']:.2f})"
+              for s in specimen["specimens"][:4]]
+    lines.append(f"Plain: {text}")
+    return {"ok": True, "specimen": specimen,
+            "reply_text": "\n".join(lines)}
+
+
+
 HANDLERS: dict[str, Any] = {
     "arena_home": _menu("home"),
     "arena_checkin": _simple("checkin"),
@@ -861,11 +1065,21 @@ HANDLERS: dict[str, Any] = {
     "arena_monopoly_roll": _monopoly_roll,
     "arena_monopoly_buy": _monopoly_buy,
     "arena_config": _config,
+    "arena_fun": _fun_home,
+    "arena_minigame": _fun_minigame,
+    "arena_minigame_answer": _fun_answer,
+    "arena_streak": _fun_streak,
+    "arena_theme": _fun_theme,
+    "arena_fun_event": _fun_event,
+    "arena_season_arc": _fun_season_arc,
+    "arena_coop": _fun_coop,
+    "arena_duel": _fun_duel,
+    "arena_fonts": _fun_fonts,
 }
 
 # import-time proof: every declared intent has a handler, and no
-# handler exists without a declared intent (43/43, both ways)
-assert set(HANDLERS) == {c["name"] for c in COMMAND_INTENTS}, \
+# handler exists without a declared intent (53/53, both ways)
+assert set(HANDLERS) == {c["name"] for c in ALL_INTENTS}, \
     "arena command handlers must cover COMMAND_INTENTS exactly"
 assert all(a.command in HANDLERS
            for menu in MENUS.values() for a in menu["actions"]), \

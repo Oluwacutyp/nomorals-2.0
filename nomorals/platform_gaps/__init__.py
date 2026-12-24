@@ -41,6 +41,14 @@ presence/status, history/search) wired code-side over fake-able
 transports and kept honestly ``partial`` -- each row names the
 leg code alone cannot close.
 
+Wave 37 adds ``deeper_partial``: the next ten department-less
+partial rows (sticker maker, view-once receive, broadcast lists,
+voice transcription; gifts, boosts, TTL media, translation;
+voice transcription, new-member welcome), same honest-partial
+law, tenant-sealed ledgers/guards, and registers both wave-36
+and wave-37 rows in the transport-seams ``GAP_WIRING`` pool with
+bridge-verb translation for the new ``wa.*`` verbs.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -91,6 +99,15 @@ from .next_partial import (NEXT_FEATURES, NEXT_WIRING,
                            parse_star_transaction,
                            parse_sticker_items,
                            parse_successful_payment, presence_payload)
+from .deeper_partial import (DEEPER_FEATURES, DEEPER_WIRING,
+                             DeeperServices, DiscordDeeperService,
+                             TelegramDeeperService,
+                             WhatsAppDeeperService,
+                             build_deeper_services,
+                             parse_available_gift, parse_chat_boost,
+                             parse_received_gift,
+                             parse_voice_message,
+                             validate_sticker_pack, welcome_copy)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

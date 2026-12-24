@@ -28,7 +28,7 @@ Wave 27 closes the declared-but-unwired gaps arena-side:
 
 Wave 28 binds both seams into the boot path: ``.binding``
 registers the tick tool body (known-tenant enumeration,
-persisted fairness, ledger notify), routes the 43 primaries +
+persisted fairness, ledger notify), routes the 53 primaries +
 ``/arena <living-verb>`` + menu replies with tenant/member/
 role/message-id exactly-once, and preserves the PvP/content
 ``/arena`` verbs untouched.

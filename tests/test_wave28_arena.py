@@ -1,4 +1,4 @@
-"""Wave 28 arena binding: boot tick + 43 primaries routed.
+"""Wave 28 arena binding: boot tick + 53 primaries routed.
 
 Fake scheduler/transport/ledger only; isolated tmp stores.
 """
@@ -72,11 +72,11 @@ class RecordingTransport:
         return f"sent-{len(self.sent)}"
 
 
-# ── catalog routing: control / WA / parity agree on the 43 ─────
+# ── catalog routing: control / WA / parity agree on the 53 ─────
 
-def test_43_primaries_everywhere():
+def test_53_primaries_everywhere():
     catalog = [e["name"] for e in catalog_entries()]
-    assert len(catalog) == 43
+    assert len(catalog) == 53
     assert list(ARENA_KINDS) == catalog
     assert list(control.ARENA_COMMANDS) == catalog
     assert list(wa_routes.ARENA_WA_COMMANDS) == catalog
@@ -163,7 +163,7 @@ def test_wa_routes_for_arena():
                                     chat_kind="group")
     assert text["render"] == "text" and text["route"]
     cells = wa_routes.arena_wa_cells()
-    assert len(cells) == 43 * len(wa_routes.WA_ROUTES)
+    assert len(cells) == 53 * len(wa_routes.WA_ROUTES)
     for cell in cells:
         if cell["verdict"] != "works":
             assert cell["remedy"].strip(), cell

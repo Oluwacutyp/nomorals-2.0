@@ -137,8 +137,14 @@ def test_entry_shims_declare_surface():
     import nomorals.__main__ as entry
     from nomorals import version
 
-    assert entry.__all__ == ["main"]
+    # Entry shim grew the department surface (DEPARTMENT/SCHEMA/
+    # health/metrics/qa_self_check) alongside main.
+    assert entry.__all__ == ["DEPARTMENT", "SCHEMA", "health",
+                             "main", "metrics", "qa_self_check"]
     assert version.__all__ == ["__version__", "version_info",
                                "version_tuple", "parse_version",
-                               "VersionInfo"]  # wave-13 surface
+                               "VersionInfo", "DEPARTMENT", "SCHEMA",
+                               "compare_versions", "satisfies",
+                               "format_version", "metrics", "health",
+                               "qa_self_check", "main"]
     assert str(version.version_info) == version.__version__

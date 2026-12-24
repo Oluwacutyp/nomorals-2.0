@@ -1355,7 +1355,8 @@ class ActiveSystems:
 
         ``max_turns`` bounds how many turns this cycle runs
         (default: the ``agency_core_shift_turns`` knob, 22;
-        ``0`` = unlimited). An unlimited cycle still finishes: a
+        ``0`` = unlimited, negative = zero turns — the shared-
+        allowance remainder when the core cycle spent it all). a
         system whose turn was not useful is exhausted for this
         cycle, so the cycle ends when no runnable system is left
         un-exhausted — genuinely useful work is never capped.

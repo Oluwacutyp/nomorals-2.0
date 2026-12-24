@@ -4,7 +4,7 @@ Wave 28 (builder A).  Wave 27 built everything arena-side and
 named the two integrator bindings left: (1) bind the
 ``__arena_tick__`` scheduler tool to ``run_tick_batch`` over the
 known tenants with persisted fairness + ledger-delivered notify,
-and call ``ensure_arena_tick_jobs`` at boot; (2) route the 43
+and call ``ensure_arena_tick_jobs`` at boot; (2) route the 53
 catalog primaries through control/WA/parity dispatching
 ``commands.dispatch`` with tenant/member/role/message-id, menu
 replies included, reply + notify exactly once, existing
@@ -15,7 +15,7 @@ exactly two call sites (see docs/WAVE28_ARENA.md):
 * boot: ``ensure_arena_tick_jobs_at_boot(context)`` beside the
   other ``ensure_*_jobs(self._scheduler)`` calls;
 * dispatch: ``handle_arena_command(kind, tail, ctx)`` for the
-  43 primaries + ``/arena <living-verb>``, returning ``None``
+  53 primaries + ``/arena <living-verb>``, returning ``None``
   for preserved PvP/content verbs so the existing handler runs
   untouched, plus ``handle_arena_menu_text(text, ctx)`` for
   button payloads / bare-number menu replies.
@@ -48,7 +48,7 @@ Laws:
   schedule|topic|builds|stats|interval``) are NOT living-world
   verbs: classification returns ``None`` and the existing
   handler owns them, byte for byte.  Living verbs are exactly
-  the 43 catalog verbs (plus ``menu``/``clock`` read aliases
+  the 53 catalog verbs (plus ``menu``/``clock`` read aliases
   wave 26 declared); no verb is claimed by both.
 * **Fair tick.** Known tenants come from the arena's own state
   directory (tenant-stamped files, stem-decode fallback);
@@ -115,7 +115,7 @@ __all__ = [
     "DEFAULT_TICK_BUDGET",
 ]
 
-#: The 43 catalog primaries, in catalog order.  Pinned against
+#: The 53 catalog primaries, in catalog order.  Pinned against
 #: ``commands.catalog_entries()`` at import: a new intent that
 #: is not routed here (or a routed kind with no intent) fails
 #: loudly at boot, not silently in a group.
@@ -123,7 +123,7 @@ ARENA_KINDS: tuple[str, ...] = tuple(
     e["name"] for e in catalog_entries())
 ARENA_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in catalog_entries())
-assert len(ARENA_KINDS) == 43, ARENA_KINDS
+assert len(ARENA_KINDS) == 53, ARENA_KINDS
 
 #: Wave-30: the 58 wave-29 department primaries (quests/
 #: careers, land, combat, justice/vaults, markets/casino,

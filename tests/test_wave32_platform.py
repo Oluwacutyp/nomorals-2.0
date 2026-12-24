@@ -597,7 +597,7 @@ def test_gap_wiring_covers_wave32_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert UPGRADED <= set(wiring)
     # 24 wave-26/27 + 21 wave-32 + 11 wave-33
-    assert len(GAP_WIRING) == 66  # +10 wave-35 implemented
+    assert len(GAP_WIRING) == 86  # +10 wave-36 +10 wave-37  # +10 wave-35 implemented
     for fid in UPGRADED:
         assert wiring[fid].status == "partial"
         assert wiring[fid].live_owed

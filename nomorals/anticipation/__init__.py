@@ -31,6 +31,9 @@ from .self_evolution import (ChangeGateVerdict, CurriculumCase,
                              generate_curriculum, simulate_rollback,
                              teach_generated,
                              weaknesses_from_foresight)
+from .evolution_loop import (EvolutionLoop, JournalEntry,
+                             bind_evolution_loop,
+                             propose_teaching_change)
 from .scenarios import (COUNTERFACTUALS, DIMENSIONS, MECHANISMS,
                         Mechanism, Scenario, adversarial_variants,
                         counterfactuals, enumerate_scenarios)
@@ -53,6 +56,9 @@ __all__ = [
     "canary_plan", "curriculum_cycle", "evaluate_change",
     "evaluate_generated", "generate_curriculum", "simulate_rollback",
     "teach_generated", "weaknesses_from_foresight",
+    # wave 37 evolution-loop wiring
+    "EvolutionLoop", "JournalEntry", "bind_evolution_loop",
+    "propose_teaching_change",
 ]
 
 
@@ -95,6 +101,12 @@ class AnticipationDepartment:
     def simulate_rollback(self, change: SelfProposedChange,
                           state: Any, **kw: Any) -> RollbackSimulation:
         return simulate_rollback(change, state, **kw)
+
+    # -- evolution loop (wave 37): gate-before-apply wiring --
+    def evolution_loop(self, state=None, **kw):
+        """Bind the wired loop over ``state`` (velocity reporter
+        injected by the integrator; see evolution_loop)."""
+        return bind_evolution_loop(state, engine=self.engine, **kw)
 
     # -- idle scheduling (wave 19): labelled, preemptible farm work --
     def idle_schedule(self, **kw: Any) -> list[IdleScheduleSpec]:

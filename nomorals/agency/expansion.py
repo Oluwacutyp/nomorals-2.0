@@ -315,7 +315,8 @@ class ExpansionSystems:
         stand-down for systems without work. ``max_turns`` bounds
         how many turns this cycle runs (default: the
         ``agency_expansion_shift_turns`` knob, 0 = unlimited —
-        expansion is no longer starved by the core cycle). An
+        expansion is no longer starved by the core cycle;
+        negative = zero turns, the shared-allowance remainder). An
         unlimited cycle finishes when every runnable system has
         had a non-useful turn. Systems that still have work after
         the cycle are counted in ``systems_with_work``.

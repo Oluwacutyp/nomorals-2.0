@@ -1362,11 +1362,12 @@ def public_menu_keyboard() -> list[list[str]]:
     the grid get a one-time ReplyKeyboardRemove from the menu flow.
 
     Button text is the command itself (``"/help"``) — tapping one sends
-    it as a message. 13 rows: 5 rows of named commands + 8 rows of the
-    32 public games (4 per row). Owner-only commands are never on the
-    menu. Built from ``PUBLIC_COMMANDS`` so the menu can never drift
-    from the grant table (the 32 games come from PUBLIC_GAME_COMMANDS;
-    the 19 named rows are the fixed BotFather order).
+    it as a message. 5 rows of named commands + one row per 4 public
+    games (PUBLIC_GAME_COMMANDS, currently 48 games / 12 rows).
+    Owner-only commands are never on the menu. Built from
+    ``PUBLIC_COMMANDS`` so the menu can never drift from the grant
+    table (the games come from PUBLIC_GAME_COMMANDS; the named rows
+    are the fixed BotFather order).
     """
     from .control import PUBLIC_GAME_COMMANDS
 

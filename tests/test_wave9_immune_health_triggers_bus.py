@@ -210,6 +210,11 @@ def test_triggers_parallel_message_evidence_isolation():
             condition={"pattern": "ping"}, action="notify",
             action_params={"title": "t",
                            "body": f"body-{n} {{{{chat}}}}"}))
+    # Warm the canonical wakeup-batch path once: first drive pays
+    # one-time scheduler/brain derivation (~1.5s cold, ~0.1s warm);
+    # this test pins parallel lanes, not cold-start cost.
+    engine.on_message("ping", "chat-x")
+    sent.clear()
     started = time.perf_counter()
     fired = engine.on_message("ping", "chat-x")
     elapsed = time.perf_counter() - started

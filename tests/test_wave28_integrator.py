@@ -39,7 +39,7 @@ class LiteralDispatchSetTests(unittest.TestCase):
         from nomorals.social.chat.wave26_commands import WAVE26_KINDS
 
         handled = _handled_kinds()
-        self.assertEqual(len(ARENA_KINDS), 43)
+        self.assertEqual(len(ARENA_KINDS), 53)
         self.assertEqual(len(WAVE26_KINDS), 19)
         self.assertEqual(
             [k for k in ARENA_KINDS if k not in handled], [])

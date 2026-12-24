@@ -212,7 +212,10 @@ class GamePlayerIdentityTests(_RuntimeCase):
         self.assertEqual(player.name, OWNER_NAME)
         self.assertEqual(player.key, f"whatsapp:{OWNER_JID}")
         reply = self.runtime._control_stats("", player=player)
-        self.assertIn(f"{OWNER_NAME}'s attributes", reply)
+        # The header name is script-styled by the design layer;
+        # its plain twin must carry the real name, never "unknown".
+        from nomorals.designux.typography import plain
+        self.assertIn(f"{OWNER_NAME}'s attributes", plain(reply))
         self.assertNotIn("unknown", reply)
 
     def test_lid_and_number_forms_are_one_player(self) -> None:
@@ -343,7 +346,12 @@ class ChatmodeTargetingTests(_RuntimeCase):
             chat=ChatRef(platform=platform, chat_id=chat_id,
                          kind=ChatKind.DM),
             incoming=True, text=text, sender="owner",
-            sender_id="424242", meta={"is_owner": True})
+            sender_id="424242",
+            # The adapter stamps self_chat on the owner's own
+            # WhatsApp chat; without it the parity funnel treats
+            # the surface as a mixed-audience DM and private-lanes
+            # the personal reply out of the self-chat.
+            meta={"is_owner": True, "self_chat": True})
 
     def test_target_by_phone_number_from_whatsapp(self) -> None:
         key = f"whatsapp:{OWNER_JID}"
@@ -425,6 +433,12 @@ class ProgressiveDisplayTests(unittest.TestCase):
 
         adapter._send_cmd = _cmd  # type: ignore[method-assign]
         adapter._progress = ProgressThrottler(min_interval_s=0)
+        # edit_progress queues onto the async LiveEditQueue first;
+        # stopping it exercises the documented synchronous fallback
+        # these assertions pin (bridge cmd shape, refusal->None,
+        # throttling). The queue itself is covered by live-edit
+        # suites.
+        adapter._live_edit.stop()
         return adapter, calls
 
     _CHAT = ChatRef(platform="whatsapp", chat_id=GROUP_JID,
@@ -481,8 +495,12 @@ class ProgressiveDisplayTests(unittest.TestCase):
         self.assertIn("other people's messages", wa.text_edit_scope)
         self.assertIn("Baileys", wa.text_edit_scope)
         self.assertTrue(for_platform("telegram-bot").supports_text_edit)
+        # Telegram userbot edits its own messages via MTProto; the
+        # missing piece is only the edit_progress seam (Bot API
+        # adapters have one) -- recorded by name, not as no-edit.
         tg = for_platform("telegram")
-        self.assertFalse(tg.supports_text_edit)
+        self.assertTrue(tg.supports_text_edit)
+        self.assertIn("MTProto", tg.text_edit_scope)
         self.assertIn("edit_progress", tg.text_edit_scope)
 
 

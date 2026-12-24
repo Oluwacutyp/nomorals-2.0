@@ -611,8 +611,12 @@ class _TenantStore:
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
         self._lock = threading.RLock()
 
-    def _empty(self) -> dict[str, Any]:  # pragma: no cover
-        raise NotImplementedError
+    def _empty(self) -> dict[str, Any]:
+        # Base shape; Justice overrides with its full section map.
+        # A real default (not a raise) so the base store is usable
+        # and no live path can hit NotImplementedError.
+        return {"version": 1, "tenant": "", "config": {},
+                "audit": [], "counters": {}}
 
     def _extra_config(self, section: str, key: str,
                       value: Any) -> Any:

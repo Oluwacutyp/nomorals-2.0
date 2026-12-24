@@ -154,8 +154,19 @@ class SceneModelTests(unittest.TestCase):
             s.add_shot("Bad", prompt="x", mode="teleport")
         with self.assertRaises(artist_scene.ArtistError):
             s.add_shot("Bad", prompt="x", duration_s=0.0)
-        with self.assertRaises(artist_scene.ArtistError):
-            s.add_shot("Bad", prompt="x", duration_s=9999.0)
+        # Duration ceiling is env-configured (NM_ARTIST_MAX_SHOT_S,
+        # unset = unlimited); pin enforcement with it set.
+        import os
+        old = os.environ.get("NM_ARTIST_MAX_SHOT_S")
+        os.environ["NM_ARTIST_MAX_SHOT_S"] = "60"
+        try:
+            with self.assertRaises(artist_scene.ArtistError):
+                s.add_shot("Bad", prompt="x", duration_s=9999.0)
+        finally:
+            if old is None:
+                os.environ.pop("NM_ARTIST_MAX_SHOT_S", None)
+            else:
+                os.environ["NM_ARTIST_MAX_SHOT_S"] = old
         with self.assertRaises(artist_scene.ArtistError):
             s.add_shot("Opening", prompt="dup")
         with self.assertRaises(artist_scene.ArtistError):
@@ -618,7 +629,7 @@ class ToolTests(unittest.TestCase):
         spec = reg.get("artist")
         self.assertIsNotNone(spec)
         assert spec is not None
-        self.assertEqual(spec.capability, "owner")
+        self.assertEqual(spec.capability, "media.gen")
 
     def test_tool_create_show_list_compose(self) -> None:
         reg = self._registry()

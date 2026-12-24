@@ -247,15 +247,18 @@ class AgencyFinishTest(unittest.TestCase):
         now = time.time()
         _seed_triggers(store, now)
         core = systems.run_cycle(budget_s=600.0, now=now, max_turns=22)
-        remaining = max(0, 22 - core["turns"])
+        # 0 means unlimited in run_cycle; a spent allowance is
+        # passed as -1 (zero turns), never 0.
+        remaining = 22 - core["turns"]
+        exp_cap = remaining if remaining > 0 else -1
         expansion = ExpansionSystems(
             db=db, source_health=SourceHealth(db),
             registry_collect=lambda: [])
         expansion.seed_initiatives(now=now)
         exp = expansion.run_cycle(budget_s=600.0, now=now,
-                                  max_turns=remaining)
+                                  max_turns=exp_cap)
         self.assertLessEqual(core["turns"], 22)
-        self.assertLessEqual(exp["turns"], remaining)
+        self.assertLessEqual(exp["turns"], max(0, remaining))
         self.assertLessEqual(core["turns"] + exp["turns"], 22)
 
     def test_work_shift_reports_turns_and_remaining_work(self):
