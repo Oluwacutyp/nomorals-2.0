@@ -342,7 +342,11 @@ def test_baileys_bridge_carries_the_status_depth_verbs():
 
 def test_rebuilt_binaries_carry_the_verbs():
     for name in ("whatsapp-bridge-linux", "whatsapp-bridge.exe"):
-        data = (ROOT / "bridge" / "bin" / name).read_bytes()
+        _bin = ROOT / "bridge" / "bin" / name
+        if not _bin.is_file():
+            pytest.skip(f"bridge artifact {name} not provisioned "
+                        "(out of git since wave 63; bridge/fetch.sh)")
+        data = _bin.read_bytes()
         assert b"status_audience_set" in data, name
         assert b"status_viewers" in data, name
         assert b"a per-post status audience can't be set" in data, name

@@ -199,8 +199,10 @@ class TestFetchRegistry(unittest.TestCase):
         fake_hub = types.ModuleType("huggingface_hub")
         seen = {}
 
-        def fake_download(repo_id, revision="main", local_dir=""):
-            seen.update(repo_id=repo_id, local_dir=local_dir)
+        def fake_download(repo_id, revision="main", local_dir="",
+                          allow_patterns=None):
+            seen.update(repo_id=repo_id, local_dir=local_dir,
+                        allow_patterns=allow_patterns)
             os.makedirs(local_dir, exist_ok=True)
             return local_dir
 

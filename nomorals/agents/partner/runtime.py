@@ -218,7 +218,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             "put the code tree back to the pre-update version. You "
             "are running the state from before that update. The "
             "interrupted run is closed out and will not retry on its "
-            "own — run /update when you're ready.",
+            "own — say 'update' (or tap Update) when you're ready and Devon does the rest herself.",
         )
     if action == "rolled_back_state_only":
         return (
@@ -228,7 +228,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             "but the code tree could not be put back "
             f"({receipt.get('code_restore_error') or 'unknown error'})"
             " — the code may still be the interrupted update's. "
-            "Check the install before relying on it.",
+            "Say 'update' and Devon retries the code restore herself.",
         )
     if action == "rollback_failed":
         return (
@@ -238,8 +238,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             f"state ({receipt.get('error') or 'unknown error'}). "
             "Devon is booting on the possibly half-updated state — "
             "database and/or code from an update that never finished. "
-            "Check the install before trusting it; a manual snapshot "
-            "restore may be needed.",
+            "Say 'update' and Devon retries the recovery herself.",
         )
     if action == "pending_restore_applied":
         return (
@@ -271,8 +270,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             f"ran, and the restore still could not be applied "
             f"({receipt.get('error') or 'unknown error'}). "
             f"{state_line}"
-            "Check the install before trusting it; a manual "
-            "snapshot restore may be needed.",
+            "Say 'update' and Devon retries the recovery herself.",
         )
     if action == "pending_restore_discarded":
         # The marker's premise was provably gone (the running code
@@ -316,7 +314,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             "The rollback that update performed is complete in "
             "code; only its database half is unrecoverable. If the "
             "database misbehaves under the rolled-back code, "
-            "restore a snapshot manually.",
+            "say 'update' and Devon retries the recovery herself.",
         )
     if action == "restart_confirmed":
         return (
@@ -336,8 +334,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             f"{str(receipt.get('running_sha') or 'unreadable')[:12]}, "
             "not the version the update landed "
             f"({str(receipt.get('to_sha') or '?')[:12]}). The new "
-            "code may not be running — check the install before "
-            "trusting it, and run /update again when ready.",
+            "code may not be running — say 'update' and Devon re-runs the update herself.",
         )
     if action == "tree_restored":
         return (
@@ -349,7 +346,7 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             "(verified against the status the update recorded "
             "before pulling). The database was never touched — "
             "the update died before migrations — and your local "
-            "changes are untouched. Run /update when you're ready.",
+            "changes are untouched. Say 'update' when you're ready.",
         )
     if action == "tree_restore_failed":
         return (
@@ -358,8 +355,8 @@ def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
             "and the startup recovery could not restore the "
             f"working tree ({receipt.get('tree_restore') or receipt.get('error') or 'unknown error'}). "
             "The code on disk may be a half-written mix of the "
-            "old and new versions — check the install (git status "
-            "in the repo) before trusting it.",
+            "old and new versions — say 'update' and Devon retries "
+            "putting the tree back herself.",
         )
     # aborted (and any future close-out action): died before the
     # dangerous steps, so nothing was changed and nothing restored.
@@ -2936,6 +2933,46 @@ class PartnerRuntime(
                 return
         except Exception:  # noqa: BLE001 - intake never breaks chat
             _log.exception("secret intake consume failed")
+        # Wave 64 plain-word self-update + numbered actions.
+        # The owner says "update" (no slash, no paste commands)
+        # and Devon runs the whole pipeline herself: disk
+        # preflight, bridge backup, pull, restore, restart,
+        # verify, rollback on failure. "stop update" is the
+        # instant owner stop. A bare digit answers a numbered
+        # action list from a buttonless surface (SMS/local/web).
+        # Owner-only for update; numbered resolution only fires
+        # when this chat was just shown a numbered list.
+        try:
+            _plain = (message.text or "").strip().lower().rstrip(".!")
+            if message.incoming and _plain in (
+                    "stop update", "stop the update", "cancel update"):
+                if self._is_owner_sender(message):
+                    from ...os.update import request_update_stop
+
+                    request_update_stop()
+                    self.gateway.send(
+                        message.chat.platform, message.chat,
+                        "Stopping the update at the next safe step "
+                        "and rolling back — nothing half-applied.")
+                    return
+            elif message.incoming and _plain in (
+                    "update", "update yourself", "update devon",
+                    "pull", "pull update", "fix the bridge",
+                    "restore the bridge", "recover disk",
+                    "fix disk") and self._is_owner_sender(message):
+                message.text = ("/storage disk recover"
+                                if _plain in ("recover disk", "fix disk")
+                                else "/update")
+            elif message.incoming and _plain.isdigit():
+                from ...social.chat.numbered_actions import \
+                    resolve_numbered
+
+                _resolved = resolve_numbered(message.chat.key, _plain)
+                if _resolved:
+                    message.text = _resolved
+        except Exception as e:  # noqa: BLE001 - intake never dies
+            record_failure(
+                "runtime.PartnerRuntime._process_inner:plain_update", e)
         # Wave 46 device lane: the owner's "take control" and,
         # once armed, device sentences (play/browse/stop) are
         # claimed here — natural language, no command catalogue.
@@ -7411,6 +7448,19 @@ class PartnerRuntime(
         even if live delivery fails and is redelivered later. Never
         raises.
         """
+        # Exactly-once: the same recovery receipt never
+        # re-notifies across boots/surfaces (wave 64).
+        _rid = str(receipt.get("run_id") or "")
+        if _rid:
+            try:
+                from ...os.update import claim_owner_report
+
+                if not claim_owner_report(
+                        self.context.settings.home_path,
+                        "recovery:" + _rid):
+                    return
+            except Exception:  # noqa: BLE001 - report anyway
+                pass
         title, body = _update_recovery_notice(receipt)
         failed = receipt.get("action") in (
             "rollback_failed", "pending_restore_failed",
@@ -16819,6 +16869,20 @@ class PartnerRuntime(
             # carries the action as buttons (mission gate: Cancel per
             # live mission + View missions; lock refusal: Retry) — the
             # text stays the refusal, the buttons ride with it.
+            # Exactly-once owner report (wave 64): one run, one
+            # report — a duplicate trigger/surface for the same
+            # run_id stays silent instead of re-reporting.
+            _rep = result.get("update_report")
+            _run_id = str(getattr(_rep, "run_id", "") or "")
+            if _run_id:
+                try:
+                    from ...os.update import claim_owner_report
+
+                    if not claim_owner_report(
+                            self.context.settings.home_path, _run_id):
+                        return ""
+                except Exception:  # noqa: BLE001 - report anyway
+                    pass
             _buttons = result.get("buttons")
             if _buttons:
                 from ...social.chat.tgbot_buttons import actionable
@@ -16873,7 +16937,7 @@ class PartnerRuntime(
             return self._control_installed(command.tail or "", message)
 
         if kind == "doctor":
-            return self._control_doctor()
+            return self._control_doctor(command.tail or "")
 
         if kind == "registry":
             return self._control_registry(command.tail or "")

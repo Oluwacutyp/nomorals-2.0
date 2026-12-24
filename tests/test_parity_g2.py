@@ -348,7 +348,11 @@ def test_rebuilt_binaries_carry_the_verb():
     # the pin reads the strings only this build's state
     # machine carries: its state names and its refusal line.
     for name in ("whatsapp-bridge-linux", "whatsapp-bridge.exe"):
-        data = (ROOT / "bridge" / "bin" / name).read_bytes()
+        _bin = ROOT / "bridge" / "bin" / name
+        if not _bin.is_file():
+            pytest.skip(f"bridge artifact {name} not provisioned "
+                        "(out of git since wave 63; bridge/fetch.sh)")
+        data = _bin.read_bytes()
         assert b"approval_pending" in data, name
         assert b"that invite link has been revoked" in data, name
 

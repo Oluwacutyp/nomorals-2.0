@@ -992,6 +992,9 @@ MODULE_PINS: dict[str, int] = {
     # so the line would remain (the scan attributes one violation
     # per import statement).
     "nomorals.community.economy_jobs": 5,
+    # Wave 64: sparks_proof composes economy_jobs tick on fake legs
+    # for owner live-proof prep — registrar-level composition, L5.
+    "nomorals.community.sparks_proof": 5,
     # Slice 127: tools/devon_os is the brain tool surface over the
     # os control plane — "A thin surface over nomorals.os ... the
     # tool only routes arguments and shapes the reply" (its own

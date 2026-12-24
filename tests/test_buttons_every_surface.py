@@ -195,7 +195,7 @@ class DiscordDerivationTest(unittest.TestCase):
 
 
 class DegradeSurfacesTest(unittest.TestCase):
-    def test_web_and_local_render_authored_as_lines(self):
+    def test_web_and_local_render_authored_as_numbered(self):
         from nomorals.social.chat.local import LocalAdapter
         from nomorals.social.chat.web import WebAdapter
 
@@ -209,7 +209,14 @@ class DegradeSurfacesTest(unittest.TestCase):
         web.name = "web"
         chat = ChatRef(platform="web", chat_id="c1", kind=ChatKind.DM)
         web.send(chat, "Draft 3", buttons=buttons)
-        self.assertIn("/drafts post 3", web._parts[chat.key][0])
+        # Wave 64: numbered action, never copyable command text;
+        # replying "1" resolves to the command exactly once.
+        self.assertIn("1. ✅ Approve", web._parts[chat.key][0])
+        self.assertNotIn("/drafts post 3", web._parts[chat.key][0])
+        from nomorals.social.chat.numbered_actions import (
+            resolve_numbered)
+        self.assertEqual(resolve_numbered(chat.key, "1"),
+                         "/drafts post 3")
 
         out = io.StringIO()
         local = LocalAdapter.__new__(LocalAdapter)
@@ -218,9 +225,10 @@ class DegradeSurfacesTest(unittest.TestCase):
         local.stats = {"sent": 0, "send_errors": 0}
         local.name = "local"
         local.send(chat, "Draft 3", buttons=buttons)
-        self.assertIn("/drafts post 3", out.getvalue())
+        self.assertIn("1. ✅ Approve", out.getvalue())
+        self.assertNotIn("/drafts post 3", out.getvalue())
 
-    def test_sms_renders_authored_as_lines(self):
+    def test_sms_renders_authored_as_numbered(self):
         from nomorals.social.chat.sms import SMSAdapter
 
         sent = []
@@ -237,7 +245,9 @@ class DegradeSurfacesTest(unittest.TestCase):
             chat, "Draft 3",
             buttons=[[("✅ Approve", "drafts post 3")]])
         self.assertTrue(out.ok)
-        self.assertIn("/drafts post 3", "".join(sent))
+        # Wave 64: numbered, not copyable.
+        self.assertIn("1. ✅ Approve", "".join(sent))
+        self.assertNotIn("/drafts post 3", "".join(sent))
 
 
 if __name__ == "__main__":

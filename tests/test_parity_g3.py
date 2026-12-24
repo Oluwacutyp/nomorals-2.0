@@ -352,7 +352,11 @@ def test_rebuilt_binaries_carry_the_verbs():
     # switch-case names do not survive contiguously in a Go
     # binary (see the G2 suite's note).
     for name in ("whatsapp-bridge-linux", "whatsapp-bridge.exe"):
-        data = (ROOT / "bridge" / "bin" / name).read_bytes()
+        _bin = ROOT / "bridge" / "bin" / name
+        if not _bin.is_file():
+            pytest.skip(f"bridge artifact {name} not provisioned "
+                        "(out of git since wave 63; bridge/fetch.sh)")
+        data = _bin.read_bytes()
         assert b"a WhatsApp poll needs 2" in data, name
         assert b"that poll is not in bridge memory" in data, name
         assert b"WhatsApp profile photos must be" in data, name

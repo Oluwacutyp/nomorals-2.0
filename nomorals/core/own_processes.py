@@ -224,8 +224,8 @@ def _win_terminate(pid: int) -> None:
 
 
 def _wait_dead(pid: int, timeout: float) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if not pid_alive(pid):
             return True
         time.sleep(0.05)

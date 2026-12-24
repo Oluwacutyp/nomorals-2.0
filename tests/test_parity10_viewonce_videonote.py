@@ -104,7 +104,11 @@ def test_rebuilt_binaries_carry_the_forms():
     # The refusal strings are unique to this build's Go code
     # and survive in the binaries' strings (G4 precedent).
     for name in ("whatsapp-bridge-linux", "whatsapp-bridge.exe"):
-        data = (ROOT / "bridge" / "bin" / name).read_bytes()
+        _bin = ROOT / "bridge" / "bin" / name
+        if not _bin.is_file():
+            pytest.skip(f"bridge artifact {name} not provisioned "
+                        "(out of git since wave 63; bridge/fetch.sh)")
+        data = _bin.read_bytes()
         assert b"view-once applies to photos and videos only" in data, name
         assert b"a video note (ptv) needs a video file" in data, name
 

@@ -611,6 +611,89 @@ def _usage_error_keyboard(text: str, *, public_only: bool
     return rows or None
 
 
+
+# ── mined command mentions (wave 64) ────────────────────────────────────
+# Owner correction: a reply that says "run /daily" with no button
+# is a decorative command, not a fix. The curated patterns above
+# cover known screens; this generic fallback covers the long tail:
+# every concrete command a reply names (backticked, or after a
+# run/type/send/try verb) earns a real button that runs it, on
+# every surface whose derivation reaches here (Telegram bot,
+# WhatsApp, Discord). Placeholder usages (``/cmd <arg>``) never
+# mine — a button that can only earn a usage error is filler.
+# Secret-bearing kinds never mine (their argument is a credential
+# the owner types, never a callback payload).
+
+_MINING_EXCLUDED = frozenset({
+    "power", "keys", "provision", "connect", "login", "pair",
+    "secret", "token", "password",
+})
+
+
+def mined_command_buttons(text: str, *,
+                          public_only: bool = False) -> Keyboard | None:
+    """Buttons for concrete ``/command`` mentions in *text*."""
+    import re as _re
+
+    t = text or ""
+    if "/" not in t:
+        return None
+    try:
+        from .control import CONTROL_COMMANDS, PUBLIC_COMMANDS, \
+            parse_control
+    except Exception:  # noqa: BLE001 - derivation never breaks a send
+        return None
+    candidates: list[str] = []
+    # Backticked whole commands: `/storage disk cleanup`
+    for m in _re.finditer(r"`(/[^`\n]{2,60})`", t):
+        candidates.append(m.group(1).strip())
+    # Verb phrases: run /daily, send /menu … Bare kind only —
+    # the words after it in prose are prose ("run /daily first"
+    # must not mine "daily first"); delimited forms above carry
+    # their arguments explicitly.
+    for m in _re.finditer(
+            r"\b(?:run|type|send|try|tap|use)\s+"
+            r"(/[a-z][a-z0-9_]*)\b",
+            t, _re.I):
+        candidates.append(m.group(1).strip())
+    # Whole-line commands (the old copyable-command sections):
+    # a line that IS a command, optionally framed.
+    for m in _re.finditer(
+            r"(?m)^\s*[│|]?\s*(/[a-z][a-z0-9_]*"
+            r"(?:\s+[a-z0-9][a-z0-9_.\-]*){0,4})\s*$", t):
+        candidates.append(m.group(1).strip())
+    seen: set[str] = set()
+    buttons: list[Button] = []
+    for cand in candidates:
+        cand = cand.rstrip(".,;:!?…)")
+        if any(ch in cand for ch in "<>[]{}|…*"):
+            continue
+        words = cand[1:].split()
+        if not words:
+            continue
+        kind = words[0].lower()
+        if kind in _MINING_EXCLUDED or kind not in CONTROL_COMMANDS:
+            continue
+        if public_only and kind not in PUBLIC_COMMANDS:
+            continue
+        parsed = parse_control(cand)
+        if parsed is None or parsed.kind == "error":
+            continue
+        data = cand[1:]
+        if data in seen:
+            continue
+        seen.add(data)
+        label = "▶ " + data[:28]
+        btn = _personal_btn(label, data)
+        if btn is not None:
+            buttons.append(btn)
+        if len(buttons) >= 6:
+            break
+    if not buttons:
+        return None
+    return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
 def buttons_for_text(text: str) -> Keyboard | None:
     """The public face of :func:`_buttons_for_text_inner`: the same
     contextual keyboard, labels exactly as authored. Color rides
@@ -624,7 +707,8 @@ def buttons_for_text(text: str) -> Keyboard | None:
     usage_rows = _usage_error_keyboard(text, public_only=True)
     if usage_rows is not None:
         return usage_rows
-    return _buttons_for_text_inner(text)
+    return (_buttons_for_text_inner(text)
+            or mined_command_buttons(text, public_only=True))
 
 
 # ── personal bot (USER-ONLY) — contextual keyboards ─────────────────────
@@ -1332,7 +1416,9 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
         if rows:
             return rows
 
-    return None
+    # Wave 64: no curated strip — mine the concrete commands the
+    # reply itself names, so "run /x" text is never decorative.
+    return mined_command_buttons(text)
 
 
 # ── generic keyboard builders ─────────────────────────────────────────────

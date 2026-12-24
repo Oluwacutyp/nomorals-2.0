@@ -477,11 +477,17 @@ class SMSAdapter(ChatAdapter):
             buttons = owner_buttons_for(
                 text, origin_command, output_kind=output_kind,
                 output_meta=output_meta)
-        if buttons:
-            from .tgbot_buttons import append_action_lines
+            if not buttons:
+                from .tgbot_buttons import mined_command_buttons
 
-            text = append_action_lines(text, buttons,
-                                       platform="sms")
+                buttons = mined_command_buttons(text)
+        if buttons:
+            # No keyboard on SMS: numbered actions the owner
+            # answers with one digit (wave 64) — never copyable
+            # command text.
+            from .numbered_actions import render_numbered
+
+            text = render_numbered(text, buttons, chat.key)
         if self._twilio is None:
             self.stats["send_errors"] += 1
             return SendResult(ok=False, platform=self.name,

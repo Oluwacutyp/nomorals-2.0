@@ -39,6 +39,7 @@ def test_s1_resolver_failure_warns_once_per_identity(
     cls = mod.ACPServer if mod_name.endswith("acp") else mod.MCPServer
     srv = cls.__new__(cls)
     srv._principal_tls = SimpleNamespace()
+    srv._session_tls = SimpleNamespace(session=None)
     srv._principal_resolver = _boom_resolver
     srv._principal = "configured-principal"
     with caplog.at_level(logging.DEBUG):

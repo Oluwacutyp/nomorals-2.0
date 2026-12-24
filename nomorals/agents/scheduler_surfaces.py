@@ -248,7 +248,7 @@ def render_list(result: dict[str, Any], *, prefix: str = "/schedule") -> str:
     commands.append(list_command(prefix, page=1, per_page=0, state=state,
                                  filter_text=filt))
     commands.append(f"{prefix} health")
-    lines.append("├─ copyable commands ──")
+    lines.append("├─ actions ──")
     lines += [f"│ `{c}`" for c in commands]
     lines.append("╰──────────────────────")
     return "\n".join(lines)
@@ -273,7 +273,7 @@ def render_explain(data: dict[str, Any], *, prefix: str = "/schedule") -> str:
     commands = fixes + [f"{prefix} preview {job['name']} 5",
                         f"{prefix} runs {job['name']}",
                         f"{prefix} list"]
-    lines.append("├─ copyable commands ──")
+    lines.append("├─ actions ──")
     lines += [f"│ `{c}`" for c in dict.fromkeys(commands)]
     lines.append("╰──────────────────────")
     return "\n".join(lines)
@@ -286,7 +286,7 @@ def render_preview(data: dict[str, Any], *, prefix: str = "/schedule") -> str:
     lines += [f"│  {i}. {iso}" for i, iso in enumerate(data["next_iso"], 1)]
     if not data["next_iso"]:
         lines.append("│ (no future firings — exhausted one-shot?)")
-    lines.append("├─ copyable commands ──")
+    lines.append("├─ actions ──")
     lines.append(f"│ `{prefix} explain {job['name']}`")
     lines.append(f"│ `{prefix} list`")
     lines.append("╰──────────────────────")

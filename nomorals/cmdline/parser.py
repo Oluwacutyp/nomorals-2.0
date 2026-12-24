@@ -723,6 +723,15 @@ def _build_cmd_doctor_0(sub: Any, _shared: dict[str, Any]) -> None:
                         help="also run the live verifier (tokens, "
                              "binaries, bridges, network) — its failures "
                              "count toward the exit code")
+    doctor.add_argument("--sparks", action="store_true",
+                        help="sparks exactly-once live-proof prep: "
+                             "replay the group triple/DM double/"
+                             "pending aggregate/WhatsApp legs on "
+                             "fake transports (no live traffic), "
+                             "inspect the delivery-identity ledger "
+                             "read-only, one verdict; exit 1 if "
+                             "not clean (same check as /doctor "
+                             "sparks in chat)")
     doctor.add_argument("--json", action="store_true",
                         help="emit JSON instead of prose")
 

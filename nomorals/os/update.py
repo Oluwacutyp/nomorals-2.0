@@ -95,11 +95,14 @@ rollback, or quarantine a version.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -115,6 +118,8 @@ from .verify_install import verify_install
 from .verifiers import Verdict, gate_registry
 
 __all__ = [
+    "request_update_stop",
+    "claim_owner_report",
     "HealthCheckFn",
     "QuiesceFn",
     "UpdateReport",
@@ -148,6 +153,56 @@ PENDING_RESTORE_FILENAME = "pending-db-restore.json"
 #: :meth:`UpdateManager.consume_restart_intent`, which is how the NEW
 #: process — not the dying one — confirms the restart landed.
 RESTART_INTENT_FILENAME = "update-restart-intent.json"
+#: Exactly-once owner-report ledger (wave 64): a run_id whose
+#: report was already delivered to the owner never reports again,
+#: across restarts and duplicate triggers.
+OWNER_REPORT_LEDGER_FILENAME = "update-owner-reports.json"
+#: Bridge binaries backed up outside the repo around a pull
+#: (wave 64): since wave 63 they are untracked, so a pull that
+#: deletes the old tracked copies — or a tree restore — must
+#: never leave the host bridgeless.
+BRIDGE_BACKUP_DIRNAME = "update-bridge-backup"
+
+#: Owner instant-stop (wave 64): "stop update" sets this; the
+#: running update checks it at every step boundary and rolls
+#: back instead of proceeding. It cannot interrupt a git pull
+#: mid-write (that would half-apply the tree) — it stops the
+#: update at the first safe boundary after it.
+_STOP_REQUESTED = threading.Event()
+
+
+def request_update_stop() -> None:
+    """Owner sovereignty: ask a running self-update to stop."""
+    _STOP_REQUESTED.set()
+
+
+def claim_owner_report(home: str | os.PathLike[str], run_id: str) -> bool:
+    """True exactly once per run_id (durable ledger in *home*).
+
+    The caller that gets True delivers the owner report; every
+    later caller (duplicate trigger, boot replay, second
+    surface) gets False and stays silent."""
+    if not run_id:
+        return True
+    path = Path(home) / OWNER_REPORT_LEDGER_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) \
+            if path.is_file() else {}
+    except Exception:  # noqa: BLE001 - a torn ledger re-claims once
+        data = {}
+    claimed = data.get("claimed") if isinstance(data, dict) else None
+    if not isinstance(claimed, list):
+        claimed = []
+    if run_id in claimed:
+        return False
+    claimed.append(run_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"claimed": claimed[-200:]}),
+                        encoding="utf-8")
+    except Exception:  # noqa: BLE001 - ledger write is best-effort
+        pass
+    return True
 
 #: Steps at/after which a crash leaves the system in a state that must be
 #: rolled back (migrations may have partially applied).
@@ -175,6 +230,8 @@ class UpdateReport:
     #: boot ("" when it was not): the live database was locked by the
     #: running process, so the restore is pending, not failed.
     db_restore_deferred: str = ""
+    #: This run's id — the exactly-once owner-report key.
+    run_id: str = ""
 
     def record(self, name: str, ok: bool, detail: str = "") -> None:
         self.steps.append({"step": name, "ok": ok, "detail": detail})
@@ -191,6 +248,7 @@ class UpdateReport:
             "seconds": round(self.seconds, 3),
             "quarantined": self.quarantined,
             "db_restore_deferred": self.db_restore_deferred,
+            "run_id": self.run_id,
         }
 
     def render(self) -> str:
@@ -622,6 +680,7 @@ class UpdateManager:
         #: back never reaches the success path, and this flag keeps
         #: that true by construction).
         self._tx_wrote_pending_restore = False
+        self._bridge_backup_dir: Path | None = None
 
     # ── public ─────────────────────────────────────────────────────────────
 
@@ -824,6 +883,8 @@ class UpdateManager:
         started = time.time()
         report = UpdateReport()
         run_id = uuid.uuid4().hex[:12]
+        report.run_id = run_id
+        _STOP_REQUESTED.clear()
         self._journal({"run_id": run_id, "event": "start", "ts": time.time()})
 
         # Step 0: snapshot of the current tree sha (for post-pull checks).
@@ -1021,6 +1082,29 @@ class UpdateManager:
         # "died in the pull", not misread as "died before anything
         # changed"), and on failure restore the tree to exactly the
         # captured status before reporting.
+        # Step 1.5: bridge backup + owner stop check, before the
+        # tree is touched. A backup failure aborts here — pulling
+        # without it is how a host ends up bridgeless.
+        if pull:
+            b_ok, b_detail = self._backup_bridge_binaries(run_id)
+            report.record("bridge_backup", b_ok, b_detail)
+            if not b_ok:
+                report.error = b_detail
+                report.seconds = time.time() - started
+                self._journal({"run_id": run_id, "event": "aborted",
+                               "ts": time.time(), "error": report.error})
+                self._append_history(report)
+                return report
+            if self._stop_requested():
+                report.record("owner_stop", True,
+                              "owner stopped the update before the pull")
+                report.error = ("update stopped by the owner before "
+                                "anything was pulled")
+                report.seconds = time.time() - started
+                self._journal({"run_id": run_id, "event": "aborted",
+                               "ts": time.time(), "error": report.error})
+                self._append_history(report)
+                return report
         new_sha = ""
         if pull:
             pre_tracked, pre_untracked = self._status_paths()
@@ -1039,6 +1123,9 @@ class UpdateManager:
                     self._restore_tree_after_failed_pull(
                         previous_sha, pre_tracked, pre_untracked))
                 report.record("git_restore", restored, restore_detail)
+                _b_ok, _b_detail = self._restore_bridge_binaries(
+                    exact=True)
+                report.record("bridge_restore", _b_ok, _b_detail)
                 self._journal({"run_id": run_id, "event": "step",
                                "step": "git_restore", "ts": time.time(),
                                "ok": restored, "detail": restore_detail})
@@ -1052,14 +1139,16 @@ class UpdateManager:
                     report.error = (
                         f"git pull failed: {detail} The working tree "
                         f"could NOT be put back ({restore_detail}) — "
-                        "do not restart until it is fixed; "
-                        f"`git -C {self.repo_dir} status` shows what "
-                        "still differs from the pre-update state.")
+                        "do not restart yet; say 'update' and Devon "
+                        "retries the recovery itself, or tap Update.")
                 report.seconds = time.time() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
                 self._append_history(report)
                 return report
+            _b_ok, _b_detail = self._restore_bridge_binaries(
+                exact=False)
+            report.record("bridge_restore", _b_ok, _b_detail)
             new_sha = self._git_sha()
             self._tx_to_sha = new_sha
             report.to_sha = new_sha
@@ -1081,8 +1170,8 @@ class UpdateManager:
                     " (it failed a previous update) — refusing to apply it."
                     + (f" The pull was undone; the tree is back at"
                        f" {previous_sha[:12]}." if undone else
-                       f" Undo the pull with: git -C {self.repo_dir} reset"
-                       f" --hard {previous_sha[:12]}" if previous_sha else "")
+                       " Say 'update' and Devon retries the undo "
+                       "itself." if previous_sha else "")
                     + " Clear the quarantine explicitly to retry.")
                 report.seconds = time.time() - started
                 self._journal({"run_id": run_id, "event": "aborted",
@@ -1121,8 +1210,8 @@ class UpdateManager:
                     "refusing to run unverified code."
                     + (f" The pull was undone; the tree is back at"
                        f" {previous_sha[:12]}." if undone else
-                       f" Undo the pull with: git -C {self.repo_dir} "
-                       f"reset --hard {previous_sha[:12]}"))
+                       " Say 'update' and Devon retries the undo "
+                       "itself."))
                 report.seconds = time.time() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
@@ -1154,8 +1243,8 @@ class UpdateManager:
                     "to run a tree that is not the pulled commit."
                     + (f" The pull was undone; the tree is back at"
                        f" {previous_sha[:12]}." if undone else
-                       f" Undo the pull with: git -C {self.repo_dir} "
-                       f"reset --hard {previous_sha[:12]}"))
+                       " Say 'update' and Devon retries the undo "
+                       "itself."))
                 report.seconds = time.time() - started
                 self._journal({"run_id": run_id, "event": "aborted",
                                "ts": time.time(), "error": report.error})
@@ -1180,6 +1269,17 @@ class UpdateManager:
                            "ts": time.time(), "sha": new_sha, "noop": True})
             self._append_history(report)
             _log.info("update: already up to date at %s", new_sha[:12])
+            return report
+
+        if self._stop_requested():
+            report.record("owner_stop", True,
+                          "owner stopped the update after the pull; "
+                          "rolling back")
+            report = self._rollback(
+                report, started,
+                "update stopped by the owner after the pull",
+                run_id=run_id, quarantine_sha="")
+            self._append_history(report)
             return report
 
         # Step 3: migrations. The begin entry is journaled BEFORE the
@@ -1266,6 +1366,22 @@ class UpdateManager:
                                cleared.get("target_sha", ""),
                            "cleared_from_sha": cleared.get("from_sha", "")})
 
+        # Verify the version actually landed: HEAD must be the
+        # pulled commit before success is claimed.
+        if pull and new_sha:
+            head = self._git_sha()
+            v_ok = head == new_sha
+            report.record(
+                "version_verified", v_ok,
+                f"HEAD is {head[:12] or 'unreadable'}, pulled "
+                f"{new_sha[:12]}")
+            if not v_ok:
+                report = self._rollback(
+                    report, started,
+                    "landed version does not match the pulled commit",
+                    run_id=run_id, quarantine_sha=new_sha)
+                self._append_history(report)
+                return report
         report.ok = True
         report.seconds = time.time() - started
         self._journal({"run_id": run_id, "event": "complete",
@@ -2453,6 +2569,94 @@ class UpdateManager:
                            "still be running")
         return bool(ok), str(detail)
 
+
+    # ── bridge binaries around the pull (wave 64) ────────────────
+
+    def _bridge_bin_dir(self) -> Path:
+        return self.repo_dir / "bridge" / "bin"
+
+    def _backup_bridge_binaries(self, run_id: str) -> tuple[bool, str]:
+        """Copy bridge/bin/* outside the repo before the pull.
+
+        The binaries are untracked since wave 63; the pull that
+        lands that change deletes the tracked copies, and a tree
+        restore can delete untracked ones. The backup lives in
+        the snapshot home (never in the tree being rewritten),
+        with a sha256 manifest so restore can prove identity."""
+        src = self._bridge_bin_dir()
+        self._bridge_backup_dir = None
+        if not src.is_dir():
+            return True, "no bridge/bin on this host — nothing to back up"
+        files = [f for f in sorted(src.iterdir())
+                 if f.is_file() and not f.name.endswith(".tmp")]
+        if not files:
+            return True, "bridge/bin is empty — nothing to back up"
+        dest = (Path(self.snapshots.home) / BRIDGE_BACKUP_DIRNAME
+                / run_id)
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            manifest = {}
+            for f in files:
+                data = f.read_bytes()
+                (dest / f.name).write_bytes(data)
+                manifest[f.name] = hashlib.sha256(data).hexdigest()
+            (dest / "manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - backup failure aborts
+            return False, (f"could not back up bridge binaries: "
+                           f"{type(exc).__name__}: {exc}")
+        self._bridge_backup_dir = dest
+        return True, (f"backed up {len(files)} bridge file(s) to "
+                      f"{dest} before the pull")
+
+    def _restore_bridge_binaries(self, *, exact: bool) -> tuple[bool, str]:
+        """Put backed-up bridge binaries back after the pull.
+
+        ``exact=False`` (update landed): restore only files the
+        pull deleted — a newer binary the new tree provisioned
+        is never overwritten with the old one. ``exact=True``
+        (pull undone / rolled back): the code reverted, so the
+        binaries revert byte-for-byte with it."""
+        dest = getattr(self, "_bridge_backup_dir", None)
+        if dest is None or not Path(dest).is_dir():
+            return True, "no bridge backup this run — nothing to restore"
+        src = self._bridge_bin_dir()
+        restored: list[str] = []
+        try:
+            manifest = json.loads(
+                (Path(dest) / "manifest.json").read_text(
+                    encoding="utf-8"))
+            src.mkdir(parents=True, exist_ok=True)
+            for name, digest in manifest.items():
+                target = src / name
+                if target.is_file() and not exact:
+                    continue
+                data = (Path(dest) / name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != digest:
+                    return False, f"bridge backup {name} is corrupt"
+                if target.is_file() and \
+                        hashlib.sha256(target.read_bytes()).hexdigest() \
+                        == digest:
+                    continue
+                tmp = target.with_suffix(target.suffix + ".restore-tmp")
+                tmp.write_bytes(data)
+                try:
+                    shutil.copymode(Path(dest) / name, tmp)
+                except Exception:  # noqa: BLE001 - mode is cosmetic
+                    pass
+                os.replace(tmp, target)
+                restored.append(name)
+        except Exception as exc:  # noqa: BLE001 - named, never silent
+            return False, (f"bridge restore failed: "
+                           f"{type(exc).__name__}: {exc}")
+        if restored:
+            return True, ("restored bridge file(s) the pull removed: "
+                          + ", ".join(restored))
+        return True, "bridge binaries intact after the pull"
+
+    def _stop_requested(self) -> bool:
+        return _STOP_REQUESTED.is_set()
+
     def _git_pull(self) -> tuple[bool, str]:
         try:
             proc = subprocess.run(
@@ -2556,7 +2760,9 @@ class UpdateManager:
             report.record("git_restore", tree_ok, detail)
             if not tree_ok:
                 _log.error("TREE ROLLBACK FAILED: %s", detail)
-        report.rolled_back = state_ok and tree_ok
+        _b_ok, _b_detail = self._restore_bridge_binaries(exact=True)
+        report.record("bridge_restore", _b_ok, _b_detail)
+        report.rolled_back = state_ok and tree_ok and _b_ok
         # Quarantine names ONLY a version this update itself pulled:
         # never the version the tree was already at (that is the
         # running version — quarantining it was the EC2 incident).

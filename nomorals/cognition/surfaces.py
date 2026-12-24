@@ -662,7 +662,7 @@ def render_cognition_reply(result: dict[str, Any], *,
         if cmd not in seen and cmd != "/menu":
             seen.append(cmd)
     seen.append("/menu")
-    lines = [body, "", "├─ copyable commands ─────────────"]
+    lines = [body, "", "├─ actions ─────────────"]
     lines += [f"`{cmd}`" for cmd in seen]
     text = "\n".join(lines)
     if frame is not None:

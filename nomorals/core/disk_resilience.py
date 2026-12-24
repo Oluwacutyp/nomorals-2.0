@@ -1042,6 +1042,92 @@ def recovery_plan(diag: dict[str, Any], *,
                              "call)"]}
 
 
+
+def execute_recovery(diag: dict[str, Any], plan: dict[str, Any], *,
+                     runner: Callable[[list[str]],
+                                      tuple[int, str, str]] | None = None,
+                     remote_url: str = "") -> dict[str, Any]:
+    """Execute a recovery plan herself (wave 64).
+
+    The owner says "recover disk" / taps Recover and Devon does
+    it — no paste commands, no manual steps. Safe by
+    construction: stale tmp_pack leftovers are removed (git
+    never reuses them), a stale index.lock is removed only past
+    the grace age, a partial checkout's tracked changes are
+    STASHED (recoverable, never deleted) so the tree returns to
+    HEAD, and an untrusted object store gets the sparse sibling
+    re-clone executed beside the untouched old tree with state
+    carried by copy. Every step reports what it actually did."""
+    repo = Path(str(diag.get("repo") or "."))
+    run = runner or _git_runner(repo)
+    done: list[str] = []
+    errors: list[str] = []
+    for step in plan.get("steps") or []:
+        action = str(step.get("action") or "")
+        try:
+            if action == "remove_stale_tmp_pack":
+                for raw in step.get("paths") or []:
+                    Path(raw).unlink(missing_ok=True)
+                    done.append(f"removed stale {Path(raw).name}")
+            elif action == "check_index_lock":
+                lock = Path(str(step.get("path") or ""))
+                if lock.is_file() and \
+                        time.time() - lock.stat().st_mtime > 3600:
+                    lock.unlink()
+                    done.append("removed stale index.lock")
+                elif lock.is_file():
+                    errors.append("index.lock is fresh — a git "
+                                  "process may own it; left alone")
+            elif action == "restore_tree_then_retry":
+                rc, out, err = run(
+                    ["stash", "push", "--keep-index", "-m",
+                     "devon disk recovery: partial checkout"])
+                if rc == 0:
+                    rc2, _o, _e = run(["checkout", "--", "."])
+                    done.append(
+                        "stashed the partial checkout (recoverable "
+                        "in git stash) and restored the tree to HEAD"
+                        if rc2 == 0 else
+                        "stashed the partial checkout")
+                else:
+                    errors.append(f"stash failed: {(out + err)[:160]}")
+            elif action == "sparse_reclone_sibling":
+                url = remote_url
+                if not url:
+                    rc, out, _e = run(["remote", "get-url", "origin"])
+                    url = out.strip() if rc == 0 else ""
+                if not url:
+                    errors.append("no origin remote to re-clone from")
+                    continue
+                sibling_plan = sparse_clone_plan(
+                    url, (repo.parent
+                          / (repo.name + "-sparse")).resolve())
+                if Path(sibling_plan["dest"]).exists():
+                    done.append("sparse sibling already exists at "
+                                + sibling_plan["dest"])
+                    continue
+                for cmd in sibling_plan["commands"]:
+                    rc, out, err = run(cmd[1:] if cmd[:1] == ["git"]
+                                       else cmd)
+                    if rc != 0:
+                        errors.append(
+                            f"sparse re-clone step failed: "
+                            f"{(out + err)[:160]}")
+                        break
+                else:
+                    done.append("sparse re-clone landed at "
+                                + sibling_plan["dest"]
+                                + " (old tree untouched)")
+            elif action == "state_carry_over":
+                done.append("state stays in NM_HOME — nothing to "
+                            "move, nothing deleted")
+            elif action in ("none", "retry_update"):
+                done.append("tree is whole — update can resume")
+        except Exception as exc:  # noqa: BLE001 - step named, not fatal
+            errors.append(f"{action}: {type(exc).__name__}: {exc}")
+    return {"ok": not errors, "done": done, "errors": errors,
+            "route": plan.get("route"), "damage": plan.get("damage")}
+
 def main(argv: list[str] | None = None) -> int:
     """Standalone verdict: ``python -m nomorals.core.disk_resilience
     [home] [repo]`` — read-only."""

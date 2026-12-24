@@ -23,7 +23,50 @@ from ..emit import _emit
 
 
 
+def _sparks_live_ledger(settings: Any) -> Any:
+    """The real delivery-identity ledger, opened READ-ONLY.
+
+    Resolution mirrors economy_jobs: ``NM_NOTIFICATION_LEDGER_PATH``
+    first, else the main database.  A missing file/table is
+    ``None``/unavailable — inspection never creates or migrates
+    anything on the host."""
+    import sqlite3
+
+    from ...social.chat.notification_ledger import NotificationLedger
+
+    candidates = []
+    env_path = os.environ.get(
+        "NM_NOTIFICATION_LEDGER_PATH", "").strip()
+    if env_path:
+        candidates.append(env_path)
+    if getattr(settings, "db_path", None):
+        candidates.append(str(settings.db_path))
+    for path in candidates:
+        if path and os.path.isfile(path):
+            conn = sqlite3.connect(
+                f"file:{path}?mode=ro", uri=True, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            return NotificationLedger(conn)
+    return None
+
+
 def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
+    if getattr(args, "sparks", False):
+        # Wave 64 live-proof prep: fake legs only, isolated temp
+        # store/ledger, real ledger inspected read-only.  Runs
+        # alone so the verdict is one screenshot on the RDP and
+        # the exit code is the verdict.
+        from ...community.sparks_proof import (
+            render_sparks_proof, run_sparks_live_proof)
+
+        result = run_sparks_live_proof(
+            live_ledger=_sparks_live_ledger(settings))
+        if getattr(args, "json", False):
+            print(json.dumps({"sparks_proof": result},
+                             indent=2, default=str))
+        else:
+            print(render_sparks_proof(result))
+        return 0 if result["ok"] else 1
     if getattr(args, "build_native", False):
         from ... import native as _native
         ok, msg = _native.build()

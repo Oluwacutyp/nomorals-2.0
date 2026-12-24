@@ -4702,7 +4702,7 @@ class RuntimeReachMixin:
 
         Census #20: delegates to commitments.service (the one
         implementation chat / CLI / brain share); the reply is the
-        designed frame with copyable commands, wrapped with tappable
+        designed frame with actions, wrapped with tappable
         per-row buttons. The ledger → world-graph projection still
         runs inside the service (AA-12).
         """
@@ -6898,7 +6898,7 @@ class RuntimeReachMixin:
 
         Census #20: delegates to decisions.service (the one
         implementation chat / CLI / brain share); the reply is the
-        designed frame with copyable commands, wrapped with tappable
+        designed frame with actions, wrapped with tappable
         What-if buttons for open decisions with options. The what-if
         comparison runs through planning.counterfactual against the
         live world graph and never writes.
@@ -7130,7 +7130,7 @@ class RuntimeReachMixin:
                     for gen in info["generations"][-5:]:
                         lines.append(f"│   {gen['name']} "
                                      f"({gen['size']:,} bytes)")
-                lines.append("├─ copyable commands ─────────────")
+                lines.append("├─ actions ─────────────")
                 for cmd in ("/backup run", "/backup run local",
                             "/backup verify", "/backup verify local",
                             "/storage backups"):

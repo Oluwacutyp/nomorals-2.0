@@ -1128,6 +1128,111 @@ class NotificationLedger:
         except Exception:  # noqa: BLE001
             return 0
 
+    # -- read-only inspection (wave 64 live-proof prep) --
+    def _select(self, sql: str,
+                params: tuple = ()) -> list[dict[str, Any]]:
+        if self._conn is not None:
+            with self._lock:
+                rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+        if hasattr(self._db, "query"):
+            return [dict(r) for r in
+                    (self._db.query(sql, params) or [])]
+        cur = self._db.execute(sql, params)
+        return [dict(r) for r in cur.fetchall()]
+
+    def inspect_recent(
+            self, *, limit: int = 20,
+            classes: Iterable[str] | None = (
+                "sparks", "mining", "economy"),
+            now: float | None = None) -> dict[str, Any]:
+        """Sanitized, READ-ONLY delivery-identity inspection.
+
+        Wave 64: the owner verifying a live sparks tick needs to
+        see, in one screenshot, which delivery identities exist,
+        on which surface each landed, and that no identity was
+        delivered twice — without the inspection itself sending,
+        claiming, or even creating the ledger table (a doctor
+        that mutates what it diagnoses hides the truth), and
+        without leaking claim tokens, raw person/chat ids or
+        phone numbers into a screenshot.  Identities are short
+        hashes of ``(person_key, event_key)``; event tails are
+        phone-redacted and truncated.
+
+        Returns ``{available, rows, counts, pending}``; a missing
+        table is ``available=False`` (nothing has claimed yet),
+        never an error and never a created table."""
+        moment = self._clock() if now is None else float(now)
+        out: dict[str, Any] = {
+            "available": False, "rows": [], "counts": {},
+            "pending": 0, "duplicate_identities": 0}
+        try:
+            tables = {str(r.get("name") or "") for r in self._select(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN (?, ?)", (_TABLE, _PENDING_TABLE))}
+            if _TABLE not in tables:
+                return out
+            out["available"] = True
+            wanted = [str(c).strip().lower() for c in (classes or [])
+                      if str(c).strip()]
+            where, params = "", ()
+            if wanted:
+                where = ("WHERE notification_class IN ("
+                         + ",".join("?" * len(wanted)) + ")")
+                params = tuple(wanted)
+            counts: dict[str, int] = {}
+            for row in self._select(
+                    f"SELECT state, COUNT(*) AS n FROM {_TABLE} "
+                    f"{where} GROUP BY state", params):
+                counts[str(row.get("state") or "?")] = int(
+                    row.get("n") or 0)
+            out["counts"] = counts
+            dup = self._select(
+                f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM {_TABLE} "
+                f"{where} GROUP BY person_key, event_key "
+                "HAVING COUNT(*) > 1)", params)
+            out["duplicate_identities"] = int(
+                dup[0].get("n") or 0) if dup else 0
+            rows = []
+            for row in self._select(
+                    "SELECT person_key, event_key, "
+                    "notification_class, state, surface, chat_key, "
+                    f"attempts, delivered_at, updated_at FROM {_TABLE} "
+                    f"{where} ORDER BY updated_at DESC, event_key "
+                    "LIMIT ?", params + (max(1, int(limit)),)):
+                identity = hashlib.sha256(
+                    f"{row.get('person_key')}|"
+                    f"{row.get('event_key')}".encode()
+                ).hexdigest()[:10]
+                event = redact_phones(
+                    str(row.get("event_key") or ""))
+                rows.append({
+                    "identity": identity,
+                    "event": event[:72],
+                    "class": str(row.get("notification_class")
+                                 or ""),
+                    "state": str(row.get("state") or ""),
+                    "surface": str(row.get("surface") or ""),
+                    "attempts": int(row.get("attempts") or 0),
+                    "delivered_at": float(
+                        row.get("delivered_at") or 0),
+                    "updated_at": float(row.get("updated_at") or 0),
+                    "age_s": max(0.0, moment - float(
+                        row.get("updated_at") or moment)),
+                })
+            out["rows"] = rows
+            if _PENDING_TABLE in tables:
+                pend = self._select(
+                    f"SELECT COUNT(*) AS n FROM {_PENDING_TABLE} "
+                    "WHERE state='pending' AND expires_at >= ?",
+                    (moment,))
+                out["pending"] = int(
+                    pend[0].get("n") or 0) if pend else 0
+            return out
+        except Exception as exc:  # noqa: BLE001 - inspection reports
+            out["error"] = f"{type(exc).__name__}: {exc}"[:160]
+            return out
+
     def prune(self, *, now: float | None = None) -> int:
         """Drop rows past retention (fingerprint rows past expiry,
         event-id rows past :data:`RETENTION_SECONDS`)."""

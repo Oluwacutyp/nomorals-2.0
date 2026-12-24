@@ -108,9 +108,7 @@ class RuntimeScheduleMixin:
                         f"│ {mark} {ts} {r['seconds']}s "
                         f"[{r['trigger_source']}] "
                         f"{summarize_last_result({'last_result': r['result']}, with_mark=False)}")
-                lines += ["├─ copyable commands ──",
-                          f"│ `/schedule explain {ref}`",
-                          "│ `/schedule list`", "╰──────────────────────"]
+                lines += ["╰──────────────────────"]
                 return self._sched_actionable(
                     "\n".join(lines),
                     [[("🔎 Explain", f"schedule explain {ref[:30]}"),
@@ -340,10 +338,7 @@ class RuntimeScheduleMixin:
                     for row in result.get("caveats") or []:
                         lines.append(f"│ ℹ️ {row.get('task_id')}: "
                                      f"{row.get('note')}")
-                lines += ["├─ copyable commands ──",
-                          "│ `/schedule health`",
-                          "│ `/schedule list`",
-                          "╰──────────────────────"]
+                lines += ["╰──────────────────────"]
                 return self._sched_actionable(
                     "\n".join(lines),
                     [[("❤️ Health", "schedule health"),

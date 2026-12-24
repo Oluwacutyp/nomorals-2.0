@@ -1657,7 +1657,8 @@ class Scheduler:
             if str(meta.get("cooldown_on") or "attempt") == "attempt" \
                     and cooldown > 0:
                 self._write_meta(task_id, {"last_trigger_ts": time.time()})
-            started = time.time()
+            started_at = time.time()
+            started_mono = time.monotonic()
             self._mark_flight(task_id, True)
             try:
                 await self._run_guarded(action, parameters, timeout_s)
@@ -1667,9 +1668,9 @@ class Scheduler:
                 self._park(task_id, action, "event")
                 continue
             except JobAbandonedError as exc:
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
-                self._record_run(task_id, started, seconds, False,
+                self._record_run(task_id, started_at, seconds, False,
                                  f"abandoned: {str(exc)[:300]}", "event",
                                  status="abandoned")
                 self._emit("abandoned", {"task_id": task_id,
@@ -1678,9 +1679,9 @@ class Scheduler:
                 self._release_claim(task_id, token)
                 continue
             except Exception as exc:  # noqa: BLE001
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
-                self._record_run(task_id, started, seconds, False,
+                self._record_run(task_id, started_at, seconds, False,
                                  f"hook failed: {str(exc)[:300]}", "event")
                 fail_count = self._fail_count(row, meta) + 1
                 max_attempts = max(1, int(meta.get("max_attempts") or 1))
@@ -1719,7 +1720,7 @@ class Scheduler:
                                           "error": str(exc)[:300]})
                 self._release_claim(task_id, token)
                 continue
-            seconds = time.time() - started
+            seconds = time.monotonic() - started_mono
             self._mark_flight(task_id, False)
             meta_patch: dict[str, Any] = {}
             if str(meta.get("cooldown_on") or "attempt") == "success":
@@ -1729,7 +1730,7 @@ class Scheduler:
             if meta_patch:
                 self._write_meta(task_id, meta_patch)
             self._release_claim(task_id, token)
-            self._record_run(task_id, started, seconds, True,
+            self._record_run(task_id, started_at, seconds, True,
                              f"event {event_type}", "event")
 
             # Update trigger count
@@ -2141,14 +2142,15 @@ class Scheduler:
                     "running (force=True overrides)", "manual",
                     status="skipped")
                 return False
-        started = time.time()
+        started_at = time.time()
+        started_mono = time.monotonic()
         with self._flight_lock:
             self._in_flight.add(task_id)
         try:
             await self._run_guarded(action, parameters, timeout_s)
         except JobAbandonedError as exc:
-            seconds = time.time() - started
-            self._record_run(task_id, started, seconds, False,
+            seconds = time.monotonic() - started_mono
+            self._record_run(task_id, started_at, seconds, False,
                              f"abandoned: {str(exc)[:300]}", "manual",
                              status="abandoned")
             self._emit("abandoned", {"task_id": task_id, "action": action,
@@ -2156,8 +2158,8 @@ class Scheduler:
                                      "error": str(exc)[:300]})
             return False
         except Exception as exc:  # noqa: BLE001
-            seconds = time.time() - started
-            self._record_run(task_id, started, seconds, False,
+            seconds = time.monotonic() - started_mono
+            self._record_run(task_id, started_at, seconds, False,
                              f"manual run failed: {str(exc)[:300]}",
                              "manual")
             self._emit("failed", {"task_id": task_id, "action": action,
@@ -2167,8 +2169,8 @@ class Scheduler:
             with self._flight_lock:
                 self._in_flight.discard(task_id)
             self._release_claim(task_id, token)
-        seconds = time.time() - started
-        self._record_run(task_id, started, seconds, True, "manual run",
+        seconds = time.monotonic() - started_mono
+        self._record_run(task_id, started_at, seconds, True, "manual run",
                          "manual")
         self._emit("fired", {"task_id": task_id, "action": action,
                              "seconds": round(seconds, 2), "manual": True})
@@ -3136,7 +3138,8 @@ class Scheduler:
         token = self._claim(task_id, ("pending",), concurrent=concurrent)
         if token is None:
             return False  # another instance owns this firing
-        started = time.time()
+        started_at = time.time()
+        started_mono = time.monotonic()
         self._mark_flight(task_id, True)
         try:
             try:
@@ -3148,23 +3151,23 @@ class Scheduler:
                 self._park(task_id, action)
                 return False
             except JobAbandonedError as exc:
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
                 self._cron_abandoned(row, meta, now, seconds, str(exc))
                 return True
             except Exception as exc:  # noqa: BLE001
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
                 self._cron_failed(row, meta, now, seconds, str(exc))
                 return True
-            seconds = time.time() - started
+            seconds = time.monotonic() - started_mono
             self._mark_flight(task_id, False)
             # success resets the failure streak
             if self._fail_count(row, meta):
                 self._write_meta(task_id, {"fail_count": 0})
             run_count = int(row.get("run_count") or 0) + 1
             next_run = self._advance_cron(row, meta, now, counted=True)
-            self._record_run(task_id, started, seconds, True,
+            self._record_run(task_id, started_at, seconds, True,
                              f"run {run_count}", "tick")
             self._emit("fired", {"task_id": task_id, "action": action,
                                  "seconds": round(seconds, 2),
@@ -3382,7 +3385,8 @@ class Scheduler:
         if token is None:
             return False
         self._overlap_recorded.discard((task_id, due_at))
-        started = time.time()
+        started_at = time.time()
+        started_mono = time.monotonic()
         self._mark_flight(task_id, True)
         try:
             try:
@@ -3394,17 +3398,17 @@ class Scheduler:
                 self._park(task_id, action)
                 return False
             except JobAbandonedError as exc:
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
                 self._reminder_abandoned(row, meta, now, seconds, str(exc))
                 return True
             except Exception as exc:  # noqa: BLE001
-                seconds = time.time() - started
+                seconds = time.monotonic() - started_mono
                 self._mark_flight(task_id, False)
                 self._reminder_failed(row, meta, now, seconds, str(exc),
                                       due_at)
                 return True
-            seconds = time.time() - started
+            seconds = time.monotonic() - started_mono
             self._mark_flight(task_id, False)
             if self._fail_count(row, meta):
                 self._write_meta(task_id, {"fail_count": 0})
@@ -3424,7 +3428,7 @@ class Scheduler:
                         "updated_at = ? WHERE task_id = ?",
                         (time.time(), task_id))
                 self._write_meta(task_id, {"nag_count": nag_count})
-                self._record_run(task_id, started, seconds, True,
+                self._record_run(task_id, started_at, seconds, True,
                                  f"fired (nag {nag_count}/{max_nags})", "tick")
                 self._emit("fired", {"task_id": task_id, "action": action,
                                      "seconds": round(seconds, 2),
@@ -3436,7 +3440,7 @@ class Scheduler:
             await self.complete_reminder(task_id)
             note = (f"fired {int(lateness)}s late"
                     if lateness > 1 else "fired on time")
-            self._record_run(task_id, started, seconds, True, note, "tick")
+            self._record_run(task_id, started_at, seconds, True, note, "tick")
             self._emit("fired", {"task_id": task_id, "action": action,
                                  "seconds": round(seconds, 2),
                                  "lateness_s": int(lateness)})
@@ -3593,7 +3597,8 @@ class Scheduler:
         if token is None:
             return False
         self._overlap_recorded.discard((task_id, run_at))
-        started = time.time()
+        started_at = time.time()
+        started_mono = time.monotonic()
         self._mark_flight(task_id, True)
         try:
             await self._run_guarded(action, parameters, timeout_s)
@@ -3603,11 +3608,11 @@ class Scheduler:
             self._park(task_id, action)
             return False
         except JobAbandonedError as exc:
-            seconds = time.time() - started
+            seconds = time.monotonic() - started_mono
             self._mark_flight(task_id, False)
             delay = self._retry_delay(
                 float(meta.get("retry_base_s") or 60.0), 1)
-            self._record_run(task_id, started, seconds, False,
+            self._record_run(task_id, started_at, seconds, False,
                              f"abandoned: {str(exc)[:300]}", "tick",
                              status="abandoned")
             self._write_meta(task_id, {"run_at": now + delay})
@@ -3619,11 +3624,11 @@ class Scheduler:
             self._release_claim(task_id, token)
             return True
         except Exception as exc:  # noqa: BLE001
-            seconds = time.time() - started
+            seconds = time.monotonic() - started_mono
             self._mark_flight(task_id, False)
             fail_count = self._fail_count(row, meta) + 1
             max_attempts = max(1, int(meta.get("max_attempts") or 1))
-            self._record_run(task_id, started, seconds, False,
+            self._record_run(task_id, started_at, seconds, False,
                              f"failed (attempt {fail_count}): {str(exc)[:300]}",
                              "tick")
             if meta.get("pause_on_failure"):
@@ -3669,13 +3674,13 @@ class Scheduler:
                          int(delay))
             self._release_claim(task_id, token)
             return True
-        seconds = time.time() - started
+        seconds = time.monotonic() - started_mono
         self._mark_flight(task_id, False)
         with self.db.transaction():
             self.db.execute(
                 "UPDATE scheduled_tasks SET status = 'completed', "
                 "updated_at = ? WHERE task_id = ?", (time.time(), task_id))
-        self._record_run(task_id, started, seconds, True, "completed", "tick")
+        self._record_run(task_id, started_at, seconds, True, "completed", "tick")
         self._emit("fired", {"task_id": task_id, "action": action,
                              "seconds": round(seconds, 2)})
         _log.info(f"Executed one-time task: {task_id}")
@@ -4128,7 +4133,7 @@ class Scheduler:
                          "parked", "quarantined", "interrupted",
                          "abandoned")
 
-    def _record_run(self, task_id: str, started: float, seconds: float,
+    def _record_run(self, task_id: str, started_at: float, seconds: float,
                     ok: bool, result: str, trigger_source: str,
                     status: str = "") -> None:
         """Land one row in ``task_runs``.  Never raises.
@@ -4166,7 +4171,7 @@ class Scheduler:
                        (id, task_id, started_at, finished_at, seconds, ok,
                         status, result, trigger_source)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (new_id("run"), task_id, started, started + seconds,
+                    (new_id("run"), task_id, started_at, started_at + seconds,
                      seconds, 1 if ok else 0, status,
                      ((result or "")[:self.result_limit]
                       if getattr(self, "result_limit", 2000) else

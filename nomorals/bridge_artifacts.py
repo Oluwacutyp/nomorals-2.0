@@ -281,21 +281,20 @@ class ArtifactReport:
 def setup_card(bridge: str, repo: Path, manifest: Mapping[str, Any],
                reason: str) -> dict[str, Any]:
     """The labelled fallback when no artifact and no build landed.
-    One command for the owner host; the publish step named for
+    One plain word for the owner; the publish step named for
     whoever cuts releases.  Honest about the stale-pin case."""
-    windows = os.name == "nt"
-    one_command = (r"bridge\fetch.bat" if windows
-                   else "bridge/fetch.sh")
-    build_command = (r"bridge\rebuild.bat" if windows
-                     else "bridge/rebuild.sh")
     card = {
         "bridge": bridge,
         "state": "FALLBACK — no verified binary provisioned",
         "reason": reason,
-        "one_command": one_command,
+        # Wave 64: one plain word, Devon provisions herself —
+        # no host commands for the owner to paste.
+        "one_word": "say 'update' and Devon re-provisions the "
+                    "bridge herself",
         "build_from_source": (
-            f"{build_command}  (needs a Go toolchain on this host; "
-            f"sources in {ARTIFACTS[bridge]['source_dir']}/)"),
+            "Devon rebuilds from "
+            f"{ARTIFACTS[bridge]['source_dir']}/ herself when a "
+            "Go toolchain is present"),
         "release": (
             f"tag {manifest.get('tag') or '(unset)'} on "
             f"{manifest.get('repo') or '(unset)'} — status "

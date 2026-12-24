@@ -1,0 +1,1 @@
+{"library": false, "wired": "chat /household (status/commitments/calendar/assets/add/done/reopen/cancel/audit/members/visible/as, owner-only), brain tool household; service: nomorals/household/service.py over household.py store."}

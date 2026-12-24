@@ -58,6 +58,9 @@ __all__ = ["__version__", "version_info", "version_tuple",
            "compare_versions", "satisfies", "format_version",
            "ComponentStamp", "HandshakeResult", "component_stamps",
            "register_component", "verify_handshake",
+           "component_census", "component_digest",
+           "register_all_components", "build_deploy_manifest",
+           "verify_deploy_manifest",
            "metrics", "health", "qa_self_check", "main"]
 
 
@@ -317,6 +320,16 @@ def verify_handshake(remote: dict[str, Any], *,
             problems.append(
                 f"{name}: protocol {theirs.get('protocol')} != "
                 f"this build's {mine['protocol']}")
+        # Digest-carrying stamps (register_all_components): a peer
+        # component whose source digest differs is a half-applied
+        # deploy, named even when protocol and version match.
+        mine_v, theirs_v = str(mine["version"]), \
+            str(theirs.get("version") or "")
+        if "+" in mine_v and "+" in theirs_v and mine_v != theirs_v:
+            problems.append(
+                f"{name}: source digest {theirs_v.split('+', 1)[1]} "
+                f"!= this build's {mine_v.split('+', 1)[1]} "
+                "(half-applied deploy)")
         spec = (version_specs or {}).get(name)
         if spec:
             try:
@@ -331,6 +344,154 @@ def verify_handshake(remote: dict[str, Any], *,
     return HandshakeResult(compatible=not problems,
                            problems=tuple(problems),
                            checked=tuple(names))
+
+
+# ── all-components census + deploy manifest (wave 64) ────────────
+# The handshake above only proved components that chose to
+# register.  The census is derived from the tree itself — every
+# top-level package and module under the package root is a
+# component, no hand-kept list to drift — and each component's
+# stamp carries a digest of its own source, so a component left
+# on old code by a half-applied deploy cannot present a current
+# stamp: its digest is computed from the stale files themselves.
+# register_all_components() registers the whole census;
+# build_deploy_manifest()/verify_deploy_manifest() pin a release
+# and name every missing, extra, or drifted component against it.
+
+import hashlib as _hashlib
+from pathlib import Path as _Path
+
+#: path -> (size, mtime_ns, sha256 hex); repeat digests over an
+#: unchanged tree are stat-only, so idle re-verification is cheap.
+_FILE_DIGESTS: dict[str, tuple[int, int, str]] = {}
+
+
+def _package_root(root: str | _Path | None) -> _Path:
+    return _Path(root) if root is not None else _Path(__file__).parent
+
+
+def component_census(root: str | _Path | None = None) -> tuple[str, ...]:
+    """Every component in the tree: top-level packages (dirs with
+    ``__init__.py``) plus top-level modules, sorted.  Derived from
+    the filesystem, never a hand-kept list."""
+    base = _package_root(root)
+    names: list[str] = []
+    for entry in sorted(base.iterdir()):
+        if entry.is_dir() and (entry / "__init__.py").is_file():
+            names.append(entry.name)
+        elif entry.is_file() and entry.suffix == ".py" \
+                and entry.name != "__init__.py":
+            names.append(entry.stem)
+    return tuple(names)
+
+
+def _component_files(name: str, base: _Path) -> list[_Path]:
+    pkg = base / name
+    if pkg.is_dir():
+        return sorted(p for p in pkg.rglob("*.py")
+                      if "__pycache__" not in p.parts)
+    module = base / f"{name}.py"
+    return [module] if module.is_file() else []
+
+
+def _file_digest(path: _Path) -> str:
+    stat = path.stat()
+    key = str(path)
+    cached = _FILE_DIGESTS.get(key)
+    if cached and cached[0] == stat.st_size \
+            and cached[1] == stat.st_mtime_ns:
+        return cached[2]
+    digest = _hashlib.sha256(path.read_bytes()).hexdigest()
+    with _LOCK:
+        _FILE_DIGESTS[key] = (stat.st_size, stat.st_mtime_ns, digest)
+    return digest
+
+
+def component_digest(name: str, root: str | _Path | None = None) -> str:
+    """Source digest of one component: sha256 over its sorted
+    relative paths and per-file digests.  Empty string when the
+    component does not exist in the tree (named, never faked)."""
+    base = _package_root(root)
+    files = _component_files(str(name), base)
+    if not files:
+        return ""
+    hasher = _hashlib.sha256()
+    for path in files:
+        hasher.update(str(path.relative_to(base)).encode())
+        hasher.update(b"\0")
+        hasher.update(_file_digest(path).encode())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def register_all_components(
+        root: str | _Path | None = None, *,
+        with_digest: bool = True) -> dict[str, dict[str, Any]]:
+    """Register a stamp for EVERY census component and return all
+    stamps.  Explicit protocol registrations (e.g. command_claims)
+    keep their protocol; census stamps carry
+    ``<version>+<digest-prefix>`` when ``with_digest`` so a stale
+    component is detectable by :func:`verify_handshake`."""
+    base = _package_root(root)
+    for name in component_census(base):
+        version = __version__
+        if with_digest:
+            digest = component_digest(name, base)
+            if digest:
+                version = f"{__version__}+{digest[:12]}"
+        with _LOCK:
+            existing = _COMPONENTS.get(name)
+            protocol = existing.protocol if existing else 0
+            _COMPONENTS[name] = ComponentStamp(name, version, protocol)
+    return component_stamps()
+
+
+def build_deploy_manifest(
+        root: str | _Path | None = None) -> dict[str, Any]:
+    """Pin this tree as a release: every census component with its
+    source digest and file count."""
+    base = _package_root(root)
+    components = {}
+    for name in component_census(base):
+        components[name] = {
+            "version": __version__,
+            "digest": component_digest(name, base),
+            "files": len(_component_files(name, base)),
+        }
+    return {"schema": "nomorals.deploy_manifest/v1",
+            "version": __version__, "components": components}
+
+
+def verify_deploy_manifest(
+        manifest: dict[str, Any],
+        root: str | _Path | None = None) -> HandshakeResult:
+    """Check a tree against a release manifest: every component
+    present with the pinned digest.  Missing, extra, and drifted
+    (half-applied) components are all named."""
+    base = _package_root(root)
+    pinned = manifest.get("components") \
+        if isinstance(manifest, dict) else None
+    if not isinstance(pinned, dict) or not pinned:
+        return HandshakeResult(
+            compatible=False,
+            problems=("manifest: no components pinned",), checked=())
+    census = set(component_census(base))
+    problems: list[str] = []
+    for name in sorted(set(pinned) - census):
+        problems.append(f"{name}: in manifest, missing from tree")
+    for name in sorted(census - set(pinned)):
+        problems.append(f"{name}: in tree, not in manifest "
+                        "(unpinned component)")
+    for name in sorted(census & set(pinned)):
+        want = str((pinned[name] or {}).get("digest") or "")
+        got = component_digest(name, base)
+        if not want or got != want:
+            problems.append(
+                f"{name}: source digest {got[:12] or 'none'} != "
+                f"manifest {want[:12] or 'none'} (half-applied deploy)")
+    return HandshakeResult(compatible=not problems,
+                           problems=tuple(problems),
+                           checked=tuple(sorted(census)))
 
 
 def metrics() -> dict[str, Any]:

@@ -27,8 +27,8 @@ def _render(title: str, body: str, commands: list[str]) -> str:
         if cmd and cmd not in seen and cmd != "/menu":
             seen.append(cmd)
     seen.append("/menu")
-    text = "\n".join([body, "", "├─ copyable commands ─────────────"]
-                     + [f"`{cmd}`" for cmd in seen])
+    # Wave 64: commands ride as mined buttons, not copyable text.
+    text = body
     try:
         from ...social.chat.output_style import frame_panel
         return frame_panel(title, text, kind="system")

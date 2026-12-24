@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 
 from nomorals.core.result import Err, Ok
+from nomorals.tools.registry import CapabilitySet
 from nomorals.research.pipeline import (
     COST_TABLE,
     ResearchBudget,
@@ -291,7 +292,7 @@ class BudgetToolTests(unittest.TestCase):
     def test_tool_accepts_budget_usd(self):
         registry = self._registry()
         outcome = registry.call(
-            "research_deep", actor="system",
+            "research_deep", actor="system", capabilities=CapabilitySet.all(),
             question="current 2026 Nigeria AI startup news",
             max_queries=1, budget_usd=0.01,
         )
@@ -305,7 +306,7 @@ class BudgetToolTests(unittest.TestCase):
     def test_tool_budget_exhaustion_reported_not_raised(self):
         registry = self._registry()
         outcome = registry.call(
-            "research_deep", actor="system",
+            "research_deep", actor="system", capabilities=CapabilitySet.all(),
             question="current 2026 Nigeria AI startup news",
             max_queries=1, budget_usd=0.0001,
         )

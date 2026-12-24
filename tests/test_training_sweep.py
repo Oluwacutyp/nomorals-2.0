@@ -367,6 +367,7 @@ class PolicyDriftTest(unittest.TestCase):
 
 class FakeModels:
     def __init__(self):
+        self.gate_mode = "strict"  # mirrors ModelRegistry default
         self.scores = {}
         self._active = None
 
@@ -388,8 +389,41 @@ class FakeModels:
         record.name = self._active
         return record
 
-    def activate(self, name):
+    def activate(self, name, *, force=False, approver="",
+                 reason="", confirmation_token=""):
+        # Mirrors ModelRegistry.activate (CR-13 gate kwargs); the
+        # training registry's own gate decides force, this fake
+        # records the activation and its provenance.
         self._active = name
+        self.last_activation = {
+            "name": name, "force": force, "approver": approver,
+            "reason": reason}
+        return self.by_name(name)
+
+    def deactivate(self, name):
+        if self._active == name:
+            self._active = None
+
+    def _check_force_token(self, token):
+        return bool(token)
+
+    @property
+    def repo(self):
+        outer = self
+
+        class _Repo:
+            def get(self, key):
+                return {"id": key, "name": key} \
+                    if key in outer.scores else None
+
+            def find_one(self, **kwargs):
+                return self.get(kwargs.get("name", ""))
+
+        return _Repo()
+
+    def _activate_row(self, row):
+        self._active = row["name"]
+        return self.by_name(row["name"])
 
     def beats_incumbent(self, candidate, metric="score", tolerance=0.0):
         current = self.active()

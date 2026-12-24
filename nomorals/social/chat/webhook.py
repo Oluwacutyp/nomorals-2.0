@@ -160,8 +160,20 @@ class WebhookAdapter(ChatAdapter):
              parse_mode: str = "",
              fresh: bool = False) -> SendResult:
         started = time.perf_counter()
+        # Buttons were dropped here (wave 64 audit): the payload
+        # now carries structured actions a consumer can render
+        # as real buttons, and the text carries the numbered
+        # fallback for consumers that only show text.
+        actions = []
+        if buttons:
+            from .numbered_actions import _flatten, render_numbered
+
+            actions = [{"label": label, "command": "/" + data.lstrip("/")}
+                       for label, data in _flatten(buttons)]
+            text = render_numbered(text, buttons, chat.key)
         payload = {"chat": chat.key, "chat_id": chat.chat_id,
-                   "text": text, "reply_to": reply_to}
+                   "text": text, "reply_to": reply_to,
+                   "actions": actions}
         if self.reply_url:
             try:
                 req = urllib.request.Request(

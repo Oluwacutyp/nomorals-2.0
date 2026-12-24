@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
-`tests/test_layering.py` (`LAYERS`: 135 packages, 176 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 135 packages, 177 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-24, wave-57): 254 `nm` CLI commands with

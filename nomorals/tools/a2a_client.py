@@ -84,7 +84,7 @@ from typing import Any
 
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from ..core.http import http_urlopen
+from ..core.http import RequestError, http_urlopen
 
 _log = get_logger(__name__)
 
@@ -512,7 +512,7 @@ def _http_get_json(url: str, *, timeout: float,
     except urllib.error.HTTPError as exc:
         raise A2AClientError(
             f"a2a: HTTP {exc.code} from {url}") from exc
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, RequestError) as exc:
         reason = str(getattr(exc, "reason", exc))
         if "timed out" in reason.lower():
             raise A2ATimeoutError(
@@ -822,7 +822,7 @@ class A2AClient:
             raise A2AClientError(
                 f"a2a[{self.config.name}]: HTTP {exc.code} from "
                 f"{self.endpoint_url}") from exc
-        except urllib.error.URLError as exc:
+        except (urllib.error.URLError, RequestError) as exc:
             reason = str(getattr(exc, "reason", exc))
             if "timed out" in reason.lower():
                 raise A2ATimeoutError(

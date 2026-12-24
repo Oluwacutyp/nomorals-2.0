@@ -426,10 +426,10 @@ def storage_health(db: Any, settings: Any = None, *, full: bool = False,
 def format_storage_reply(data: dict[str, Any], *,
                          title: str = "storage",
                          commands: list[str] | None = None) -> str:
-    """Designed system-message rendering (framed, tabular, copyable).
+    """Designed system-message rendering (framed, tabular).
 
-    Every command gets its own backticked line so it can be copied
-    individually; buttons are attached by the chat handler.
+    ``commands`` are the next actions: chat handlers attach them
+    as tappable buttons, never as copyable text (wave 64).
     """
     lines = [f"╭─ 🗄️ {title} ─────────────────────────"]
     if data.get("error"):
@@ -494,12 +494,9 @@ def format_storage_reply(data: dict[str, Any], *,
         lines.append(f"│ {key}: {value}")
     for problem in (data.get("problems") or [])[:6]:
         lines.append(f"│ ⚠️ {problem}")
-    lines.append("├─ copyable commands ─────────────")
-    for command in commands or ["/storage", "/storage check full",
-                                "/storage migrations",
-                                "/storage backups", "/backup status",
-                                "nm storage status"]:
-        lines.append(f"│ `{command}`")
+    # Wave 64: no copyable-command section. Chat callers attach
+    # the commands as real buttons (runtime_storage); the CLI
+    # user is already in a terminal with the verb typed.
     lines.append("╰─────────────────────────────────")
     return "\n".join(lines)
 

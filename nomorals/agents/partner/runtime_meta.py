@@ -4825,8 +4825,15 @@ class RuntimeMetaMixin:
         except Exception as exc:  # noqa: BLE001 - never crash the chat
             return f"registry inspection failed: {exc}"
 
-    def _control_doctor(self) -> str:
+    def _control_doctor(self, tail: str = "") -> str:
         """System health — the Telegram twin of ``nm doctor`` (spec §8.6).
+
+        ``/doctor sparks`` (wave 64) is the sparks live-proof
+        prep section: replays the 2026-12-24 triple/double on
+        fake legs (no live traffic) and inspects the real
+        delivery-identity ledger read-only, one screenshot.
+        Owner-only like the rest of /doctor, same dispatch on
+        every control surface (Telegram/WhatsApp/…).
 
         Owner-only (enforced by the grant check in handle_control
         before dispatch). Six checks, each pass/fail with the REAL
@@ -4841,6 +4848,35 @@ class RuntimeMetaMixin:
         - adapters: every adapter's running state + health error.
         - providers: the LLM chain's keys present (no values shown).
         """
+        if str(tail or "").strip().lower() in (
+                "sparks", "sparks-proof", "sparks_proof"):
+            try:
+                from ...community.sparks_proof import (
+                    render_sparks_proof, run_sparks_live_proof)
+
+                live_ledger = getattr(
+                    getattr(self, "gateway", None),
+                    "notification_ledger", None)
+                if live_ledger is None:
+                    db = getattr(getattr(self, "context", None),
+                                 "db", None)
+                    if db is not None:
+                        from ...social.chat.notification_ledger \
+                            import notification_ledger_for
+
+                        live_ledger = notification_ledger_for(db)
+                return render_sparks_proof(run_sparks_live_proof(
+                    live_ledger=live_ledger))
+            except Exception as exc:  # noqa: BLE001 - report cause
+                from ...core.errors import exc_str
+
+                return ("sparks live-proof prep failed to run: "
+                        f"{exc_str(exc)} — nothing was sent; "
+                        "live proof still owed.")
+        if str(tail or "").strip():
+            return ("usage: /doctor · /doctor sparks "
+                    "(sparks exactly-once live-proof prep, "
+                    "fake legs, no live traffic)")
         import os
         import re
 
@@ -5074,6 +5110,8 @@ class RuntimeMetaMixin:
         lines = [f"doctor — {passed}/{len(results)} checks pass"]
         for ok, text in results:
             lines.append(f"{'OK  ' if ok else 'FAIL'} {text}")
+        lines.append("sparks exactly-once prep: /doctor sparks "
+                     "(fake legs, no live traffic)")
         return "\n".join(lines)
 
     def _control_style(self, command: Any, chat_key: str,

@@ -259,7 +259,9 @@ class PlanErrorEndToEndTest(unittest.TestCase):
 
 
 def _router_with(*providers) -> LLMRouter:
-    r = LLMRouter(cooldown_seconds=0.0)
+    # Fake providers are spendable-shaped; degradation, not the
+    # daily-budget gate, is the subject here.
+    r = LLMRouter(cooldown_seconds=0.0, budget_mode="unlimited")
     for i, p in enumerate(providers):
         r.add(p, primary=(i == 0), name=p._name)
     return r

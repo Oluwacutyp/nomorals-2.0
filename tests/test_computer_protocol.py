@@ -22,7 +22,11 @@ from nomorals.computer import provision
 from nomorals.computer.protocol import DriverClient, DriverDied, DriverError
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("Xvfb") is None, reason="Xvfb not installed on this host")
+    shutil.which("Xvfb") is None
+    or (not provision.bridge_binary_path().is_file()
+        and provision.find_go() is None),
+    reason="Xvfb missing, or desktop bridge artifact not provisioned "
+           "and no Go toolchain to build it (bridge/fetch.sh)")
 
 
 @pytest.fixture(scope="module")

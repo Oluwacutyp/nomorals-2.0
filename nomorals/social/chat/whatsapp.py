@@ -2512,13 +2512,13 @@ class WhatsAppAdapter(ChatAdapter):
             if not reported or reported == "unknown":
                 reasons.append(
                     "running bridge carries no source stamp "
-                    "(pre-wave-49 build) — rebuild via "
-                    "bridge/rebuild.sh and restart it")
+                    "(pre-wave-49 build) — Devon rebuilds and "
+                    "restarts it on the next update")
             elif reported != expected:
                 reasons.append(
                     f"running bridge source {reported[:12]}… != "
-                    f"sources on disk {expected[:12]}… — rebuild "
-                    "via bridge/rebuild.sh and restart it")
+                    f"sources on disk {expected[:12]}… — Devon "
+                    "rebuilds and restarts it on the next update")
             missing = [c for c in CAPABILITIES if not build.get(c)]
             if missing:
                 reasons.append(

@@ -59,6 +59,10 @@ root.mainloop()
 
 @pytest.fixture()
 def session(tmp_path, monkeypatch):
+    if (not provision.bridge_binary_path().is_file()
+            and provision.find_go() is None):
+        pytest.skip("desktop bridge artifact not provisioned and no "
+                    "Go toolchain to build it (bridge/fetch.sh)")
     number = provision.find_free_display()
     auth = tmp_path / "xauth"
     provision.write_xauthority(auth, number)

@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-63 working tree
-- **Test files:** 2,939 (`tests/test_*.py`)
-- **Test functions:** 59,764 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-64 working tree
+- **Test files:** 2,942 (`tests/test_*.py`)
+- **Test functions:** 59,794 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,791,227 non-blank, non-comment lines across 7,021 files (1,875,316 lines in `nomorals/` across 4,039 files)
+- **Python in repo :** 2,793,177 non-blank, non-comment lines across 7,026 files (1,876,735 lines in `nomorals/` across 4,041 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-24, wave 63)
+## Campaign — current state (2026-12-24, wave 64)
 
 Status: **NOT GREEN — campaign INCOMPLETE.** Per-wave reports are no
 longer kept in the repo (git history holds them; docs budget gate
@@ -158,33 +158,43 @@ longer kept in the repo (git history holds them; docs budget gate
 the living record; update it in place, never append wave spam.
 
 Frozen-plan campaign (2,279 planned files; post-plan test files not
-yet in plan): **104/156 chunks, 1,518/2,279 files, executed 31,886,
-passed 31,139, failed 507, errors 28, skipped 212** at wave-63 slice
-(base `8a8ac559`, parallel 3, deadline 600 s, wall 833 s, exit 2
-INCOMPLETE). New chunks: shard3-016/017, shard4-006/007,
-shard5-000 (+5); shard4-005 re-ran on weight drift (16 fails -> 1);
-shard0-021 timed out again on the `test_infrastructure.py` leaf.
-Recorded totals carry pre-fix classes until chunks re-run: the 17
-failures in this slice's chunks were root-fixed in the wave-63 tree
-and verified targeted (not yet re-run in-campaign): provider-key
-missing boots model-less instead of bricking (strict mode still
-hard-fails), arena_researcher per-action capabilities, owner-grant
-fixtures for deny-closed registry, WA group rig verified-absent
-stamp + redirect wording, work-kind declarations for
-anticipation/browser_fleet/device_takeover pools, `/game arena`
-named in arena help, town build-first RNG flake, studio CR-10 Err
-pins. Runner root-fixes: finished bisect subchunks resume instead
-of re-running (~340 s/campaign on shard0-021 alone), and
-`# nm-suite-weight:` marker so the infrastructure meta-suite
-(2 defs, ~467 nested tests) carries honest weight instead of
-hiding in a chunk at the 120 s leaf floor. 52 chunks remain
-(shard3-018..025, shard4-008..025, shard5-001..025, shard0-021
-timeout); next campaign must include post-plan files (~658) and
+yet in plan): **109/156 chunks, 1,591/2,279 files, executed 33,400,
+passed 32,591, failed 537, errors 35, skipped 237** at wave-64 slice
+(base `7c1d556b`, parallel 3, deadline 700 s, wall 1,083 s, exit 2
+INCOMPLETE). New chunks: shard3-018/019, shard4-008/009,
+shard5-001 (+5); shard2-016 re-ran on weight drift and now passes
+299/299 (wave-63 fixes cleared it); shard0-021 timed out again
+(295 executed, 1 fail) and shard4-010 timed out at 0 executed under
+parallel-builder load — both still incomplete. First wave-64 attempt
+regressed to 103/156 on load timeouts and a VM restart killed the
+third attempt; resume recovered both, no recorded chunk was lost.
+Recorded totals carry pre-fix classes until chunks re-run: 31 of the
+40 new failure nodes in this slice were root-fixed in the wave-64
+tree and verified targeted in the clean snapshot (not yet re-run
+in-campaign): bridge-artifact pins skip honestly when the binary is
+not provisioned (out of git since wave 63; 10 parity/videonote
+files), computer session/protocol/loop fixtures skip when the
+desktop bridge is absent and no Go toolchain can build it,
+voice fetch fake accepts `allow_patterns`, training FakeModels
+mirrors ModelRegistry (`gate_mode`, activate gate kwargs, demote
+repo/`_activate_row`), sketches MCP fixture carries `_session_tls`,
+a2a transport translates `core.http.RequestError` to
+`A2AClientError` (both GET and POST) and its disabled-agent pin
+speaks CR-10 Err, honesty router opts out of the daily-budget gate
+for fake providers, `nomorals/household/library.json` restored to
+the package-data inventory, dom-driver docstring pin follows the
+wave-57 wording, research-budget tool calls carry capabilities.
+Still red in this slice, not fixed here (other builders' surfaces):
+proposal/treasury deny-tap cluster (8, shard5-001) and the WhatsApp
+/menu category-row pin (1, shard3-018). 47 chunks remain
+(shard3-020..025, shard4-010..025, shard5-002..025, shard0-021
+timeout); next campaign must include post-plan files (~660) and
 re-run this slice's fixed chunks to clear their recorded failures.
 
-Drill guards: 27 mechanisms, **25 proven / 2 proven-with-gap /
-0 failed** fake legs (gaps: clock call-site inventory, all-components
-deploy handshake registration).
+Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
+0 failed** fake legs (deploy handshake closed wave 64; remaining gap:
+420 duration-shaped + 1,069 unshaped time.time() sites outside
+scheduling departments, ratcheted).
 
 Docs compaction wave 62: `docs/*.md` 536 files/6.80 MB -> 111/1.049 MB;
 `docs/` 50.96 MB -> 1.354 MB (benchmark videos deleted, history keeps).
@@ -194,7 +204,7 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,764 test functions / 2,939 test files; commands 1015
+Census 59,794 test functions / 2,942 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

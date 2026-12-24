@@ -2,8 +2,8 @@
 
 Each closed gap is proven three ways: the production code exists
 and is wired to a real caller, the discriminating case is refused,
-and the clean case passes (no over-block).  Clock and deploy stay
-proven_with_gap — named, not silently claimed.
+and the clean case passes (no over-block).  Clock stays proven_with_gap — named, not silently
+claimed; deploy closed wave 64 (all-components census).
 """
 import threading
 
@@ -16,11 +16,12 @@ CLOSED = [
     "retry_storm", "schema_or_contract_drift", "poison_input",
     "irreversible_without_journal", "quota_or_budget_cliff",
     "replay_after_restart", "wrong_recipient_resolution",
+    "deploy_half_applied",  # closed wave 64
 ]
-REMAINING_GAPS = ["clock_and_expiry_skew", "deploy_half_applied"]
+REMAINING_GAPS = ["clock_and_expiry_skew"]  # deploy closed wave 64
 
 
-def test_gap_ledger_is_exactly_the_remaining_two():
+def test_gap_ledger_is_exactly_the_remaining_one():
     gapped = {m for m, c in GUARD_CLAIMS.items() if c.gap}
     assert gapped == set(REMAINING_GAPS)
     for mech in CLOSED:
@@ -308,8 +309,8 @@ def test_deploy_handshake_registered_components():
     assert verify_handshake(component_stamps()).compatible
     assert not verify_handshake(
         {}, required=["command_claims"]).compatible
-    # Gap stays honest until every component registers.
-    assert GUARD_CLAIMS["deploy_half_applied"].gap
+    # Wave 64: every census component registers — gap closed.
+    assert GUARD_CLAIMS["deploy_half_applied"].gap == ""
 
 
 def test_wrong_recipient_person_stable_id(tmp_path):

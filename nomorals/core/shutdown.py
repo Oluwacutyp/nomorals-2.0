@@ -446,9 +446,9 @@ class ShutdownCoordinator:
                 (h for h in self._hooks if h.phase == phase),
                 key=lambda h: (-h.priority if reverse else h.priority, h.name))
             reason = self._shutdown_reason
-        started = time.time()
+        started = time.monotonic()
         results = [self._invoke(hook, reason) for hook in ordered]
-        duration = time.time() - started
+        duration = time.monotonic() - started
         failed = [r for r in results if r["status"] != "ok"]
         return {
             "coordinator": self.name,

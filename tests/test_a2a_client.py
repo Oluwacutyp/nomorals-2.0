@@ -745,9 +745,9 @@ class A2ARegistryTests(unittest.TestCase):
         outcome = registry.call(
             "a2a_send", actor="test", capabilities=CapabilitySet.all(),
             agent="fake", text="hello")
-        value = outcome.unwrap()
-        self.assertFalse(value["ok"])
-        self.assertIn("disabled", value["error"])
+        # CR-10: {"ok": False} dict protocol -> typed Err at dispatch.
+        self.assertFalse(outcome.ok)
+        self.assertIn("disabled", str(outcome.error))
 
     def test_status_tool_makes_no_connections(self):
         settings = _settings_with_fake(_base_url(self.server))

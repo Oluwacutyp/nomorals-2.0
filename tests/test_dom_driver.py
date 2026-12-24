@@ -906,8 +906,9 @@ def test_no_spoofing_by_default():
     import nomorals.browser.dom_driver as module
 
     doc = (module.__doc__ or "").lower()
-    assert "fingerprint spoofing" in doc
-    assert "stealth mode" in doc
+    assert "injects no stealth init script" in doc
+    assert "fingerprint overrides stay off by default" in doc
+    assert "not a moral boundary" in doc
     assert "spoof_overrides" not in (module.__doc__ or "")
     driver = DomDriver(tab=FakeTab())
     assert not hasattr(driver, "spoof_init_scripts")

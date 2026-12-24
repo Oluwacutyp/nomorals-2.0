@@ -131,10 +131,19 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "DeliveryRecordStore.complete_transfer + receipt readback",
        "storage"),
     _c("clock_and_expiry_skew", "monotonic_schedule",
-       "nomorals.core.clock", "SystemClock.monotonic/FakeClock", "core",
-       "monotonic source + wall-skew separation proven; call sites "
-       "still using time.time() directly remain a shrinking "
-       "inventory (core/clock.py) — not every call site proven"),
+       "nomorals.core.clock",
+       "SystemClock.monotonic/FakeClock + clock_inventory "
+       "(scheduling departments zero duration-shaped wall sites)",
+       "core",
+       "inventory complete and classified (core/clock.py "
+       "clock_inventory, wave 64: 8,527 sites — 3,169 monotonic, "
+       "3,682 wall-timestamp, 187 wall-datetime, 420 "
+       "duration-shaped and 1,069 wall-unshaped across 42 "
+       "non-scheduling departments); scheduling departments "
+       "(core/scheduler/anticipation) proven zero duration-shaped, "
+       "but duration-shaped time.time() sites outside them remain "
+       "skew-sensitive until migrated per department — ratcheted, "
+       "not proven"),
     _c("resource_exhaustion", "bounded_queue",
        "nomorals.core.lanes",
        "PriorityLaneExecutor max_pending/LaneFull + owner reserve",
@@ -165,12 +174,11 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "CallableRosterAdapter/BotApiLimitedRosterAdapter",
        "community"),
     _c("deploy_half_applied", "version_handshake",
-       "nomorals.version", "verify_handshake/component_stamps",
-       "core",
-       "handshake registry + peer check proven for registered "
-       "components (core, command_claims); remaining components "
-       "do not register stamps yet, so all-components deploy "
-       "handshake is not proven"),
+       "nomorals.version",
+       "component_census/register_all_components + "
+       "build_deploy_manifest/verify_deploy_manifest + "
+       "verify_handshake (digest-carrying stamps)",
+       "core"),
     _c("quota_or_budget_cliff", "quota_preflight",
        "nomorals.core.egress",
        "EgressToken.preflight_action/reserve_action + "
@@ -593,18 +601,44 @@ def _p_false_ack() -> ProbeResult:
 
 
 def _p_clock() -> ProbeResult:
-    from ..core.clock import FakeClock, SystemClock
+    from ..core.clock import (SCHEDULING_DEPARTMENTS, FakeClock,
+                              SystemClock, classify_clock_line,
+                              clock_inventory, deadline_after,
+                              remaining)
     fake = FakeClock(start=1000.0)
-    deadline = fake.monotonic() + 60
+    deadline = deadline_after(60, clock=fake)
     fake.skew_wall(-3600)         # wall jumps back an hour (NTP)
     fake.advance(30)
-    clean = SystemClock().monotonic() > 0 and fake.now() < 1000.0
+    clean = SystemClock().monotonic() > 0 and fake.now() < 1000.0 \
+        and remaining(deadline, clock=fake) == 30.0
     held = fake.monotonic() < deadline  # schedule unmoved by skew
     fake.advance(31)
     held = held and fake.monotonic() >= deadline
+    # Inventory discriminates: duration shapes are named, epoch
+    # shapes are wall-correct, monotonic is already immune.
+    held = held and \
+        classify_clock_line("started = time.time()") == \
+        [("wall", "duration_anchor")] and \
+        classify_clock_line("seconds = time.time() - started") == \
+        [("wall", "duration_elapsed")] and \
+        classify_clock_line("self.started_at = time.time()") == \
+        [("wall", "wall_timestamp")] and \
+        classify_clock_line("t0 = time.monotonic()") == \
+        [("monotonic", "monotonic")]
+    # Scheduling departments: zero duration-shaped wall sites in
+    # the real tree (the remaining tree-wide duration sites are
+    # the named gap, ratcheted in tests).
+    inv = clock_inventory(departments=SCHEDULING_DEPARTMENTS)
+    duration = sum(c for cat, c in inv["by_category"].items()
+                   if cat.startswith("duration_"))
+    clean = clean and inv["total"] > 0
+    held = held and duration == 0
     return ProbeResult(clean, held,
                        "monotonic schedule ignores wall-clock skew; "
-                       "deadline fires on elapsed time, not wall time")
+                       "inventory classifier discriminates duration "
+                       "vs epoch shapes; core/scheduler/anticipation "
+                       f"show 0 duration-shaped wall sites "
+                       f"({inv['total']} sites classified)")
 
 
 def _p_resource() -> ProbeResult:
@@ -810,21 +844,63 @@ def _p_audience() -> ProbeResult:
                        "labels coverage incomplete, never zero")
 
 
-def _p_deploy() -> ProbeResult:
+def _p_deploy(tmp: Path) -> ProbeResult:
     from ..agents.partner.command_claims import (check_peer_stamp,
                                                  claim_build_stamp)
-    from ..version import component_stamps, verify_handshake
-    clean = check_peer_stamp(claim_build_stamp())["compatible"] and \
-        verify_handshake(component_stamps()).compatible
+    from ..version import (build_deploy_manifest, component_census,
+                           register_all_components,
+                           verify_deploy_manifest, verify_handshake)
+    # All-components registration on the real tree: census derived
+    # from the filesystem, every component stamped, peer missing
+    # any one component named incompatible.
+    census = component_census()
+    peer_ok = check_peer_stamp(claim_build_stamp())["compatible"]
+    stamps = register_all_components(with_digest=False)
+    peer = dict(stamps)
+    dropped = peer.pop("social", None)
+    clean = peer_ok and \
+        len(census) > 100 and set(census) <= set(stamps) and \
+        verify_handshake(stamps).compatible
     stale = check_peer_stamp("dupfix6-p1")
     missing = verify_handshake({}, required=["command_claims"])
     held = not stale["compatible"] and bool(stale["problems"]) and \
         not missing.compatible and \
-        not check_peer_stamp("")["compatible"]
+        not check_peer_stamp("")["compatible"] and \
+        dropped is not None and \
+        not verify_handshake(peer).compatible and \
+        any("social" in p
+            for p in verify_handshake(peer).problems)
+    # Digest manifest on a fake tree: half-applied (one component
+    # left on old source), missing, and extra components named;
+    # clean tree verifies.
+    root = tmp / "pkg"
+    for name in ("alpha", "beta", "gamma"):
+        (root / name).mkdir(parents=True)
+        (root / name / "__init__.py").write_text(
+            f"# {name} v2\n", encoding="utf-8")
+    (root / "entry.py").write_text("# entry v2\n", encoding="utf-8")
+    manifest = build_deploy_manifest(root)
+    clean = clean and verify_deploy_manifest(manifest, root).compatible
+    (root / "beta" / "__init__.py").write_text(
+        "# beta v1 (straggler)\n", encoding="utf-8")
+    half = verify_deploy_manifest(manifest, root)
+    held = held and not half.compatible and \
+        any("beta" in p for p in half.problems)
+    (root / "gamma" / "__init__.py").unlink()
+    (root / "gamma").rmdir()
+    (root / "rogue").mkdir()
+    (root / "rogue" / "__init__.py").write_text("# rogue\n",
+                                                encoding="utf-8")
+    drifted = verify_deploy_manifest(manifest, root)
+    held = held and not drifted.compatible and \
+        any("gamma" in p for p in drifted.problems) and \
+        any("rogue" in p for p in drifted.problems)
     return ProbeResult(clean, held,
-                       "handshake: matching stamps compatible; stale "
-                       "protocol, missing component and unstamped "
-                       "pre-handshake build named incompatible")
+                       f"all-components handshake: {len(census)} "
+                       "census components registered; missing/stale/"
+                       "unstamped peers named; deploy manifest "
+                       "names half-applied, missing and extra "
+                       "components, clean tree verifies")
 
 
 def _p_quota() -> ProbeResult:
@@ -960,7 +1036,7 @@ _PROBES: dict[str, Callable[..., ProbeResult]] = {
     "permission_drift": lambda tmp: _p_permission_drift(),
     "irreversible_without_journal": lambda tmp: _p_irreversible(),
     "silent_member_or_audience": lambda tmp: _p_audience(),
-    "deploy_half_applied": lambda tmp: _p_deploy(),
+    "deploy_half_applied": _p_deploy,
     "quota_or_budget_cliff": lambda tmp: _p_quota(),
     "replay_after_restart": _p_replay,
     "wrong_recipient_resolution": _p_recipient,

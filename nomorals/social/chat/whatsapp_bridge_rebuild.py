@@ -255,8 +255,8 @@ def assess_bridge(repo: Path | None = None, *,
                            manifest=_read_manifest(bin_dir))
     if not binary.is_file():
         out.reasons.append(
-            "binary missing — fetch the pinned release artifact "
-            "(bridge/fetch.sh) or rebuild from source")
+            "binary missing — Devon fetches the pinned release "
+            "artifact or rebuilds from source on update")
         return out
     code, text = runner([str(binary), "--version"], None,
                         env or os.environ, 10.0)
@@ -468,9 +468,9 @@ def rebuild_bridge(repo: Path | None = None, *,
             "no Go toolchain on this machine — Devon cannot "
             "rebuild the Go bridge here and no current pinned "
             "release artifact landed; the stale/missing binary "
-            "stays named, never silently served as current "
-            "(one command: bridge/fetch.sh | bridge\\fetch.bat; "
-            "docs/BRIDGE_RELEASE_ARTIFACTS.md)",
+            "stays named, never silently served as current — "
+            "say 'update' and Devon retries provisioning "
+            "herself (docs/BRIDGE_RELEASE_ARTIFACTS.md)",
             steps + tools["problems"], assessment)
     expected = assessment.expected_source_hash
     commit = _git_commit(root, runner, environ)
