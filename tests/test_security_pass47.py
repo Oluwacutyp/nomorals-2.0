@@ -305,7 +305,7 @@ class _CapFake:
         self.caps: dict[str, object] = {}
 
     def register(self, name, description="", capability=None,
-                 parameters=None):
+                 parameters=None, **_kw):
         def deco(fn):
             self.caps[name] = capability
             return fn

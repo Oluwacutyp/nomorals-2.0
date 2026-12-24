@@ -63,6 +63,7 @@ import sys
 import threading
 import time
 import weakref
+from collections import deque
 from concurrent.futures import Executor, Future
 from concurrent.futures.thread import BrokenThreadPool
 from dataclasses import dataclass
@@ -96,6 +97,56 @@ def _next_uid() -> int:
 def _cumulative(key: str, delta: int = 1) -> None:
     with _REGISTRY_LOCK:
         _CUMULATIVE[key] = _CUMULATIVE.get(key, 0) + delta
+
+
+_HOST_CAP_LOCK = threading.Lock()
+_HOST_CAP_CACHE: dict[str, Any] = {"at": 0.0, "value": None,
+                                   "hits": 0, "misses": 0}
+
+
+def _host_capacity_cached() -> dict[str, Any]:
+    """TTL-cached host_cpu_capacity() for dashboard/stats paths.
+
+    The lanes probe reads /proc/stat plus several cgroup files on
+    every call; stats() is called per pool by the dashboard, so an
+    uncached probe turned reporting into O(pools) file IO.  Capacity
+    (affinity/quota/cpuset) changes rarely and never needs
+    sub-second freshness for reporting or pool sizing hints, so a
+    short TTL (``NM_HOST_CAPACITY_CACHE_TTL_S``, default 5s, 0 =
+    always probe) is honest: hits/misses are counted and exposed,
+    and callers get a copy they cannot use to poison the cache."""
+    try:
+        ttl = float(os.environ.get(
+            "NM_HOST_CAPACITY_CACHE_TTL_S", "5") or 0)
+    except ValueError:
+        ttl = 5.0
+    now = time.monotonic()
+    with _HOST_CAP_LOCK:
+        cached = _HOST_CAP_CACHE["value"]
+        if (ttl > 0 and cached is not None
+                and now - _HOST_CAP_CACHE["at"] < ttl):
+            _HOST_CAP_CACHE["hits"] += 1
+            value = cached
+        else:
+            _HOST_CAP_CACHE["misses"] += 1
+            value = None
+    if value is None:
+        value = host_cpu_capacity()
+        with _HOST_CAP_LOCK:
+            _HOST_CAP_CACHE["value"] = value
+            _HOST_CAP_CACHE["at"] = time.monotonic()
+    out = dict(value)
+    for key in ("provenance", "affinity_set"):
+        if isinstance(out.get(key), list):
+            out[key] = list(out[key])
+    return out
+
+
+def _host_capacity_cache_stats() -> dict[str, Any]:
+    with _HOST_CAP_LOCK:
+        return {"hits": _HOST_CAP_CACHE["hits"],
+                "misses": _HOST_CAP_CACHE["misses"],
+                "cached": _HOST_CAP_CACHE["value"] is not None}
 
 
 def _env_list(name: str) -> set[str]:
@@ -188,6 +239,8 @@ class _PoolJob:
     work_kind: str = "unknown"  # io|cpu|blocking_native|unknown
     work_routes: bool = False   # declared cpu/blocking -> off-lane routing
     timeout_s: float = 30.0
+    queued: bool = False        # physically in a dispatch deque
+    cancel_counted: bool = False
 
 
 class _HelpingFuture(Future):
@@ -295,7 +348,24 @@ class FarmThreadPoolExecutor(Executor):
         self._route_counts: dict[str, int] = {}
         self._kind_route_counts: dict[str, int] = {}
         self._cond = threading.Condition()
-        self._queue: list[_PoolJob] = []
+        # Wave 44: two seq-ordered deques (normal / nested-overflow)
+        # replace the single list whose dispatch rescanned and
+        # rebuilt the whole queue on every submit/completion —
+        # O(n^2) Future.cancelled() lock acquisitions for a
+        # saturated pool (1,001,000 for 1,000 queued submits).
+        # Dispatch/help are now O(1) amortized: when a cap slot is
+        # free the earliest head wins; when saturated only the
+        # overflow head is eligible (nested work jumps the cap,
+        # exactly as the old scan ordered it).  Cancelled jobs are
+        # counted exactly once via a done-callback and removed
+        # lazily at the deque head, so pending stays exact without
+        # scanning.
+        self._queue_normal: deque[_PoolJob] = deque()
+        self._queue_overflow: deque[_PoolJob] = deque()
+        self._queued_live = 0
+        self._explicit_class_cache: dict[str, dict[str, Any]] = {}
+        self._class_cache_hits = 0
+        self._class_cache_misses = 0
         self._running = 0          # cap slots dispatched/running
         self._overflow_running = 0
         self._executing = 0
@@ -420,8 +490,28 @@ class FarmThreadPoolExecutor(Executor):
     def _submit(self, fn: Callable[..., Any], args: tuple,
                 kwargs: dict, *, work_kind: str,
                 timeout_s: float | None) -> Future:
-        classification = _resolve_classification(
-            fn, work_kind, "", self._pool_classification)
+        if work_kind:
+            # Explicit kind classification depends only on the kind
+            # string (lanes precedence: explicit beats callable and
+            # pool), so it is safely cacheable per pool; repeated
+            # map(work_kind=...) batches skip the token/unwrap scan.
+            # Failures (unknown kind) are never cached.
+            with self._cond:
+                classification = self._explicit_class_cache.get(
+                    work_kind)
+                if classification is not None:
+                    self._class_cache_hits += 1
+            if classification is None:
+                classification = _resolve_classification(
+                    fn, work_kind, "", self._pool_classification)
+                with self._cond:
+                    self._class_cache_misses += 1
+                    if len(self._explicit_class_cache) < 16:
+                        self._explicit_class_cache[work_kind] = \
+                            classification
+        else:
+            classification = _resolve_classification(
+                fn, work_kind, "", self._pool_classification)
         with self._cond:
             if self._broken:
                 raise BrokenThreadPool(
@@ -447,7 +537,12 @@ class FarmThreadPoolExecutor(Executor):
             self._work_kind_counts[classification["kind"]] = \
                 self._work_kind_counts.get(classification["kind"], 0) + 1
             job.future._pool = self
-            self._queue.append(job)
+            job.queued = True
+            self._queued_live += 1
+            (self._queue_overflow if overflow
+             else self._queue_normal).append(job)
+            job.future.add_done_callback(
+                lambda fut, _job=job: self._note_cancelled(_job, fut))
             self._stats["submitted"] += 1
             if overflow:
                 self._stats["nested_overflow"] += 1
@@ -486,6 +581,87 @@ class FarmThreadPoolExecutor(Executor):
         return result_iterator()
 
     # -- scheduling ------------------------------------------------------
+    def _note_cancelled(self, job: _PoolJob, future: Future) -> None:
+        """Count a queued cancellation exactly once (done-callback).
+
+        Physical removal stays lazy (deque head), but pending and
+        the cancelled counter are exact immediately and shutdown
+        waiters wake — no queue scan is ever needed to learn that
+        a queued job was cancelled."""
+        if not future.cancelled():
+            return
+        with self._cond:
+            if job.queued and not job.cancel_counted:
+                job.cancel_counted = True
+                self._queued_live -= 1
+                self._stats["cancelled"] += 1
+                self._cond.notify_all()
+
+    def _purge_cancelled_heads_locked(self) -> None:
+        for queue in (self._queue_normal, self._queue_overflow):
+            while queue and queue[0].future.cancelled():
+                queue.popleft().queued = False
+
+    def _pop_eligible_locked(self) -> _PoolJob | None:
+        """Earliest eligible job in O(1) amortized time.
+
+        Cap slot free: earliest live head across both deques
+        (global FIFO, as the old scan ordered it).  Saturated:
+        only nested-overflow work is eligible, however many normal
+        jobs are queued ahead of it."""
+        self._purge_cancelled_heads_locked()
+        normal = self._queue_normal[0] if self._queue_normal else None
+        overflow = (self._queue_overflow[0]
+                    if self._queue_overflow else None)
+        if self._running >= self._max_workers:
+            # Private backend has no elastic thread to grow: an
+            # overflow job dispatched into its saturated pool can
+            # neither run nor be helped (helping only claims
+            # queued jobs), deadlocking the nested waiter until
+            # timeout.  Hold it queued — _HelpingFuture.result()
+            # runs it on the waiting thread, or the next _finish
+            # dispatches it when a cap slot frees.  The farm
+            # backend dispatches immediately (elastic growth).
+            job = overflow if self.backend == "farm" else None
+        elif normal is None:
+            job = overflow
+        elif overflow is None or normal.seq < overflow.seq:
+            job = normal
+        else:
+            job = overflow
+        if job is None:
+            return None
+        (self._queue_overflow if job.overflow
+         else self._queue_normal).popleft()
+        job.queued = False
+        self._queued_live -= 1
+        return job
+
+    def _pop_earliest_locked(self) -> _PoolJob | None:
+        """Earliest live queued job regardless of cap (helping)."""
+        self._purge_cancelled_heads_locked()
+        heads = [q[0] for q in (self._queue_normal,
+                                self._queue_overflow) if q]
+        if not heads:
+            return None
+        job = min(heads, key=lambda candidate: candidate.seq)
+        (self._queue_overflow if job.overflow
+         else self._queue_normal).popleft()
+        job.queued = False
+        self._queued_live -= 1
+        return job
+
+    def _drain_queue_locked(self) -> list[_PoolJob]:
+        jobs = sorted([*self._queue_normal, *self._queue_overflow],
+                      key=lambda candidate: candidate.seq)
+        self._queue_normal.clear()
+        self._queue_overflow.clear()
+        for job in jobs:
+            if job.queued and not job.cancel_counted:
+                self._queued_live -= 1
+            job.queued = False
+        return jobs
+
     def _dispatch(self) -> None:
         """Move eligible queued jobs to the farm / private pool.
 
@@ -494,26 +670,10 @@ class FarmThreadPoolExecutor(Executor):
         dispatch past the cap."""
         while True:
             with self._cond:
-                job = None
-                for candidate in self._queue:
-                    if candidate.future.cancelled():
-                        continue
-                    if (candidate.overflow
-                            or self._running < self._max_workers):
-                        job = candidate
-                        break
-                # Purge cancelled queue entries while we scan.
-                kept = []
-                for queued in self._queue:
-                    if queued.future.cancelled() and queued is not job:
-                        self._stats["cancelled"] += 1
-                    else:
-                        kept.append(queued)
-                self._queue = kept
+                job = self._pop_eligible_locked()
                 if job is None:
                     self._cond.notify_all()
                     return
-                self._queue.remove(job)
                 job.dispatched = True
                 if job.overflow:
                     self._overflow_running += 1
@@ -549,7 +709,10 @@ class FarmThreadPoolExecutor(Executor):
                     else:
                         self._running -= 1
                     job.dispatched = False
-                    self._queue.insert(0, job)
+                    job.queued = True
+                    self._queued_live += 1
+                    (self._queue_overflow if job.overflow
+                     else self._queue_normal).appendleft(job)
                 if backend == "farm":
                     self._convert_to_private(
                         f"farm dispatch failed: "
@@ -558,8 +721,12 @@ class FarmThreadPoolExecutor(Executor):
                     # Private pool itself refused (shutdown race):
                     # fail the job honestly instead of spinning.
                     with self._cond:
-                        if job in self._queue:
-                            self._queue.remove(job)
+                        queue = (self._queue_overflow if job.overflow
+                                 else self._queue_normal)
+                        if job in queue:
+                            queue.remove(job)
+                            job.queued = False
+                            self._queued_live -= 1
                     if not job.future.done():
                         job.future.set_exception(exc)
                 return
@@ -571,14 +738,9 @@ class FarmThreadPoolExecutor(Executor):
         helper thread is already inside a pool job, so executing
         here adds no thread and cannot deadlock on the cap."""
         with self._cond:
-            job = None
-            for candidate in self._queue:
-                if not candidate.future.cancelled():
-                    job = candidate
-                    break
+            job = self._pop_earliest_locked()
             if job is None:
                 return False
-            self._queue.remove(job)
             job.dispatched = True
             job.overflow = True
             self._overflow_running += 1
@@ -667,7 +829,7 @@ class FarmThreadPoolExecutor(Executor):
         with self._cond:
             if not self._broken:
                 self._broken = f"{type(exc).__name__}: {exc}"
-                queued, self._queue = self._queue, []
+                queued = self._drain_queue_locked()
             else:
                 queued = []
             self._cond.notify_all()
@@ -685,7 +847,8 @@ class FarmThreadPoolExecutor(Executor):
                 self._overflow_running -= 1
             else:
                 self._running -= 1
-            if cancelled:
+            if cancelled and not job.cancel_counted:
+                job.cancel_counted = True
                 self._stats["cancelled"] += 1
             elif failed:
                 self._stats["failed"] += 1
@@ -706,14 +869,15 @@ class FarmThreadPoolExecutor(Executor):
         accepted work."""
         with self._cond:
             if (not self._shutdown or self.backend == "farm"
-                    or self._private is None or self._queue
+                    or self._private is None or self._queued_live
                     or self._running + self._overflow_running):
                 return
             private, self._private = self._private, None
         private.shutdown(wait=False)
 
     # -- introspection / lifecycle --------------------------------------
-    def stats(self) -> dict[str, Any]:
+    def stats(self, *, _include_routing: bool = True,
+              ) -> dict[str, Any]:
         with self._cond:
             submitted = self._stats["submitted"]
             return {
@@ -731,7 +895,13 @@ class FarmThreadPoolExecutor(Executor):
                 "cap_slots_used": self._running,
                 "overflow_running": self._overflow_running,
                 "executing": self._executing,
-                "pending": len(self._queue),
+                "pending": self._queued_live,
+                "pending_physical": (len(self._queue_normal)
+                                     + len(self._queue_overflow)),
+                "classification_cache": {
+                    "hits": self._class_cache_hits,
+                    "misses": self._class_cache_misses,
+                    "entries": len(self._explicit_class_cache)},
                 "submitted": submitted,
                 "completed": self._stats["completed"],
                 "failed": self._stats["failed"],
@@ -749,7 +919,11 @@ class FarmThreadPoolExecutor(Executor):
                 "route_counts": dict(self._route_counts),
                 "actual_route_counts": dict(self._route_counts),
                 "kind_route_counts": dict(self._kind_route_counts),
-                "work_routing": work_routing_stats(),
+                # Dashboard aggregation passes _include_routing=
+                # False per pool and computes routing once at the
+                # top level instead of once per active pool.
+                "work_routing": (work_routing_stats()
+                                 if _include_routing else {}),
             }
 
     def shutdown(self, wait: bool = True,
@@ -757,15 +931,18 @@ class FarmThreadPoolExecutor(Executor):
         with self._cond:
             already = self._shutdown
             self._shutdown = True
-            queued = list(self._queue) if cancel_futures else []
-            if cancel_futures:
-                self._queue = []
+            queued = (self._drain_queue_locked()
+                      if cancel_futures else [])
             backend = self.backend
             private = self._private
             self._cond.notify_all()
         for job in queued:
-            if job.future.cancel():
+            # Future.cancel() also returns True for an already-
+            # cancelled future; cancel_counted (set by the done-
+            # callback) keeps the counter exact-once.
+            if job.future.cancel() and not job.cancel_counted:
                 with self._cond:
+                    job.cancel_counted = True
                     self._stats["cancelled"] += 1
         if not already:
             _mark_pool_closed(self._uid)
@@ -779,14 +956,8 @@ class FarmThreadPoolExecutor(Executor):
             self._dispatch()
             if wait:
                 with self._cond:
-                    while self._queue or (
+                    while self._queued_live or (
                             self._running + self._overflow_running):
-                        self._queue = [j for j in self._queue
-                                       if not j.future.cancelled()]
-                        if not self._queue and not (
-                                self._running
-                                + self._overflow_running):
-                            break
                         self._cond.wait(timeout=0.25)
                 self._maybe_shutdown_private()
             else:
@@ -798,9 +969,7 @@ class FarmThreadPoolExecutor(Executor):
         if wait:
             with self._cond:
                 while True:
-                    self._queue = [j for j in self._queue
-                                   if not j.future.cancelled()]
-                    if not self._queue and not (
+                    if not self._queued_live and not (
                             self._running + self._overflow_running):
                         break
                     self._cond.wait(timeout=0.25)
@@ -876,7 +1045,7 @@ def farm_thread_pool_stats() -> dict[str, Any]:
         backend = rec["backend"]
         if pool is not None:
             try:
-                st = pool.stats()
+                st = pool.stats(_include_routing=False)
             except Exception:  # noqa: BLE001 - dashboard never breaks
                 st = None
             if st is not None:
@@ -913,7 +1082,8 @@ def farm_thread_pool_stats() -> dict[str, Any]:
         "cumulative": cumulative,
         # Lane occupancy is not CPU; capacity + routing truth ride
         # along so dashboards cannot present threads as vCPUs.
-        "host_capacity": host_cpu_capacity(),
+        "host_capacity": _host_capacity_cached(),
+        "host_capacity_cache": _host_capacity_cache_stats(),
         "work_routing": work_routing_stats(),
     }
 

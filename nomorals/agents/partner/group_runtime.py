@@ -316,6 +316,7 @@ class GroupActor:
     """One group = one actor: mailbox, state, supervised restart."""
     chat_key: str
     mailbox: deque = field(default_factory=deque)
+    owner_cmd_pending: int = 0  # wave 44: avoid mailbox scan/turn
     draining: bool = False
     # Watchdog state (wave-31): generation of the live drainer, when
     # its current turn started, and on which thread — a wedged turn
@@ -382,7 +383,10 @@ class GroupTurnRuntime:
         self._lock = threading.Lock()
         self._pending_by_group: dict[str, int] = {}
         self._seen: dict[tuple[str, str, str], Future] = {}
-        self._seen_order: list[tuple[str, str, str]] = []
+        # Wave 44: deque, not list — eviction was pop(0), an
+        # O(capacity) memmove under the global runtime lock on
+        # every message once the 20k dedupe window filled.
+        self._seen_order: deque = deque()
         self._dedupe_capacity = max(1, int(dedupe_capacity))
         self._stats = {"submitted": 0, "deduped": 0, "rejected": 0,
                        "completed": 0, "failed": 0, "offloaded": 0,
@@ -486,6 +490,32 @@ class GroupTurnRuntime:
                 done: Future = Future()
                 done.set_result({"deduped": True, "event_id": event_id})
                 return done
+        if owner:
+            priority = INTERACTIVE
+        elif owner_command:
+            priority = STANDARD - 5
+        elif stale:
+            priority = BACKGROUND
+        else:
+            priority = STANDARD
+        future: Future = Future()
+        item = _MailboxItem(
+            message=message, handler=handler, future=future,
+            priority=priority, owner_command=owner_command,
+            provider=provider, slow=bool(slow),
+            slow_reason=slow_reason, ack=ack,
+            on_slow_done=on_slow_done, on_slow_error=on_slow_error,
+            owner=owner,
+            event_id=event_id, enqueued_at=time.monotonic(),
+            work_kind=work_kind)
+        # Wave 44: one lock acquisition for dedupe + backpressure
+        # + seen-window + mailbox append.  The old shape took the
+        # global runtime lock three times per message and, worse,
+        # checked dedupe and recorded the seen future in separate
+        # critical sections — two concurrent redeliveries could
+        # both pass the check and run the handler twice.
+        kick = False
+        gen = 0
         with self._lock:
             if dedupe_key is not None and dedupe_key in self._seen:
                 self._stats["deduped"] += 1
@@ -503,31 +533,27 @@ class GroupTurnRuntime:
             self._stats["submitted"] += 1
             self._by_platform[platform] = \
                 self._by_platform.get(platform, 0) + 1
-        if owner:
-            priority = INTERACTIVE
-        elif owner_command:
-            priority = STANDARD - 5
-        elif stale:
-            priority = BACKGROUND
-        else:
-            priority = STANDARD
-        future: Future = Future()
-        if dedupe_key is not None:
-            with self._lock:
+            if dedupe_key is not None:
                 self._seen[dedupe_key] = future
-                self._seen_order.append(dedupe_key)
+                self._seen_order.append((dedupe_key, future))
                 while len(self._seen_order) > self._dedupe_capacity:
-                    old = self._seen_order.pop(0)
-                    self._seen.pop(old, None)
-        item = _MailboxItem(
-            message=message, handler=handler, future=future,
-            priority=priority, owner_command=owner_command,
-            provider=provider, slow=bool(slow),
-            slow_reason=slow_reason, ack=ack,
-            on_slow_done=on_slow_done, on_slow_error=on_slow_error,
-            owner=owner,
-            event_id=event_id, enqueued_at=time.monotonic(),
-            work_kind=work_kind)
+                    old_key, old_future = self._seen_order.popleft()
+                    # Only evict if the window entry is still the
+                    # recorded future (replay may have replaced it
+                    # with a newer turn for the same message).
+                    if self._seen.get(old_key) is old_future:
+                        self._seen.pop(old_key, None)
+            if not owner:
+                actor = self.actors.setdefault(
+                    key, GroupActor(chat_key=key))
+                actor.mailbox.append(item)
+                if owner_command:
+                    actor.owner_cmd_pending += 1
+                kick = not actor.draining
+                gen = actor.gen
+                if kick:
+                    actor.draining = True
+                    actor.drain_submitted_at = time.monotonic()
         if owner:
             # Owner-interactive: no mailbox, reserved lane, now.
             self._executor.submit(
@@ -540,14 +566,6 @@ class GroupTurnRuntime:
                 work_kind=work_kind if work_kind in ("io", "unknown")
                 else "")
             return future
-        with self._lock:
-            actor = self.actors.setdefault(key, GroupActor(chat_key=key))
-            actor.mailbox.append(item)
-            kick = not actor.draining
-            gen = actor.gen
-            if kick:
-                actor.draining = True
-                actor.drain_submitted_at = time.monotonic()
         if kick:
             self._ensure_watchdog()
             self._executor.submit(
@@ -573,12 +591,21 @@ class GroupTurnRuntime:
                     actor.drain_submitted_at = None
                     return
                 item = actor.mailbox[0]
-                if not item.owner_command:
+                if not item.owner_command and actor.owner_cmd_pending:
+                    # Bounded owner-command overtake; the count
+                    # skips this scan on ordinary turns (wave 44:
+                    # it was O(mailbox) per turn, O(n^2) per burst).
                     for candidate in actor.mailbox:
                         if candidate.owner_command:
                             item = candidate
                             break
-                actor.mailbox.remove(item)
+                if actor.mailbox[0] is item:
+                    actor.mailbox.popleft()
+                else:
+                    actor.mailbox.remove(item)
+                if item.owner_command:
+                    actor.owner_cmd_pending = max(
+                        0, actor.owner_cmd_pending - 1)
                 actor.running_since = time.monotonic()
                 actor.running_ident = threading.get_ident()
                 actor.running_msg_id = str(
@@ -862,8 +889,13 @@ class GroupTurnRuntime:
         return count
 
     def stats(self) -> dict[str, Any]:
+        # Wave 44: snapshot under the lock, compute department
+        # stats outside it.  The old shape called executor/inbox/
+        # provider stats while holding the global runtime lock, so
+        # a dashboard poll stalled every group's submit path.
+        now = time.monotonic()
         with self._lock:
-            return {
+            snapshot = {
                 "workers": getattr(self, "workers", None),
                 "stats": dict(self._stats),
                 "by_platform": dict(self._by_platform),
@@ -876,17 +908,19 @@ class GroupTurnRuntime:
                                "gen": a.gen,
                                "running_age_s": (
                                    None if a.running_since is None
-                                   else round(time.monotonic()
-                                              - a.running_since, 1)),
+                                   else round(now - a.running_since, 1)),
                                "shard": self.shards.owner(k)}
                            for k, a in sorted(self.actors.items())},
-                "inbox": self.inbox.stats() if self.inbox else None,
-                "providers": self.provider_gate.stats(),
-                "context_cache": self.context_cache.stats(),
-                "outbox": self.outbox.stats(),
-                "metrics": self.metrics.snapshot(),
-                "lanes": self._executor.stats(),
             }
+        snapshot.update({
+            "inbox": self.inbox.stats() if self.inbox else None,
+            "providers": self.provider_gate.stats(),
+            "context_cache": self.context_cache.stats(),
+            "outbox": self.outbox.stats(),
+            "metrics": self.metrics.snapshot(),
+            "lanes": self._executor.stats(),
+        })
+        return snapshot
 
     def shutdown(self, wait: bool = True) -> None:
         self._shutdown = True

@@ -793,7 +793,11 @@ class TestToolSurface(unittest.TestCase):
     def _registry(self):
         from nomorals.tools import registry as tool_registry
         from nomorals.tools import triage as triage_tool
+        from nomorals.core.policy import CapabilitySet
+        # Deny-closed registry: test context carries the owner
+        # grant explicitly (capability-context queue class).
         reg = tool_registry.ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all(),
             settings=SimpleNamespace(
                 home_path=Path(self._tmp.name)),
             _triage_github=self.github,
@@ -804,7 +808,15 @@ class TestToolSurface(unittest.TestCase):
 
     def _call(self, reg, **kw: Any) -> dict[str, Any]:
         outcome = reg.call("triage", **kw)
-        return outcome.value if hasattr(outcome, "value") else outcome
+        if not hasattr(outcome, "value"):
+            return outcome
+        if outcome.value is not None:
+            return outcome.value
+        # Result protocol: a tool's {"ok": False, "error": ...}
+        # return lands as a failed outcome with value None; the
+        # error text is the same honest refusal.
+        return {"ok": False,
+                "error": str(getattr(outcome, "error", "") or "")}
 
     def _seed_urgent_rows(self) -> None:
         self.store.track(REPO)

@@ -163,7 +163,11 @@ def _tool(registry, **kwargs):
 
 
 def _registry(tmp_path):
-    registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
+    from nomorals.core.policy import CapabilitySet
+    # Deny-closed registry: test context carries the owner
+    # grant explicitly (capability-context queue class).
+    registry = ToolRegistry(SimpleNamespace(
+        home=str(tmp_path), capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 

@@ -53,10 +53,23 @@ def _template_keys() -> list[str]:
 
 class TestConfigMapping(unittest.TestCase):
     def test_template_keys_all_mapped(self):
-        """Every documented template key has an _ENV_MAP entry (spec §8.1)."""
-        missing = [k for k in _template_keys()
-                   if k not in _ENV_MAP and k not in EXCLUDED and not k.endswith("_")]
-        self.assertEqual(missing, [], f"template keys with no _ENV_MAP entry: {missing}")
+        """Every documented template key DOES something (spec §8.1).
+
+        The doctor's classification law (config_env_status): a key
+        is mapped (explicit _ENV_MAP or the generic Settings field
+        search), direct-read (explicit direct: entry or a module
+        reading the literal), or ignored — and ignored is always
+        a bug.  The old pin demanded an explicit _ENV_MAP entry
+        for all ~2,290 template keys, counting 632 working
+        generic-mapped/direct-read keys as missing; the invariant
+        that matters is zero ignored.
+        """
+        ignored = [k for k in _template_keys()
+                   if k not in EXCLUDED and not k.endswith("_")
+                   and env_var_path(k) is None
+                   and direct_env_consumer(k) is None]
+        self.assertEqual(ignored, [],
+                         f"template keys nothing reads: {ignored}")
 
     def test_direct_entries_have_real_consumers(self):
         """Every direct: entry names a module that actually references the key."""

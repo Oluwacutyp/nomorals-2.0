@@ -850,8 +850,11 @@ def _load_one(slot: str) -> ctypes.CDLL | None | _NotGiven:
 
 
 def _already_configured(slot: str, lib: Any) -> bool:
-    with _LOAD_LOCK:
-        return _CONFIGURED.get(slot) == id(lib)
+    # Lock-free fast path: load() runs on every dot/topk call and
+    # a dict get is atomic under the GIL; the write side stays
+    # serialized in _mark_configured.  A stale miss only re-sets
+    # identical ctypes signatures, as before.
+    return _CONFIGURED.get(slot) == id(lib)
 
 
 def _mark_configured(slot: str, lib: Any) -> None:
@@ -980,7 +983,7 @@ def normalize(values: Sequence[float]) -> list[float]:
     Python otherwise.  Mirrors ``storage/vectors.py:normalize`` so callers
     can normalize without a Python loop over the vector.
     """
-    buf = _to_f32(values)
+    buf = _to_f32(values, copy=True)  # kernel mutates in place
     n = len(buf)
     if n == 0:
         return []
@@ -1265,10 +1268,23 @@ def mem_heuristic(text: str) -> list[tuple[str, float, str, list[str]]] | None:
     return out
 
 
-def _to_f32(values: Sequence[float] | bytes) -> array.array:
+def _to_f32(values: Sequence[float] | bytes, *,
+            copy: bool = False) -> array.array:
+    """Float32 buffer for ``values``.
+
+    Wave 44: an ``array('f')`` input is returned as-is (zero copy)
+    unless ``copy=True`` — callers that hand the buffer to a
+    mutating kernel (normalize) must ask for the copy.  Read-only
+    kernels (dot/topk) previously re-copied vectors the caller had
+    already packed and cached, defeating that cache.  Bytes-like
+    input is copied exactly once (``frombytes`` accepts any
+    bytes-like; the old ``bytes(values)`` pre-copy doubled it)."""
+    if isinstance(values, array.ArrayType) and values.typecode == "f":
+        return array.array("f", values) if copy else values
     if isinstance(values, (bytes, bytearray, memoryview)):
         data = array.array("f")
-        data.frombytes(bytes(values)[: len(values) // 4 * 4])
+        view = memoryview(values).cast("B")
+        data.frombytes(view[: len(view) // 4 * 4])
         return data
     return array.array("f", (float(v) for v in values))
 
@@ -1336,7 +1352,14 @@ def topk(matrix: Sequence[Sequence[float]] | bytes, query: Sequence[float] | byt
             raise ValueError(
                 f"topk: flat array must be float32 ('f'), got "
                 f"{matrix.typecode!r} — use topk_flat with packed bytes")
-        return _topk_packed(matrix.tobytes(), query, k)
+        # Zero copy: the packed array IS the kernel buffer.  The
+        # old tobytes() -> bytes -> frombytes() round-trip copied
+        # the whole matrix twice per query, defeating callers
+        # (storage/vectors) that cache the packed form.
+        dim = len(_to_f32(query))
+        if dim == 0:
+            return []
+        return topk_flat(matrix, dim, query, k)
     if not matrix:
         return []
     dim = len(matrix[0])
@@ -1395,8 +1418,12 @@ def topk_flat(data: bytes | bytearray | memoryview | array.array,
         raise ValueError(
             f"topk_flat: memoryview format must be bytes/float32, "
             f"got {data.format!r}")
-    flat = bytes(data) if not isinstance(data, bytes) else data
-    rows = len(flat) // (dim * 4)
+    if isinstance(data, array.ArrayType):
+        rows = len(data) // dim
+        flat = None
+    else:
+        flat = memoryview(data).cast("B")
+        rows = len(flat) // (dim * 4)
     if rows == 0 or k <= 0:
         return []
     q = _to_f32(query)
@@ -1407,14 +1434,21 @@ def topk_flat(data: bytes | bytearray | memoryview | array.array,
     kk = min(k, rows)
     lib = load()
     if lib is not None:
-        buf = array.array("f")
-        buf.frombytes(flat[: rows * dim * 4])
+        if isinstance(data, array.ArrayType):
+            buf = data  # zero copy; kernel reads rows*dim floats
+        else:
+            buf = array.array("f")
+            buf.frombytes(flat[: rows * dim * 4])
         scores = (ctypes.c_float * kk)()
         indices = (ctypes.c_int32 * kk)()
         count = lib.nm_vecsim_topk(_fptr(buf), rows, dim, _fptr(q), kk,
                                    scores, indices)
         return [(float(scores[i]), int(indices[i])) for i in range(count)]
-    rows_list = [list(chunk) for chunk in _chunk(flat, dim)]
+    if isinstance(data, array.ArrayType):
+        rows_list = [list(data[i * dim:(i + 1) * dim])
+                     for i in range(rows)]
+    else:
+        rows_list = [list(chunk) for chunk in _chunk(flat.tobytes(), dim)]
     return python_topk(rows_list, list(q), k)
 
 

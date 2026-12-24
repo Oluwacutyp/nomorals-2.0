@@ -407,7 +407,7 @@ def test_catalog_counts_after_wave33():
     assert c["total"] == 181
     # before: partial 86, gap 11 -> last 11 lifted to partial;
     # wave35 promoted top 10 partial -> implemented (82/87)
-    assert c["by_status"] == {"implemented": 147, "partial": 30,
+    assert c["by_status"] == {"implemented": 159, "partial": 18,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     for platform in ("whatsapp", "telegram", "discord"):

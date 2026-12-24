@@ -479,8 +479,16 @@ class TestWhatsAppDressedAudio:
             assert media_cmd["caption"] == CAPTION
             assert follow["cmd"] == "send"
             assert follow["text"] == "👇"
-            assert follow["buttons"] == [[[b[0], b[1]] for b in row]
-                                         for row in buttons]
+            # Nav paging law: WhatsApp quick_reply caps at 3, so
+            # the 7-button keyboard pages — page 1 is the first
+            # row plus Next, the rest waits in the page session
+            # (never dropped, never one oversized keyboard).
+            follow_buttons = follow["buttons"]
+            assert len(follow_buttons) == 1
+            assert follow_buttons[0][:2] == [
+                [b[0], b[1]] for b in buttons[0]]
+            assert follow_buttons[0][2][0] == "Next ›"
+            assert follow_buttons[0][2][1].startswith("wa_page ")
         finally:
             bridge.close()
 

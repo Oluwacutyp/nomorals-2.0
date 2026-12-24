@@ -474,6 +474,7 @@ LAYERS: dict[str, int] = {
     "arena": 4,
     "platform_gaps": 4,
     "designux": 4,
+    "device_takeover": 4,
 }
 
 #: Modules that sit outside the layer stack and may be imported by anything.

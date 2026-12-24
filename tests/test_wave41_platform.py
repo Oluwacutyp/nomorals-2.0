@@ -23,11 +23,11 @@ PROMOTED = (
 
 def test_counts_promoted_and_wiring():
     c = counts()
-    assert c["by_status"] == {"implemented": 147, "partial": 30,
+    assert c["by_status"] == {"implemented": 159, "partial": 18,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
-    assert c["by_platform"]["discord"]["implemented"] == 37
-    assert c["by_platform"]["telegram"]["implemented"] == 59
+    assert c["by_platform"]["discord"]["implemented"] == 38
+    assert c["by_platform"]["telegram"]["implemented"] == 63
     rows = {f.id: f for f in catalog()}
     wiring = {w.feature_id: w for w in GAP_WIRING}
     for fid in PROMOTED:

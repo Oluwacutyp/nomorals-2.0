@@ -404,7 +404,7 @@ def test_next_ten_honest_partial_registry():
         else:
             assert by_id[fid].status is ParityStatus.PARTIAL, fid
     assert counts()["by_status"]["partial"] == 30
-    assert counts()["by_status"]["implemented"] == 147
+    assert counts()["by_status"]["implemented"] == 159
 
 
 def test_build_next_services_fake_and_pool():

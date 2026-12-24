@@ -79,4 +79,8 @@ def test_2040_venv_failure_keeps_named_wall_with_cause():
         excinfo.value).lower()
     ok, reason = madmom_available()
     assert ok is False
-    assert "numpy" in reason or "not installed" in reason
+    # The named wall carries its cause: which rung failed (the
+    # madmom venv interpreter) and why (missing / numpy absent).
+    assert "madmom" in reason
+    assert ("numpy" in reason or "not installed" in reason
+            or "No such file" in reason)

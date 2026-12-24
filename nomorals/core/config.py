@@ -2267,6 +2267,15 @@ _ENV_MAP: dict[str, str] = {
     "NM_MEMORY_PROACTIVE_LIMIT": "direct:nomorals/memory/proactive.py",
     "NM_MUSIC_RADIO_SEARCH_LIMIT": "direct:nomorals/music/radio.py",
     "NM_MUSIC_RECENT_LIMIT": "direct:nomorals/music/ambiguous.py",
+    # Dynamic readers the AST scan cannot see (wave 44 suite):
+    # per-capability f-string key, env-prefix settings, and the
+    # env:NAME credential reference shape.
+    "NM_BACKENDS_VIDEO_GEN_MODE": "direct:nomorals/core/endpoint_backends.py",
+    "NM_MASTODON_TOKEN": "direct:nomorals/social/__init__.py",
+    "NM_MUSIC_DOWNLOAD_DIR": "direct:nomorals/music/settings.py",
+    "NM_MUSIC_SUNO_API_BASE": "direct:nomorals/music/maker.py",
+    "NM_MUSIC_SUNO_API_KEY": "direct:nomorals/music/maker.py",
+    "NM_PROPERTY_AUDIT_MAX": "direct:nomorals/property/department.py",
     "NM_PROFILE": "profile",
     "NM_DEBUG": "debug",
     "NM_OFFLINE": "offline",

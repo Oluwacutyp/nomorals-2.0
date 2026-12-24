@@ -62,6 +62,12 @@ newer platform bets) move to honest ``partial`` -- unverified
 is now zero.  Account-security surfaces are owner-guided and
 refuse owner secrets unread.
 
+Wave 44 adds ``wave44_partial``: twelve more partial rows
+complete their missing leg (render/STT/LLM/userbot/media/RTMP/
+Fragment injected legs, conversion + valuation ledgers) and
+promote under the wave-40/43 law; guidance/recognition rows
+stay partial by name.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -149,5 +155,14 @@ from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             FormSession, Subscription,
                             WhatsAppExtendedGapService,
                             parse_ctwa_referral, parse_flow_response)
+
+from .wave44_partial import (WAVE44_FEATURES,
+                             DiscordWave44Service,
+                             TelegramWave44Service,
+                             WhatsAppWave44Service,
+                             build_wave44_services,
+                             parse_status_music,
+                             parse_sticker_pack_message,
+                             parse_view_once_message)
 
 __all__ = [n for n in dir() if not n.startswith("_")]

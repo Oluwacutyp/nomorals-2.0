@@ -59,6 +59,7 @@ __all__ = [
     "ParityStatus", "Feature", "CATALOG", "catalog", "catalog_dict",
     "counts", "gap_report", "render_markdown", "signals_for_gaps",
     "verify_evidence", "audit", "ParityAudit", "PlatformParityProducer",
+    "PARKED_ROUTES", "parked_routes",
     "main",
 ]
 
@@ -1523,6 +1524,119 @@ _ROWS = [
             probe_files=_PROMOTED_W43[row.id][3])
     if row.id in _PROMOTED_W43 else row
     for row in _ROWS]
+
+# Wave-44 promotions: twelve partial rows whose missing leg now
+# exists code-side (nomorals/platform_gaps/wave44_partial.py over
+# fake transports, injected render/STT/LLM/userbot/media/RTMP/
+# Fragment legs).  Live proof stays owed, named in every remedy.
+# Guidance/recognition/owner-client rows stay partial by name.
+_PROMOTED_W44: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    fid: (evidence, remedy, probe, (module,))
+    for fid, evidence, remedy, probe, module in (
+        ('wa.status_music_collage',
+         'nomorals/platform_gaps/wave44_partial.py:render_and_send_collage_status (plan -> injected render leg -> status_send)/parse_status_music',
+         'wave44 code-complete Devon-composed equivalent; live-proof owed: render leg + bridge status_send acceptance, native music picker never claimed',
+         r"render_and_send_collage_status|parse_status_music",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.sticker_maker',
+         'nomorals/platform_gaps/wave44_partial.py:make_and_send_sticker_pack (render 512 webp -> validate -> send)/parse_sticker_pack_message',
+         'wave44 code-complete; live-proof owed: bridge pack send + recipient-side pack metadata acceptance',
+         r"make_and_send_sticker_pack|parse_sticker_pack_message",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.view_once_receive',
+         'nomorals/platform_gaps/wave44_partial.py:receive_view_once/open_view_once (intake parse, media never carried, open-once guard)',
+         'wave44 code-complete receive leg; live-proof owed: view-once receive on both bridges + no-persist audit live',
+         r"receive_view_once|parse_view_once_message",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.click_to_whatsapp_ads',
+         'nomorals/platform_gaps/wave44_partial.py:record_ctwa_conversion/ctwa_funnel_report (first-touch attribution + deduped conversions)',
+         'wave44 code-complete intake/attribution; live-proof owed: live CTWA first-message referral + conversion round-trip; ads side stays Meta',
+         r"record_ctwa_conversion|ctwa_funnel_report",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.voice_transcription',
+         'nomorals/platform_gaps/wave44_partial.py:transcribe_voice_note (injected STT, deduped, Devon-labelled surface)',
+         'wave44 code-complete Devon leg; live-proof owed: inline transcript on a live voice note (native transcription never claimed)',
+         r"transcribe_voice_note",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.reminders',
+         'nomorals/platform_gaps/wave44_partial.py:reminder_report (set/snooze/cancel/due + exactly-once fire, labelled)',
+         'wave44 code-complete Devon ledger equivalent; live-proof owed: reminder fire in a live chat, native remind probe',
+         r"reminder_report",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('wa.ai_summary_translate',
+         'nomorals/platform_gaps/wave44_partial.py:summarise_chunked/translate_and_send (injected LLM legs, token-protected, labelled)',
+         'wave44 code-complete Devon leg; live-proof owed: summary/translate on a live chat (Meta AI never claimed)',
+         r"summarise_chunked|translate_and_send",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('tg.privacy',
+         'nomorals/platform_gaps/wave44_partial.py:fetch_privacy/set_privacy_verified (injected userbot leg, verify-after-write)',
+         'wave44 code-complete; live-proof owed: privacy read/write per category on the userbot route',
+         r"fetch_privacy|set_privacy_verified",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('tg.voice_chats',
+         'nomorals/platform_gaps/wave44_partial.py:join_voice_chat/set_voice_chat_mute/leave_voice_chat (injected media leg, unbound refuses)',
+         'wave44 code-complete; live-proof owed: group-call join/speak/leave with the real media leg',
+         r"join_voice_chat|leave_voice_chat",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('tg.live_streams',
+         'nomorals/platform_gaps/wave44_partial.py:start_live_stream_bound/stop_live_stream (injected MTProto/RTMP leg, stream keys refused unread)',
+         'wave44 code-complete; live-proof owed: MTProto stream start/stop + RTMP ingest with the real leg',
+         r"start_live_stream_bound|stop_live_stream",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('tg.collectible_usernames',
+         'nomorals/platform_gaps/wave44_partial.py:record_valuation/bid_collectible_bound (history, crossing alerts, owner-gated Fragment leg)',
+         'wave44 code-complete; live-proof owed: valuation feed + owner-approved bid with the real Fragment route',
+         r"record_valuation|bid_collectible_bound",
+         'nomorals/platform_gaps/wave44_partial.py'),
+        ('dc.clips_remix',
+         'nomorals/platform_gaps/wave44_partial.py:render_and_send_clip/record_clip (injected render leg, remix plan, native intake)',
+         'wave44 code-complete Devon pipeline equivalent; live-proof owed: render leg + clip send/intake in a live guild',
+         r"render_and_send_clip|record_clip",
+         'nomorals/platform_gaps/wave44_partial.py'),
+    )}
+_ROWS = [
+    replace(row, status=ParityStatus.IMPLEMENTED,
+            evidence=_PROMOTED_W44[row.id][0],
+            remedy=_PROMOTED_W44[row.id][1],
+            probe=_PROMOTED_W44[row.id][2],
+            probe_files=_PROMOTED_W44[row.id][3])
+    if row.id in _PROMOTED_W44 else row
+    for row in _ROWS]
+
+
+# Parked future routes (wave 44): radar notes only.  A parked
+# route is NOT a catalog row, NOT a build commitment, and no
+# current work may depend on it.  Stephanie parked Telegram
+# Serverless 2026-12-24: note it as a possible future route,
+# build nothing on it, and earn speed without it (lanes/queues
+# on the routes Devon already runs).  Unparking is her call.
+PARKED_ROUTES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "tg.serverless",
+        "platform": "telegram",
+        "name": "Telegram Serverless",
+        "status": "parked",
+        "parked_by": "Stephanie",
+        "parked_at": "2026-12-24",
+        "build": False,
+        "catalog_row": False,
+        "note": "Future route only. No build, no dependency: "
+                "Devon's speed work proceeds on the Bot API / "
+                "MTProto userbot routes already running and "
+                "must not wait on, or assume, a serverless "
+                "route. Radar re-checks the surface; unparking "
+                "is Stephanie's explicit call.",
+        "radar": "Telegram serverless/bot-hosting surface: "
+                 "route shape, limits, and whether it beats "
+                 "the current lanes on latency/ordering",
+    },
+)
+
+
+def parked_routes() -> tuple[dict[str, Any], ...]:
+    """Parked future routes: radar notes, never catalog rows."""
+    return PARKED_ROUTES
+
 
 CATALOG: tuple[Feature, ...] = tuple(_ROWS)
 

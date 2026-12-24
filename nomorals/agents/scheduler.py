@@ -6637,15 +6637,21 @@ class Scheduler:
         if self.db is None:
             return
         try:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS scheduler_meta "
-                "(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+            # Wave 44: DDL once per process, not every tick.
+            if not getattr(self, "_heartbeat_table_ready", False):
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS scheduler_meta "
+                    "(key TEXT PRIMARY KEY, "
+                    "value TEXT NOT NULL DEFAULT '')")
+                self._heartbeat_table_ready = True
             self.db.execute(
                 "INSERT INTO scheduler_meta (key, value) VALUES "
                 "('last_tick_at', ?), ('last_tick_pid', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (repr(float(now)), str(os.getpid())))
         except Exception as exc:  # noqa: BLE001
+            # Re-run the DDL next tick (table dropped / DB swapped).
+            self._heartbeat_table_ready = False
             record_failure("scheduler.persist_heartbeat", exc)
 
     def daemon_heartbeat(self) -> dict[str, Any]:
@@ -7036,13 +7042,24 @@ class Scheduler:
                 _log.exception("scheduler catch-up failed")
         while not self._stop.is_set() \
                 and generation == getattr(self, "_generation", 0):
+            # Wave 44: fixed-period loop.  The old shape slept a
+            # full tick_seconds *after* each tick, so the real
+            # period was tick_duration + tick_seconds and due-job
+            # latency drifted by however long ticks took.  Anchor
+            # the next tick to this tick's start; an overrunning
+            # tick is followed immediately (one catch-up, never a
+            # burst of backdated ticks).
+            tick_started = time.monotonic()
             try:
                 self.tick()
             except Exception:  # noqa: BLE001 - the loop must outlive any tick bug
                 self._tick_errors = getattr(self, "_tick_errors", 0) + 1
                 self._last_tick_error_at = time.time()
                 _log.exception("scheduler tick crashed")
-            self._stop.wait(self.tick_seconds)
+            remaining = self.tick_seconds - (
+                time.monotonic() - tick_started)
+            if remaining > 0:
+                self._stop.wait(remaining)
 
     # ── formatting ───────────────────────────────────────────────────────────
     def _format_job(self, row: dict[str, Any]) -> dict[str, Any]:

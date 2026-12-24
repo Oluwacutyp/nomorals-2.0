@@ -1613,6 +1613,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
     # Wave-32 rows (platform_gaps/*_more.py), still partial.
     GapWiring("wa.status_music_collage", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), ("wa.status_send",),
+              status="implemented",
               live_owed="render leg + bridge status_send proof"),
     GapWiring("wa.sticker_annotations", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"),
@@ -1627,6 +1628,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
                         "bridges refuse, form fallback rides send"),
     GapWiring("wa.click_to_whatsapp_ads", "whatsapp",
               ("wa-cloud", "wa-whatsmeow", "wa-baileys"), (),
+              status="implemented",
               live_owed="live CTWA referral first-message proof"),
     GapWiring("wa.chat_lock", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), (),
@@ -1677,6 +1679,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
     GapWiring("dc.avatar_deco_shop", "discord", ("discord-bot",), (),
               live_owed="live profile decoration read proof"),
     GapWiring("dc.clips_remix", "discord", ("discord-bot",), (),
+              status="implemented",
               live_owed="live clip intake + render leg proof"),
     # Wave-33 rows (platform_gaps/remaining.py): the last 11 gaps,
     # honest partials — recognition / labelled equivalent / real
@@ -1705,6 +1708,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
                         "leg with key custody named; off by default"),
     GapWiring("tg.voice_chats", "telegram", ("tg-bot", "tg-userbot"),
               (),
+              status="implemented",
               live_owed="group-call join/speak WebRTC leg proof; "
                         "Devon audio rooms interim"),
     GapWiring("dc.voice_stage", "discord", ("discord-bot",),
@@ -1835,10 +1839,12 @@ GAP_WIRING: tuple[GapWiring, ...] = (
     # Wave-37 rows (platform_gaps/deeper_partial.py).
     GapWiring("wa.sticker_maker", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), ("wa.send_media",),
+              status="implemented",
               live_owed="native-maker pack metadata + bridge "
                         "pack send proof"),
     GapWiring("wa.view_once_receive", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), (),
+              status="implemented",
               live_owed="view-once receive both bridges, "
                         "no-persist audit"),
     GapWiring("wa.broadcast_lists", "whatsapp",
@@ -1847,6 +1853,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
                         "is the labelled equivalent"),
     GapWiring("wa.voice_transcription", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              status="implemented",
               live_owed="inline Devon transcript on a live "
                         "voice note"),
     GapWiring("tg.gifts", "telegram", ("tg-bot",),
@@ -1887,10 +1894,12 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               live_owed="quick-reply + CTA rendering per account"),
     GapWiring("wa.reminders", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              status="implemented",
               live_owed="native remind probe; Devon reminder "
                         "fire live"),
     GapWiring("wa.ai_summary_translate", "whatsapp",
               ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              status="implemented",
               live_owed="inline Devon summary/translate live"),
     GapWiring("tg.voice_transcription", "telegram",
               ("tg-bot",), ("sendMessage", "editMessageText"),
@@ -1900,6 +1909,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
                "setMyShortDescription"),
               live_owed="userbot own-profile set proof"),
     GapWiring("tg.privacy", "telegram", ("tg-userbot",), (),
+              status="implemented",
               live_owed="privacy read/write per category on "
                         "userbot route"),
     GapWiring("tg.giveaways", "telegram", ("tg-bot",),
@@ -1907,6 +1917,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               live_owed="native giveaway create/results intake"),
     GapWiring("tg.collectible_usernames", "telegram",
               ("tg-userbot",), (),
+              status="implemented",
               live_owed="read-only valuation/watch live; bid "
                         "owner-gated"),
     GapWiring("dc.markdown_spoiler_silent", "discord",
@@ -1943,6 +1954,7 @@ GAP_WIRING: tuple[GapWiring, ...] = (
                         "owner-guided enable proof"),
     GapWiring("tg.live_streams", "telegram",
               ("tg-bot", "tg-userbot"), ("sendMessage",),
+              status="implemented",
               live_owed="MTProto stream constructors + RTMP "
                         "ingest probe"),
     GapWiring("tg.newer_platform_bets", "telegram",

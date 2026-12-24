@@ -450,17 +450,19 @@ class NotifierSingleSenderTests(unittest.TestCase):
             self.context.close()
         self.tmp.cleanup()
 
-    def _deliver(self, gateway: _FakeNotifierGateway):
+    def _deliver(self, gateway: _FakeNotifierGateway, **kw):
         notifier = Notifier(self.context, gateway=gateway)
-        return notifier._deliver("ops", "test alert", "body text")
+        return notifier._deliver("ops", "test alert", "body text", **kw)
 
     def test_bot_only_one_telegram_send(self) -> None:
+        # Wave-17 exactly-once law on top of single-sender: ONE
+        # surface delivers (the bot), every other resolved surface
+        # — userbot AND discord — stands down already-delivered.
         gw = _FakeNotifierGateway()
         outcome = self._deliver(gw)
         tg = [p for p, _ in gw.sent if p.startswith("telegram")]
         self.assertEqual(tg, ["telegram-bot"])
-        self.assertEqual([p for p, _ in gw.sent],
-                         ["telegram-bot", "discord"])
+        self.assertEqual([p for p, _ in gw.sent], ["telegram-bot"])
         stood_down = [a for a in outcome.attempts
                       if a["platform"] == "telegram"]
         self.assertEqual(len(stood_down), 1)
@@ -468,27 +470,54 @@ class NotifierSingleSenderTests(unittest.TestCase):
         self.assertIn("stood down", stood_down[0]["error"])
         self.assertIn("telegram-bot owns this chat",
                       stood_down[0]["error"])
+        discord = [a for a in outcome.attempts
+                   if a["platform"] == "discord"]
+        self.assertEqual(len(discord), 1)
+        self.assertEqual(discord[0]["state"], "skipped")
+        self.assertIn("already-delivered", discord[0]["error"])
 
     def test_userbot_fallback_when_bots_proven_down(self) -> None:
         gw = _FakeNotifierGateway(bots_down=True)
-        self._deliver(gw)
+        # Telegram family only, so the election is bot-vs-userbot:
+        # proven-down bots hand the one send to the userbot.
+        self._deliver(gw, channels=["telegram"])
         tg = [p for p, _ in gw.sent if p.startswith("telegram")]
         self.assertEqual(tg, ["telegram"])
 
     def test_redelivery_no_fanout(self) -> None:
         gw = _FakeNotifierGateway()
         notifier = Notifier(self.context, gateway=gw)
-        for _ in range(2):
-            notifier._deliver("schedule", "✅ scheduled: nightly",
-                              "job done")
+        first = notifier._deliver("schedule", "✅ scheduled: nightly",
+                                  "job done")
+        self.assertEqual(first.delivered, 1)
+        # Identical redelivery is the same event: exactly-once
+        # suppresses it — no second copy on any surface.
+        again = notifier._deliver("schedule", "✅ scheduled: nightly",
+                                  "job done")
+        self.assertEqual(again.delivered, 0)
+        self.assertTrue(again.suppressed_already_delivered)
+        # A distinct report is a distinct event and sends once.
+        distinct = notifier._deliver("schedule", "✅ scheduled: nightly",
+                                     "job done again, new run")
+        self.assertEqual(distinct.delivered, 1)
         tg = [p for p, _ in gw.sent if p.startswith("telegram")]
         self.assertEqual(tg, ["telegram-bot", "telegram-bot"])
 
-    def test_bot_first_off_restores_fanout(self) -> None:
+    def test_bot_first_off_still_exactly_once(self) -> None:
+        # bot_first off removes the collapse, not the exactly-once
+        # election: still one send total, the other Telegram
+        # surface already-delivered (not bot-first stood down).
         gw = _FakeNotifierGateway(bot_first=False)
-        self._deliver(gw)
-        tg = sorted(p for p, _ in gw.sent if p.startswith("telegram"))
-        self.assertEqual(tg, ["telegram", "telegram-bot"])
+        outcome = self._deliver(gw)
+        self.assertEqual(len(gw.sent), 1)
+        self.assertIn(gw.sent[0][0], ("telegram", "telegram-bot"))
+        tg_attempts = [a for a in outcome.attempts
+                       if a["platform"].startswith("telegram")]
+        self.assertEqual(
+            sorted(a["state"] for a in tg_attempts),
+            ["sent", "skipped"])
+        skipped = [a for a in tg_attempts if a["state"] == "skipped"]
+        self.assertIn("already-delivered", skipped[0]["error"])
 
 
 # ── path 3: owner-reply ledger family collapse ────────────────────────

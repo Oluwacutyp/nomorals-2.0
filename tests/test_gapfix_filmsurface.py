@@ -84,6 +84,16 @@ class FakeAdapter(ChatAdapter):
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
 
+    def send_media(self, chat: ChatRef, media, *, caption: str = "",
+                   **kwargs) -> SendResult:
+        # A real Telegram adapter carries media; without this the
+        # base class refuses, file_send queues for retry, and the
+        # gateway's per-chat ordering queues the text reply behind
+        # it — the compose answer never lands in the fake.
+        self.sent.append(caption or f"[media {media.path}]")
+        return SendResult(ok=True, platform=self.name,
+                          message_id=f"m{len(self.sent)}")
+
 
 def _msg(platform: str, text: str, *, sender: str = OWNER_ID) -> ChatMessage:
     return ChatMessage(
@@ -312,7 +322,10 @@ class VerbRuntimeTests(unittest.TestCase):
             "/filmcraft clip demo V1 #336699 0 1 kind solid")
         self.assertIn("clip c1 added to demo track V1", reply)
         out = self.tmp / "verb-film.mp4"
-        reply = self._drive(f"/filmcraft render demo {out}")
+        # Render is a long verb (background chat job + ack); the
+        # documented --sync flag is the internal/test path that
+        # runs the same body inline.
+        reply = self._drive(f"/filmcraft render demo {out} --sync")
         self.assertIn("render", reply.lower())
         self.assertTrue(out.exists(), reply)
         self.assertGreater(out.stat().st_size, 1000)
@@ -327,7 +340,7 @@ class VerbRuntimeTests(unittest.TestCase):
         reply = self._drive("/effect layer intro solid color [30,120,200]")
         self.assertIn("layer added to intro", reply)
         out = self.tmp / "verb-comp.mp4"
-        reply = self._drive(f"/effect render intro {out}")
+        reply = self._drive(f"/effect render intro {out} --sync")
         self.assertIn("render", reply.lower())
         self.assertTrue(out.exists(), reply)
         self.assertGreater(out.stat().st_size, 1000)

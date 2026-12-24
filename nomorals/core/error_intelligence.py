@@ -2277,3 +2277,1267 @@ def build_investigation(exception: BaseException, *,
         fingerprint=fp, exception_type=type(exception).__name__,
         message=message, hypotheses=hypotheses, probes=probes,
         remedy=remedy, evidence=evidence)
+
+
+# ======================================================================
+# Wave 44 — wise error intelligence: everything is connected.
+#
+# Audit finding this layer answers: everything above reasons about ONE
+# error at a time (fingerprint, pattern, learned fix, hypotheses,
+# probes).  Wise means the error is never alone: it sits in a causal
+# graph of subsystems, surfaces, routes, tools, dependencies, tenants
+# and resources; its siblings share ancestors; its blast radius is the
+# dependents downstream; its knock-ons can be anticipated from signal
+# trends before they fire; and when the coded path fails there is
+# always another route, another tool, a composed chain, a synthesized
+# tool, or an improvised strategy — never "not coded, therefore
+# impossible".  Registries here are OPEN: node kinds, edge kinds,
+# alternatives, primitives and tool makers are runtime-registered
+# strings/callables, so Devon extends her own repertoire instead of
+# waiting for a code change.  Root-fix discipline holds throughout:
+# containment/quarantine/suppression is never a terminal answer — it
+# is only usable paired with a root-fix plan, and every recovery via
+# an alternative route reports the root fix still owed.  Owner
+# sovereignty: irreversible/external actions need the owner's approval
+# callback; everything safe proceeds autonomously (protect, never cage).
+# ======================================================================
+
+#: Strategy kinds that merely hide/contain a fault.  Usable only as
+#: temporary containment WITH a root-fix plan attached; as a terminal
+#: answer they are rejected with the reason recorded.
+CONTAINMENT_KINDS = frozenset({
+    "quarantine", "suppress", "silence", "mute", "ignore",
+    "disable_feature", "blocklist", "skip_forever",
+})
+
+# How failure propagates across an edge kind: (direction, factor).
+# "reverse" = dst failing impacts src (src depends_on dst);
+# "forward" = src failing impacts dst (src causes/feeds dst).
+_IMPACT_RULES: dict[str, tuple[str, float]] = {
+    "depends_on": ("reverse", 0.9),
+    "uses": ("reverse", 0.8),
+    "routes_through": ("reverse", 0.85),
+    "causes": ("forward", 0.95),
+    "suspected_cause": ("forward", 0.5),
+    "feeds": ("forward", 0.8),
+    "hosts": ("forward", 0.7),
+    "shares_state_with": ("both", 0.6),
+    "shares_dependency_with": ("both", 0.55),
+    "co_occurs_with": ("both", 0.35),
+    "mitigates": ("forward", 0.3),
+    "alternative_to": ("both", 0.2),
+}
+
+# Context keys that name graph nodes, and the node kind each implies.
+_CONTEXT_NODES = {
+    "subsystem": "subsystem", "surface": "surface", "route": "route",
+    "tool": "tool", "dependency": "dependency", "tenant": "tenant",
+    "capability": "capability", "resource": "resource",
+    "operation": "operation", "principal": "principal",
+    "provider": "provider", "model": "model", "device": "device",
+}
+
+
+@dataclass
+class CausalNode:
+    """One thing in the connected system.  ``kind`` is an open string —
+    new departments register their own kinds at runtime."""
+    id: str
+    kind: str
+    label: str = ""
+    attrs: dict[str, Any] = field(default_factory=dict)
+    error_times: list[float] = field(default_factory=list)
+    signals: dict[str, list[tuple[float, float]]] = field(
+        default_factory=dict)
+    first_seen: float = 0.0
+    last_seen: float = 0.0
+
+    @property
+    def error_count(self) -> int:
+        return len(self.error_times)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind,
+                "label": self.label or self.id, "attrs": self.attrs,
+                "error_count": self.error_count,
+                "error_times": list(self.error_times),
+                "signals": {k: [list(s) for s in v]
+                            for k, v in self.signals.items()},
+                "first_seen": self.first_seen,
+                "last_seen": self.last_seen}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "CausalNode":
+        n = cls(id=d["id"], kind=d["kind"], label=d.get("label", ""),
+                attrs=dict(d.get("attrs") or {}),
+                error_times=list(d.get("error_times") or []),
+                first_seen=d.get("first_seen", 0.0),
+                last_seen=d.get("last_seen", 0.0))
+        n.signals = {k: [(float(a), float(b)) for a, b in v]
+                     for k, v in (d.get("signals") or {}).items()}
+        return n
+
+
+@dataclass
+class CausalEdge:
+    """A typed, evidence-carrying, learnable connection.  Outcomes
+    move its effective weight: a suspected cause that keeps being
+    confirmed strengthens; a mitigation that fails weakens."""
+    src: str
+    kind: str
+    dst: str
+    strength: float = 0.5
+    evidence: list[str] = field(default_factory=list)
+    observations: int = 0
+    successes: int = 0
+    failures: int = 0
+    last_seen: float = 0.0
+
+    @property
+    def effective_weight(self) -> float:
+        if self.successes or self.failures:
+            # Outcomes are ground truth: Beta posterior mean rules.
+            post = (self.successes + 1) / (
+                self.successes + self.failures + 2)
+            return max(0.01, min(1.0, post))
+        # Repeated observation saturates confidence, never exceeds 1.
+        conf = self.observations / (self.observations + 2)
+        return max(0.01, min(1.0, self.strength * (0.85 + 0.15 * conf)))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"src": self.src, "kind": self.kind, "dst": self.dst,
+                "strength": self.strength,
+                "effective_weight": round(self.effective_weight, 4),
+                "evidence": list(self.evidence),
+                "observations": self.observations,
+                "successes": self.successes, "failures": self.failures,
+                "last_seen": self.last_seen}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "CausalEdge":
+        return cls(src=d["src"], kind=d["kind"], dst=d["dst"],
+                   strength=d.get("strength", 0.5),
+                   evidence=list(d.get("evidence") or []),
+                   observations=d.get("observations", 0),
+                   successes=d.get("successes", 0),
+                   failures=d.get("failures", 0),
+                   last_seen=d.get("last_seen", 0.0))
+
+
+@dataclass
+class AnticipatedFailure:
+    """A failure predicted before it fires, with the evidence, the
+    dependents it would take down, and the pre-emptive root fix."""
+    node_id: str
+    prediction: str
+    risk: float
+    eta_seconds: float | None
+    evidence: list[str] = field(default_factory=list)
+    affected: list[str] = field(default_factory=list)
+    preemptive_fix: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"node_id": self.node_id, "prediction": self.prediction,
+                "risk": round(self.risk, 4),
+                "eta_seconds": self.eta_seconds,
+                "evidence": list(self.evidence),
+                "affected": list(self.affected),
+                "preemptive_fix": self.preemptive_fix}
+
+
+class CausalGraph:
+    """The whole-system causal graph: everything connected, evidence
+    on every edge, weights that learn from outcomes, blast radius,
+    sibling hunt, root candidates and anticipation over one structure.
+    Thread-safe; JSON-persistable; kinds are open strings."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self._lock = threading.RLock()
+        self.nodes: dict[str, CausalNode] = {}
+        self.edges: dict[tuple[str, str, str], CausalEdge] = {}
+
+    # -- construction ---------------------------------------------------
+    def add_node(self, node_id: str, kind: str = "thing", *,
+                 label: str = "", **attrs: Any) -> CausalNode:
+        now = self._clock()
+        with self._lock:
+            node = self.nodes.get(node_id)
+            if node is None:
+                if kind == "thing" and ":" in node_id:
+                    kind = node_id.split(":", 1)[0]
+                node = CausalNode(id=node_id, kind=kind, label=label,
+                                  attrs=dict(attrs), first_seen=now,
+                                  last_seen=now)
+                self.nodes[node_id] = node
+            else:
+                node.last_seen = now
+                if label:
+                    node.label = label
+                node.attrs.update(attrs)
+            return node
+
+    def link(self, src: str, kind: str, dst: str, *,
+             strength: float = 0.5, evidence: str = "",
+             src_kind: str = "thing", dst_kind: str = "thing",
+             ) -> CausalEdge:
+        """Connect two nodes (creating them if new).  Re-linking the
+        same triple is another observation, not a duplicate."""
+        with self._lock:
+            self.add_node(src, src_kind)
+            self.add_node(dst, dst_kind)
+            key = (src, kind, dst)
+            edge = self.edges.get(key)
+            if edge is None:
+                edge = CausalEdge(src=src, kind=kind, dst=dst,
+                                  strength=strength)
+                self.edges[key] = edge
+            edge.observations += 1
+            edge.last_seen = self._clock()
+            # Strength drifts toward observed reality, bounded.
+            edge.strength = max(0.01, min(1.0, 0.8 * edge.strength
+                                          + 0.2 * strength))
+            if evidence and evidence not in edge.evidence:
+                edge.evidence.append(evidence)
+            return edge
+
+    def record_outcome(self, src: str, kind: str, dst: str, *,
+                       success: bool, evidence: str = "") -> CausalEdge:
+        """Learn from what actually happened: confirmed causes and
+        working mitigations strengthen; failed ones weaken."""
+        existing = self.edges.get((src, kind, dst))
+        edge = self.link(src, kind, dst, evidence=evidence,
+                         strength=existing.strength if existing else 0.5)
+        with self._lock:
+            if success:
+                edge.successes += 1
+            else:
+                edge.failures += 1
+            return edge
+
+    def record_signal(self, node_id: str, name: str, value: float, *,
+                      kind: str = "thing", threshold: float | None = None,
+                      direction: str = "above") -> None:
+        """Feed a health signal (latency, quota headroom, queue depth,
+        spread, battery...) — anticipation reads trends from these."""
+        with self._lock:
+            node = self.add_node(node_id, kind)
+            node.signals.setdefault(name, []).append(
+                (self._clock(), float(value)))
+            if threshold is not None:
+                node.attrs.setdefault("signal_thresholds", {})[name] = {
+                    "threshold": threshold, "direction": direction}
+
+    # -- ingestion --------------------------------------------------------
+    def ingest_error(self, fingerprint: str, exc_type: str,
+                     message: str, *,
+                     context: dict[str, Any] | None = None,
+                     co_occur_window: float = 300.0) -> str:
+        """Place one error into the connected system and return its
+        node id.  Every named thing in context becomes a node; the
+        operation depends on its tools/routes/dependencies; those are
+        suspected causes until outcomes prove otherwise; errors close
+        in time sharing a node are linked as co-occurring."""
+        context = context or {}
+        now = self._clock()
+        err_id = f"error:{fingerprint}"
+        with self._lock:
+            err = self.add_node(err_id, "error", label=exc_type,
+                                message=message[:300],
+                                fingerprint=fingerprint)
+            err.error_times.append(now)
+            named: dict[str, str] = {}
+            for key, kind in _CONTEXT_NODES.items():
+                val = context.get(key)
+                if isinstance(val, str) and val:
+                    nid = f"{kind}:{val}"
+                    self.add_node(nid, kind, label=val)
+                    named[key] = nid
+            for key in ("dependencies", "tools", "routes", "surfaces",
+                        "resources"):
+                vals = context.get(key) or []
+                if isinstance(vals, str):
+                    vals = [vals]
+                kind = {"dependencies": "dependency", "tools": "tool",
+                        "routes": "route", "surfaces": "surface",
+                        "resources": "resource"}[key]
+                for val in vals:
+                    nid = f"{kind}:{val}"
+                    self.add_node(nid, kind, label=str(val))
+                    named.setdefault(key, nid)
+                    anchor = named.get("operation") or named.get(
+                        "subsystem") or err_id
+                    self.link(anchor, "depends_on", nid,
+                              strength=0.7, evidence="declared in context")
+                    self.link(nid, "suspected_cause", err_id,
+                              strength=0.35,
+                              evidence=f"{exc_type} during operation "
+                                       "using it")
+            anchor = named.get("operation") or named.get("subsystem")
+            if anchor:
+                self.link(err_id, "occurred_in", anchor, strength=0.9,
+                          evidence=f"{exc_type}: {message[:120]}")
+                self.nodes[anchor].error_times.append(now)
+            for key in ("dependency", "tool", "route", "provider",
+                        "model", "device", "resource"):
+                if key in named:
+                    if anchor:
+                        self.link(anchor, "depends_on", named[key],
+                                  strength=0.75,
+                                  evidence="declared in context")
+                    self.link(named[key], "suspected_cause", err_id,
+                              strength=0.4,
+                              evidence=f"{exc_type} on this path")
+                    self.nodes[named[key]].error_times.append(now)
+            if "surface" in named and anchor:
+                self.link(named["surface"], "hosts", anchor,
+                          strength=0.8)
+            if "tenant" in named and anchor:
+                self.link(anchor, "serves", named["tenant"],
+                          strength=0.6)
+            if "capability" in named and anchor:
+                self.link(anchor, "provides", named["capability"],
+                          strength=0.8)
+            # Open extension: callers declare any causal links they know.
+            for link in context.get("causal_links") or []:
+                try:
+                    src, kind, dst = link
+                except (TypeError, ValueError):
+                    continue
+                self.link(str(src), str(kind), str(dst), strength=0.6,
+                          evidence="declared causal link")
+            # Co-occurrence: recent errors sharing a neighbour.
+            my_neighbours = self._neighbours(err_id)
+            for other in list(self.nodes.values()):
+                if other.kind != "error" or other.id == err_id:
+                    continue
+                if not other.error_times or \
+                        now - other.error_times[-1] > co_occur_window:
+                    continue
+                shared = my_neighbours & self._neighbours(other.id)
+                if shared:
+                    self.link(err_id, "co_occurs_with", other.id,
+                              strength=0.4,
+                              evidence="share " + ", ".join(
+                                  sorted(shared)[:3]))
+            return err_id
+
+    def _neighbours(self, node_id: str) -> set[str]:
+        out = set()
+        for (src, _k, dst) in self.edges:
+            if src == node_id:
+                out.add(dst)
+            elif dst == node_id:
+                out.add(src)
+        return out
+
+    # -- reasoning --------------------------------------------------------
+    def _impact_adjacency(self) -> dict[str, list[tuple[str, float, str]]]:
+        adj: dict[str, list[tuple[str, float, str]]] = {}
+        for edge in self.edges.values():
+            rule = _IMPACT_RULES.get(edge.kind)
+            if rule is None:
+                continue
+            direction, factor = rule
+            w = edge.effective_weight * factor
+            if direction in ("forward", "both"):
+                adj.setdefault(edge.src, []).append(
+                    (edge.dst, w, edge.kind))
+            if direction in ("reverse", "both"):
+                adj.setdefault(edge.dst, []).append(
+                    (edge.src, w, edge.kind))
+        return adj
+
+    def blast_radius(self, node_id: str, *,
+                     min_risk: float = 0.05,
+                     ) -> list[dict[str, Any]]:
+        """Everything a failure here can take down, risk-decayed along
+        the strongest path, each with the path that explains it."""
+        with self._lock:
+            adj = self._impact_adjacency()
+            best: dict[str, tuple[float, list[str]]] = {
+                node_id: (1.0, [node_id])}
+            frontier = [node_id]
+            while frontier:
+                nxt = []
+                for cur in frontier:
+                    risk, path = best[cur]
+                    for dst, w, _kind in adj.get(cur, []):
+                        r = risk * w
+                        if r < min_risk:
+                            continue
+                        if dst not in best or r > best[dst][0]:
+                            best[dst] = (r, path + [dst])
+                            nxt.append(dst)
+                frontier = nxt
+            out = [{"node_id": nid,
+                    "kind": self.nodes[nid].kind
+                    if nid in self.nodes else "thing",
+                    "risk": round(risk, 4), "path": path}
+                   for nid, (risk, path) in best.items()
+                   if nid != node_id]
+            return sorted(out, key=lambda d: -d["risk"])
+
+    def root_candidates(self, error_node_id: str, *,
+                        limit: int = 8) -> list[dict[str, Any]]:
+        """Ranked suspected roots: ancestors that can impact this
+        error, scored by path weight, their own error history and
+        recency — with the explaining path, never a bare guess."""
+        with self._lock:
+            adj = self._impact_adjacency()
+            # Reverse walk: who can reach the error / its operation?
+            targets = {error_node_id} | {
+                dst for (src, kind, dst) in self.edges
+                if src == error_node_id and kind == "occurred_in"}
+            reach: dict[str, tuple[float, list[str]]] = {}
+            frontier = [(t, 1.0, [t]) for t in targets]
+            seen_best: dict[str, float] = {t: 1.0 for t in targets}
+            while frontier:
+                cur, risk, path = frontier.pop()
+                for src, outs in adj.items():
+                    for dst, w, _k in outs:
+                        if dst != cur:
+                            continue
+                        r = risk * w
+                        if r < 0.03 or seen_best.get(src, 0) >= r:
+                            continue
+                        seen_best[src] = r
+                        reach[src] = (r, [src] + path)
+                        frontier.append((src, r, [src] + path))
+            now = self._clock()
+            scored = []
+            for nid, (weight, path) in reach.items():
+                node = self.nodes.get(nid)
+                if node is None or node.kind == "error":
+                    continue
+                history = 1.0 + 0.3 * min(node.error_count, 10)
+                recency = 1.0
+                if node.error_times:
+                    age_h = max(0.0, (now - node.error_times[-1]) / 3600)
+                    recency = 1.0 + 0.5 / (1.0 + age_h)
+                scored.append({
+                    "node_id": nid, "kind": node.kind,
+                    "score": round(weight * history * recency, 4),
+                    "path": path, "error_count": node.error_count,
+                    "why": (f"impacts the error via "
+                            f"{' -> '.join(path)}; "
+                            f"{node.error_count} prior errors here")})
+            return sorted(scored, key=lambda d: -d["score"])[:limit]
+
+    def siblings(self, error_node_id: str) -> list[dict[str, Any]]:
+        """Other errors sharing an ancestor/dependency — the class,
+        not the instance.  One root fix should close the family."""
+        with self._lock:
+            mine = self._neighbours(error_node_id)
+            out = []
+            for node in self.nodes.values():
+                if node.kind != "error" or node.id == error_node_id:
+                    continue
+                shared = mine & self._neighbours(node.id)
+                shared = {s for s in shared
+                          if not s.startswith("error:")}
+                if shared:
+                    out.append({"node_id": node.id,
+                                "label": node.label,
+                                "shared_ancestors": sorted(shared),
+                                "error_count": node.error_count})
+            return sorted(out, key=lambda d: -len(
+                d["shared_ancestors"]))
+
+    def anticipate(self, *, horizon_seconds: float = 86400.0,
+                   ) -> list[AnticipatedFailure]:
+        """Predict failures before they fire: signal trends heading
+        for their threshold, accelerating error rates, and degrading
+        dependencies whose dependents are therefore at risk."""
+        now = self._clock()
+        out: list[AnticipatedFailure] = []
+        with self._lock:
+            for node in list(self.nodes.values()):
+                if node.kind == "error":
+                    continue
+                evidence: list[str] = []
+                risk = 0.0
+                eta: float | None = None
+                thresholds = node.attrs.get("signal_thresholds") or {}
+                for name, samples in node.signals.items():
+                    if len(samples) < 3 or name not in thresholds:
+                        continue
+                    spec = thresholds[name]
+                    slope, last = _trend(samples)
+                    if slope == 0:
+                        continue
+                    gap = (spec["threshold"] - last) \
+                        if spec["direction"] == "above" \
+                        else (last - spec["threshold"])
+                    heading = (slope > 0) == (
+                        spec["direction"] == "above")
+                    if not heading and gap > 0:
+                        continue
+                    if gap <= 0:
+                        eta = 0.0
+                        risk = max(risk, 0.95)
+                        evidence.append(
+                            f"signal {name}={last:g} already past "
+                            f"threshold {spec['threshold']:g}")
+                    else:
+                        eta_s = gap / abs(slope)
+                        if eta_s <= horizon_seconds:
+                            eta = eta_s if eta is None else min(
+                                eta, eta_s)
+                            risk = max(risk, 0.9 * (
+                                1 - eta_s / (horizon_seconds * 1.5)))
+                            evidence.append(
+                                f"signal {name} trending {slope:+.3g}/s "
+                                f"toward {spec['threshold']:g} "
+                                f"(now {last:g})")
+                # Accelerating errors: recent rate vs earlier rate.
+                times = sorted(node.error_times)
+                if len(times) >= 4:
+                    gaps = [b - a for a, b in zip(times, times[1:])]
+                    half = max(1, len(gaps) // 2)
+                    early_gap = sorted(gaps[:half])[half // 2]
+                    late_gap = sorted(gaps[half:])[
+                        len(gaps[half:]) // 2]
+                    span = max(1.0, now - times[0])
+                    if (late_gap < early_gap / 2
+                            and span <= horizon_seconds * 2):
+                        risk = max(risk, min(
+                            0.85, 0.35 + 0.08 * len(times)))
+                        evidence.append(
+                            f"errors accelerating here: typical gap "
+                            f"{early_gap:.0f}s -> {late_gap:.0f}s "
+                            f"over {len(times)} errors")
+                if risk < 0.2:
+                    continue
+                affected = [b["node_id"] for b in
+                            self.blast_radius(node.id)[:8]]
+                out.append(AnticipatedFailure(
+                    node_id=node.id,
+                    prediction=(f"{node.id} is heading for failure; "
+                                f"{len(affected)} connected nodes "
+                                "would feel it"),
+                    risk=min(0.99, risk + 0.02 * len(affected)),
+                    eta_seconds=eta, evidence=evidence,
+                    affected=affected,
+                    preemptive_fix=(
+                        f"root-fix {node.id} before it fires "
+                        f"({'; '.join(evidence) or 'trend'}); "
+                        "pre-warm alternative routes for: "
+                        + (", ".join(affected[:4]) or "dependents"))))
+            return sorted(out, key=lambda a: -a.risk)
+
+    # -- persistence --------------------------------------------------------
+    def to_dict(self) -> dict[str, Any]:
+        with self._lock:
+            return {"nodes": [n.to_dict() for n in self.nodes.values()],
+                    "edges": [e.to_dict() for e in self.edges.values()]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], *,
+                  clock: Callable[[], float] = time.time,
+                  ) -> "CausalGraph":
+        g = cls(clock=clock)
+        for nd in d.get("nodes") or []:
+            node = CausalNode.from_dict(nd)
+            g.nodes[node.id] = node
+        for ed in d.get("edges") or []:
+            edge = CausalEdge.from_dict(ed)
+            g.edges[(edge.src, edge.kind, edge.dst)] = edge
+        return g
+
+    def save(self, path: str) -> None:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.to_dict(), fh)
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: str, *,
+             clock: Callable[[], float] = time.time) -> "CausalGraph":
+        with open(path, encoding="utf-8") as fh:
+            return cls.from_dict(json.load(fh), clock=clock)
+
+
+def _trend(samples: list[tuple[float, float]]) -> tuple[float, float]:
+    """Least-squares slope (per second) and last value."""
+    n = len(samples)
+    if n < 2:
+        return 0.0, samples[-1][1] if samples else 0.0
+    t0 = samples[0][0]
+    xs = [t - t0 for t, _ in samples]
+    ys = [v for _, v in samples]
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    denom = sum((x - mx) ** 2 for x in xs)
+    if denom == 0:
+        return 0.0, ys[-1]
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
+    return slope, ys[-1]
+
+
+@dataclass
+class Alternative:
+    """Another way to get a capability done: a different route, tool,
+    provider, surface, model, language, or a degraded-but-honest mode.
+    Registered at runtime — the repertoire is never limited to what
+    was coded on day one.  ``inputs``/``outputs`` let the planner
+    improvise composed chains when no direct alternative exists."""
+    name: str
+    capability: str
+    fn: Callable[..., Any] | None = None
+    kind: str = "route"          # route|tool|provider|surface|model|...
+    cost: float = 1.0
+    quality: float = 1.0
+    surfaces: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    external: bool = False       # leaves the machine / third party
+    irreversible: bool = False   # cannot be undone
+    containment: bool = False    # hides the fault; needs root_fix
+    root_fix: str = ""           # paired root-fix plan (containment)
+    degraded: bool = False       # partial result, honestly labelled
+    available_probe: Callable[[], bool] | None = None
+    successes: int = 0
+    failures: int = 0
+
+    @property
+    def learned_confidence(self) -> float:
+        return (self.successes + 1) / (self.successes + self.failures + 2)
+
+    @property
+    def is_containment(self) -> bool:
+        return self.containment or self.kind in CONTAINMENT_KINDS
+
+    def score(self, context: dict[str, Any] | None = None) -> float:
+        context = context or {}
+        s = self.quality * (0.4 + 0.6 * self.learned_confidence) \
+            / max(0.05, self.cost)
+        surface = context.get("surface")
+        if self.surfaces and surface:
+            s *= 1.25 if surface in self.surfaces else 0.5
+        if self.degraded:
+            s *= 0.6
+        return s
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "capability": self.capability,
+                "kind": self.kind, "cost": self.cost,
+                "quality": self.quality,
+                "surfaces": list(self.surfaces),
+                "inputs": list(self.inputs),
+                "outputs": list(self.outputs),
+                "external": self.external,
+                "irreversible": self.irreversible,
+                "containment": self.is_containment,
+                "degraded": self.degraded,
+                "successes": self.successes, "failures": self.failures,
+                "learned_confidence": round(self.learned_confidence, 4),
+                "executable": self.fn is not None}
+
+
+@dataclass
+class Primitive:
+    """An improvisation building block.  Devon registers new ones as
+    she invents them; the improviser composes them against the live
+    hypotheses and graph, and learns which compositions work."""
+    name: str
+    applies_to: tuple[str, ...] = ()   # hypothesis ids / tokens; ()=any
+    steps: tuple[str, ...] = ()
+    fn: Callable[..., Any] | None = None
+    external: bool = False
+    irreversible: bool = False
+    successes: int = 0
+    failures: int = 0
+
+    @property
+    def learned_confidence(self) -> float:
+        return (self.successes + 1) / (self.successes + self.failures + 2)
+
+
+@dataclass
+class ImprovisedStrategy:
+    """A generated plan for a fault nobody coded a fix for: composed
+    primitives, why they fit the leading hypotheses, how the effect
+    is verified, and how to roll back."""
+    name: str
+    primitives: tuple[str, ...]
+    steps: list[str]
+    fit: float
+    rationale: str
+    verify: str = ("re-run the failing operation; success = effect "
+                   "observed, not acknowledgement trusted")
+    rollback: str = "undo each primitive in reverse; keep the case record"
+    root_fix_owed: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "primitives": list(self.primitives),
+                "steps": list(self.steps), "fit": round(self.fit, 4),
+                "rationale": self.rationale, "verify": self.verify,
+                "rollback": self.rollback,
+                "root_fix_owed": self.root_fix_owed}
+
+
+@dataclass
+class RecoveryAttempt:
+    route: str
+    outcome: str   # verified|unverified|failed|skipped_*|rejected_*
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"route": self.route, "outcome": self.outcome,
+                "detail": self.detail}
+
+
+@dataclass
+class WiseReport:
+    """The connected picture for one error: analysis, graph position,
+    roots, siblings, blast radius, anticipated knock-ons, ranked
+    alternative routes and improvised strategies."""
+    analysis: ErrorAnalysis
+    error_node_id: str
+    root_candidates: list[dict[str, Any]] = field(default_factory=list)
+    siblings: list[dict[str, Any]] = field(default_factory=list)
+    blast_radius: list[dict[str, Any]] = field(default_factory=list)
+    anticipated: list[AnticipatedFailure] = field(default_factory=list)
+    alternatives: list[Alternative] = field(default_factory=list)
+    rejected_alternatives: list[dict[str, str]] = field(
+        default_factory=list)
+    improvised: list[ImprovisedStrategy] = field(default_factory=list)
+    investigation: InvestigationPlan | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"analysis": self.analysis.to_dict(),
+                "error_node_id": self.error_node_id,
+                "root_candidates": self.root_candidates,
+                "siblings": self.siblings,
+                "blast_radius": self.blast_radius,
+                "anticipated": [a.to_dict() for a in self.anticipated],
+                "alternatives": [a.to_dict()
+                                 for a in self.alternatives],
+                "rejected_alternatives": self.rejected_alternatives,
+                "improvised": [s.to_dict() for s in self.improvised],
+                "investigation": self.investigation.to_dict()
+                if self.investigation else None}
+
+
+@dataclass
+class WiseRecovery:
+    """Outcome of fighting for the effect through every route."""
+    success: bool
+    result: Any = None
+    route_used: str = ""
+    verified: bool | None = None
+    degraded: bool = False
+    attempts: list[RecoveryAttempt] = field(default_factory=list)
+    report: WiseReport | None = None
+    root_fix_owed: str = ""
+    escalation: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"success": self.success, "route_used": self.route_used,
+                "verified": self.verified, "degraded": self.degraded,
+                "attempts": [a.to_dict() for a in self.attempts],
+                "root_fix_owed": self.root_fix_owed,
+                "report": self.report.to_dict() if self.report else None,
+                "escalation": self.escalation}
+
+
+def _default_primitives() -> list[Primitive]:
+    return [
+        Primitive("probe_dependency",
+                  ("wedged_dependency", "resource_exhaustion",
+                   "novel_mechanism"),
+                  ("deadline capability probe: does it make progress?",
+                   "record progress counter, not just liveness")),
+        Primitive("reroute",
+                  ("wedged_dependency", "identity_or_permission",
+                   "resource_exhaustion", "novel_mechanism"),
+                  ("switch to the best alternative route/tool/surface",
+                   "carry idempotency key across the switch")),
+        Primitive("recreate_state",
+                  ("assumed_artifact_absent", "environment_difference"),
+                  ("create the missing artifact/state at its owning "
+                   "layer, create-on-first-use",
+                   "make first-run a supported path everywhere")),
+        Primitive("revalidate_preconditions",
+                  ("stale_state", "identity_or_permission",
+                   "race_or_duplication"),
+                  ("re-read preconditions live at effect time",
+                   "resolve principal/authority per tenant+surface")),
+        Primitive("transform_payload",
+                  ("contract_drift", "novel_mechanism"),
+                  ("diff actual payload shape vs assumed shape",
+                   "adapt at the boundary; golden-payload test")),
+        Primitive("split_and_resume",
+                  ("partial_failure", "race_or_duplication",
+                   "resource_exhaustion"),
+                  ("ledger per leg; resume only failed legs",
+                   "atomic claim per key before each effect")),
+        Primitive("apply_stated_remedy", ("remedy_in_message",),
+                  ("apply the remedy the error itself states, at root",
+                   "verify its precondition actually holds")),
+        Primitive("fix_innermost_cause", ("chain_root_elsewhere",),
+                  ("reproduce the innermost cause alone",
+                   "fix it; keep the wrapper honest")),
+        Primitive("synthesize_tool", ("novel_mechanism",),
+                  ("spec the missing tool from the capability gap",
+                   "build/register it, probe it, keep it for next time")),
+        Primitive("ask_other_surface", ("novel_mechanism",
+                                        "identity_or_permission"),
+                  ("try the sibling surface/route that can do this",
+                   "surface parity: never leave one surface behind")),
+        Primitive("defer_with_resume",
+                  ("resource_exhaustion", "wedged_dependency"),
+                  ("persist a resume token with full context",
+                   "resume when headroom returns; tell the user honestly")),
+        Primitive("degraded_honest_result", (),
+                  ("deliver the partial result, labelled degraded",
+                   "record the root fix still owed — never pretend")),
+    ]
+
+
+class WiseErrorIntelligence:
+    """Error intelligence that sees the whole connected system and
+    refuses to be limited by what was coded: causal graph + sibling
+    hunt + blast radius + anticipation + alternative routes/tools +
+    composed chains + tool synthesis + improvised strategies, all
+    learning from verified outcomes."""
+
+    def __init__(self, intelligence: ErrorIntelligence | None = None,
+                 *, graph: CausalGraph | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.ei = intelligence or ErrorIntelligence()
+        self.graph = graph or CausalGraph(clock=clock)
+        self._clock = clock
+        self._lock = threading.RLock()
+        self.alternatives: dict[str, Alternative] = {}
+        self.primitives: dict[str, Primitive] = {
+            p.name: p for p in _default_primitives()}
+        self.tool_makers: dict[str, Callable[..., Any]] = {}
+
+    # -- open registries (never limited to what was coded) ---------------
+    def register_alternative(self, alt: Alternative) -> Alternative:
+        with self._lock:
+            self.alternatives[alt.name] = alt
+            self.graph.add_node(f"capability:{alt.capability}",
+                                "capability")
+            self.graph.link(f"alternative:{alt.name}", "provides",
+                            f"capability:{alt.capability}",
+                            strength=0.8, src_kind="alternative",
+                            evidence=f"{alt.kind} route")
+            return alt
+
+    def register_primitive(self, prim: Primitive) -> Primitive:
+        with self._lock:
+            self.primitives[prim.name] = prim
+            return prim
+
+    def register_tool_maker(self, name: str,
+                            maker: Callable[..., Any]) -> None:
+        """A maker turns a capability spec into a working callable —
+        self-provisioning when no tool exists yet."""
+        with self._lock:
+            self.tool_makers[name] = maker
+
+    def declare_dependency(self, src: str, dst: str, *,
+                           kind: str = "depends_on",
+                           strength: float = 0.8,
+                           evidence: str = "declared") -> None:
+        """Wire the system map: operations, surfaces, tools, tenants —
+        whatever connects, in open vocabulary."""
+        self.graph.link(src, kind, dst, strength=strength,
+                        evidence=evidence)
+
+    # -- the connected picture ---------------------------------------------
+    def handle(self, exception: Exception, *,
+               context: dict[str, Any] | None = None,
+               capability: str = "") -> WiseReport:
+        context = dict(context or {})
+        if capability:
+            context.setdefault("capability", capability)
+        analysis = self.ei.analyze(exception, context=context)
+        err_node = self.graph.ingest_error(
+            analysis.fingerprint, analysis.exception_type,
+            analysis.exception_message, context=context)
+        plan = build_investigation(
+            exception, context=context, chained=analysis.chained,
+            group_count=analysis.group_count)
+        roots = self.graph.root_candidates(err_node)
+        anchor = roots[0]["node_id"] if roots else err_node
+        ranked, rejected = ([], [])
+        if capability:
+            ranked, rejected = self.plan_alternatives(
+                capability, context=context)
+        return WiseReport(
+            analysis=analysis, error_node_id=err_node,
+            root_candidates=roots,
+            siblings=self.graph.siblings(err_node),
+            blast_radius=self.graph.blast_radius(anchor),
+            anticipated=self.graph.anticipate(),
+            alternatives=ranked, rejected_alternatives=rejected,
+            improvised=self.improvise(plan, roots),
+            investigation=plan)
+
+    def anticipate(self) -> list[AnticipatedFailure]:
+        return self.graph.anticipate()
+
+    # -- alternative routes / tools -----------------------------------------
+    def plan_alternatives(
+            self, capability: str, *,
+            context: dict[str, Any] | None = None,
+            exclude: frozenset[str] = frozenset(),
+            ) -> tuple[list[Alternative], list[dict[str, str]]]:
+        """Rank every other way to get this capability.  Containment
+        without a root-fix plan is rejected, with the reason kept."""
+        context = context or {}
+        ranked: list[Alternative] = []
+        rejected: list[dict[str, str]] = []
+        with self._lock:
+            candidates = [a for a in self.alternatives.values()
+                          if a.capability == capability
+                          and a.name not in exclude]
+        for alt in candidates:
+            if alt.is_containment and not alt.root_fix:
+                rejected.append({
+                    "name": alt.name,
+                    "reason": "containment/quarantine without a "
+                              "root-fix plan is not a fix"})
+                continue
+            if alt.available_probe is not None:
+                try:
+                    if not alt.available_probe():
+                        rejected.append({"name": alt.name,
+                                         "reason": "probe: unavailable"})
+                        continue
+                except Exception as exc:  # probe failure is data
+                    rejected.append({
+                        "name": alt.name,
+                        "reason": f"probe raised "
+                                  f"{type(exc).__name__}: {exc}"})
+                    continue
+            ranked.append(alt)
+        ranked.sort(key=lambda a: -a.score(context))
+        return ranked, rejected
+
+    def compose_chain(self, capability: str, *,
+                      available: frozenset[str] = frozenset(),
+                      max_depth: int = 5,
+                      ) -> list[Alternative] | None:
+        """Improvise a chain when no direct alternative exists: find
+        providers whose inputs are satisfiable from what's available
+        plus earlier outputs, ending at the wanted capability."""
+        with self._lock:
+            pool = [a for a in self.alternatives.values()
+                    if a.fn is not None and not a.is_containment]
+        # BFS over (have-set, chain); goal output == capability.
+        start = frozenset(available)
+        frontier: list[tuple[frozenset[str], list[Alternative]]] = [
+            (start, [])]
+        seen = {start}
+        while frontier:
+            have, chain = frontier.pop(0)
+            if len(chain) >= max_depth:
+                continue
+            for alt in sorted(pool, key=lambda a: -a.score()):
+                if alt in chain:
+                    continue
+                if not set(alt.inputs) <= set(have):
+                    continue
+                produces = set(alt.outputs) | {alt.capability}
+                new_chain = chain + [alt]
+                if capability in produces:
+                    return new_chain
+                new_have = frozenset(set(have) | produces)
+                if new_have not in seen:
+                    seen.add(new_have)
+                    frontier.append((new_have, new_chain))
+        return None
+
+    # -- improvisation --------------------------------------------------------
+    def improvise(self, plan: InvestigationPlan,
+                  roots: list[dict[str, Any]] | None = None,
+                  *, limit: int = 6) -> list[ImprovisedStrategy]:
+        """Generate strategies for this fault from primitives matched
+        to the live hypotheses — including faults with no coded fix.
+        Pairs probe-then-fix and reroute-then-verify compositions."""
+        roots = roots or []
+        root_fix_owed = ""
+        if roots:
+            root_fix_owed = (f"root-fix {roots[0]['node_id']} "
+                             f"({roots[0]['why']})")
+        lead = plan.leading()
+        scored: list[tuple[float, Primitive]] = []
+        with self._lock:
+            prims = list(self.primitives.values())
+        for prim in prims:
+            fit = 0.25 * prim.learned_confidence
+            if prim.name == "degraded_honest_result":
+                fit *= 0.4  # last resort, never the headline plan
+            for hyp in plan.hypotheses:
+                if not prim.applies_to or hyp.id in prim.applies_to:
+                    fit += hyp.posterior
+            scored.append((fit, prim))
+        scored.sort(key=lambda t: -t[0])
+        strategies: list[ImprovisedStrategy] = []
+        for fit, prim in scored[:limit]:
+            strategies.append(ImprovisedStrategy(
+                name=prim.name, primitives=(prim.name,),
+                steps=list(prim.steps), fit=fit,
+                rationale=(f"fits leading hypothesis "
+                           f"{lead.id if lead else 'unknown'}; "
+                           f"primitive confidence "
+                           f"{prim.learned_confidence:.2f}"),
+                root_fix_owed=root_fix_owed))
+        # Compositions: probe first, then the best fix primitive.
+        probes = [p for _f, p in scored
+                  if p.name.startswith("probe_")]
+        fixes = [p for _f, p in scored
+                 if not p.name.startswith("probe_")]
+        if probes and fixes:
+            combo = (probes[0], fixes[0])
+            strategies.insert(0, ImprovisedStrategy(
+                name="+".join(p.name for p in combo),
+                primitives=tuple(p.name for p in combo),
+                steps=[s for p in combo for s in p.steps],
+                fit=sum(f for f, p in scored if p in combo),
+                rationale="discriminate first, then apply the "
+                          "best-fitting fix — evidence before action",
+                root_fix_owed=root_fix_owed))
+        return strategies[:limit + 1]
+
+    # -- fight for the effect -------------------------------------------------
+    def recover(self, capability: str,
+                primary: Callable[[], Any] | None = None, *,
+                verifier: Callable[[Any], bool] | None = None,
+                context: dict[str, Any] | None = None,
+                approve: Callable[[str, Any], bool] | None = None,
+                available: frozenset[str] = frozenset(),
+                ) -> WiseRecovery:
+        """Primary → alternative routes/tools → composed chain →
+        synthesized tool → executable improvised primitives.  Every
+        attempt is verified (effect observed), learned from, and
+        recorded; irreversible/external routes need owner approval,
+        safe routes proceed autonomously.  Total failure returns an
+        escalation packet with the whole connected picture — never a
+        silent shrug, never quarantine dressed as a fix."""
+        context = dict(context or {})
+        context.setdefault("capability", capability)
+        attempts: list[RecoveryAttempt] = []
+        primary_exc: list[BaseException] = []
+        report: WiseReport | None = None
+        root_fix_owed = ""
+
+        def attempt(route: str, fn: Callable[[], Any], *,
+                    degraded: bool = False,
+                    alt: Alternative | None = None,
+                    prim: Primitive | None = None,
+                    ) -> WiseRecovery | None:
+            try:
+                result = fn()
+            except Exception as exc:  # noqa: BLE001 - failure is data
+                if route == "primary":
+                    primary_exc.append(exc)
+                attempts.append(RecoveryAttempt(
+                    route, "failed",
+                    f"{type(exc).__name__}: {exc}"))
+                self._learn_route(route, success=False, alt=alt,
+                                  prim=prim, capability=capability)
+                return None
+            verified: bool | None = None
+            if verifier is not None:
+                try:
+                    verified = bool(verifier(result))
+                except Exception as exc:  # noqa: BLE001
+                    verified = False
+                    attempts.append(RecoveryAttempt(
+                        route, "failed", f"verifier raised {exc}"))
+                    self._learn_route(route, success=False, alt=alt,
+                                      prim=prim, capability=capability)
+                    return None
+                if not verified:
+                    attempts.append(RecoveryAttempt(
+                        route, "failed",
+                        "effect not observed — ack not trusted"))
+                    self._learn_route(route, success=False, alt=alt,
+                                      prim=prim, capability=capability)
+                    return None
+            attempts.append(RecoveryAttempt(
+                route, "verified" if verified else "unverified"))
+            self._learn_route(route, success=True, alt=alt, prim=prim,
+                              capability=capability)
+            return WiseRecovery(
+                success=True, result=result, route_used=route,
+                verified=verified, degraded=degraded,
+                attempts=attempts, report=report,
+                root_fix_owed=root_fix_owed)
+
+        if primary is not None:
+            got = attempt("primary", primary)
+            if got is not None:
+                return got
+            # Diagnose the primary failure into the graph.
+            exc = primary_exc[0] if primary_exc else RuntimeError(
+                "primary failed")
+            report = self.handle(exc, context=context,
+                                 capability=capability)
+            if report.root_candidates:
+                root_fix_owed = (
+                    f"root-fix {report.root_candidates[0]['node_id']}: "
+                    f"{report.root_candidates[0]['why']}")
+        else:
+            root_fix_owed = f"no primary route for {capability}"
+
+        ranked, rejected = self.plan_alternatives(
+            capability, context=context)
+        for rej in rejected:
+            attempts.append(RecoveryAttempt(
+                rej["name"], "rejected", rej["reason"]))
+        for alt in ranked:
+            if alt.fn is None:
+                attempts.append(RecoveryAttempt(
+                    alt.name, "skipped_plan_only",
+                    "registered without a callable"))
+                continue
+            if (alt.external or alt.irreversible) and not (
+                    approve and approve(alt.name, alt)):
+                attempts.append(RecoveryAttempt(
+                    alt.name, "skipped_needs_owner_approval",
+                    "external/irreversible route; safe routes "
+                    "continue autonomously"))
+                continue
+            got = attempt(alt.name, alt.fn, degraded=alt.degraded,
+                          alt=alt)
+            if got is not None:
+                if alt.is_containment and alt.root_fix:
+                    got.root_fix_owed = alt.root_fix
+                return got
+
+        chain = self.compose_chain(capability, available=available)
+        if chain:
+            def run_chain(chain: list[Alternative] = chain) -> Any:
+                value: Any = None
+                for step in chain:
+                    assert step.fn is not None
+                    value = step.fn(value) if value is not None \
+                        else step.fn()
+                return value
+            got = attempt("composed:" + ">".join(a.name for a in chain),
+                          run_chain)
+            if got is not None:
+                return got
+
+        with self._lock:
+            makers = dict(self.tool_makers)
+        for maker_name, maker in makers.items():
+            try:
+                made = maker(capability, context)
+            except Exception as exc:  # noqa: BLE001
+                attempts.append(RecoveryAttempt(
+                    f"synthesize:{maker_name}", "failed",
+                    f"maker raised {type(exc).__name__}: {exc}"))
+                continue
+            if not callable(made):
+                attempts.append(RecoveryAttempt(
+                    f"synthesize:{maker_name}", "failed",
+                    "maker returned no callable"))
+                continue
+            alt = self.register_alternative(Alternative(
+                name=f"synthesized:{capability}:{maker_name}",
+                capability=capability, fn=made, kind="synthesized_tool"))
+            got = attempt(alt.name, made, alt=alt)
+            if got is not None:
+                return got
+
+        if report is not None:
+            for strategy in report.improvised:
+                for prim_name in strategy.primitives:
+                    prim = self.primitives.get(prim_name)
+                    if prim is None or prim.fn is None:
+                        continue
+                    if (prim.external or prim.irreversible) and not (
+                            approve and approve(prim.name, prim)):
+                        attempts.append(RecoveryAttempt(
+                            prim.name, "skipped_needs_owner_approval"))
+                        continue
+                    got = attempt(f"improvised:{prim.name}", prim.fn,
+                                  prim=prim)
+                    if got is not None:
+                        return got
+
+        escalation = {
+            "capability": capability,
+            "attempts": [a.to_dict() for a in attempts],
+            "root_fix_owed": root_fix_owed,
+            "report": report.to_dict() if report else None,
+            "anticipated": [a.to_dict() for a in self.anticipate()],
+            "graph_nodes": len(self.graph.nodes),
+            "graph_edges": len(self.graph.edges),
+            "next": ("owner/operator decision with full picture; "
+                     "register a new alternative/primitive/maker and "
+                     "recovery widens immediately"),
+        }
+        return WiseRecovery(success=False, attempts=attempts,
+                            report=report,
+                            root_fix_owed=root_fix_owed,
+                            escalation=escalation)
+
+    def _learn_route(self, route: str, *, success: bool,
+                     alt: Alternative | None, prim: Primitive | None,
+                     capability: str) -> None:
+        with self._lock:
+            if alt is not None:
+                if success:
+                    alt.successes += 1
+                else:
+                    alt.failures += 1
+            if prim is not None:
+                if success:
+                    prim.successes += 1
+                else:
+                    prim.failures += 1
+        self.graph.record_outcome(
+            f"alternative:{route}", "mitigates",
+            f"capability:{capability}", success=success,
+            evidence="verified outcome" if success else "route failed")
+
+    # -- persistence of learned state (callables re-register on boot) -----
+    def save_state(self, path: str) -> None:
+        with self._lock:
+            state = {
+                "graph": self.graph.to_dict(),
+                "alternatives": [a.to_dict()
+                                 for a in self.alternatives.values()],
+                "primitives": [{"name": p.name,
+                                "successes": p.successes,
+                                "failures": p.failures}
+                               for p in self.primitives.values()],
+            }
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, path)
+
+    def load_state(self, path: str) -> None:
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        self.graph = CausalGraph.from_dict(state.get("graph") or {},
+                                           clock=self._clock)
+        with self._lock:
+            for ad in state.get("alternatives") or []:
+                alt = self.alternatives.get(ad["name"])
+                if alt is not None:
+                    alt.successes = ad.get("successes", 0)
+                    alt.failures = ad.get("failures", 0)
+            for pd in state.get("primitives") or []:
+                prim = self.primitives.get(pd["name"])
+                if prim is not None:
+                    prim.successes = pd.get("successes", 0)
+                    prim.failures = pd.get("failures", 0)
+
+
+__all__ += [
+    "Alternative", "AnticipatedFailure", "CONTAINMENT_KINDS",
+    "CausalEdge", "CausalGraph", "CausalNode", "ImprovisedStrategy",
+    "Primitive", "RecoveryAttempt", "WiseErrorIntelligence",
+    "WiseRecovery", "WiseReport",
+]

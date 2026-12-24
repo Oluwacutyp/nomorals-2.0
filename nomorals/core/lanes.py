@@ -50,11 +50,13 @@ Standalone: ``python -m nomorals.core.lanes`` runs a self-proof
 """
 from __future__ import annotations
 
+import heapq
 import os
 import sys
 import threading
 import time
 import weakref
+from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -205,7 +207,17 @@ def _unwrap_callable(fn: Any) -> Any:
     (wave 19: partials silently lost their kind and ran unrouted)."""
     seen: set[int] = set()
     current = fn
-    while current is not None and id(current) not in seen:
+    # Bounded (wave 44 suite root): classification runs on every
+    # submit, so unwrap must be O(1) for ANY callable shape.  An
+    # auto-vivifying attribute object (a MagicMock standing in for
+    # a patched method) mints a fresh ``func``/``__wrapped__`` on
+    # every access — an unbounded walk never repeats an id and
+    # OOM-killed the missions batch.  Real partial/bound/wraps
+    # chains are a few links deep; past the bound the callable is
+    # treated as itself (undeclared), never chased.
+    for _ in range(16):
+        if current is None or id(current) in seen:
+            break
         seen.add(id(current))
         nxt = (getattr(current, "func", None)          # partial
                or getattr(current, "__func__", None)   # bound method
@@ -227,15 +239,20 @@ def declared_work_kind(fn: Callable[..., Any] | None) -> str:
     would both be wrong (wave 19 root fix)."""
     if fn is None:
         return ""
-    for candidate in (fn, _unwrap_callable(fn)):
+    # Wave 44: unwrap once (this runs on every submit); the old
+    # shape walked the partial/bound chain up to three times.
+    unwrapped = _unwrap_callable(fn)
+    candidates = (fn,) if unwrapped is fn else (fn, unwrapped)
+    for candidate in candidates:
         declared = getattr(candidate, "__nm_work_kind__", "")
-        if declared:
+        # Only a real string is a declaration: an auto-vivifying
+        # attribute (mock) is truthy but declares nothing.
+        if isinstance(declared, str) and declared:
             return normalize_work_kind(declared)
-    for candidate in (fn, _unwrap_callable(fn)):
+    for candidate in candidates:
         declared = getattr(candidate, "work_kind", "")
-        if isinstance(declared, str) and \
-                declared.strip().lower() in _WORK_KIND_ALIASES and \
-                declared.strip():
+        if isinstance(declared, str) and declared.strip() and \
+                declared.strip().lower() in _WORK_KIND_ALIASES:
             return normalize_work_kind(declared)
     return ""
 
@@ -345,22 +362,46 @@ def classify_work(fn: Callable[..., Any] | None = None, *,
         return _classification(declared, "fn.__nm_work_kind__", 1.0,
                                "callable declares its work_kind")
     unwrapped = _unwrap_callable(fn)
-    name = " ".join(part for part in (
-        getattr(unwrapped, "__module__", "") or "",
-        getattr(unwrapped, "__qualname__", "") or "",
-        str(label or "")) if part).lower()
+    # Wave 44: the heuristic verdict depends only on (module,
+    # qualname, label) — cache it.  Every submit used to rescan
+    # ~40 name tokens; department handlers submit the same
+    # callables for the life of the process.  Declarations are
+    # checked above, before the cache, so a callable that gains a
+    # declaration is never served a stale heuristic.  Bounded:
+    # cleared wholesale past the cap (labels are caller strings).
+    # Non-string __module__/__qualname__ (auto-vivifying mock
+    # attributes) name nothing — treat as absent, never join them.
+    _mod = getattr(unwrapped, "__module__", "")
+    _qual = getattr(unwrapped, "__qualname__", "")
+    cache_key = (_mod if isinstance(_mod, str) else "",
+                 _qual if isinstance(_qual, str) else "",
+                 str(label or ""))
+    cached = _HEURISTIC_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+    name = " ".join(part for part in cache_key if part).lower()
+    result = None
     for kind, tokens in (("blocking_native", _BLOCKING_NATIVE_TOKENS),
                          ("cpu", _CPU_TOKENS), ("io", _IO_TOKENS)):
         hit = next((t for t in tokens if t in name), "")
         if hit:
-            return _classification(
+            result = _classification(
                 kind, "heuristic", 0.6,
                 f"name token {hit!r} (label only; "
                 "declare work_kind to route)")
-    return _classification(
-        "unknown", "unknown", 0.0,
-        "no declaration, no heuristic hit — observed "
-        "thread-CPU/wall ratio will teach the stats")
+            break
+    if result is None:
+        result = _classification(
+            "unknown", "unknown", 0.0,
+            "no declaration, no heuristic hit — observed "
+            "thread-CPU/wall ratio will teach the stats")
+    if len(_HEURISTIC_CACHE) > 4096:
+        _HEURISTIC_CACHE.clear()
+    _HEURISTIC_CACHE[cache_key] = result
+    return dict(result)
+
+
+_HEURISTIC_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 
 def _resolve_classification(fn: Any, explicit: str, label: str,
@@ -1645,6 +1686,7 @@ class _Job:
     work_kind: str = "unknown"  # io|cpu|blocking_native|unknown
     work_routes: bool = False   # declared cpu/blocking -> off-lane routing
     timeout_s: float = 30.0     # blocking_native sacrificial timeout
+    queued: bool = False        # wave 44: in the indexed pending set
 
 
 @dataclass
@@ -1827,7 +1869,26 @@ class PriorityLaneExecutor:
             department, thread_name_prefix)
         self._uid = _next_pool_uid()
         self._cond = threading.Condition()
-        self._pending: list[_Job] = []
+        # Wave 44 indexed queue.  The old shape kept one pending
+        # list and rescanned it (plus a Future.cancelled() lock
+        # per element) on every pick, submit bound-check and
+        # dispatch: O(n^2) drain — 1,000 queued trivial jobs took
+        # ~4.5s to drain on 2 workers, 4,000 queued submits ~0.55s
+        # before any ran.  Now: pending is a seq->job dict with
+        # per-priority counters (O(1) bound/stats/fast-path), jobs
+        # sit in per-key FIFO deques (keyed) or per-priority
+        # deques (unkeyed), and only queue *heads* are candidates,
+        # held in one lazy heap per gate class (owner / mid /
+        # background / idle — the reserve and cap gates act on
+        # whole classes, so a blocked class never hides an
+        # eligible one).  Pick is O(log candidates); submit O(1).
+        self._pending: dict[int, _Job] = {}
+        self._pending_by_priority: dict[int, int] = {}
+        self._owner_pending = 0
+        self._key_queues: dict[str, deque] = {}
+        self._unkeyed_queues: dict[int, deque] = {}
+        self._ready_heaps: dict[str, list] = {
+            "owner": [], "mid": [], "background": [], "idle": []}
         self._running_keys: set[str] = set()
         self._running = 0           # cap slots dispatched/running
         self._owner_running = 0     # owner-lane bypass jobs
@@ -1926,6 +1987,127 @@ class PriorityLaneExecutor:
             self._threads = []
             raise
 
+    # -- wave 44 indexed queue -------------------------------------
+    @staticmethod
+    def _gate_class(priority: int) -> str:
+        if priority <= INTERACTIVE:
+            return "owner"
+        if priority >= IDLE:
+            return "idle"
+        if priority >= BACKGROUND:
+            return "background"
+        return "mid"
+
+    def _rank_key(self, job: _Job) -> float:
+        """Static heap key whose order is effective-priority order.
+
+        Uncapped effective priority is
+        ``priority - (now - enqueued_at) / aging_s``
+        ``= (priority + enqueued_at / aging_s) - now / aging_s``,
+        so ordering by ``priority + enqueued_at / aging_s`` is
+        ordering by effective priority at any instant.  The aging
+        cap only flattens fully-aged jobs to one effective value;
+        among those, heap order is virtual-arrival order instead
+        of seq order — still oldest-wait-first in spirit, and the
+        owner (effective <= INTERACTIVE < cap) is never jumped.
+        Exact effective priority is recomputed for the <=4 class
+        tops at pick time, so cross-class choice is exact."""
+        if self.aging_s and job.priority > INTERACTIVE:
+            return job.priority + job.enqueued_at / self.aging_s
+        return float(job.priority)
+
+    def _push_candidate_locked(self, job: _Job) -> None:
+        heapq.heappush(
+            self._ready_heaps[self._gate_class(job.priority)],
+            (self._rank_key(job), job.seq, job))
+
+    def _is_head_locked(self, job: _Job) -> bool:
+        if job.key is not None:
+            queue = self._key_queues.get(job.key)
+        else:
+            queue = self._unkeyed_queues.get(job.priority)
+        return bool(queue) and queue[0] is job
+
+    def _enqueue_pending_locked(self, job: _Job, *,
+                                front: bool = False) -> None:
+        job.queued = True
+        self._pending[job.seq] = job
+        self._pending_by_priority[job.priority] = \
+            self._pending_by_priority.get(job.priority, 0) + 1
+        if job.priority <= INTERACTIVE:
+            self._owner_pending += 1
+        if job.key is not None:
+            queue = self._key_queues.setdefault(job.key, deque())
+        else:
+            queue = self._unkeyed_queues.setdefault(
+                job.priority, deque())
+        if front:
+            queue.appendleft(job)
+        else:
+            queue.append(job)
+        if queue[0] is job and job.key not in self._running_keys:
+            self._push_candidate_locked(job)
+
+    def _remove_pending_locked(self, job: _Job, *,
+                               advance_keyed: bool = True) -> None:
+        """Remove a queued job; advance its queue's candidate."""
+        if not job.queued:
+            return
+        job.queued = False
+        self._pending.pop(job.seq, None)
+        left = self._pending_by_priority.get(job.priority, 1) - 1
+        if left > 0:
+            self._pending_by_priority[job.priority] = left
+        else:
+            self._pending_by_priority.pop(job.priority, None)
+        if job.priority <= INTERACTIVE:
+            self._owner_pending = max(0, self._owner_pending - 1)
+        if job.key is not None:
+            queue = self._key_queues.get(job.key)
+        else:
+            queue = self._unkeyed_queues.get(job.priority)
+        if queue:
+            if queue[0] is job:
+                queue.popleft()
+            else:
+                try:
+                    queue.remove(job)
+                except ValueError:
+                    pass
+            if queue:
+                # Unkeyed next head is a candidate at once; keyed
+                # next head only when the key is free (pick passes
+                # advance_keyed=False: the key is about to run and
+                # _finish pushes the head when it frees).
+                if job.key is None or (
+                        advance_keyed
+                        and job.key not in self._running_keys):
+                    self._push_candidate_locked(queue[0])
+            elif job.key is not None:
+                self._key_queues.pop(job.key, None)
+            else:
+                self._unkeyed_queues.pop(job.priority, None)
+
+    def _note_cancelled(self, job: _Job) -> None:
+        """Future done-callback: a cancelled queued job leaves the
+        queue immediately (unblocking its key head and shutdown)
+        instead of being discovered by a full pending rescan."""
+        if not job.future.cancelled():
+            return
+        with self._cond:
+            if not job.queued:
+                return
+            self._remove_pending_locked(job)
+            self._stats.setdefault(
+                job.priority, _LaneStats()).completed += 1
+            backend = self.backend
+            if backend == "farm" or self._shutdown:
+                self._cond.notify_all()
+            else:
+                self._cond.notify(1)
+        if backend == "farm":
+            self._dispatch()
+
     def _convert_to_private(self, reason: str,
                             requeue: list[_Job]) -> None:
         """Farm died under a live pool: private threads take over.
@@ -1954,7 +2136,7 @@ class PriorityLaneExecutor:
                     0, self._dispatched_by_lane.get(job.priority, 0) - 1)
                 if job.key is not None:
                     self._running_keys.discard(job.key)
-                self._pending.insert(0, job)
+                self._enqueue_pending_locked(job, front=True)
             self._cond.notify_all()
 
     # -- submission --------------------------------------------------
@@ -1983,8 +2165,8 @@ class PriorityLaneExecutor:
                 raise RuntimeError("PriorityLaneExecutor is shut down")
             stats = self._stats.setdefault(priority, _LaneStats())
             bound = self._max_pending.get(priority, 0)
-            if bound and sum(1 for j in self._pending
-                             if j.priority == priority) >= bound:
+            if bound and self._pending_by_priority.get(
+                    priority, 0) >= bound:
                 stats.rejected += 1
                 raise LaneFull(
                     f"lane {_LANE_NAMES.get(priority, priority)} full "
@@ -2002,11 +2184,16 @@ class PriorityLaneExecutor:
                                   else float(timeout_s)))
             self._work_kind_counts[classification["kind"]] = \
                 self._work_kind_counts.get(classification["kind"], 0) + 1
-            self._pending.append(job)
+            self._enqueue_pending_locked(job)
+            job.future.add_done_callback(
+                lambda _f, _job=job: self._note_cancelled(_job))
             stats.submitted += 1
             backend = self.backend
             if backend != "farm":
-                self._cond.notify_all()
+                # One new job needs one worker; notify_all woke the
+                # whole pool to rescan the queue under the lock
+                # (thundering herd) on every submit.
+                self._cond.notify(1)
         _cumulative(f"jobs_submitted_{'farm' if backend == 'farm' else 'private'}", 1)
         if backend == "farm":
             self._dispatch()
@@ -2092,21 +2279,21 @@ class PriorityLaneExecutor:
                 # accepted idle work still drains like queued work.
                 with self._cond:
                     self._seq += 1
-                    self._pending.append(_Job(
+                    self._enqueue_pending_locked(_Job(
                         seq=self._seq, priority=IDLE, key=key,
                         fn=_slice, args=(), kwargs={},
                         future=Future(), enqueued_at=time.monotonic(),
                         label=label or category, category=category, accounted=False))
-                    self._cond.notify_all()
+                    self._cond.notify(1)
 
         with self._cond:
             self._seq += 1
-            self._pending.append(_Job(
+            self._enqueue_pending_locked(_Job(
                 seq=self._seq, priority=IDLE, key=key, fn=_slice,
                 args=(), kwargs={}, future=Future(),
                 enqueued_at=time.monotonic(),
                 label=label or category, category=category, accounted=False))
-            self._cond.notify_all()
+            self._cond.notify(1)
         return future
 
     def map(self, fn: Callable[[Any], Any], items: Any, *,
@@ -2136,64 +2323,96 @@ class PriorityLaneExecutor:
         return max(cap, job.priority - waited / self.aging_s)
 
     def _purge_cancelled_locked(self) -> None:
-        kept = []
-        for job in self._pending:
+        """Full cancelled sweep — shutdown only (O(pending)).
+
+        The hot path never calls this: cancellation removes a
+        queued job via its done-callback (_note_cancelled), and
+        pick only ever inspects heap tops.  This remains as the
+        belt-and-braces drain check so a cancel racing shutdown
+        cannot wedge the wait."""
+        for job in list(self._pending.values()):
             if job.future.cancelled():
+                self._remove_pending_locked(job)
                 self._stats.setdefault(
                     job.priority, _LaneStats()).completed += 1
-            else:
-                kept.append(job)
-        self._pending = kept
 
-    def _eligible_locked(self, job: _Job, *, for_dispatch: bool) -> bool:
-        if job.key is not None and job.key in self._running_keys:
-            return False
-        if for_dispatch:
-            if self._running >= self.workers:
-                # Owner bypass: INTERACTIVE never waits behind
-                # non-owner saturation — unless this pool is
-                # explicitly serial (workers=1, reserve=0), the
-                # department's own invariant.  Owner work already
-                # filling the cap still bounds owner concurrency
-                # (an owner batch keeps its width; it queues
-                # behind owner work, never behind background).
-                # Same-key FIFO is checked by the caller's
-                # first-for-key scan.
-                owner_dispatched = sum(
-                    n for prio, n in self._dispatched_by_lane.items()
-                    if prio <= INTERACTIVE)
-                if not (job.priority <= INTERACTIVE
-                        and owner_dispatched < self.workers
-                        and not (self.workers == 1
-                                 and self.interactive_reserve == 0)):
-                    return False
-            elif (job.priority >= BACKGROUND
-                    and self.interactive_reserve
-                    and self._running
-                    >= self.workers - self.interactive_reserve):
-                return False  # reserve slot stays free for owner
-        elif (job.priority >= BACKGROUND and self.interactive_reserve
+    def _eligible_classes_locked(self, *, for_dispatch: bool) -> tuple:
+        """Gate classes a pick may draw from right now.
+
+        Reserve: background/idle may never take the last
+        ``interactive_reserve`` workers.  Dispatch cap: when the
+        pool cap is full only owner work may still dispatch
+        (owner bypass — INTERACTIVE never waits behind non-owner
+        saturation), unless this pool is explicitly serial
+        (workers=1, reserve=0), the department's own invariant,
+        or owner work already fills the cap (an owner batch keeps
+        its width; it queues behind owner work, never behind
+        background)."""
+        if for_dispatch and self._running >= self.workers:
+            owner_dispatched = sum(
+                n for prio, n in self._dispatched_by_lane.items()
+                if prio <= INTERACTIVE)
+            if (owner_dispatched < self.workers
+                    and not (self.workers == 1
+                             and self.interactive_reserve == 0)):
+                return ("owner",)
+            return ()
+        if (self.interactive_reserve
                 and self._running
                 >= self.workers - self.interactive_reserve):
-            return False
-        return True
+            return ("owner", "mid")
+        return ("owner", "mid", "background", "idle")
+
+    def _clean_heap_top_locked(self, heap: list) -> _Job | None:
+        """Valid candidate at a gate-class heap top, or None.
+
+        Lazy invalidation: entries for jobs no longer queued, no
+        longer their queue's head, or behind a running key are
+        dropped here (the key's head is re-pushed by _finish when
+        the key frees).  A cancelled top that raced its callback
+        is removed and counted, exactly as the old purge did."""
+        while heap:
+            job = heap[0][2]
+            if not job.queued or not self._is_head_locked(job) \
+                    or job.key in self._running_keys:
+                heapq.heappop(heap)
+                continue
+            if job.future.cancelled():
+                heapq.heappop(heap)
+                self._remove_pending_locked(job)
+                self._stats.setdefault(
+                    job.priority, _LaneStats()).completed += 1
+                continue
+            return job
+        return None
 
     def _pick_locked(self, *, for_dispatch: bool) -> _Job | None:
-        self._purge_cancelled_locked()
+        """Pop the best eligible candidate (already dequeued).
+
+        Compares only the <=4 gate-class heap tops by exact
+        effective priority — O(log candidates), independent of
+        backlog depth.  Per-key FIFO holds because only a key
+        queue's head is ever a candidate."""
+        classes = self._eligible_classes_locked(
+            for_dispatch=for_dispatch)
+        if not classes:
+            return None
         now = time.monotonic()
-        first_for_key: set[str] = set()
         best: _Job | None = None
         best_rank: tuple | None = None
-        for job in self._pending:  # submission order = FIFO per key
-            if job.key is not None:
-                if job.key in first_for_key:
-                    continue  # an earlier same-key job goes first
-                first_for_key.add(job.key)
-            if not self._eligible_locked(job, for_dispatch=for_dispatch):
+        best_heap: list | None = None
+        for gate_class in classes:
+            heap = self._ready_heaps[gate_class]
+            job = self._clean_heap_top_locked(heap)
+            if job is None:
                 continue
             rank = (self._effective(job, now), job.seq)
             if best_rank is None or rank < best_rank:
-                best, best_rank = job, rank
+                best, best_rank, best_heap = job, rank, heap
+        if best is None:
+            return None
+        heapq.heappop(best_heap)
+        self._remove_pending_locked(best, advance_keyed=False)
         return best
 
     def _dispatch(self) -> None:
@@ -2208,13 +2427,11 @@ class PriorityLaneExecutor:
                     self._cond.notify_all()
                     return
                 if (self._running >= self.workers
-                        and not any(j.priority <= INTERACTIVE
-                                    for j in self._pending)):
+                        and not self._owner_pending):
                     return
                 job = self._pick_locked(for_dispatch=True)
                 if job is None:
                     return
-                self._pending.remove(job)
                 job.slot = self._running < self.workers
                 if job.slot:
                     self._running += 1
@@ -2260,7 +2477,7 @@ class PriorityLaneExecutor:
                             job.priority, 0) - 1)
                     if job.key is not None:
                         self._running_keys.discard(job.key)
-                    self._pending.insert(0, job)
+                    self._enqueue_pending_locked(job, front=True)
                 timer = threading.Timer(0.05, self._dispatch)
                 timer.daemon = True
                 timer.start()
@@ -2282,7 +2499,6 @@ class PriorityLaneExecutor:
                     if job is not None:
                         break
                     self._cond.wait(timeout=0.25)
-                self._pending.remove(job)
                 job.slot = True
                 self._running += 1
                 self._dispatched_by_lane[job.priority] = \
@@ -2369,6 +2585,10 @@ class PriorityLaneExecutor:
                 0, self._dispatched_by_lane.get(job.priority, 0) - 1)
             if job.key is not None:
                 self._running_keys.discard(job.key)
+                queue = self._key_queues.get(job.key)
+                if queue:
+                    # Key freed: its head becomes a candidate.
+                    self._push_candidate_locked(queue[0])
             if job.accounted:
                 stats = self._stats.setdefault(job.priority, _LaneStats())
                 if failed:
@@ -2376,7 +2596,13 @@ class PriorityLaneExecutor:
                 else:
                     stats.completed += 1
             backend = self.backend
-            self._cond.notify_all()
+            if backend == "farm" or self._shutdown:
+                self._cond.notify_all()
+            else:
+                # One slot/key/reserve place freed = one more job
+                # can start; waking every worker just serialises
+                # them on the lock.
+                self._cond.notify(1)
         if job.accounted:
             _cumulative(
                 f"jobs_completed_{'farm' if backend == 'farm' else 'private'}", 1)
@@ -2391,8 +2617,7 @@ class PriorityLaneExecutor:
                 lanes[_LANE_NAMES.get(prio, str(prio))] = {
                     "submitted": s.submitted, "completed": s.completed,
                     "failed": s.failed, "rejected": s.rejected,
-                    "pending": sum(1 for j in self._pending
-                                   if j.priority == prio),
+                    "pending": self._pending_by_priority.get(prio, 0),
                     "running": self._dispatched_by_lane.get(prio, 0),
                     "wait_avg_s": round(
                         s.wait_total_s / s.submitted, 4) if s.submitted else 0.0,
@@ -2530,7 +2755,9 @@ class VirtualCore:
     max_pending: int = 0            # 0 = unbounded (owner sovereignty)
     home_worker: int = 0            # locality hint; stealing overrides
     pass_value: float = 0.0         # stride-scheduling virtual time
-    pending: list = field(default_factory=list)
+    # Wave 44: seq->job dict (was a list rescanned/removed O(n)
+    # per pick); len() is the pending count everywhere it is read.
+    pending: dict = field(default_factory=dict)
     running: int = 0
     submitted: int = 0
     completed: int = 0
@@ -2596,6 +2823,10 @@ class _FarmJob:
     idle_deferred: bool = False
     work_routes: bool = False   # declared cpu/blocking: delegate
     timeout_s: float = 30.0
+    queued: bool = False        # wave 44: in the indexed pending set
+    runnable_counted: bool = False  # counted in _runnable_real
+    cand_token: int = 0         # unkeyed-heap entry generation
+    core_obj: Any = None        # cached VirtualCore (pick hot path)
 
 
 class VirtualCPUFarm:
@@ -2660,8 +2891,28 @@ class VirtualCPUFarm:
         self.default_max_pending = max(0, int(default_max_pending))
         self.owner_overflow = bool(owner_overflow)
         self._cond = threading.Condition()
+        # Wave 44: the owner worker waits on its own condition
+        # (same underlying lock) so an owner enqueue wakes exactly
+        # the reserved thread instead of notify_all-herding every
+        # elastic worker into a serialised O(pending log pending)
+        # pick scan — the old shape's main serial point.
+        self._owner_cond = threading.Condition(self._cond._lock)
         self._cores: dict[str, VirtualCore] = {}
-        self._pending: list[_FarmJob] = []
+        # Indexed pending (wave 44): seq->job dict + counters +
+        # candidate heads only.  Candidates are per-key queue
+        # heads (key free) and the top unkeyed job per
+        # (vcore, gate class); pick scans candidates, never the
+        # whole backlog, and never sorts it.
+        self._pending: dict[int, _FarmJob] = {}
+        self._pending_owner = 0
+        self._pending_real = 0
+        self._pending_idle = 0
+        self._runnable_real = 0
+        self._key_queues: dict[str, deque] = {}
+        self._unkeyed_heaps: dict[tuple, list] = {}
+        self._cand_owner: dict[Any, _FarmJob] = {}
+        self._cand_real: dict[Any, _FarmJob] = {}
+        self._cand_idle: dict[Any, _FarmJob] = {}
         self._running_keys: set[str] = set()
         self._held_keys: set[str] = set()   # cooperative, between slices
         self._seq = 0
@@ -2678,8 +2929,11 @@ class VirtualCPUFarm:
         self._steals = 0
         self._preemptions = 0
         self._idle_slices = 0
-        self._waits: list[float] = []
-        self._owner_waits: list[float] = []
+        # Bounded recent-wait windows (wave 44): the old unbounded
+        # lists grew for the life of the process and stats()
+        # sorted all of history on every call.
+        self._waits: deque = deque(maxlen=4096)
+        self._owner_waits: deque = deque(maxlen=4096)
         self._running_workers = 0   # non-owner workers executing
         self._spawned_elastic = 0
         self._last_grow_at = 0.0
@@ -2939,6 +3193,173 @@ class VirtualCPUFarm:
         self._kind_route_counts[key] = \
             self._kind_route_counts.get(key, 0) + 1
 
+    # -- wave 44 indexed queue -------------------------------------
+    def _cand_dict(self, priority: int) -> dict:
+        if priority <= INTERACTIVE:
+            return self._cand_owner
+        if priority >= IDLE:
+            return self._cand_idle
+        return self._cand_real
+
+    def _farm_rank_key(self, job: _FarmJob) -> float:
+        if self.aging_s and job.priority > INTERACTIVE:
+            return job.priority + job.enqueued_at / self.aging_s
+        return float(job.priority)
+
+    def _set_runnable_locked(self, job: _FarmJob, counted: bool) -> None:
+        if counted and not job.runnable_counted:
+            job.runnable_counted = True
+            self._runnable_real += 1
+        elif not counted and job.runnable_counted:
+            job.runnable_counted = False
+            self._runnable_real = max(0, self._runnable_real - 1)
+
+    def _key_head_runnable_locked(self, job: _FarmJob) -> bool:
+        """A key-queue head may run: key not running, and not held
+        by a cooperative job other than itself between slices."""
+        if job.key in self._running_keys:
+            return False
+        if job.key in self._held_keys:
+            return job.cooperative and job.slices > 0
+        return True
+
+    def _refresh_unkeyed_candidate_locked(
+            self, vcore: str, priority: int) -> None:
+        gate = PriorityLaneExecutor._gate_class(priority)
+        heap = self._unkeyed_heaps.get((vcore, gate))
+        cand_key = ("u", vcore, gate)
+        cand = self._cand_dict(priority)
+        while heap:
+            _k, _seq, token, job = heap[0]
+            if job.queued and token == job.cand_token:
+                cand[cand_key] = job
+                return
+            heapq.heappop(heap)
+        cand.pop(cand_key, None)
+        self._unkeyed_heaps.pop((vcore, gate), None)
+
+    def _enqueue_pending_locked(self, job: _FarmJob, *,
+                                front: bool = False) -> bool:
+        """Index a pending job; True if it became a candidate."""
+        job.queued = True
+        job.cand_token += 1
+        self._pending[job.seq] = job
+        core = self._cores[job.vcore]
+        job.core_obj = core
+        core.pending[job.seq] = job
+        if job.priority <= INTERACTIVE:
+            self._pending_owner += 1
+        elif job.priority >= IDLE:
+            self._pending_idle += 1
+        else:
+            self._pending_real += 1
+            if job.key is None:
+                self._set_runnable_locked(job, True)
+        if job.key is not None:
+            queue = self._key_queues.setdefault(job.key, deque())
+            if front:
+                queue.appendleft(job)
+            else:
+                queue.append(job)
+            if queue[0] is job and \
+                    self._key_head_runnable_locked(job):
+                self._cand_dict(job.priority)[("k", job.key)] = job
+                if INTERACTIVE < job.priority < IDLE:
+                    self._set_runnable_locked(job, True)
+                return True
+            return False
+        gate = PriorityLaneExecutor._gate_class(job.priority)
+        heap = self._unkeyed_heaps.setdefault((job.vcore, gate), [])
+        heapq.heappush(heap, (self._farm_rank_key(job), job.seq,
+                              job.cand_token, job))
+        self._refresh_unkeyed_candidate_locked(job.vcore, job.priority)
+        return self._cand_dict(job.priority).get(
+            ("u", job.vcore, gate)) is job
+
+    def _remove_pending_locked(self, job: _FarmJob, *,
+                               advance_keyed: bool = True) -> None:
+        if not job.queued:
+            return
+        job.queued = False
+        self._set_runnable_locked(job, False)
+        self._pending.pop(job.seq, None)
+        core = self._cores.get(job.vcore)
+        if core is not None:
+            core.pending.pop(job.seq, None)
+        if job.priority <= INTERACTIVE:
+            self._pending_owner = max(0, self._pending_owner - 1)
+        elif job.priority >= IDLE:
+            self._pending_idle = max(0, self._pending_idle - 1)
+        else:
+            self._pending_real = max(0, self._pending_real - 1)
+        cand = self._cand_dict(job.priority)
+        if job.key is not None:
+            if cand.get(("k", job.key)) is job:
+                cand.pop(("k", job.key), None)
+            queue = self._key_queues.get(job.key)
+            if queue:
+                if queue[0] is job:
+                    queue.popleft()
+                else:
+                    try:
+                        queue.remove(job)
+                    except ValueError:
+                        pass
+                if queue:
+                    head = queue[0]
+                    if advance_keyed and \
+                            self._key_head_runnable_locked(head):
+                        self._cand_dict(head.priority)[
+                            ("k", job.key)] = head
+                        if INTERACTIVE < head.priority < IDLE:
+                            self._set_runnable_locked(head, True)
+                else:
+                    self._key_queues.pop(job.key, None)
+        else:
+            self._refresh_unkeyed_candidate_locked(
+                job.vcore, job.priority)
+
+    def _notify_candidate_locked(self, job: _FarmJob) -> None:
+        """Wake exactly the worker class that can run ``job``."""
+        if self._shutdown:
+            self._cond.notify_all()
+            self._owner_cond.notify_all()
+        elif job.priority <= INTERACTIVE:
+            self._owner_cond.notify(1)
+        else:
+            self._cond.notify(1)
+
+    def _note_cancelled(self, job: _FarmJob) -> None:
+        """Cancelled queued work leaves at once (wave 44).
+
+        The old pick skipped cancelled jobs but never removed
+        them: they leaked in pending forever, counted against
+        vcore bounds, and blocked farm shutdown worker exit."""
+        if not job.future.cancelled():
+            return
+        with self._cond:
+            if not job.queued:
+                return
+            key = job.key
+            self._remove_pending_locked(job)
+            core = self._cores.get(job.vcore)
+            if core is not None:
+                core.completed += 1
+            # Wake for the advanced head / drained shutdown.
+            head = None
+            if key is not None:
+                queue = self._key_queues.get(key)
+                if queue:
+                    head = queue[0]
+            if self._shutdown:
+                self._cond.notify_all()
+                self._owner_cond.notify_all()
+            elif head is not None and head.queued:
+                self._notify_candidate_locked(head)
+            else:
+                self._cond.notify(1)
+                self._owner_cond.notify(1)
+
     def _enqueue(self, fn, args, kwargs, *, vcore, priority, key, label,
                  kind, cost, weight, max_pending, generator=None,
                  work_kind: str = "",
@@ -3016,7 +3437,9 @@ class VirtualCPUFarm:
                     else:
                         _core.failed += 1
                         _core.routed_failed += 1
-                    self._cond.notify_all()
+                    if self._shutdown:
+                        self._cond.notify_all()
+                        self._owner_cond.notify_all()
                 if future.done():
                     return
                 if done_f.cancelled():
@@ -3075,12 +3498,8 @@ class VirtualCPUFarm:
             # behind anything.
             if (priority <= INTERACTIVE and self.owner_overflow
                     and (self._owner_running > 0
-                         or any(j.priority <= INTERACTIVE
-                                for j in self._pending))
-                    and not self._key_blocked_locked(job)
-                    and not any(j.priority <= INTERACTIVE
-                                and j.key == job.key and job.key
-                                for j in self._pending)):
+                         or self._pending_owner > 0)
+                    and not self._key_blocked_locked(job)):
                 self._owner_running += 1
                 self._owner_overflow_threads += 1
                 if job.key is not None:
@@ -3090,9 +3509,15 @@ class VirtualCPUFarm:
                                  daemon=True,
                                  name="nm-vfarm-owner-overflow").start()
                 return job.future
-            self._pending.append(job)
-            core.pending.append(job)
-            self._cond.notify_all()
+            became_candidate = self._enqueue_pending_locked(job)
+            job.future.add_done_callback(
+                lambda _f, _job=job: self._note_cancelled(_job))
+            # Unkeyed work is runnable even when it is not its
+            # core's candidate top (another worker can run it), so
+            # it always wakes one worker; keyed work only wakes
+            # when it becomes the free head of its key.
+            if became_candidate or job.key is None:
+                self._notify_candidate_locked(job)
             self._maybe_grow_locked()
             return job.future
 
@@ -3120,28 +3545,20 @@ class VirtualCPUFarm:
             self._threads.append(thread)
             thread.start()
         self._last_grow_at = time.monotonic()
-        self._cond.notify_all()
+        # No notify_all: new threads pick for themselves, and
+        # parked workers were already woken per candidate enqueue.
 
     def _runnable_pending_locked(self) -> int:
-        """Pending real work a new worker could actually run:
-        not owner-lane work, not idle, not key-blocked behind a
-        running/held key, first job per key only.  Growing for
-        key-blocked work would spawn threads that can only park."""
-        seen: set[str] = set()
-        count = 0
-        for job in self._pending:
-            if (job.priority <= INTERACTIVE or job.priority >= IDLE
-                    or job.future.cancelled()):
-                continue
-            if job.key is not None:
-                if job.key in seen:
-                    continue
-                seen.add(job.key)
-                if (job.key in self._running_keys
-                        or job.key in self._held_keys):
-                    continue
-            count += 1
-        return count
+        """Pending real work a new worker could actually run.
+
+        Wave 44: an O(1) maintained counter (unkeyed real jobs +
+        free key-queue heads), not a full pending rescan with a
+        Future.cancelled() lock per element on every enqueue —
+        that rescan made batch submission O(n^2) on the elastic
+        shared farm.  Growing for key-blocked work would spawn
+        threads that can only park, so key-blocked heads are not
+        counted until their key frees."""
+        return self._runnable_real
 
     def _maybe_grow_locked(self) -> None:
         """Grow on real demand only: deep queue now, or every
@@ -3198,8 +3615,9 @@ class VirtualCPUFarm:
             return False
         if job.key in self._running_keys or job.key in self._held_keys:
             return True
-        return any(j.key == job.key and j.seq < job.seq
-                   for j in self._pending)
+        # Any queued job for the key was submitted earlier (this
+        # job is not yet enqueued), so FIFO blocks behind it.
+        return bool(self._key_queues.get(job.key))
 
     # -- scheduling --------------------------------------------------------
     def _effective(self, job: _FarmJob, now: float) -> float:
@@ -3211,69 +3629,91 @@ class VirtualCPUFarm:
         return max(cap, job.priority - waited / self.aging_s)
 
     def _pick_locked(self, worker: int) -> _FarmJob | None:
+        """Best candidate for ``worker`` (wave 44 indexed pick).
+
+        Scans candidate heads only — per-key heads with a free
+        key and the top unkeyed job per (vcore, gate class) —
+        never the whole backlog, and never sorts it.  Rank is
+        unchanged: (aging band, core stride pass, effective
+        priority, seq), with same-band home-core locality for
+        non-owner workers and work stealing otherwise.
+
+        Idle-gate root fix: when the winning candidate is idle
+        work the host-headroom gate denies, fall back to the best
+        real candidate instead of parking the worker while real
+        work waits (the old shape returned None in that case)."""
         now = time.monotonic()
-        first_for_key: set[str] = set()
-        eligible: list[_FarmJob] = []
-        for job in sorted(self._pending, key=lambda j: j.seq):
-            if job.key is not None:
-                if job.key in first_for_key:
-                    continue
-                first_for_key.add(job.key)
-                if (job.key in self._running_keys
-                        or (job.key in self._held_keys
-                            and not job.cooperative)):
-                    continue
-                if job.key in self._held_keys and job.slices == 0:
-                    continue
-            if job.future.cancelled():
-                continue
-            owner_job = job.priority <= INTERACTIVE
-            if worker == -1 and not owner_job:
-                continue
-            if worker >= 0 and owner_job:
-                continue
-            eligible.append(job)
-        if not eligible:
-            return None
+        aging = self.aging_s
 
-        def rank(job: _FarmJob) -> tuple:
-            core = self._cores[job.vcore]
-            band = int(self._effective(job, now) // 10)
-            return (band, core.pass_value, self._effective(job, now),
-                    job.seq)
+        def scan(candidates, want_home: bool):
+            best = None
+            best_rank = None
+            home = None
+            home_rank = None
+            for job in candidates:
+                if not job.queued:
+                    continue
+                prio = job.priority
+                if prio <= INTERACTIVE or not aging:
+                    eff = float(prio)
+                else:
+                    waited = now - job.enqueued_at
+                    if waited < 0.0:
+                        waited = 0.0
+                    cap = float(BACKGROUND) if prio >= IDLE \
+                        else float(INTERACTIVE) + 0.5
+                    eff = prio - waited / aging
+                    if eff < cap:
+                        eff = cap
+                core = job.core_obj or self._cores[job.vcore]
+                rank = (int(eff // 10), core.pass_value, eff, job.seq)
+                if best_rank is None or rank < best_rank:
+                    best, best_rank = job, rank
+                if want_home and core.home_worker == worker and (
+                        home_rank is None or rank < home_rank):
+                    home, home_rank = job, rank
+            return best, best_rank, home, home_rank
 
-        best = min(eligible, key=rank)
-        if worker >= 0:
-            # Locality: a home-core job in the same band wins over a
-            # foreign one; otherwise steal the global best (that is
-            # how a skewed vcore balances across physical workers).
-            home = [j for j in eligible
-                    if self._cores[j.vcore].home_worker == worker]
-            if home:
-                home_best = min(home, key=rank)
-                if rank(home_best)[0] == rank(best)[0]:
-                    best = home_best
-            core = self._cores[best.vcore]
+        if worker == -1:
+            best, _rank, _h, _hr = scan(
+                self._cand_owner.values(), False)
+            return best
+        real, real_rank, real_home, real_home_rank = scan(
+            self._cand_real.values(), True)
+        idle, idle_rank, idle_home, idle_home_rank = scan(
+            self._cand_idle.values(), True)
+        # Combine: global best, with same-band home preference.
+        best, best_rank = real, real_rank
+        home, home_rank = real_home, real_home_rank
+        if idle is not None and (best_rank is None
+                                 or idle_rank < best_rank):
+            best, best_rank = idle, idle_rank
+        if idle_home is not None and (home_rank is None
+                                      or idle_home_rank < home_rank):
+            home, home_rank = idle_home, idle_home_rank
+        chosen = best
+        if home is not None and best_rank is not None \
+                and home_rank[0] == best_rank[0]:
+            chosen = home
+        if chosen is not None and chosen.priority >= IDLE:
+            if not self._idle_gate_locked(chosen, now):
+                # Gate denies idle: run real work instead of
+                # parking.  (No real candidate -> park; the wait
+                # timeout re-checks the gate / defer expiry.)
+                if real is not None and real_home is not None \
+                        and real_home_rank[0] == real_rank[0]:
+                    return real_home
+                return real
+        if chosen is not None and chosen.priority < IDLE:
+            core = chosen.core_obj or self._cores[chosen.vcore]
             if core.home_worker != worker:
                 core.stolen_out += 1
                 self._steals += 1
-                # stolen_in is credited to the stealing worker's
-                # busiest home core accounting via farm total; per-core
-                # stolen_in tracks jobs this core's home worker took
-                # from elsewhere when it next picks — approximated by
-                # crediting the victim's counterpart below.
                 for c in self._cores.values():
                     if c.home_worker == worker:
                         c.stolen_in += 1
                         break
-        if best.priority >= IDLE and worker >= 0:
-            # Wave 17: idle work fills measured headroom only —
-            # under the host ceiling, steal/load/PSI calm, owner
-            # reserve intact.  Deferral is bounded (anti-starvation):
-            # after idle_max_defer_s one slice runs anyway, counted.
-            if not self._idle_gate_locked(best, now):
-                return None
-        return best
+        return chosen
 
     def _refresh_gate_metrics_locked(self, now: float) -> None:
         if now - self._gate_checked_at < 0.25:
@@ -3336,9 +3776,8 @@ class VirtualCPUFarm:
                     if job is not None:
                         idle_since = time.monotonic()
                         break
-                    if self._shutdown and worker == -1 and not any(
-                            j.priority <= INTERACTIVE
-                            for j in self._pending):
+                    if self._shutdown and worker == -1 \
+                            and not self._pending_owner:
                         return
                     if (self.elastic and self.shrink_idle_s
                             and worker >= self.initial_physical_threads
@@ -3355,11 +3794,13 @@ class VirtualCPUFarm:
                                          if th is not current]
                         self._cond.notify_all()
                         return
-                    self._cond.wait(timeout=0.25)
-                self._pending.remove(job)
+                    if worker == -1:
+                        self._owner_cond.wait(timeout=0.25)
+                    else:
+                        self._cond.wait(timeout=0.25)
+                self._remove_pending_locked(
+                    job, advance_keyed=False)
                 core = self._cores[job.vcore]
-                if job in core.pending:
-                    core.pending.remove(job)
                 core.running += 1
                 core.pass_value += job.cost / core.weight
                 if job.key is not None:
@@ -3374,8 +3815,9 @@ class VirtualCPUFarm:
             self._run_job(job, worker)
 
     def _real_work_waiting_locked(self) -> bool:
-        return any(j.priority < IDLE and not j.future.cancelled()
-                   for j in self._pending)
+        # O(1) counters (wave 44); cancelled jobs are removed by
+        # their done-callback, so they no longer linger here.
+        return (self._pending_owner + self._pending_real) > 0
 
     def _run_job(self, job: _FarmJob, worker: int) -> None:
         core = self._cores[job.vcore]
@@ -3473,9 +3915,14 @@ class VirtualCPUFarm:
                         # not let a sliced job hog its band forever;
                         # seq is preserved for per-key FIFO.
                         job.enqueued_at = now
-                        self._pending.append(job)
-                        core.pending.append(job)
-                        self._cond.notify_all()
+                        became = self._enqueue_pending_locked(
+                            job, front=True)
+                        if became or preempt or job.key is None:
+                            self._notify_candidate_locked(job)
+                            if preempt:
+                                # Real work is waiting: wake one
+                                # more worker for it.
+                                self._cond.notify(1)
                     return
         except BaseException as exc:  # noqa: BLE001 - own future only
             if not job.future.done():
@@ -3530,11 +3977,31 @@ class VirtualCPUFarm:
             elif 0 <= worker < self.physical_threads:
                 self._worker_jobs[worker] += 1
                 self._running_workers -= 1
+            next_head = None
             if job.key is not None:
                 self._running_keys.discard(job.key)
                 self._held_keys.discard(job.key)
+                queue = self._key_queues.get(job.key)
+                if queue:
+                    next_head = queue[0]
+                    if self._key_head_runnable_locked(next_head):
+                        self._cand_dict(next_head.priority)[
+                            ("k", job.key)] = next_head
+                        if INTERACTIVE < next_head.priority < IDLE:
+                            self._set_runnable_locked(
+                                next_head, True)
             self._spawn_owner_overflow_locked()
-            self._cond.notify_all()
+            if self._shutdown:
+                self._cond.notify_all()
+                self._owner_cond.notify_all()
+            else:
+                # The finishing worker loops and picks same-class
+                # work itself; wake one peer for gate/trickle
+                # changes and the cross-class key head, if any.
+                if worker >= 0:
+                    self._cond.notify(1)
+                if next_head is not None and next_head.queued:
+                    self._notify_candidate_locked(next_head)
 
     def _spawn_owner_overflow_locked(self) -> None:
         """Pending owner work + busy reserved lane -> overflow now.
@@ -3550,21 +4017,17 @@ class VirtualCPUFarm:
             return
         if self._owner_running <= 0:
             return  # reserved lane free; its worker picks next
-        seen: set[str] = set()
-        for job in list(self._pending):
-            if job.priority > INTERACTIVE or job.future.cancelled():
+        # Candidates only (wave 44): key heads with a free key and
+        # unkeyed tops; removing one refreshes the next unkeyed
+        # top, so an unkeyed owner burst still all overflows.
+        while self._cand_owner:
+            job = next(iter(self._cand_owner.values()))
+            if not job.queued:
+                self._cand_owner.pop(
+                    next(iter(self._cand_owner)), None)
                 continue
-            if job.key is not None:
-                if job.key in seen:
-                    continue
-                seen.add(job.key)
-                if (job.key in self._running_keys
-                        or job.key in self._held_keys):
-                    continue
-            self._pending.remove(job)
+            self._remove_pending_locked(job, advance_keyed=False)
             core = self._cores[job.vcore]
-            if job in core.pending:
-                core.pending.remove(job)
             core.running += 1
             self._owner_running += 1
             self._owner_overflow_threads += 1
@@ -3577,8 +4040,9 @@ class VirtualCPUFarm:
     # -- introspection -----------------------------------------------------
     def pending_count(self, *, include_idle: bool = True) -> int:
         with self._cond:
-            return sum(1 for j in self._pending
-                       if include_idle or j.priority < IDLE)
+            total = self._pending_owner + self._pending_real
+            return total + self._pending_idle if include_idle \
+                else total
 
     def utilization(self) -> dict[str, Any]:
         """Truthful utilization since start or last window mark.
@@ -3644,10 +4108,9 @@ class VirtualCPUFarm:
                     self._worker_jobs[:self.physical_threads]),
                 "owner_jobs": self._owner_jobs,
                 "pending": len(self._pending),
-                "pending_real": sum(1 for j in self._pending
-                                    if j.priority < IDLE),
-                "pending_idle": sum(1 for j in self._pending
-                                    if j.priority >= IDLE),
+                "pending_real": self._pending_owner
+                + self._pending_real,
+                "pending_idle": self._pending_idle,
                 "steals": self._steals,
                 "preemptions": self._preemptions,
                 "idle_slices": self._idle_slices,
@@ -3778,6 +4241,7 @@ class VirtualCPUFarm:
             self._shutdown = True
             timer, self._grow_timer = self._grow_timer, None
             self._cond.notify_all()
+            self._owner_cond.notify_all()
         if timer is not None:
             timer.cancel()
         if wait:

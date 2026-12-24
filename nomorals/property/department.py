@@ -399,7 +399,15 @@ class _Metrics:
         """Create an empty metrics ledger."""
         self._lock = threading.Lock()
         self._actions: dict[str, dict[str, Any]] = {}
-        self._audit: deque[dict[str, Any]] = deque(maxlen=512)
+        # Owner knob, wired (wave 44 suite): positive honoured
+        # exactly, 0/unset/garbage = the documented default ring.
+        try:
+            _audit_max = int(os.environ.get(
+                "NM_PROPERTY_AUDIT_MAX", "") or 0)
+        except (TypeError, ValueError):
+            _audit_max = 0
+        self._audit: deque[dict[str, Any]] = deque(
+            maxlen=_audit_max if _audit_max > 0 else 512)
         self._started_at = time.time()
 
     def record(self, action: str, success: bool, *,

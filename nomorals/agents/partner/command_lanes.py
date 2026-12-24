@@ -89,6 +89,13 @@ _DETERMINISTIC_MODES = frozenset({"standalone", "brain_admin"})
 _CLASSIFY_CACHE: dict[str, str] = {}
 _CLASSIFY_MTIME: float | None = None
 _CLASSIFY_LOCK = threading.Lock()
+# Wave 44: last mtime recheck (monotonic).  Classification is on
+# every command submit; stat()-ing runtime.py + taking the lock
+# per command serialised the fast lane on filesystem metadata.
+# The cache is revalidated at most once a second — a runtime.py
+# edit is picked up within that bound, commands never pay a
+# syscall on the hot path.
+_CLASSIFY_CHECKED_AT: float = 0.0
 
 
 def classify_command_lane(kind: str, *, registry: Any = None) -> str:
@@ -105,10 +112,17 @@ def classify_command_lane(kind: str, *, registry: Any = None) -> str:
     scheduling lane — the handler itself, its brain pass and the
     living-learning promotion inside ``consult_brain`` are untouched.
     """
+    global _CLASSIFY_MTIME, _CLASSIFY_CHECKED_AT
     kind = str(kind or "").strip().lower()
     if not kind:
         return BRAIN
-    global _CLASSIFY_MTIME
+    # Fast path: cached verdict, revalidation still fresh.  Dict
+    # get is atomic under the GIL; a racing clear just falls
+    # through to the locked path below.
+    if time.monotonic() - _CLASSIFY_CHECKED_AT < 1.0:
+        cached = _CLASSIFY_CACHE.get(kind)
+        if cached is not None:
+            return cached
     try:
         from pathlib import Path
         mtime = (Path(__file__).resolve().parent / "runtime.py") \
@@ -116,6 +130,7 @@ def classify_command_lane(kind: str, *, registry: Any = None) -> str:
     except OSError:
         mtime = None
     with _CLASSIFY_LOCK:
+        _CLASSIFY_CHECKED_AT = time.monotonic()
         if mtime != _CLASSIFY_MTIME:
             _CLASSIFY_CACHE.clear()
             _CLASSIFY_MTIME = mtime

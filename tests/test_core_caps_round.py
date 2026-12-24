@@ -247,10 +247,13 @@ def test_antivirus_truncated_verdict_not_clean(tmp_path, monkeypatch):
     assert capped.to_dict()["truncated"] is True
     full = scan_path(tmp_path, engine="builtin")  # default unlimited
     assert full.truncated is False
-    assert full.verdict == "clean"
+    # Honest-unknown law: the builtin signature set is EICAR-only,
+    # so a no-match is UNVERIFIED, never "clean" — truncation is
+    # the only difference between the capped and full verdicts.
+    assert full.verdict == "unknown"
     assert len(full.results) == 5
     exact = scan_path(tmp_path, engine="builtin", max_files=5)
-    assert exact.truncated is False and exact.verdict == "clean"
+    assert exact.truncated is False and exact.verdict == "unknown"
 
 
 # ── pdf ──────────────────────────────────────────────────────────────
