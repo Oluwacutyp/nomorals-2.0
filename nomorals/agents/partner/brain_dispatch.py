@@ -963,7 +963,7 @@ def _save_cached_survey(fingerprint: str, survey: dict[str, list[str]]) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
-    except OSError:
+    except OSError:  # noqa: S110 -- deliberate fallback, value/default below governs
         pass
 
 

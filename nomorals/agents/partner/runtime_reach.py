@@ -6987,7 +6987,7 @@ class RuntimeReachMixin:
                     f"{KEY_LOSS_WARNING}")
         try:
             load_backup_key(vault)
-        except BackupKeyError:
+        except BackupKeyError:  # noqa: S110 -- deliberate fallback, value/default below governs
             pass  # absent — generate below
         else:
             return ("a backup key is already stored in the vault — "

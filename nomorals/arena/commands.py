@@ -1,4 +1,4 @@
-"""Command catalog surface: all 57 arena intents, dispatched.
+"""Command catalog surface: all 61 arena intents, dispatched.
 
 Wave 27 (builder A).  Wave 26 declared ``menus.COMMAND_INTENTS``
 (43) and left wiring to an integrator who owns the shared
@@ -56,14 +56,18 @@ from .fun_deeper import (DEEPER_COMMAND_INTENTS, CoopQuest,
 from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
                        generate_festival_month, generate_world_map,
                        world_chronicle)
+from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
+                    generate_journey, living_day_packet,
+                    poster_packet)
 from .menus import COMMAND_INTENTS, MENUS
 
-#: Wave 36/37/38 fun intents join the catalog (integrator
+#: Wave 36/37/38/39 fun intents join the catalog (integrator
 #: wiring): 43 living-world + 6 fun + 4 deeper + 4 festival
-#: = 57 dispatched intents.
+#: + 4 living-day = 61 dispatched intents.
 ALL_INTENTS = tuple(COMMAND_INTENTS) + tuple(FUN_COMMAND_INTENTS) \
     + tuple(DEEPER_COMMAND_INTENTS) \
-    + tuple(FESTIVAL_COMMAND_INTENTS)
+    + tuple(FESTIVAL_COMMAND_INTENTS) \
+    + tuple(LIVING_DAY_COMMAND_INTENTS)
 
 __all__ = [
     "catalog_entries", "resolve_command", "parse_command_text",
@@ -78,6 +82,7 @@ _READ_ONLY = {
     "arena_tax", "arena_streak", "arena_theme", "arena_fonts",
     "arena_season_arc", "arena_festival", "arena_chronicle",
     "arena_world_map", "arena_design_audit",
+    "arena_today", "arena_journey", "arena_poster",
 }
 # menu-opening intents (also mutating: they set the menu session)
 _MENU_FOR = {
@@ -103,7 +108,7 @@ def _arity(args: str) -> tuple[int, int | None]:
 
 
 def catalog_entries() -> list[dict[str, Any]]:
-    """All 57 intents as integrator-ready catalog data."""
+    """All 61 intents as integrator-ready catalog data."""
     entries = []
     for intent in ALL_INTENTS:
         name = intent["name"]
@@ -372,7 +377,7 @@ def _reply(entry: dict[str, Any] | None,
     return "\n".join(lines)
 
 
-# ── handlers (one per intent; HANDLERS proves 57/57) ───────────
+# ── handlers (one per intent; HANDLERS proves 61/61) ───────────
 
 def _menu(menu_id: str):
     def handler(arena, tenant, member, argv, **kw):
@@ -1074,6 +1079,60 @@ def _design_audit(arena, tenant, member, argv, **kw):
             "reply_text": f"🎨 {audit['plain']}"}
 
 
+def _today(arena, tenant, member, argv, **kw):
+    packet = living_day_packet(tenant, day=_fun_day(kw),
+                               member=member)
+    return {"ok": True, "today": packet,
+            "reply_text": packet["plain"]}
+
+
+def _claim_ledger(arena):
+    ledger = getattr(arena, "_claim_ledger", None)
+    if ledger is None:
+        data_dir = getattr(arena, "data_dir", None)
+        path = (data_dir / "claim_ledger.json"
+                if data_dir else None)
+        ledger = ClaimLedger(path)
+        try:
+            arena._claim_ledger = ledger
+        except Exception:  # noqa: BLE001 - frozen fake arena
+            pass
+    return ledger
+
+
+def _claim(arena, tenant, member, argv, **kw):
+    result = _claim_ledger(arena).claim(
+        tenant, member, day=_fun_day(kw))
+    return {**result,
+            "reply_text": result.get("plain")
+            or result.get("detail") or "Claim refused."}
+
+
+def _journey(arena, tenant, member, argv, **kw):
+    stops = 3
+    if argv:
+        try:
+            stops = int(argv[0])
+        except ValueError:
+            return {"ok": False, "reason": "bad_stops",
+                    "detail": "stops must be 1..6"}
+        if not 1 <= stops <= 6:
+            return {"ok": False, "reason": "bad_stops",
+                    "detail": "stops must be 1..6"}
+    journey = generate_journey(tenant, day=_fun_day(kw),
+                               stops=stops)
+    return {"ok": True, "journey": journey,
+            "reply_text": journey["plain"]}
+
+
+def _poster(arena, tenant, member, argv, **kw):
+    poster = poster_packet(tenant,
+                           text=" ".join(argv) or "The Arena",
+                           day=_fun_day(kw))
+    return {"ok": poster["contrast_ok"] and poster["design_ok"],
+            "poster": poster, "reply_text": poster["plain"]}
+
+
 HANDLERS: dict[str, Any] = {
     "arena_home": _menu("home"),
     "arena_checkin": _simple("checkin"),
@@ -1134,10 +1193,14 @@ HANDLERS: dict[str, Any] = {
     "arena_chronicle": _chronicle,
     "arena_world_map": _world_map,
     "arena_design_audit": _design_audit,
+    "arena_today": _today,
+    "arena_claim": _claim,
+    "arena_journey": _journey,
+    "arena_poster": _poster,
 }
 
 # import-time proof: every declared intent has a handler, and no
-# handler exists without a declared intent (57/57, both ways)
+# handler exists without a declared intent (61/61, both ways)
 assert set(HANDLERS) == {c["name"] for c in ALL_INTENTS}, \
     "arena command handlers must cover COMMAND_INTENTS exactly"
 assert all(a.command in HANDLERS

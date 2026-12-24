@@ -129,7 +129,7 @@ def group_workers_from_tune(tune: Any) -> int | None:
     try:
         if scale is not None:
             width = int(round(width * float(scale)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # noqa: S110 -- deliberate fallback, value/default below governs
         pass
     return max(4, min(64, width))
 
@@ -193,7 +193,7 @@ def classify_slow_turn(message: Any, *,
         try:
             if float(meta.get("estimated_seconds") or 0) >= 20:
                 return True, "meta:estimated_seconds"
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # noqa: S110 -- deliberate fallback, value/default below governs
             pass
         kind = str(meta.get("turn_kind") or meta.get("kind") or "")
         if kind in ("mission", "research", "tool", "heavy"):
@@ -762,7 +762,7 @@ class GroupTurnRuntime:
                         "reason": item.slow_reason})
                 return
             result = self._call_handler(item)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- actor supervision must contain any handler failure
             # Supervision: restart this actor only — state reset,
             # context snapshot invalidated, mailbox preserved.
             with self._lock:

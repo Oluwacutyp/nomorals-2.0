@@ -170,7 +170,7 @@ class RuntimePlanMixin:
             artifact = store.plans_dir / f"{row['id']}.md"
             try:
                 return artifact.read_text(encoding="utf-8")
-            except OSError:
+            except OSError:  # noqa: S110 -- deliberate fallback, value/default below governs
                 pass
         from ...agents.plan.render import render_plan_md
 

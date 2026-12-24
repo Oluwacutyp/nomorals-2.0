@@ -142,7 +142,7 @@ def test_attractiveness_audit_scores_named_checks():
 
 def test_dispatch_surface_53_intents():
     entries = catalog_entries()
-    assert len(entries) == 57 == len(ALL_INTENTS)  # +4 wave-38 festival
+    assert len(entries) == 61 == len(ALL_INTENTS)  # +4 wave-38 +4 wave-39
     assert set(HANDLERS) == {e["name"] for e in entries}
     for name in ("arena_fun", "arena_minigame",
                  "arena_minigame_answer", "arena_streak",

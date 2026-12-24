@@ -42,7 +42,7 @@ def _ensure_mutagen() -> bool:
         import mutagen  # noqa: F401
 
         return True
-    except ImportError:
+    except ImportError:  # noqa: S110 -- deliberate fallback, value/default below governs
         pass
     if _MUTAGEN_STATE["tried_install"]:
         return _MUTAGEN_STATE["install_ok"]
@@ -2849,7 +2849,7 @@ class RuntimeMediaMixin:
                 if len(rest) >= 3:
                     try:
                         target = float(rest[2])
-                    except ValueError:
+                    except ValueError:  # noqa: S110 -- deliberate fallback, value/default below governs
                         pass
                 # Path from the case-preserving split, not the
                 # lowercased one.
@@ -3764,7 +3764,7 @@ class RuntimeMediaMixin:
                     shown_title = str(labels.get("title") or "") or title
                     shown_artist = str(labels.get("artist") or "") or artist
                     return shown_title, shown_artist
-            except Exception:
+            except Exception:  # noqa: S110 -- deliberate fallback, value/default below governs
                 pass
             return title, artist
 
@@ -4733,7 +4733,7 @@ class RuntimeMediaMixin:
                 job.labels["title"] = (title or "")[:80]
                 if artist:
                     job.labels["artist"] = (artist or "")[:80]
-        except Exception:
+        except Exception:  # noqa: S110 -- deliberate fallback, value/default below governs
             pass
 
     def _play_resolve_and_send(self, engine: Any, search_q: str,
@@ -5484,7 +5484,7 @@ class RuntimeMediaMixin:
         if sent and memory is not None:
             try:
                 memory.record(chat_key or "", picked)
-            except Exception:
+            except Exception:  # noqa: S110 -- deliberate fallback, value/default below governs
                 pass
         return text, sent
 
@@ -6312,7 +6312,7 @@ class RuntimeMediaMixin:
             home = getattr(getattr(self.context, "settings", None),
                            "home", None)
             RecentPlays.default(home).record_user(user_key, track)
-        except Exception:
+        except Exception:  # noqa: S110 -- deliberate fallback, value/default below governs
             pass
         return line, True
 

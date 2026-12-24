@@ -373,9 +373,9 @@ def test_catalog_counts_and_promoted_rows():
     c = counts()
     assert c["total"] == 181
     # before (wave33): implemented 72, partial 97
-    assert c["by_status"] == {"implemented": 82, "partial": 87,
+    assert c["by_status"] == {"implemented": 82, "partial": 95,
                               "gap": 0, "platform-limited": 4,
-                              "unverified": 8}
+                              "unverified": 0}
     rows = {r.id: r for r in CATALOG}
     assert len(PROMOTED_FEATURES) == 10
     for fid, owed in PROMOTED_FEATURES.items():
@@ -414,7 +414,7 @@ def test_gap_services_wired_over_fake_pool():
     assert svc.discord_top.send_embed(
         G, Embed(title="t"))["ok"] is True
     wiring = {w.feature_id: w for w in GAP_WIRING}
-    assert len(GAP_WIRING) == 96  # +10 wave-36 +10 wave-37 +10 wave-38     # 56 + 10 wave-35
+    assert len(GAP_WIRING) == 104  # +8 wave-39 unverified rows  # +10 wave-36 +10 wave-37 +10 wave-38     # 56 + 10 wave-35
     for fid in PROMOTED_FEATURES:
         assert wiring[fid].status == "implemented", fid
         assert wiring[fid].live_owed, fid

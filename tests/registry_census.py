@@ -151,8 +151,9 @@ NEEDS_BRAIN_CENSUS = 83
 #: 925 after waves 30/33 (department + Lagos Life + design).
 #: 935 after wave-37 (+10 arena fun/deeper primaries,
 #: arena_fun..arena_fonts; measured live 2026-12-23).
-#: 939 after wave-38 (+4 arena festival primaries).
-CONTROL_COMMAND_CENSUS = 939
+#: 939 after wave-38 (+4 arena festival primaries);
+#: 943 after wave-39 (+4 arena living-day primaries).
+CONTROL_COMMAND_CENSUS = 943
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -163,8 +164,9 @@ CONTROL_COMMAND_CENSUS = 939
 #: 401 after wave-28 (the 43 arena primaries are public,
 #: multi-tenant; measured live 2026-12-23).
 #: 478 after waves 30/33; 488 after wave-37 (fun/deeper
-#: primaries are public, multi-tenant); 492 after wave-38.
-PUBLIC_COMMAND_CENSUS = 492
+#: primaries are public, multi-tenant); 492 after wave-38;
+#: 496 after wave-39.
+PUBLIC_COMMAND_CENSUS = 496
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

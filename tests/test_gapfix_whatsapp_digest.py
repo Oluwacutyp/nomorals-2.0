@@ -374,7 +374,13 @@ class JobTests(unittest.TestCase):
         self.assertEqual(first["name"], DIGEST_JOB)
         self.assertTrue(first["routine"])
         second = ensure_group_digest_job(sched)
-        self.assertEqual(second, first)
+        # Canonical ensure status: first creates, second is an
+        # idempotent unchanged (same job fields, no duplicate).
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "unchanged")
+        self.assertTrue(second["already_scheduled"])
+        for key in ("name", "spec", "kind", "payload", "routine"):
+            self.assertEqual(second[key], first[key])
         self.assertEqual(len(sched.jobs), 1)
 
 

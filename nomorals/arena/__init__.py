@@ -66,6 +66,9 @@ from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
 from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
                        generate_festival_month, generate_world_map,
                        world_chronicle)
+from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
+                    contrast_ratio, generate_journey,
+                    living_day_packet, poster_packet)
 from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
                          ARENA_TICK_TOOL, catch_up_plan,
                          dry_run_plan, ensure_arena_tick_jobs,
@@ -143,4 +146,8 @@ __all__ = [
     # wave 38: festival living world + design audit
     "FESTIVAL_COMMAND_INTENTS", "generate_festival_month",
     "world_chronicle", "generate_world_map", "design_audit",
+    # wave 39: living day composed + claim ledger + poster
+    "LIVING_DAY_COMMAND_INTENTS", "living_day_packet",
+    "ClaimLedger", "generate_journey", "poster_packet",
+    "contrast_ratio",
 ]

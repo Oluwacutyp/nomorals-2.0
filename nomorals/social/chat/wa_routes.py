@@ -1461,6 +1461,7 @@ ARENA_WA_COMMANDS: tuple[str, ...] = (
     "arena_config",
     "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
+    "arena_today", "arena_claim", "arena_journey", "arena_poster",
 )
 
 #: Wave-30 department primaries on WhatsApp (pinned against

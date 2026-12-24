@@ -10,7 +10,7 @@ version: 1
 
 # Layer 2 — Persistence & device — storage, accounts, native bridges
 
-**Packages:** accounts, native, storage
+**Packages:** accounts, assets, commitments, decisions, family, focus, household, legacy, life, location, meta, native, people, preferences, publicface, pulses, reviews, scam, shows, storage
 
 ## What this layer owns
 

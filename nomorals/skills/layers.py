@@ -27,7 +27,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     0: {
         "name": "shared",
         "title": "Shared surface — importable by everyone, imports nothing",
-        "packages": ["compat", "version"],
+        "packages": ["compat", "organs_bus", "tier0_rollback", "version"],
         "owns": ("Compatibility shims and version identity: the tiny "
                  "surface every layer may lean on without creating a "
                  "dependency."),
@@ -38,7 +38,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     1: {
         "name": "kernel",
         "title": "Kernel — errors, events, tasks, text, time",
-        "packages": ["core"],
+        "packages": ["compat", "core", "identity", "museum_failures"],
         "owns": ("The primitives everything else is built from: error "
                  "types, the event bus, task kinds, text/time helpers, "
                  "configuration shape."),
@@ -50,7 +50,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     2: {
         "name": "persistence-and-device",
         "title": "Persistence & device — storage, accounts, native bridges",
-        "packages": ["accounts", "native", "storage"],
+        "packages": ["accounts", "assets", "commitments", "decisions", "family", "focus", "household", "legacy", "life", "location", "meta", "native", "people", "preferences", "publicface", "pulses", "reviews", "scam", "shows", "storage"],
         "owns": ("Durable state (the Database and its schema), account "
                  "and credential custody, and the native bridge "
                  "processes that talk to platforms."),
@@ -62,8 +62,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     3: {
         "name": "engines",
         "title": "Engines — memory, models, cognition, matching, security",
-        "packages": ["cognition", "i18n", "llm", "matching", "memory",
-                     "planning", "security", "ta", "training"],
+        "packages": ["cognition", "godtier", "i18n", "llm", "matching", "memory", "planning", "retrieval", "security", "ta", "training", "verification"],
         "owns": ("The deep engines: long-term memory, the model ladder "
                  "and providers, cognition and planning, matching, "
                  "technical analysis, training, and the security "
@@ -75,12 +74,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     4: {
         "name": "services",
         "title": "Services — tools, social, media, skills, domains",
-        "packages": ["audio", "browser", "careers", "characters",
-                     "commerce", "community", "computer", "datasci",
-                     "documents", "finance", "goals", "learn", "legal",
-                     "maps", "marketing", "media", "media_edit", "plugins",
-                     "property", "research", "scheduler", "skills",
-                     "social", "tools", "vision", "voice"],
+        "packages": ["anime", "archives", "arena", "audio", "audiosticker", "birthdays", "browser", "builders_proxy", "careers", "characters", "commerce", "community", "computer", "craftlibs", "datasci", "designux", "documents", "execbox", "exporter", "finance", "goals", "hardware", "learn", "legal", "maps", "marketing", "media", "media_edit", "music", "music_sources", "offline", "platform_gaps", "plugins", "property", "recruitment", "research", "richmsg", "scheduler", "skills", "social", "sources", "stickers", "studio", "themes", "tools", "vision", "voice", "web", "webgames", "wiki"],
         "owns": ("User-facing capability organs: the tool registry, "
                  "chat/social surfaces and living cards, media and "
                  "voice, the browser, documents, the skills system, "
@@ -94,11 +88,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     5: {
         "name": "application",
         "title": "Application — agents, missions, partner, context",
-        "packages": ["agents", "autonomy", "backup", "books", "codews",
-                     "connectors", "console", "context", "craft", "games",
-                     "health", "hub", "integrations", "mesh", "missions",
-                     "partner", "power", "search", "stream", "sync",
-                     "travel", "triggers", "wisdom", "workspace"],
+        "packages": ["agency", "agents", "anticipation", "autonomy", "backup", "books", "capability_ladder", "codews", "connectors", "console", "context", "craft", "files", "games", "health", "hub", "immune", "impossible", "integrations", "learning", "mesh", "missions", "museum", "partner", "polyglot", "power", "profiles", "relay", "search", "self_improvement", "stream", "sync", "tech_radar", "travel", "triage", "triggers", "visuals", "wisdom", "workspace"],
         "owns": ("The acting system: the agent roster and delegation, "
                  "missions and their lifecycle, the partner runtime "
                  "that speaks in chat, context assembly, autonomy, "
@@ -110,7 +100,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     6: {
         "name": "control-plane",
         "title": "Control plane — OS services and the terminal UI",
-        "packages": ["os", "tui"],
+        "packages": ["os", "system_profile", "tui"],
         "owns": ("Machine-level services: process and mission state "
                  "machines, update/restart machinery, and the terminal "
                  "interface."),
@@ -122,8 +112,7 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
         "name": "entry-points",
         "title": "Entry points — API, builders, CLI",
         "packages": ["api", "builders", "cmdline"],
-        "modules": ["__main__", "archives", "bench", "builders_proxy",
-                    "cli", "execbox", "exporter", "self_improvement"],
+        "modules": ["__main__", "cli"],
         "owns": ("How the system is entered: the HTTP API, the builder "
                  "harness, the `nm` command line, and the top-level "
                  "single-file entry modules."),

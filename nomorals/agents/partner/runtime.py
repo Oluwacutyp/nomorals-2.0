@@ -8188,7 +8188,7 @@ class PartnerRuntime(
         if raw_tick:
             try:
                 tick_s = max(0.05, float(raw_tick))
-            except ValueError:
+            except ValueError:  # noqa: S110 -- deliberate fallback, value/default below governs
                 pass
         registry.start(tick_s=tick_s)
         self._idle_registry = registry
@@ -17838,6 +17838,9 @@ class PartnerRuntime(
                     # wave 38: festival primaries
                     "arena_festival", "arena_chronicle",
                     "arena_world_map", "arena_design_audit",
+                    # wave 39: living-day primaries
+                    "arena_today", "arena_claim",
+                    "arena_journey", "arena_poster",
                     # wave 30: 58 department primaries
                     "arena_quest", "arena_quickstart", "arena_register",
                     "arena_paycheck", "arena_promotion", "arena_depart",

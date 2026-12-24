@@ -11,7 +11,7 @@ version: 1
 # Layer 7 — Entry points — API, builders, CLI
 
 **Packages:** api, builders, cmdline
-**Top-level modules:** __main__, archives, bench, builders_proxy, cli, execbox, exporter, self_improvement
+**Top-level modules:** __main__, cli
 
 ## What this layer owns
 

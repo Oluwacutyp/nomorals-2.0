@@ -5240,7 +5240,9 @@ class WhatsAppAdapter(ChatAdapter):
                   options: list[str], *, anonymous: bool = True,
                   multiple: bool = False, quiz: bool = False,
                   correct_option: int | None = None,
-                  explanation: str = "") -> SendResult:
+                  explanation: str = "",
+                  selectable_count: int | None = None
+                  ) -> SendResult:
         """Send a native WhatsApp poll via the bridges'
         ``send_poll`` (whatsmeow BuildPollCreation / Baileys
         sendMessage {poll}).  Same signature as the Telegram
@@ -5268,10 +5270,23 @@ class WhatsAppAdapter(ChatAdapter):
         if problem:
             return SendResult(ok=False, platform=self.name,
                               error=problem)
-        selectable = len(options) if multiple else 1
+        # Wave 39: exact selectable_count (native shape), not
+        # just the 1-or-all the multiple boolean could express.
+        if selectable_count is not None:
+            if not isinstance(selectable_count, int) \
+                    or isinstance(selectable_count, bool) \
+                    or not 1 <= selectable_count <= len(options):
+                return SendResult(ok=False, platform=self.name,
+                                  error=(
+                    f"selectable_count {selectable_count!r} "
+                    f"must be an int in 1..{len(options)}"))
+            selectable = selectable_count
+        else:
+            selectable = len(options) if multiple else 1
         result = self._admin_cmd("send_poll", {
             "chat": self._jid(chat), "question": question,
-            "options": options, "selectable": selectable},
+            "options": options, "selectable": selectable,
+            "selectable_count": selectable},
             timeout=20)
         if not result.get("ok"):
             return SendResult(ok=False, platform=self.name,

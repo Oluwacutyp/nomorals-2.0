@@ -10,7 +10,7 @@ version: 1
 
 # Layer 6 — Control plane — OS services and the terminal UI
 
-**Packages:** os, tui
+**Packages:** os, system_profile, tui
 
 ## What this layer owns
 

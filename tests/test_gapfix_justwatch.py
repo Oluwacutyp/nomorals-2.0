@@ -469,8 +469,14 @@ def test_ensure_job_registers_daily_spec():
     assert job["name"] == OFFER_RECONCILE_JOB
     assert job["spec"] == OFFER_RECONCILE_SPEC == "0 6 * * *"
     assert job["payload"]["tool"] == "__offer_reconcile_tick__"
-    # Idempotent: a second ensure returns the same job.
-    assert ensure_offer_reconcile_job(scheduler) is job
+    # Idempotent: a second ensure is unchanged, same job fields,
+    # no duplicate (identity is not promised).
+    second = ensure_offer_reconcile_job(scheduler)
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    for key in ("name", "spec", "kind", "payload", "routine"):
+        assert second[key] == job[key]
+    assert len(scheduler.jobs) == 1
 
 
 # ── tool ────────────────────────────────────────────────────────────

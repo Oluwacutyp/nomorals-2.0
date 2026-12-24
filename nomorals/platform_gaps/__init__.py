@@ -55,6 +55,13 @@ reminders, AI summary/translate; voice transcription, profile,
 privacy split, giveaways, collectible watch; spoiler/silent
 markdown), same honest-partial law, registered in GAP_WIRING.
 
+Wave 39 adds ``unverified_partial``: the catalog's last eight
+``unverified`` rows (sticker reactions, poll multi-select, HD
+media, usernames, encrypted backup; two-step, livestreams,
+newer platform bets) move to honest ``partial`` -- unverified
+is now zero.  Account-security surfaces are owner-guided and
+refuse owner secrets unread.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -124,6 +131,19 @@ from .further_partial import (FURTHER_FEATURES, FURTHER_WIRING,
                               parse_collectible, parse_giveaway,
                               parse_privacy_rules, validate_buttons,
                               validate_list_message)
+from .unverified_partial import (NEWER_BETS, UNVERIFIED_FEATURES,
+                                 UNVERIFIED_WIRING,
+                                 TelegramUnverifiedService,
+                                 UnverifiedServices,
+                                 WhatsAppUnverifiedService,
+                                 audit_jid_assumptions,
+                                 build_unverified_services,
+                                 hd_media_plan, parse_live_stream,
+                                 parse_poll_vote,
+                                 parse_sticker_reaction,
+                                 parse_two_step_status,
+                                 validate_poll_spec,
+                                 validate_wa_username)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

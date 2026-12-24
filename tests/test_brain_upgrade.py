@@ -235,8 +235,12 @@ def test_qwen3_provider_uses_server(monkeypatch, embedding_server):
     from nomorals.memory.embeddings import Embedder
     emb = Embedder(provider="qwen3")
     vectors = emb.embed_many(["hello"])
-    assert emb.dimensions == 8  # server's native dim adopted
-    assert len(vectors[0]) == 8
+    # Store dimension is pinned (H-14): the server's native 8-dim
+    # vector is padded to the pinned 512, never re-dimensioning
+    # the store; the provider dim is recorded in health flags.
+    assert emb.dimensions == 512
+    assert len(vectors[0]) == 512
+    assert emb.health_flags["provider_dimensions"] == 8
 
 
 def test_qwen3_env_overrides(monkeypatch):

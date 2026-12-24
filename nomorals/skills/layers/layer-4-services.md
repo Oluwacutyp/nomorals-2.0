@@ -10,7 +10,7 @@ version: 1
 
 # Layer 4 — Services — tools, social, media, skills, domains
 
-**Packages:** audio, browser, careers, characters, commerce, community, computer, datasci, documents, finance, goals, learn, legal, maps, marketing, media, media_edit, plugins, property, research, scheduler, skills, social, tools, vision, voice
+**Packages:** anime, archives, arena, audio, audiosticker, birthdays, browser, builders_proxy, careers, characters, commerce, community, computer, craftlibs, datasci, designux, documents, execbox, exporter, finance, goals, hardware, learn, legal, maps, marketing, media, media_edit, music, music_sources, offline, platform_gaps, plugins, property, recruitment, research, richmsg, scheduler, skills, social, sources, stickers, studio, themes, tools, vision, voice, web, webgames, wiki
 
 ## What this layer owns
 

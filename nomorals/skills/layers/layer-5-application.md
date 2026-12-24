@@ -10,7 +10,7 @@ version: 1
 
 # Layer 5 — Application — agents, missions, partner, context
 
-**Packages:** agents, autonomy, backup, books, codews, connectors, console, context, craft, games, health, hub, integrations, mesh, missions, partner, power, search, stream, sync, travel, triggers, wisdom, workspace
+**Packages:** agency, agents, anticipation, autonomy, backup, books, capability_ladder, codews, connectors, console, context, craft, files, games, health, hub, immune, impossible, integrations, learning, mesh, missions, museum, partner, polyglot, power, profiles, relay, search, self_improvement, stream, sync, tech_radar, travel, triage, triggers, visuals, wisdom, workspace
 
 ## What this layer owns
 

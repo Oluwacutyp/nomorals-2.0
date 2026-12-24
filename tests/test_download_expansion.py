@@ -120,8 +120,13 @@ def _connector(http: FakeHttp):
 
 
 @pytest.fixture(autouse=True)
-def _no_env_pin(monkeypatch):
+def _no_env_pin(monkeypatch, tmp_path):
     monkeypatch.delenv("SOUNDCLOUD_CLIENT_ID", raising=False)
+    # Wave-39: the download failure memory is durable under
+    # NM_HOME and keyed by URL; these tests reuse URLs across
+    # cases, so each test gets its own home or a prior case's
+    # condemned URL refuses the next case before any stage runs.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nm-home"))
 
 
 # ── B1: track_authorization on the wire ──────────────────────────────
@@ -299,7 +304,7 @@ class _Gateway:
     def __init__(self):
         self.files = []
 
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None, **kw):
         self.files.append((platform, target, path, caption))
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")
@@ -349,9 +354,7 @@ class TestSubstitutionSurfaces:
             match=MATCH, query="lifestyle by Ayo Maff")
         assert sent is True
         assert len(rt.gateway.files) == 1
-        # The delivered line still leads with the track…
-        assert out.startswith("🎵 Lifestyle (YA MAN)")
-        # …and DECLARES the substitution + the specific block.
+        # The delivered card DECLARES the substitution + block.
         assert "substitute" in out
         assert "preview" in out
 

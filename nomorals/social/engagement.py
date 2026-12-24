@@ -576,6 +576,20 @@ def poll_engagement(
                 report["gated"] += 1
                 gated.setdefault(platform, verdict)
                 continue
+        # DM-only gate (wave-39): a platform whose DM route is a
+        # browser rung (Threads) gates the DM pass when that rung
+        # cannot run here, without gating its comment reads.  A
+        # missing browser is "gated", never a per-poll dm_failed.
+        dm_gate_fn = getattr(adapter, "dm_engagement_gate", None)
+        if callable(dm_gate_fn):
+            try:
+                verdict = str(dm_gate_fn() or "")
+            except Exception as exc:  # noqa: BLE001
+                verdict = f"the DM gate could not be read ({exc})"
+            if verdict:
+                report["gated"] += 1
+                gated.setdefault(platform, verdict)
+                continue
         accounts = manager.list_accounts(
             platform=platform, active_only=True)
         if not accounts:

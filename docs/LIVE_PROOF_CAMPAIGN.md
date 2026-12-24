@@ -39,12 +39,12 @@ fresh together.
 Where: any checkout. Who: whoever is about to run the campaign.
 
 ```bash
-for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot goldenswing-doctor; do
+for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot arena-living-day whatsapp-poll-hd goldenswing-doctor; do
   python scripts/probe_live_proof.py $p
 done
 ```
 
-Expected: nine `DRY-RUN plan:` blocks naming where each runs, its steps,
+Expected: eleven `DRY-RUN plan:` blocks naming where each runs, its steps,
 traffic, required env var *names*, claim tier unlocked, and remedy.
 No network, no credential reads. If a plan surprises you, stop here —
 that is what this step is for.
@@ -128,6 +128,16 @@ dispatches once — numbered fallback fails), `sparks-start-bot`
 is no start-bot bypass and none is probed). Full checklist,
 endpoint contracts owed deployment-side, and the honest bypass
 research: `docs/WAVE30_LIVE_PROOF.md`.
+
+### Steps 3e–3f — Arena living day, WhatsApp poll/HD (wave 39)
+
+`arena-living-day` (today renders design-ok in the test group,
+claim pays exactly once across redelivery, journey shortest,
+poster contrast ok) and `whatsapp-poll-hd` (multi-select poll
+tallies a two-option vote, HD photo arrives at recipient long
+edge ≥ 2048, sticker-reaction shape accepted or refused by
+name). Full contracts: `docs/WAVE39_LIVE_PROOF.md`. Deployment
+probe endpoints owed before either can run live.
 
 ### Step 4 — Provider proof, last (deployment host)
 

@@ -355,6 +355,24 @@ class ThreadsAdapter(PlatformAdapter):
 
     # ── direct messages (browser rung — no public API exists) ──────
 
+    def dm_engagement_gate(self) -> str:
+        """DM-pass gate: no browser rung here = gated, not failed.
+
+        With an injected driver/factory the rung is the caller's
+        responsibility and the gate stays open.  Otherwise the
+        rung builds its own driver, which needs Playwright; a
+        host without it records the platform gated once per poll
+        instead of a dm_failed every poll forever.
+        """
+        if self._browser_driver is not None \
+                or self._browser_driver_factory is not None:
+            return ""
+        import importlib.util
+        if importlib.util.find_spec("playwright") is None:
+            return ("threads DM browser rung unavailable: "
+                    "Playwright is not installed on this host")
+        return ""
+
     def read_direct_messages(
         self, account: Account,
     ) -> list[dict[str, Any]]:

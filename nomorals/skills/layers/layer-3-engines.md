@@ -10,7 +10,7 @@ version: 1
 
 # Layer 3 — Engines — memory, models, cognition, matching, security
 
-**Packages:** cognition, i18n, llm, matching, memory, planning, security, ta, training
+**Packages:** cognition, godtier, i18n, llm, matching, memory, planning, retrieval, security, ta, training, verification
 
 ## What this layer owns
 

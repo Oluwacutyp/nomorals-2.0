@@ -10,7 +10,7 @@ version: 1
 
 # Layer 1 — Kernel — errors, events, tasks, text, time
 
-**Packages:** core
+**Packages:** compat, core, identity, museum_failures
 
 ## What this layer owns
 

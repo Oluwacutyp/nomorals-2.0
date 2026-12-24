@@ -245,7 +245,7 @@ def test_run_tick_batch_exactly_once_and_isolates_errors(arena):
 
 def test_catalog_covers_all_53_intents():
     entries = catalog_entries()
-    assert len(entries) == 57 == len(COMMAND_INTENTS) + 14  # +4 wave-38 festival
+    assert len(entries) == 61 == len(COMMAND_INTENTS) + 18  # +4 wave-38 +4 wave-39
     assert {c["name"] for c in COMMAND_INTENTS} < \
         {e["name"] for e in entries}  # + fun/deeper wave 36/37
     assert set(HANDLERS) == {e["name"] for e in entries}

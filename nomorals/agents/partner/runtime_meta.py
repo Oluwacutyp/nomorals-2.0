@@ -6325,7 +6325,7 @@ class RuntimeMetaMixin:
             if len(parts) > 2:
                 try:
                     n = int(parts[2])
-                except ValueError:
+                except ValueError:  # noqa: S110 -- deliberate fallback, value/default below governs
                     pass
             elif sub is not None and sub.isdigit():
                 n = int(sub)
@@ -6336,7 +6336,7 @@ class RuntimeMetaMixin:
             if len(parts) > 1:
                 try:
                     n = int(parts[1])
-                except ValueError:
+                except ValueError:  # noqa: S110 -- deliberate fallback, value/default below governs
                     pass
             return errors_top(limit=n)
         if verb == "budgets":

@@ -874,6 +874,11 @@ def wa_gap_bridge_cmd(method: str,
         if p.get("sticker_pack"):   # wave-37 sticker maker
             cmd["sticker_pack"] = p["sticker_pack"]
             cmd["stickers"] = p.get("stickers") or []
+        # Wave-39 HD media: quality flags ride explicitly so a
+        # bridge that re-encodes cannot silently claim HD.
+        for key in ("quality", "hd", "original_quality"):
+            if p.get(key) is not None:
+                cmd[key] = p[key]
         return cmd
     # Wave-36 next-ten WhatsApp rows: channel stats ride the
     # bridges' real channel_info verb; channel_posts rides
@@ -895,6 +900,27 @@ def wa_gap_bridge_cmd(method: str,
                 "chat": str(p.get("jid") or chat),
                 "reason": str(p.get("reason") or "spam"),
                 "shape_unverified": True}
+    # Wave-39 unverified rows: sticker reaction rides the real
+    # react verb labelled shape_unverified (bridge refusal is
+    # definitive); poll rides send_poll with exact
+    # selectable_count beside the legacy selectable field.
+    if method == "wa.sticker_reaction":
+        return {"cmd": "react", "chat": chat,
+                "message_id": str(p.get("target_message_id")
+                                  or ""),
+                "emoji": "",
+                "sticker_id": str(p.get("sticker_id") or ""),
+                "sticker_reaction": True,
+                "removed": bool(p.get("removed")),
+                "shape_unverified": True}
+    if method == "wa.poll_create":
+        return {"cmd": "send_poll", "chat": chat,
+                "question": str(p.get("question") or ""),
+                "options": list(p.get("options") or []),
+                "selectable": int(p.get("selectable_count")
+                                  or p.get("selectable") or 1),
+                "selectable_count": int(
+                    p.get("selectable_count") or 1)}
     if method == "wa.flow_message.send":
         raise RouteUnsupported(
             "WhatsApp Flows are a Cloud API surface; companion "
@@ -1869,6 +1895,41 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               ("discord-bot",),
               ("POST /channels/{id}/messages",),
               live_owed="spoiler + silent send in a live guild"),
+    # Wave-39 rows (platform_gaps/unverified_partial.py): the
+    # catalog's last eight unverified rows, honest partials;
+    # unverified is now zero.
+    GapWiring("wa.sticker_reactions", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"),
+              ("wa.sticker_reaction",),
+              live_owed="sticker reaction send + intake per "
+                        "bridge/account"),
+    GapWiring("wa.poll_multiselect", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.poll_create",),
+              live_owed="multi-select round-trip + tally live; "
+                        "option-media shape probe"),
+    GapWiring("wa.hd_media", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_media",),
+              live_owed="HD send per bridge, recipient-side "
+                        "resolution proof"),
+    GapWiring("wa.usernames", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), (),
+              live_owed="availability/claim probe when rollout "
+                        "lands; LID-only round-trip"),
+    GapWiring("wa.encrypted_backup", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), (),
+              live_owed="owner attestation real account; "
+                        "bridge backup-state radar"),
+    GapWiring("tg.two_step", "telegram", ("tg-userbot",), (),
+              live_owed="status read on userbot route; "
+                        "owner-guided enable proof"),
+    GapWiring("tg.live_streams", "telegram",
+              ("tg-bot", "tg-userbot"), ("sendMessage",),
+              live_owed="MTProto stream constructors + RTMP "
+                        "ingest probe"),
+    GapWiring("tg.newer_platform_bets", "telegram",
+              ("tg-userbot",), (),
+              live_owed="per-bet route probe; catalog split "
+                        "when verifiable"),
 )
 
 
@@ -1901,6 +1962,8 @@ class GapServices:
     whatsapp_further: Any = None    # wave-38 further-ten partials
     telegram_further: Any = None
     discord_further: Any = None
+    whatsapp_unverified: Any = None  # wave-39 unverified rows
+    telegram_unverified: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1950,7 +2013,9 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                                   WhatsAppNextService,
                                   DiscordFurtherService,
                                   TelegramFurtherService,
-                                  WhatsAppFurtherService)
+                                  TelegramUnverifiedService,
+                                  WhatsAppFurtherService,
+                                  WhatsAppUnverifiedService)
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -2049,6 +2114,12 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
         discord_further=(DiscordFurtherService(
             pool.gap_transport("discord"))
             if "discord" in present else None),
+        whatsapp_unverified=(WhatsAppUnverifiedService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_unverified=(TelegramUnverifiedService(
+            pool.gap_transport("telegram"))
+            if "telegram" in present else None),
         missing_platforms=missing)
 
 

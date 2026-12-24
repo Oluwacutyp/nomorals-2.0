@@ -564,13 +564,15 @@ class TestThreadsAdapter:
             "reposts": 2, "quotes": 1}
 
     def test_no_dm_route(self):
-        """Threads has no public DM API — the adapter says so
-        structurally: it does not override read_direct_messages."""
+        """Threads has no public DM API — DMs ride the browser
+        rung, and the DM poll gates (not fails) where that rung
+        cannot run."""
         from nomorals.social.adapters.threads import ThreadsAdapter
         from nomorals.social.base import PlatformAdapter
 
         assert (type(ThreadsAdapter()).read_direct_messages
-                is PlatformAdapter.read_direct_messages)
+                is not PlatformAdapter.read_direct_messages)
+        assert callable(ThreadsAdapter().dm_engagement_gate)
 
 
 # ── (a) registration + failure isolation ─────────────────────────────

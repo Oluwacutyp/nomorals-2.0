@@ -232,6 +232,7 @@ ARENA_COMMANDS: tuple[str, ...] = (
     # wave 37: fun (wave 36) + deeper intents, integrator-wired
     "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
+    "arena_today", "arena_claim", "arena_journey", "arena_poster",
 )
 
 #: Wave-30: the 58 wave-29 department primaries (quests/careers,
@@ -467,6 +468,19 @@ GROUP_ADMIN_COMMANDS: frozenset[str] = frozenset([
 ])
 
 
+#: Owner-only kinds whose REPLY is room content, not personal
+#: data (wave-39 pollres root): /makepoll posts a poll in THIS
+#: chat and /pollres reads its tally back to the room.  The
+#: grant stays personal (owner identity only — a group admin
+#: must not post as the owner), but private-lane routing the
+#: answer would break the feature: the room asked, the room
+#: sees the tally.  Scope stays "personal"; only delivery is
+#: room-bound.
+ROOM_REPLY_COMMANDS: frozenset[str] = frozenset([
+    "makepoll", "pollres",
+])
+
+
 #: Commands that require an explicit confirmation before they run.
 #: The gate lives in ``PartnerRuntime.handle_control``: a bare
 #: ``/<kind> ...`` returns a confirm prompt (with Confirm/Cancel inline
@@ -581,6 +595,8 @@ def private_reply_required(kind: str, tail: str = "") -> bool:
     belongs to the room."""
     if str(kind or "").strip().lower() in EPHEMERAL_GROUP_KINDS:
         return True
+    if str(kind or "").strip().lower() in ROOM_REPLY_COMMANDS:
+        return False
     return command_scope(kind, tail) == "personal"
 
 
@@ -1003,6 +1019,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_chronicle": (0, None),  # /arena_chronicle · /arena chronicle
     "arena_world_map": (0, None),  # /arena_world_map · /arena world_map
     "arena_design_audit": (0, None),  # /arena_design_audit [text] · /arena design_audit [text]
+    "arena_today": (0, None),  # /arena_today · /arena today
+    "arena_claim": (0, None),  # /arena_claim · /arena claim
+    "arena_journey": (0, None),  # /arena_journey [stops] · /arena journey [stops]
+    "arena_poster": (0, None),  # /arena_poster [text] · /arena poster [text]
     # wave 30: 58 department primaries (DepartmentHub dispatch;
     # arity 0..n — dispatch owns usage/implicit ids)
     'arena_quest': (0, None),  # /arena_quest [claim|daily|reset] · /arena quest
@@ -4696,6 +4716,22 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_design_audit [text]· /arena design_audit [text]',
                 "example": "/arena design_audit",
                 "related": "/arena_home · /arena_fun · /arena"},
+    "arena_today": {"what": "Today in your living world, composed: festival beat, event, chronicle, spotlight, claim. Per-tenant generated world.",
+                "usage": '/arena_today· /arena today',
+                "example": '/arena today',
+                "related": "/arena_home · /arena_claim · /arena"},
+    "arena_claim": {"what": "Claim today's capped reward spec, exactly once per member per day. Paid via the arena ledger.",
+                "usage": '/arena_claim· /arena claim',
+                "example": '/arena claim',
+                "related": "/arena_today · /arena_wallet · /arena"},
+    "arena_journey": {"what": "A shortest-route journey across your generated world map, with a beat per stop. Per-tenant generated world.",
+                "usage": '/arena_journey [stops]· /arena journey [stops]',
+                "example": '/arena journey',
+                "related": "/arena_world_map · /arena_today · /arena"},
+    "arena_poster": {"what": "Today's poster spec: type pairing, palette, computed contrast, design audit. Per-tenant generated world.",
+                "usage": '/arena_poster [text]· /arena poster [text]',
+                "example": '/arena poster',
+                "related": "/arena_design_audit · /arena_fonts · /arena"},
     'arena_quest': {"what": "Starter/daily quest progress and claim buttons. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_quest [claim|daily|reset]· /arena quest [claim|daily|reset]',
                 "example": '/arena quest',
@@ -7925,6 +7961,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
       "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
+    "arena_today", "arena_claim", "arena_journey", "arena_poster",
       'arena_quest', 'arena_quickstart', 'arena_register',
       'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
       'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
@@ -8184,6 +8221,10 @@ LIST_ONELINERS: dict[str, str] = {
     "arena_chronicle": 'Your world generated history — /arena_chronicle',
     "arena_world_map": 'Districts and routes — /arena_world_map',
     "arena_design_audit": 'Design audit of today packet — /arena_design_audit',
+    "arena_today": 'Today in your living world — /arena_today',
+    "arena_claim": "Claim today's reward — /arena_claim",
+    "arena_journey": 'Journey across your world — /arena_journey',
+    "arena_poster": "Today's poster, design-audited — /arena_poster",
     'arena_quest': 'Starter/daily quest progress and claim buttons — /arena_quest',
     'arena_quickstart': 'One-tap onboarding: register, welcome bonus, starter quest, first-shift menu — /arena_quickstart',
     'arena_register': 'Register as a citizen of a state/region (welcome bonus, balanced assignment) — /arena_register',

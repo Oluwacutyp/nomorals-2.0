@@ -394,7 +394,7 @@ def test_next_ten_honest_partial_registry():
     for fid in NEXT_FEATURES:
         # catalog untouched by this wave: still honestly partial
         assert by_id[fid].status is ParityStatus.PARTIAL, fid
-    assert counts()["by_status"]["partial"] == 87
+    assert counts()["by_status"]["partial"] == 95
     assert counts()["by_status"]["implemented"] == 82
 
 

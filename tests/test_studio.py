@@ -38,6 +38,7 @@ from nomorals.media_edit.intent import (
     AmbiguousInstructionError, parse_instruction)
 from nomorals.media_edit import studio as studio_mod
 from nomorals.media_edit import generate as generate_mod
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 
@@ -737,7 +738,9 @@ class StudioToolTests(unittest.TestCase):
         self.registry.register_builtins()
 
     def _call(self, name, **kwargs):
-        outcome = self.registry.call(name, actor="test", **kwargs)
+        outcome = self.registry.call(
+            name, actor="test",
+            capabilities=CapabilitySet.all(), **kwargs)
         self.assertTrue(outcome.ok, f"{name} failed: {outcome.error}")
         return outcome.value
 
@@ -755,7 +758,8 @@ class StudioToolTests(unittest.TestCase):
     def test_studio_run_generative_off_errors(self):
         with mock.patch.dict(os.environ, {"MEDIA_GEN_BACKEND": "off"}):
             outcome = self.registry.call(
-                "studio_run", actor="test", source="photo.jpg",
+                "studio_run", actor="test",
+                capabilities=CapabilitySet.all(), source="photo.jpg",
                 ops=[{"op": "generative_edit",
                       "instruction": "make it sunset"}])
         self.assertFalse(outcome.ok)
@@ -815,7 +819,12 @@ class StudioCLITests(unittest.TestCase):
         ws = self.home / ".nomorals" / "workspace"
         ws.mkdir(parents=True)
         _make_image(ws / "photo.jpg")
-        self.env = dict(os.environ, HOME=str(self.home),
+        # NM_HOME (set by the suite campaign's isolated env)
+        # would relocate the workspace away from the HOME layout
+        # this fixture builds; the CLI must see the fixture home.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("NM_")}
+        self.env.update(HOME=str(self.home),
                         PYTHONPATH=REPO_ROOT)
 
     def _nm(self, *args):

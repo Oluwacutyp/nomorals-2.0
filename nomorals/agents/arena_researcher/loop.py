@@ -452,7 +452,11 @@ def ensure_arena_researcher_job(context: Any) -> dict[str, Any]:
     # add() is idempotent by exact replay: an existing row at the same
     # spec comes back deduped, carrying its OLD policy — reconcile it
     # so the skip lands on persisted rows too, not just fresh ones.
-    return {"name": ARENA_RESEARCHER_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+    _reconcile_overlap_skip(sched, job)
+    return {"name": ARENA_RESEARCHER_JOB,
+            "scheduled": job.get("status") in ("created", "updated"),
+            "already_scheduled": job.get("status") != "created",
+            "status": job.get("status"),
             "job_id": job.get("id"), "interval_hours": hours}
 
 

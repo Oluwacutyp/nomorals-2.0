@@ -229,7 +229,7 @@ class ContextSeamTests(unittest.TestCase):
             id="m-seam-1", status="running", acceptance_criteria=[],
             required_artifacts=[], state={})
         with mock.patch.dict(os.environ, {"NM_HOME": tmp}):
-            engine = ContextEngine()
+            engine = ContextEngine(include_skills=True)
             built = engine.build(system="sys", mission=mission)
         names = [s.name for s in built.sections]
         self.assertIn("skills", names)
@@ -280,7 +280,8 @@ class ContextSeamTests(unittest.TestCase):
         lib = Library()
         lib._docs = [Doc("skill-a", "a" * 5000 + tail_a),
                      Doc("skill-b", "b" * 3000 + tail_b)]
-        engine = ContextEngine(budget=ContextBudget(total=100000))
+        engine = ContextEngine(budget=ContextBudget(total=100000),
+                               include_skills=True)
         engine._skillbook = lib
         mission = SimpleNamespace(
             goal="delegate the long background work", id="m-seam-2",

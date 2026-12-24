@@ -469,7 +469,7 @@ def test_backup_key_show_without_key(tmp_path, monkeypatch):
 
 
 def test_backup_arity_allows_key_show():
-    assert control_mod.CONTROL_COMMANDS["backup"] == (0, 2)
+    assert control_mod.CONTROL_COMMANDS["backup"] == (0, 3)  # verify [local|coordinator] [id]
 
 
 # ── 5. resolver: chain budget stops starting new sources ──────────
@@ -572,7 +572,7 @@ def test_play_resolve_and_send_failure_returns_honest_line(monkeypatch):
         def __init__(self, ctx):
             pass
 
-        def resolve(self, q):
+        def resolve(self, q, **kw):
             return resolver_mod.ResolvedAudio(
                 ok=False, attempts=["mp3pm-search — no results"],
                 errors=["mp3pm-search: no results"],
@@ -603,7 +603,7 @@ def test_play_resolve_and_send_success_uses_fallthrough(monkeypatch):
         def __init__(self, ctx):
             pass
 
-        def resolve(self, q):
+        def resolve(self, q, **kw):
             return hit
 
         def search_candidates_detailed(self, q):
@@ -614,7 +614,7 @@ def test_play_resolve_and_send_success_uses_fallthrough(monkeypatch):
     seen = {}
 
     def _fake_fallthrough(self, engine, first_item, fallbacks, merged,
-                          chat, match=None, query=""):
+                          chat, match=None, query="", **kw):
         seen["first_item"] = first_item
         seen["fallbacks"] = fallbacks
         return "delivered: Real Title", True
@@ -644,7 +644,7 @@ def test_play_resolve_and_send_preview_refuses(monkeypatch):
         def __init__(self, ctx):
             pass
 
-        def resolve(self, q):
+        def resolve(self, q, **kw):
             return hit
 
         def search_candidates_detailed(self, q):

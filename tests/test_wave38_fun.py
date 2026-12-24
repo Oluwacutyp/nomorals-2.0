@@ -1,5 +1,5 @@
 """Wave 38 arena/design: festival month, chronicle, world map,
-design audit; 57 primaries dispatched everywhere."""
+design audit; primaries dispatched everywhere (61 after wave-39)."""
 from datetime import date
 
 from nomorals.arena.commands import (ALL_INTENTS, HANDLERS,
@@ -80,9 +80,9 @@ def test_design_audit_scores_by_law():
     assert "check failed: novel" in stale["findings"]
 
 
-def test_57_primaries_everywhere():
+def test_primaries_everywhere():
     entries = catalog_entries()
-    assert len(entries) == 57 == len(ALL_INTENTS) == len(HANDLERS)
+    assert len(entries) == 61 == len(ALL_INTENTS) == len(HANDLERS)  # +4 wave-39
     for name in NEW:
         assert name in HANDLERS
         assert name in control.ARENA_COMMANDS

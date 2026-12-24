@@ -24,7 +24,7 @@ def test_further_ten_registered_honest_partial():
     assert all(w.status == "partial" and w.live_owed
                for w in FURTHER_WIRING)
     wired = {w.feature_id: w for w in GAP_WIRING}
-    assert len(GAP_WIRING) == 96
+    assert len(GAP_WIRING) == 104  # +8 wave-39 unverified rows
     for fid in FURTHER_FEATURES:
         assert fid in wired and wired[fid].status == "partial"
         assert wired[fid].live_owed
@@ -33,8 +33,8 @@ def test_further_ten_registered_honest_partial():
         assert rows[fid].status.value == "partial"
         assert "further_partial" in rows[fid].evidence
     assert counts()["by_status"] == {
-        "implemented": 82, "partial": 87, "gap": 0,
-        "platform-limited": 4, "unverified": 8}
+        "implemented": 82, "partial": 95, "gap": 0,
+        "platform-limited": 4, "unverified": 0}  # wave-39
     assert verify_evidence(Path(__file__).parent.parent) == []
     svc = build_gap_services()
     assert svc.whatsapp_further is not None

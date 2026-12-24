@@ -384,11 +384,11 @@ class OutboxLanes:
                 return self._seen[dedupe]
 
         def _run() -> Any:
-            last: BaseException | None = None
+            last: Exception | None = None
             for attempt in range(self.max_attempts):
                 try:
                     result = send_fn()
-                except BaseException as exc:  # retry own chat only
+                except Exception as exc:  # retry own chat only
                     last = exc
                     with self._lock:
                         self._stats["retries"] += 1

@@ -322,6 +322,20 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
                 "status": "updated", "already_scheduled": True,
                 "changed": ["spec"],
                 "enabled": bool(_job_field(existing, "enabled", True))}
+    # Overlap-policy-only reconcile in place when the stack offers
+    # it (wave-39: the arena researcher's persisted concurrent row
+    # must land on skip without remove+add destroying history).
+    set_overlap = getattr(scheduler, "set_overlap_policy", None)
+    if (set(updates) == {"overlap_policy"}
+            and callable(set_overlap) and job_id is not None):
+        set_overlap(job_id, updates["overlap_policy"])
+        out = dict(existing) if isinstance(existing, dict) else {
+            "id": job_id}
+        out.setdefault("name", name)
+        out.update(status="updated", already_scheduled=True,
+                   changed=["overlap_policy"],
+                   overlap_policy=updates["overlap_policy"])
+        return out
     # Last resort for a stack with no in-place update: replace only
     # on a real mismatch (never on formatting differences).  A
     # remove that raises (broken delete path) must not veto the

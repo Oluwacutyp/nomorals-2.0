@@ -393,7 +393,11 @@ class TestRoutingRecord:
             gateway.live = {"telegram", "whatsapp"}
             assert notifier.redeliver() == 1
             platforms = {p for p, _, _ in gateway.sent}
-            assert platforms == {"telegram", "whatsapp"}
+            # Wave-17 exactly-once: all-owner-channels records no
+            # restriction, but ONE surface delivers and the rest
+            # are recorded already-delivered, never double-sent.
+            assert len(platforms) == 1
+            assert platforms <= {"telegram", "whatsapp"}
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

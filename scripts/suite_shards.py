@@ -46,6 +46,12 @@ alphabetically biased. This runner is the canonical local campaign tool:
   junit feed ``slow_files.json`` (and ``campaign.json``), so the
   next campaign can see exactly which files eat the budget.
   ``--durations`` in each chunk log names the slowest tests too.
+* **Runner preflight (wave-39).** The chosen ``--python`` must
+  import pytest before any chunk launches; a python without it
+  (the system python3 beside the sandbox venv) is runner misuse
+  (exit 3), never 145 chunks "failed" with zero executed.  A
+  recorded chunk with zero executed is likewise infrastructure,
+  not a test result: ``--resume`` retries it.
 
 Usage (full campaign, 4 shards, resumable)::
 
@@ -750,6 +756,10 @@ def load_resumed(out: Path, chunk: ChunkPlan) -> ChunkResult | None:
         return None
     if data.get("status") not in ("passed", "failed"):
         return None
+    if not data.get("executed"):
+        # Zero executed is infrastructure (wrong python, missing
+        # pytest, spawn failure), never a test verdict: retry.
+        return None
     if data.get("files") != len(chunk.files) or data.get("weight") != chunk.weight:
         return None
     known = {f for f in ChunkResult.__dataclass_fields__}
@@ -971,6 +981,17 @@ def main(argv: list[str] | None = None) -> int:
     if not python.is_file():
         print(f"suite_shards: python not found: {python}", file=sys.stderr)
         return 3
+    if not (args.plan_only or args.recompute_summaries):
+        probe = subprocess.run(
+            [str(python), "-c", "import pytest"],
+            capture_output=True, text=True, timeout=60)
+        if probe.returncode != 0:
+            print(f"suite_shards: {python} cannot import pytest "
+                  f"({probe.stderr.strip().splitlines()[-1] if probe.stderr.strip() else 'no output'}); "
+                  "pass --python <venv>/bin/python. Refusing to "
+                  "mark chunks failed for a runner mistake.",
+                  file=sys.stderr)
+            return 3
     files = None
     if args.files_from:
         files = [ln.strip() for ln in

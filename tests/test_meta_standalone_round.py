@@ -3,7 +3,7 @@
 Covers the three fixes that made ``nm organs`` trustworthy:
 
 * the catalogue (``meta/expose_dormant.py``) carries a per-entry
-  status — 44 wired / 2 dormant / 2 partial — with evidence, and
+  status — 41 wired / 2 dormant / 2 partial (mesh/hub entries removed when wired) — with evidence, and
   ``verify_all`` AST-checks symbols, not just file existence;
 * the mechanical scan (``meta/dormant_inventory.py``) no longer counts
   the meta catalogue's own string literals as wiring evidence, runs
@@ -39,10 +39,10 @@ def _args(action="list", keyword="", as_json=False):
 # ── catalogue status census ─────────────────────────────────────────────────
 
 
-def test_catalogue_status_counts_44_2_2():
+def test_catalogue_status_counts_41_2_2():
     assert expose_dormant.status_counts() == {
-        "wired": 44, "dormant": 2, "partial": 2}
-    assert len(expose_dormant.entries()) == 48
+        "wired": 41, "dormant": 2, "partial": 2}
+    assert len(expose_dormant.entries()) == 45
     assert expose_dormant.SKIPPED == []
 
 
@@ -62,7 +62,7 @@ def test_catalogue_dormant_and_partial_are_the_census_ones():
 
 def test_entries_status_filter_and_validation():
     wired = expose_dormant.entries(status="wired")
-    assert len(wired) == 44
+    assert len(wired) == 41
     assert all(e.status == "wired" for e in wired)
     with pytest.raises(ValueError):
         expose_dormant.entries(status="sorta-wired")
@@ -74,13 +74,13 @@ def test_find_with_status_filter():
     assert {e.name for e in expose_dormant.find("context", status="partial")} == {
         "context engine", "context budget"}
     # Evidence is searchable: entry-point handles find their organs.
-    assert expose_dormant.find("nm mesh serve")
+    assert expose_dormant.find("nm serve")
 
 
 def test_verify_all_checks_symbols_and_status():
     ok, problems = expose_dormant.verify_all()
     assert problems == []
-    assert len(ok) == 48
+    assert len(ok) == 45
 
 
 def test_top_level_symbol_check_is_real(tmp_path):
@@ -234,8 +234,8 @@ def test_organs_list_json_carries_status_evidence_symbols(capsys):
 
     assert _cmd_organs(_args("list", as_json=True), SimpleNamespace()) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["counts"] == {"wired": 44, "dormant": 2, "partial": 2}
-    assert len(payload["organs"]) == 48
+    assert payload["counts"] == {"wired": 41, "dormant": 2, "partial": 2}
+    assert len(payload["organs"]) == 45
     for organ in payload["organs"]:
         assert organ["status"] in ("wired", "dormant", "partial")
         assert organ["evidence"]
@@ -257,12 +257,12 @@ def test_organs_list_status_filter_and_verify(capsys):
     # Parser choices are list/scan/find, so verify rides on list.
     assert _cmd_organs(_args("list", "verify"), SimpleNamespace()) == 0
     out = capsys.readouterr().out
-    assert "48 verified" in out
-    assert "44 wired" in out
+    assert "45 verified" in out
+    assert "41 wired" in out
 
     assert _cmd_organs(_args("verify", as_json=True), SimpleNamespace()) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["verified"] == 48
+    assert payload["verified"] == 45
     assert payload["problems"] == []
 
 

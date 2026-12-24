@@ -166,26 +166,30 @@ class HelpRoutingTest(unittest.TestCase):
         return self.adapter.sent[0]
 
     def test_help_on_gated_first_bot_is_public_catalog(self) -> None:
-        # Pass #55 (owner's model, 2026-10-20): the first bot is PUBLIC
-        # and gated for everyone on it, owner included — /help there is
-        # the PUBLIC catalog, never the full one. (This assertion used
-        # to pin the full catalog on telegram-bot; that was the defect
-        # the owner reported.) Routing is unchanged: static reply, the
-        # brain never sees the command.
-        #
-        # Slice 38: bare /help on a buttons+edit surface opens the
-        # live menu home (2026-11-07 paging law), so the public/full
-        # distinction is now the menu's mode line + its command total,
-        # not the "public catalog"/"full catalog" card copy the old
-        # catalog overview carried.
+        # Audience law (2026-12-22): identity + audience, never
+        # surface alone. The owner's DM on the public bot is a
+        # private audience and gets the full catalog; a stranger
+        # on that same bot gets the public catalog only.
         reply = self._help_reply("telegram-bot")
         self.assertIn("Devon — command menu", reply)
-        self.assertIn("mode: public", reply)
-        self.assertNotIn("owner-gated", reply)
-        for kind in ("/update", "/exness", "/tempmail"):
-            self.assertNotIn(kind, reply)
+        self.assertIn("mode: owner-gated", reply)
         for phrase in FALLBACK_PHRASES:
             self.assertNotIn(phrase, reply)
+        self.tearDown()
+        self._setup("telegram-bot")
+        stranger = ChatMessage(
+            chat=ChatRef(platform="telegram-bot", chat_id="999",
+                         kind=ChatKind.DM, peer="stranger"),
+            incoming=True, text="/help", sender="stranger",
+            sender_id="999", meta={})
+        with mock.patch.object(
+                self.runtime.brain, "handle_message",
+                side_effect=AssertionError("brain must not see /help")):
+            self.runtime._process(stranger)
+        self.assertEqual(len(self.adapter.sent), 1)
+        public_reply = self.adapter.sent[0]
+        self.assertIn("mode: public", public_reply)
+        self.assertNotIn("owner-gated", public_reply)
 
     def test_help_on_personal_bot(self) -> None:
         reply = self._help_reply("telegram-personal")
@@ -200,7 +204,17 @@ class HelpRoutingTest(unittest.TestCase):
         # fewer commands than the full one (owner-only commands are
         # not advertised on the gated bot). Totals ride the menu as
         # circled digits — decode them, don't pin the counts.
-        bot_reply = self._help_reply("telegram-bot")
+        self._setup("telegram-bot")
+        stranger = ChatMessage(
+            chat=ChatRef(platform="telegram-bot", chat_id="999",
+                         kind=ChatKind.DM, peer="stranger"),
+            incoming=True, text="/help", sender="stranger",
+            sender_id="999", meta={})
+        with mock.patch.object(
+                self.runtime.brain, "handle_message",
+                side_effect=AssertionError("brain must not see /help")):
+            self.runtime._process(stranger)
+        bot_reply = self.adapter.sent[0]
         self.tearDown()
         personal_reply = self._help_reply("telegram-personal")
         self.assertLess(_menu_total(bot_reply),

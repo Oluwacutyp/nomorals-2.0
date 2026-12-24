@@ -678,7 +678,7 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "or as owner naming the group")
 
     # Audience routing: personal scope off the owner's own surfaces.
-    if scope == "personal" and surface.audience == "public":
+    if scope == "personal" and kind not in _control.ROOM_REPLY_COMMANDS and surface.audience == "public":
         return cell(
             Verdict.DEGRADED,
             "owner identity runs it here, but the reply is routed "
@@ -686,7 +686,7 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "stranger gets an honest denial",
             "keep the private-reply route + pointer line healthy; "
             "never answer personal data in the room, never silence")
-    if scope == "personal" and sid == "whatsapp-dm":
+    if scope == "personal" and kind not in _control.ROOM_REPLY_COMMANDS and sid == "whatsapp-dm":
         return cell(
             Verdict.DEGRADED,
             "owner commands typed in a contact DM dispatch via the "
@@ -695,7 +695,7 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "route the reply to the self-chat/private lane with a "
             "pointer; strangers' personal commands get an honest "
             "denial in place")
-    if scope == "personal" and surface.chat_kind == "mixed":
+    if scope == "personal" and kind not in _control.ROOM_REPLY_COMMANDS and surface.chat_kind == "mixed":
         return cell(
             Verdict.DEGRADED,
             "works in the owner DM; from a group on this surface "
@@ -704,7 +704,7 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "private-lane delivery with pointer fallback; owner "
             "identity mapping on this surface must stay proven, "
             "strangers get an honest denial")
-    if scope == "personal" and surface.chat_kind == "group":
+    if scope == "personal" and kind not in _control.ROOM_REPLY_COMMANDS and surface.chat_kind == "group":
         return cell(
             Verdict.DEGRADED,
             "personal reply leaves the room (private lane); the "

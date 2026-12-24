@@ -29,7 +29,9 @@ kinds), ``telegram-roster`` and ``whatsapp-selfchat`` (stronger surface
 round-trips, recorded as ``surface`` records), ``sparks-exactly-once``,
 ``whatsapp-buttons`` and ``sparks-start-bot`` (wave-30: the sparks /
 buttons live test Stephanie runs from her phone -- see
-``docs/WAVE30_LIVE_PROOF.md``), and ``goldenswing-doctor`` (checklist
+``docs/WAVE30_LIVE_PROOF.md``), and ``arena-living-day`` and ``whatsapp-poll-hd`` (wave-39: the
+living-day claim exactly-once and the unverified-rows bridge
+legs), and ``goldenswing-doctor`` (checklist
 only -- GoldenSwing is a separate repo and its doctor runs on the RDP
 next to MT5; this script refuses to fake it).
 
@@ -420,6 +422,113 @@ PROBES: dict[str, dict[str, Any]] = {
                   "of this by DM-ing non-starters from a userbot or "
                   "MTProto session -- that is the wave-29 bug, not "
                   "a route.",
+    },
+    "arena-living-day": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that "
+                 "group on her phone (WhatsApp or Telegram)",
+        "summary": "The wave-39 living day, proven in a real "
+                   "group: /arena_today renders today's composed "
+                   "packet, /arena_claim pays the capped reward "
+                   "spec exactly once (second claim replays, "
+                   "coins unchanged), /arena_journey and "
+                   "/arena_poster answer. A packet that only "
+                   "exists in unit tests is not a living world.",
+        "steps": [
+            "POST {probe, phase:'today'} to the deployment arena "
+            "probe endpoint; it runs /arena_today in the test "
+            "group and acks flags only (rendered, design_ok, "
+            "claim_coins, fingerprint prefix).",
+            "POST {probe, phase:'claim'} twice for Stephanie's "
+            "member id: first ack claimed=true replayed=false, "
+            "second claimed=true replayed=true with identical "
+            "coins -- exactly-once across redelivery.",
+            "POST {probe, phase:'journey_poster'}: journey "
+            "all_legs_shortest=true, poster contrast_ok=true.",
+            "Stephanie corroborates on her phone: today packet, "
+            "one claim, journey and poster visible in the group; "
+            "buttons or numbered fallback both acceptable here "
+            "(buttons have their own probe).",
+        ],
+        "sends": "four POSTs to the deployment probe endpoint, "
+                 "which sends the arena replies into the one "
+                 "test group",
+        "env_required": ["LIVE_PROOF_ARENA_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_ARENA_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_ARENA_SURFACE (default: "
+                         "whatsapp)",
+                         "LIVE_PROOF_ARENA_ACCOUNT_LABEL "
+                         "(default: devon-arena-test)"],
+        "unlocks": "surface proof for the arena surface (fresh "
+                   "6h); the living-day + claim exactly-once "
+                   "claim itself",
+        "remedy": "Second claim paid again: claim ledger not "
+                  "shared/persistent across surfaces -- check "
+                  "the arena data_dir claim_ledger.json is one "
+                  "file every surface reads. design_ok=false or "
+                  "contrast_ok=false: the design department is "
+                  "right and the packet is wrong -- fix the "
+                  "packet, never waive the audit. No reply in "
+                  "group: arena routing/parity dispatch gap on "
+                  "that surface (wave-18 class). Endpoint 404: "
+                  "probe endpoint not deployed yet.",
+    },
+    "whatsapp-poll-hd": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment; Stephanie "
+                 "votes in the poll and views the media in "
+                 "WhatsApp on her phone",
+        "summary": "Wave-39 unverified rows on the real bridge: "
+                   "a multi-select poll (exact selectable_count=2 "
+                   "of 4) whose two-option vote tallies, an HD "
+                   "photo whose recipient-side resolution is "
+                   "reported back, and a sticker reaction whose "
+                   "bridge shape is accepted or refused by name. "
+                   "Each leg is acked separately; a leg the "
+                   "bridge refuses stays partial and fails this "
+                   "probe loudly instead of passing silently.",
+        "steps": [
+            "POST {probe, phase:'poll'}: deployment sends the "
+            "4-option selectable_count=2 poll to the test chat; "
+            "Stephanie selects two options.",
+            "Require ack: poll_sent=true, "
+            "selectable_count=2, vote_tallied=true, "
+            "selected_count=2.",
+            "POST {probe, phase:'hd'}: deployment sends one HD "
+            "photo (quality=hd, original_quality flags on the "
+            "bridge cmd); ack must report bridge_accepted=true "
+            "and recipient_long_edge >= 2048, or the leg fails "
+            "by name (re-encoded media is not HD).",
+            "POST {probe, phase:'sticker_reaction'}: deployment "
+            "reacts to the poll message with a sticker; ack "
+            "shape_accepted=true, or shape_refused named -- a "
+            "refusal keeps wa.sticker_reactions partial and "
+            "fails this probe, it is never papered over.",
+        ],
+        "sends": "three POSTs to the deployment probe endpoint, "
+                 "which sends one poll, one HD photo and one "
+                 "sticker reaction into the test chat",
+        "env_required": ["LIVE_PROOF_WA_POLL_HD_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_WA_POLL_HD_BEARER (only if "
+                         "the endpoint needs auth)",
+                         "LIVE_PROOF_WA_POLL_HD_ACCOUNT_LABEL "
+                         "(default: devon-whatsapp-poll-hd)"],
+        "unlocks": "surface proof for whatsapp (fresh 6h); "
+                   "evidence to promote wa.poll_multiselect / "
+                   "wa.hd_media / wa.sticker_reactions legs that "
+                   "actually passed",
+        "remedy": "Poll arrives single-select: bridge dropped "
+                  "selectable_count -- check the send_poll cmd "
+                  "carries both selectable and selectable_count. "
+                  "HD arrives downscaled: bridge re-encodes; "
+                  "the honest label stays standard/document "
+                  "until a bridge honours the flags. Sticker "
+                  "reaction refused: shape_unverified did its "
+                  "job -- probe the real bridge payload shape "
+                  "and update the department, do not fake an "
+                  "emoji reaction and call it a sticker.",
     },
     "goldenswing-doctor": {
         "kind": None,
@@ -935,6 +1044,144 @@ def _live_sparks_start_bot(env: Mapping[str, str],
                     "delivered 0; no bypass attempted")
 
 
+
+def _live_arena_living_day(env: Mapping[str, str],
+                           transport: Transport
+                           ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_ARENA_PROBE_URL",
+                   "LIVE_PROOF_ARENA_BEARER")
+    today, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-living-day", "phase": "today"},
+        transport, "arena-living-day")
+    if today.get("rendered") is not True:
+        raise ProbeFailure("arena today packet did not render "
+                           "in the test group -- no proof, "
+                           "no record")
+    if today.get("design_ok") is not True:
+        raise ProbeFailure("today packet failed its own design "
+                           "audit live -- fix the packet, "
+                           "never waive the audit")
+    coins = _ack_int(today, "claim_coins", "arena-living-day")
+    if not 0 < coins <= 250:
+        raise ProbeFailure(f"claim_coins {coins} outside the "
+                           "capped spec (1..250)")
+    first, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-living-day", "phase": "claim"},
+        transport, "arena-living-day")
+    if first.get("claimed") is not True \
+            or first.get("replayed") is not False:
+        raise ProbeFailure("first claim was not a fresh claim "
+                           "(claimed=true, replayed=false "
+                           "required)")
+    if _ack_int(first, "coins", "arena-living-day") != coins:
+        raise ProbeFailure("claimed coins differ from today's "
+                           "claim spec")
+    second, raw3, lat3 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-living-day", "phase": "claim"},
+        transport, "arena-living-day")
+    if second.get("claimed") is not True \
+            or second.get("replayed") is not True:
+        raise ProbeFailure("second claim did not replay -- "
+                           "exactly-once is not proven; check "
+                           "the shared claim ledger")
+    if _ack_int(second, "coins", "arena-living-day") != coins:
+        raise ProbeFailure("replayed claim changed the coins "
+                           "-- exactly-once is not proven")
+    rest, raw4, lat4 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-living-day", "phase": "journey_poster"},
+        transport, "arena-living-day")
+    if rest.get("journey_shortest") is not True:
+        raise ProbeFailure("journey legs not proven shortest "
+                           "live")
+    if rest.get("poster_contrast_ok") is not True:
+        raise ProbeFailure("poster failed contrast live -- "
+                           "unreadable beauty does not ship")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2 + raw3 + raw4,
+        latency_ms=round(lat1 + lat2 + lat3 + lat4, 1),
+        surface=(env.get("LIVE_PROOF_ARENA_SURFACE")
+                 or "whatsapp"),
+        account_label=(env.get("LIVE_PROOF_ARENA_ACCOUNT_LABEL")
+                       or "devon-arena-test"),
+        probe="arena-living-day",
+        round_trip_command="/arena_today + /arena_claim x2 + "
+                           "/arena_journey + /arena_poster",
+        round_trip_target="test group")
+    return record, (f"living day rendered (design ok), claim "
+                    f"paid {coins} coins exactly once across "
+                    "redelivery, journey shortest, poster "
+                    "contrast ok; corroborate in the group "
+                    "on the phone")
+
+
+def _live_whatsapp_poll_hd(env: Mapping[str, str],
+                           transport: Transport
+                           ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_WA_POLL_HD_PROBE_URL",
+                   "LIVE_PROOF_WA_POLL_HD_BEARER")
+    poll, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "whatsapp-poll-hd", "phase": "poll",
+         "options": 4, "selectable_count": 2},
+        transport, "whatsapp-poll-hd")
+    if poll.get("poll_sent") is not True:
+        raise ProbeFailure("multi-select poll did not send -- "
+                           "no proof, no record")
+    if _ack_int(poll, "selectable_count",
+                "whatsapp-poll-hd") != 2:
+        raise ProbeFailure("poll selectable_count was not 2 "
+                           "on the bridge -- the exact-count "
+                           "leg is not proven")
+    if poll.get("vote_tallied") is not True \
+            or _ack_int(poll, "selected_count",
+                        "whatsapp-poll-hd") != 2:
+        raise ProbeFailure("two-option vote did not tally -- "
+                           "multi-select intake is not proven")
+    hd, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "whatsapp-poll-hd", "phase": "hd"},
+        transport, "whatsapp-poll-hd")
+    if hd.get("bridge_accepted") is not True:
+        raise ProbeFailure("bridge refused the HD send by "
+                           "name -- wa.hd_media stays partial")
+    edge = _ack_int(hd, "recipient_long_edge",
+                    "whatsapp-poll-hd")
+    if edge < 2048:
+        raise ProbeFailure(
+            f"recipient long edge {edge}px: media was "
+            "re-encoded/downscaled -- that is not HD and "
+            "must not be labelled HD")
+    reaction, raw3, lat3 = _probe_post(
+        env, url, bearer,
+        {"probe": "whatsapp-poll-hd",
+         "phase": "sticker_reaction"},
+        transport, "whatsapp-poll-hd")
+    if reaction.get("shape_accepted") is not True:
+        raise ProbeFailure(
+            "bridge refused the sticker-reaction shape -- "
+            "wa.sticker_reactions stays partial; probe the "
+            "real payload shape, never fake an emoji")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2 + raw3,
+        latency_ms=round(lat1 + lat2 + lat3, 1),
+        surface="whatsapp",
+        account_label=(
+            env.get("LIVE_PROOF_WA_POLL_HD_ACCOUNT_LABEL")
+            or "devon-whatsapp-poll-hd"),
+        probe="whatsapp-poll-hd",
+        round_trip_command="poll selectable_count=2 + HD "
+                           "photo + sticker reaction",
+        round_trip_target="test chat")
+    return record, (f"multi-select poll tallied a 2-option "
+                    f"vote, HD photo arrived at {edge}px long "
+                    "edge, sticker reaction shape accepted; "
+                    "corroborate on the phone")
+
+
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "provider": _live_provider,
     "deployment": _live_deployment,
@@ -944,6 +1191,8 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "sparks-exactly-once": _live_sparks_exactly_once,
     "whatsapp-buttons": _live_whatsapp_buttons,
     "sparks-start-bot": _live_sparks_start_bot,
+    "arena-living-day": _live_arena_living_day,
+    "whatsapp-poll-hd": _live_whatsapp_poll_hd,
 }
 
 
