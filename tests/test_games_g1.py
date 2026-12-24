@@ -178,7 +178,10 @@ class NLGatingTests(unittest.TestCase):
     owner's DM; inside the owner's DM it still maps to the right game."""
 
     def setUp(self):
-        self.mind = CoreMind(None, runtime=None)
+        # No-runtime CoreMind fail-closes DM ownership by design;
+        # the rig opts into the test-only plain-DM-is-owner flag.
+        self.mind = CoreMind(None, runtime=None,
+                             allow_no_runtime_dm=True)
 
     def test_group_nl_never_routes(self):
         for text in ("let's play 20q", "play digits", "start rps"):

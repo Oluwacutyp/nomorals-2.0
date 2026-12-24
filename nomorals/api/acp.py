@@ -1576,7 +1576,13 @@ def register_acp(api_server: Any, acp: ACPServer) -> None:
     def acp_endpoint(body: dict[str, Any],
                      query: dict[str, str]) -> dict[str, Any]:
         _ = query
-        return acp.handle_http(body)
+        # Pass the request principal explicitly: batch members run
+        # on lane threads, where the request thread-local principal
+        # resolver reads None and the owner silently downgrades to
+        # the bounded default (MCP mount already does this).
+        inflight = getattr(api_server, "_inflight_principal", None)
+        return acp.handle_http(
+            body, principal=inflight() if inflight is not None else None)
 
 
 def serve_acp_sse(handler: Any, api_server: Any, acp: ACPServer,

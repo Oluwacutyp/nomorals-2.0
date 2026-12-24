@@ -1658,7 +1658,13 @@ function flattenButtons(buttons) {
 // The command rides WhatsApp monospace (```/cmd```) so it is
 // individually long-press-copyable, not buried in the line
 // (owner order 2026-12-11).
+// Internal next/back nav data (wa_page <key> <n>) is adapter
+// plumbing, never user copy (wave 48): a text degradation of a
+// nav page must drop the nav buttons, not print the token.
+const isNavData = (id) =>
+  /^\/?wa_page\s+[0-9A-Za-z_-]+\s+\d+$/.test(String(id).trim());
 const buttonLines = (items) => items
+  .filter(([, id]) => !isNavData(id))
   .map(([label, id]) =>
     `• ${label} — \`\`\`/${String(id).replace(/^\//, '')}\`\`\``)
   .join('\n');

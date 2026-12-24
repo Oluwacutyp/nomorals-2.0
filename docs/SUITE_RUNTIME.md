@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-47 working tree
-- **Test files:** 2,893 (`tests/test_*.py`)
-- **Test functions:** 58,976 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-48 working tree
+- **Test files:** 2,897 (`tests/test_*.py`)
+- **Test functions:** 59,046 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,732,068 non-blank, non-comment lines across 6,940 files (1,832,902 lines in `nomorals/` across 4,004 files)
+- **Python in repo :** 2,735,982 non-blank, non-comment lines across 6,946 files (1,835,809 lines in `nomorals/` across 4,006 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 943 chat commands (496 public) — pinned in
+  commands / 131 aliases; 943 chat commands (495 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -938,3 +938,12 @@ exactly-once-aware second send. Details:
 `docs/WAVE46_SUITE.md`. Until a campaign lands complete
 executed == collected with zero failures/errors: **not
 green, not claimed green.**
+
+## Wave-48 — campaign resume + queue 59 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** 59/156 chunks,
+859/2,279 files, executed 17,863, passed 17,389, failed 299,
+errors 15, skipped 160. Queue 59 new failures root-fixed
+(secprobe/songrecon caps, /arena verb-judged public scope,
+ACP principal, mission kill shape). shard0-chunk021 timed
+out 600s, bisects next resume. Details: `docs/WAVE48_SUITE.md`.

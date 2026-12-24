@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import random
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -83,7 +84,11 @@ class HouseWinSettlesAsLossTests(unittest.TestCase):
         # the card names the winner truthfully — "The House", never a
         # raw internal string.
         self.assertTrue(any("The House wins" in m for m in out), out)
-        self.assertTrue(any("👑 The House" in m for m in out), out)
+        # Winner name renders in decorative script (𝒯𝒽ℯ ℋℴ𝓊𝓈ℯ);
+        # NFKC folds it back to the plain name the contract pins.
+        self.assertTrue(any(
+            "👑 The House" in unicodedata.normalize("NFKC", m)
+            for m in out), out)
         prof = self.engine.store.get_for(ADA)
         self.assertEqual(prof.wins, 0)
         self.assertEqual(prof.losses, 1)

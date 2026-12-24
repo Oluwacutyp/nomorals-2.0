@@ -34,7 +34,14 @@ def _cmd_why(args: argparse.Namespace, context: Any) -> int:
     if home is None:
         print("why: no nomorals home on this context", file=sys.stderr)
         return 1
-    stack = wiring.build_stack(home, context=context)
+    # A live context already carries THE stack (runtime registers
+    # its handlers there); building a second, handler-less stack
+    # would refuse/burn missions the real stack can run. Sibling
+    # surfaces (tools/autonomy, why store) reuse extras the same way.
+    stack = (getattr(context, "extras", None) or {}).get(
+        "autonomy_stack")
+    if stack is None:
+        stack = wiring.build_stack(home, context=context)
     words = [str(w) for w in (getattr(args, "firing", None) or [])]
 
     if words and words[0] == "run":

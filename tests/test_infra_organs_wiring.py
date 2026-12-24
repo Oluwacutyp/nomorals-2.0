@@ -425,8 +425,8 @@ def _api_server(tmp_path):
         tools=ToolRegistry(), bus=None, memory=None)
     api = APIServer(
         context, token="owner-token",
-        principals={"owner-token": Principal(
-            "owner", CapabilitySet.all())},
+        principals={"desk-token": Principal(
+            "desk", CapabilitySet.all())},
         max_body_bytes=64 * 1024)
     owner = api.resolve_principal("Bearer owner-token")
     return api, owner
@@ -537,7 +537,6 @@ def test_aa34_all_hosted_denied_is_an_honest_error():
 
 def test_aa34_embed_uses_its_own_capability_and_kind():
     from nomorals.core.consent import ConsentLedger
-    from nomorals.core.errors import ProviderUnavailable
     from nomorals.llm.providers.mock import MockProvider
     from nomorals.llm.router import LLMRouter
 
@@ -546,9 +545,11 @@ def test_aa34_embed_uses_its_own_capability_and_kind():
                  granted_by="owner")  # chat grant must NOT cover embed
     router = LLMRouter(cooldown_seconds=60.0, consent_ledger=ledger)
     router.add(MockProvider(model="g"), name="groq", primary=True)
-    with pytest.raises(ProviderUnavailable) as excinfo:
-        router.embed(["hello"])
-    assert "consent" in str(excinfo.value)
+    # embed() never raises (H-15): consent denial is [] + the
+    # typed error on embed_safe, naming consent.
+    assert router.embed(["hello"]) == []
+    vectors, error = router.embed_safe(["hello"])
+    assert vectors == [] and "consent" in error
     ledger.grant(destination="groq", data_kinds=["embeddings_text"],
                  capability="llm.embed", granted_by="owner")
     assert router.embed(["hello"])
@@ -667,7 +668,9 @@ def test_aa35_nm_why_reads_the_stack(tmp_path, capsys):
     stack = wiring.build_stack(tmp_path)
     stack.scheduler.register_handler("noop", lambda m, s: "ok")
     stack.schedule_mission({"goal": "demo", "plan": [{"name": "noop"}]})
-    context = SimpleNamespace(settings=SimpleNamespace(home=str(tmp_path)))
+    context = SimpleNamespace(
+        settings=SimpleNamespace(home=str(tmp_path)),
+        extras={"autonomy_stack": stack})
 
     args = argparse.Namespace(firing=["run"], json=False)
     rc = _cmd_why(args, context)

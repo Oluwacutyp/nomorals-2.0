@@ -41,7 +41,7 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-943 registered commands (496 public), every one answering through
+943 registered commands (495 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors

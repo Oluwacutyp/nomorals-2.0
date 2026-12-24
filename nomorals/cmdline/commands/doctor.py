@@ -301,7 +301,7 @@ def _env_update_home(context: Any, pairs: dict[str, str]) -> "Path":
     from ...core.config import _env_file_candidates
 
     home = Path(os.path.expanduser(
-        getattr(context.settings, "home", None)
+        getattr(getattr(context, "settings", None), "home", None)
         or os.environ.get("NM_HOME") or "~/.nomorals"))
     environ = dict(os.environ)
     environ["NM_HOME"] = str(home)

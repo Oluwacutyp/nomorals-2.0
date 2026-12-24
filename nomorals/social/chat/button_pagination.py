@@ -108,6 +108,9 @@ __all__ = [
     "normalize_overflow",
     "nav_data",
     "parse_nav_data",
+    "is_nav_data",
+    "strip_nav_buttons",
+    "scrub_nav_tokens",
     "plan_pages",
     "page_title",
     "continued_body",
@@ -310,6 +313,54 @@ def parse_nav_data(text: Any) -> tuple[str, int] | None:
     if page < 1:
         return None
     return (match.group(1), page)
+
+
+def is_nav_data(data: Any) -> bool:
+    """True when a button's callback data is internal next/back
+    navigation (``wa_page <key> <n>``). Nav data is adapter
+    plumbing, never user copy: any text rendering of a keyboard
+    (the numbered/copyable fallback) must drop nav buttons
+    instead of printing the token (wave 48 live leak: the WA
+    self-chat /help plain list carried ``/wa_page …``)."""
+    return parse_nav_data(data) is not None
+
+
+def strip_nav_buttons(buttons: Any) -> list[list[tuple[str, str]]]:
+    """The keyboard with internal nav buttons removed, rows
+    preserved — what a text-form rendering may show. Item
+    buttons keep authored order; empty rows drop."""
+    rows: list[list[tuple[str, str]]] = []
+    for row in buttons or []:
+        kept = [(str(label), str(data)) for label, data in row or []
+                if not is_nav_data(data)]
+        if kept:
+            rows.append(kept)
+    return rows
+
+
+_NAV_TOKEN_RE = re.compile(
+    r"/?wa_page\s+[0-9A-Za-z_-]+\s+\d+")
+
+
+def scrub_nav_tokens(text: Any) -> str:
+    """Outbound user text with internal ``wa_page`` tokens
+    removed. A line that is only a nav token (or a rendered
+    ``• Next › — ```/wa_page …``` `` fallback line) drops
+    whole; an inline token is excised. The token is session
+    plumbing — it must never reach the user (wave 48)."""
+    raw = str(text or "")
+    if NAV_DATA_PREFIX not in raw:
+        return raw
+    kept: list[str] = []
+    for line in raw.split("\n"):
+        if NAV_DATA_PREFIX in line:
+            residue = _NAV_TOKEN_RE.sub("", line)
+            residue = residue.strip(" \t•—-`›‹")
+            if not residue or residue.lower() in ("next", "back"):
+                continue
+            line = _NAV_TOKEN_RE.sub("", line).rstrip()
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _nav_page_count(size: int, total: int) -> int:

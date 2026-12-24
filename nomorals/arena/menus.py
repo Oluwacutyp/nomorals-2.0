@@ -129,8 +129,14 @@ MENUS: dict[str, dict[str, Any]] = {
     "monopoly_menu": {"title": "🎲 Monopoly (24/7)", "actions": [
         _a("mono_create", "New game", "arena_monopoly", "24/7"),
         _a("mono_join", "Join game", "arena_monopoly_join", "24/7"),
-        _a("mono_roll", "Roll dice", "arena_monopoly_roll", "24/7"),
+        _a("mono_roll", "🎲 Roll dice", "arena_monopoly_roll", "24/7"),
         _a("mono_buy", "Buy property", "arena_monopoly_buy", "24/7"),
+        # Benchmark parity (wave 48): the competitor's monopoly
+        # surface carries landlord + rent beside roll — both
+        # route to real core commands (property portfolio /
+        # claim rent), never dead buttons.
+        _a("mono_landlord", "🏠 Landlord", "arena_property", "24/7"),
+        _a("mono_rent", "💰 Collect rent", "arena_rent", "24/7"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
 }

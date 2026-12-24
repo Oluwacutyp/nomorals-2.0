@@ -28,6 +28,7 @@ from typing import Any
 from unittest import mock
 
 from nomorals.audio.edit import control_audio
+from nomorals.core.policy import CapabilitySet
 from nomorals.audio.fingerprint import FingerprintDB
 from nomorals.social.chat.control import (
     COMMAND_DETAILS,
@@ -174,14 +175,14 @@ class SongReconSurfaceTests(unittest.TestCase):
                 return_value=self.db), mock.patch(
                 "nomorals.connectors.audd.open_audd",
                 return_value=(None, "not_configured")):
-            hit = reg.call("songrecon", action="identify",
+            hit = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="identify",
                            audio=self.song_a)
             self.assertTrue(hit.ok, hit)
             self.assertTrue(hit.value["ok"], hit.value)
             self.assertEqual(hit.value["stage"], "local")
             self.assertIn("Song A", hit.value["text"])
             self.assertNotIn("confidence", hit.value["text"].lower())
-            miss = reg.call("songrecon", action="identify",
+            miss = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="identify",
                             audio=self.song_b)
             self.assertTrue(miss.ok, miss)
             self.assertFalse(miss.value["ok"])
@@ -194,28 +195,28 @@ class SongReconSurfaceTests(unittest.TestCase):
         with mock.patch(
                 "nomorals.audio.fingerprint.default_fingerprint_db",
                 return_value=self.db):
-            enrolled = reg.call("songrecon", action="enroll",
+            enrolled = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="enroll",
                                 audio=self.song_b, title="Song B",
                                 artist="Devon")
             self.assertTrue(enrolled.ok, enrolled)
             self.assertTrue(enrolled.value["ok"], enrolled.value)
             self.assertIn("fingerprinted 'Song B'",
                           enrolled.value["text"])
-            matched = reg.call("songrecon", action="match",
+            matched = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="match",
                                audio=self.song_b)
             self.assertTrue(matched.ok, matched)
             self.assertTrue(matched.value["ok"], matched.value)
             self.assertIn("Song B", matched.value["text"])
-            catalog = reg.call("songrecon", action="catalog")
+            catalog = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="catalog")
             self.assertTrue(catalog.ok, catalog)
             self.assertEqual(catalog.value["tracks"], 2)
 
     def test_tool_rejects_unknown_action_and_missing_audio(self) -> None:
         reg = self._registry()
-        bad = reg.call("songrecon", action="bogus", audio=self.song_a)
+        bad = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="bogus", audio=self.song_a)
         self.assertTrue(bad.ok, bad)
         self.assertFalse(bad.value["ok"])
-        missing = reg.call("songrecon", action="identify", audio="")
+        missing = reg.call("songrecon", capabilities=CapabilitySet.of("model.call"), action="identify", audio="")
         self.assertTrue(missing.ok, missing)
         self.assertFalse(missing.value["ok"])
 

@@ -212,6 +212,10 @@ def register(registry: Any) -> None:
                        description="File a report against a handle on one "
                                    "platform using a stored session.",
                        capability=Capability.NET_OUT,
+                       # "ok" is the per-platform report verdict
+                       # (platform/status/reason data the caller
+                       # reads), not a tool failure.
+                       result_protocol="raw",
                        parameters={"platform": "str", "target": "str",
                                    "session_account": "str",
                                    "reason": "str (optional)"})

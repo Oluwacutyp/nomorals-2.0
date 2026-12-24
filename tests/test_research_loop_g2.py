@@ -137,7 +137,8 @@ class ProposalCapTests(unittest.TestCase):
             self.assertEqual(rl.research_max_proposals(), 5)
         with mock.patch.dict(os.environ,
                              {"NM_RESEARCH_LOOP_MAX_PROPOSALS": "0"}):
-            self.assertEqual(rl.research_max_proposals(), 1)
+            # Slice 27: explicit 0 is unlimited, not clamped to 1.
+            self.assertEqual(rl.research_max_proposals(), 0)
         with mock.patch.dict(os.environ,
                              {"NM_RESEARCH_LOOP_MAX_PROPOSALS": "999"}):
             self.assertEqual(rl.research_max_proposals(), 50)

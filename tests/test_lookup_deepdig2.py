@@ -215,6 +215,14 @@ class CallerIdTests(unittest.TestCase):
 
 class CarrierOfflineTests(unittest.TestCase):
     def test_mtn_nigeria_number(self):
+        # phonenumbers is the optional `osint` extra; absent from
+        # this venv the rung honestly skips (pinned by the sibling
+        # below) instead of inventing carrier data.
+        try:
+            import phonenumbers  # noqa: F401
+        except ImportError:
+            self.skipTest(
+                "phonenumbers (osint extra) not installed in venv")
         from nomorals.agents.lookup_deepdig import carrier_offline
 
         out = carrier_offline("+2347032882761")

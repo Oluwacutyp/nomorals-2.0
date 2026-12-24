@@ -31,6 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.core.http import HttpClient as _RealHttpClient
+from nomorals.core.policy import CapabilitySet
 from nomorals.security import bans as bans_mod
 from nomorals.security import case as case_mod
 from nomorals.security import cors_csrf as cors_mod
@@ -253,15 +254,20 @@ class _SecBase(unittest.TestCase):
         scope.write_text("include: 127.0.0.1\n", encoding="utf-8")
         return Path(made["dir"])
 
+    # Bare registry is deny-closed by design; the rig grants exactly
+    # the capabilities the secprobe tools declare (db read/write for
+    # case state, net.out for the loopback fixture probes).
+    _CAPS = CapabilitySet.of("db.read", "db.write", "net.out")
+
     def _call(self, tool: str, **kw):
-        outcome = self.registry.call(tool, **kw)
+        outcome = self.registry.call(tool, capabilities=self._CAPS, **kw)
         if not getattr(outcome, "ok", False):
             raise AssertionError(
                 f"{tool} failed: {getattr(outcome, 'error', outcome)}")
         return outcome.value
 
     def _raw(self, tool: str, **kw):
-        return self.registry.call(tool, **kw)
+        return self.registry.call(tool, capabilities=self._CAPS, **kw)
 
     @staticmethod
     def _err(outcome) -> str:

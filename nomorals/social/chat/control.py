@@ -379,7 +379,10 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "theme", "bubblecolor", "wallpaper", "themecheck",
     "audiosticker", "saudio",
     "birthday", "bday", "birthdays", "bdays",
-    "richmsg", "card", "arena",
+    "richmsg", "card",
+    # "arena" is NOT blanket-public: bare /arena + preserved
+    # content verbs are personal, living/PvP verbs public —
+    # command_scope judges by verb (wave 48 suite queue).
     # wave 28/37: the 53 living-world arena primaries — public-first,
     # tenant-scoped, engine role/phase gates enforce in-room.
     *ARENA_COMMANDS,
@@ -549,6 +552,27 @@ def command_scope(kind: str, tail: str = "") -> str:
       :func:`private_reply_required`), never whether it runs.
     """
     kind = str(kind or "").strip().lower()
+    if kind == "arena":
+        # /arena is three arenas in one verb namespace: living-world
+        # verbs (and PvP challenge/raid/accept) are public-first,
+        # but the preserved content/self-improvement verbs
+        # (approve/ship/apply/export/run/…) and bare /arena (its
+        # status page) are the owner's controls. Blanket-public
+        # would hand strangers the content arena; blanket-personal
+        # would cage the living world. Judge by verb.
+        parts = str(tail or "").strip().split()
+        verb = parts[0].lower() if parts else ""
+        if verb in ("challenge", "raid", "accept"):
+            return "public"
+        if verb:
+            try:
+                from ...arena.binding import classify_arena_verb
+
+                if classify_arena_verb(verb) is not None:
+                    return "public"
+            except Exception:  # noqa: BLE001 - fail closed below
+                pass
+        return "personal"
     if kind in PUBLIC_COMMANDS or kind in GAME_COMMANDS \
             or kind in CATALOG_COMMANDS:
         return "public"

@@ -172,7 +172,9 @@ class CatalogPublicOnlyTests(unittest.TestCase):
     def test_public_list_catalog_excludes_owner_commands(self):
         text = list_catalog("", public_only=True)
         for kind in ("/update", "/exness", "/status", "/quit"):
-            self.assertNotIn(kind, text, kind)
+            # Entry form, not substring: a public one-liner may
+            # legitimately contain e.g. "renew/status".
+            self.assertNotIn(f"<code>{kind}</code>", text, kind)
         self.assertIn("/search", text)
 
     def test_full_catalog_unchanged_without_flag(self):

@@ -165,8 +165,9 @@ CONTROL_COMMAND_CENSUS = 943
 #: multi-tenant; measured live 2026-12-23).
 #: 478 after waves 30/33; 488 after wave-37 (fun/deeper
 #: primaries are public, multi-tenant); 492 after wave-38;
-#: 496 after wave-39.
-PUBLIC_COMMAND_CENSUS = 496
+#: 496 after wave-39; 495 after wave-48 (bare /arena is
+#: verb-scoped personal, living verbs public via scope).
+PUBLIC_COMMAND_CENSUS = 495
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

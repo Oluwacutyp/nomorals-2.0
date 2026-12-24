@@ -1,0 +1,1546 @@
+"""Septorch surpass batch: the whole living-world surface, one system.
+
+Wave 48 (builder A).  Septorch Season 3 is the benchmark; this is
+the department that meets it surface for surface and goes past it,
+extending the arena modules that already own pieces (careers
+promotion, justice council/jail/bail/pardon/decree, vaults
+bunker/safe, land rent, lagos_life transport, monopoly, quests)
+instead of duplicating them: one tenant-isolated world state, one
+exactly-once receipt ledger, one conserved-money audit, and every
+reply carrying buttons *and* a numbered fallback from the one
+menu model (:mod:`nomorals.arena.menus`).
+
+Surfaces, each generated (seeded per tenant/day, never a preset
+table pretending to live), multi-tenant, exactly-once by ``op_id``:
+
+* **Work / tax / transport / garage / promotion / quest buttons**
+  — hub menus whose taps actually execute: a generated shift pays
+  a wage and accrues tax, transport routes collect fares into a
+  pending till, the garage buys/upgrades vehicles, promotion is
+  an exam gate on XP, quests are generated objectives with
+  progress.  Daytime gates apply (work/transport/garage by day).
+* **Global land: sold-out, restock, auction** — one global pool
+  across tenants (ownership stays tenant-scoped), districts with
+  finite plots, an honest ``sold_out`` state, generated restock
+  waves, and escrowed auctions that settle exactly once.
+* **Bulk buy/build shortfall math** — tiered unit pricing, total,
+  affordable quantity, exact money/material shortfall, and
+  all-or-nothing or partial execution that never overdraws.
+* **Collect / paytax / deposit** — pending earnings collect to
+  wallet, accrued tax pays to treasury (partial allowed, exact
+  remainder), deposits move wallet -> bank/safe.
+* **Hidden objective, world-first** — a generated secret objective
+  per tenant-season; progress is tracked silently, the first
+  completer claims the world-first title exactly once, and only
+  then is the objective revealed.
+* **Pass + Paystack checkout, numbered fallback** — pass tiers
+  with a checkout session rendered as buttons and numbered
+  options.  The provider leg is **fake/sandbox by construction**:
+  no network, no real payment, labelled ``fake`` in every payload;
+  confirmation is idempotent like a webhook replay.
+* **Bunker / rob / gun / diamonds** — diamonds stash in a bunker,
+  robbery targets wallet+diamonds, a gun raises defence (and a
+  robber's gun raises attack); every spark/diamond moves, none
+  is created by violence.
+* **Council / jail / decree / bail / pardon** — council seats,
+  decrees proposed/voted/enacted (tax rate, rent cap, amnesty),
+  jail sentences, bail escrow to treasury, pardon by council.
+* **Safe, billions** — safe balances are exact big integers
+  (billions and beyond, no float anywhere), tiered capacity,
+  formatted compactly without losing the exact figure.
+* **Rentinfo breakdown / monopoly / pass / daytime** — per-plot
+  rent decomposed (base, district monopoly multiplier, pass
+  boost, tax, upkeep, net), collectable by day.
+
+Money is conserved and auditable: ``minted - burned`` always
+equals wallets+banks+safes+pending+treasury+escrow across all
+tenants (:meth:`SeptorchWorld.audit_conservation`).  Display
+names are phone/JID-redacted; member keys never appear in
+replies.  No shared registries are edited; the integrator plugs
+:func:`septorch_integrator_bundle` in.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from ..community.group_economy import canonical_member_key
+from .menus import Menu, MenuAction, render_numbered, render_telegram, \
+    render_whatsapp
+
+__all__ = [
+    "SeptorchError", "SeptorchWorld", "PASS_TIERS", "VEHICLES",
+    "GUNS", "DISTRICTS", "DECREE_KINDS", "bulk_quote",
+    "format_big", "redact_phones", "safe_name", "day_phase",
+    "catalog_entries", "control_entries", "parity_cells",
+    "septorch_integrator_bundle", "audit_septorch",
+]
+
+_PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
+_JID_RE = re.compile(r"\S+@(?:s\.whatsapp\.net|c\.us|lid|g\.us)\b", re.I)
+
+PASS_TIERS: dict[str, dict[str, Any]] = {
+    "free": {"price_kobo": 0, "rent_boost_bps": 0, "label": "Free"},
+    "silver": {"price_kobo": 150_000, "rent_boost_bps": 500,
+               "label": "Silver Pass"},
+    "gold": {"price_kobo": 400_000, "rent_boost_bps": 1200,
+             "label": "Gold Pass"},
+    "diamond": {"price_kobo": 1_000_000, "rent_boost_bps": 2500,
+                "label": "Diamond Pass"},
+}
+VEHICLES: dict[str, dict[str, Any]] = {
+    "okada": {"price": 8_000, "fare_bps": 300, "label": "Okada"},
+    "keke": {"price": 25_000, "fare_bps": 600, "label": "Keke"},
+    "bus": {"price": 120_000, "fare_bps": 1100, "label": "Bus"},
+    "truck": {"price": 350_000, "fare_bps": 1700, "label": "Truck"},
+}
+GUNS: dict[str, dict[str, Any]] = {
+    "pistol": {"price": 15_000, "power": 2, "label": "Pistol"},
+    "shotgun": {"price": 45_000, "power": 4, "label": "Shotgun"},
+    "rifle": {"price": 120_000, "power": 7, "label": "Rifle"},
+}
+#: Global districts: finite plots is what makes sold-out real.
+DISTRICTS: dict[str, dict[str, Any]] = {
+    "ikeja": {"label": "Ikeja", "plots": 12, "base_price": 50_000,
+              "base_rent": 2_500},
+    "lekki": {"label": "Lekki", "plots": 8, "base_price": 180_000,
+              "base_rent": 9_000},
+    "surulere": {"label": "Surulere", "plots": 16,
+                 "base_price": 30_000, "base_rent": 1_400},
+    "abuja_central": {"label": "Abuja Central", "plots": 6,
+                      "base_price": 400_000, "base_rent": 20_000},
+    "accra_osu": {"label": "Accra Osu", "plots": 10,
+                  "base_price": 90_000, "base_rent": 4_200},
+    "nairobi_westlands": {"label": "Nairobi Westlands", "plots": 10,
+                          "base_price": 110_000, "base_rent": 5_100},
+}
+DECREE_KINDS = ("tax_rate", "rent_cap", "amnesty", "restock")
+_JOBS = ("dispatcher", "market runner", "generator tech",
+         "estate agent", "studio hand", "logistics lead",
+         "data clerk", "event usher")
+_QUESTS = ("deliver {n} parcels", "collect rent {n} times",
+           "work {n} shifts", "win {n} auctions",
+           "deposit {n} times", "ride transport {n} times")
+_HIDDEN = ("work_shifts", "collects", "deposits", "auctions_won",
+           "quests_done", "rent_collects")
+_SAFE_TIERS = ((0, 1_000_000), (1, 100_000_000),
+               (2, 10_000_000_000), (3, 10**15))
+DAY_START, DAY_END = 6, 18
+
+
+class SeptorchError(ValueError):
+    """Refused loudly, never silently defaulted."""
+
+
+def redact_phones(text: Any) -> str:
+    out = _JID_RE.sub("[hidden]", str(text or ""))
+    return _PHONE_RE.sub("[hidden]", out)
+
+
+def safe_name(name: Any, fallback: str = "Citizen") -> str:
+    cleaned = redact_phones(name).strip()
+    cleaned = re.sub(r"\[hidden\]", "", cleaned).strip(" -|")
+    return cleaned[:40] or fallback
+
+
+def format_big(amount: int) -> str:
+    """Exact big-int formatting: compact + full figure, no float."""
+    n = int(amount)
+    sign = "-" if n < 0 else ""
+    a = abs(n)
+    for suffix, scale in (("T", 10**12), ("B", 10**9),
+                          ("M", 10**6), ("K", 10**3)):
+        if a >= scale:
+            whole, rem = divmod(a, scale)
+            frac = (rem * 100) // scale
+            return f"{sign}{whole}.{frac:02d}{suffix} ({n:,})"
+    return f"{n:,}"
+
+
+def day_phase(now: float, tz_offset_hours: float = 0.0) -> str:
+    hour = (datetime.fromtimestamp(now, timezone.utc).hour
+            + tz_offset_hours) % 24
+    return "day" if DAY_START <= hour < DAY_END else "night"
+
+
+def bulk_quote(*, unit_price: int, qty: int, balance: int,
+               materials: dict[str, int] | None = None,
+               per_unit_materials: dict[str, int] | None = None,
+               tiers: list[tuple[int, int]] | None = None,
+               ) -> dict[str, Any]:
+    """Bulk buy/build math: tiered pricing, exact shortfalls.
+
+    ``tiers`` = [(min_qty, discount_bps), ...]; best applicable
+    discount wins.  Returns total, affordable qty (money *and*
+    materials), money shortfall for the full qty, and per-material
+    shortfall.  Pure integer math."""
+    if qty <= 0 or unit_price < 0 or balance < 0:
+        raise SeptorchError("qty>0, unit_price>=0, balance>=0 required")
+    discount = 0
+    for min_qty, bps in (tiers or [(10, 500), (50, 1000),
+                                   (100, 1500)]):
+        if qty >= min_qty:
+            discount = max(discount, int(bps))
+    eff_unit = unit_price - (unit_price * discount) // 10_000
+    total = eff_unit * qty
+    afford_money = qty if eff_unit == 0 else min(qty, balance // eff_unit)
+    mats = materials or {}
+    per = per_unit_materials or {}
+    afford = afford_money
+    mat_short: dict[str, int] = {}
+    for name, need_per in per.items():
+        have = int(mats.get(name, 0))
+        if need_per > 0:
+            afford = min(afford, have // need_per)
+            short = need_per * qty - have
+            if short > 0:
+                mat_short[name] = short
+    return {
+        "qty": qty, "unit_price": unit_price,
+        "effective_unit": eff_unit, "discount_bps": discount,
+        "total": total, "balance": balance,
+        "affordable_qty": max(0, afford),
+        "money_shortfall": max(0, total - balance),
+        "material_shortfall": mat_short,
+        "can_afford_all": total <= balance and not mat_short,
+    }
+
+
+def _seeded(*parts: Any) -> int:
+    return int(hashlib.sha256(
+        "|".join(str(p) for p in parts).encode()).hexdigest()[:16], 16)
+
+
+class SeptorchWorld:
+    """One world, many tenants, conserved money, exactly-once."""
+
+    def __init__(self, state: dict[str, Any] | None = None):
+        self.state: dict[str, Any] = state or {}
+        self.state.setdefault("tenants", {})
+        self.state.setdefault("global_land", {})
+        self.state.setdefault("minted", 0)
+        self.state.setdefault("burned", 0)
+        self._ensure_global_land()
+
+    # -- plumbing -------------------------------------------------
+    def _ensure_global_land(self) -> None:
+        land = self.state["global_land"]
+        for did, spec in DISTRICTS.items():
+            land.setdefault(did, {
+                "available": spec["plots"], "owners": {},
+                "restock_at": 0.0, "auctions": {}})
+
+    def _tenant(self, tenant: str) -> dict[str, Any]:
+        t = self.state["tenants"].setdefault(str(tenant), {
+            "members": {}, "treasury": 0, "escrow": 0,
+            "receipts": {}, "council": [], "decrees": {},
+            "jail": {}, "tax_rate_bps": 1000, "rent_cap_bps": 0,
+            "tz_offset": 1.0, "season": 1, "hidden": None,
+            "world_first": None, "checkouts": {}, "seq": 0})
+        return t
+
+    def _member(self, t: dict, member: str,
+                name: str = "") -> dict[str, Any]:
+        key = canonical_member_key(member)
+        if not key:
+            raise SeptorchError("member required")
+        m = t["members"].setdefault(key, {
+            "name": safe_name(name), "wallet": 0, "bank": 0,
+            "safe": 0, "safe_tier": 0, "pending": 0, "diamonds": 0,
+            "bunker_diamonds": 0, "tax_due": 0, "xp": 0, "rank": 0,
+            "vehicle": "", "vehicle_level": 0, "gun": "",
+            "pass": "free", "plots": [], "quest": None,
+            "counters": {}, "materials": {}})
+        if name:
+            m["name"] = safe_name(name, m["name"])
+        return m
+
+    def _once(self, t: dict, op_id: str) -> dict | None:
+        if op_id and op_id in t["receipts"]:
+            dup = copy.deepcopy(t["receipts"][op_id])
+            dup["duplicate"] = True
+            return dup
+        return None
+
+    def _record(self, t: dict, op_id: str,
+                result: dict) -> dict:
+        result.setdefault("duplicate", False)
+        if op_id:
+            t["receipts"][op_id] = copy.deepcopy(result)
+            if len(t["receipts"]) > 5000:  # bounded, oldest out
+                for k in list(t["receipts"])[:1000]:
+                    del t["receipts"][k]
+        return result
+
+    def _mint(self, amount: int) -> None:
+        self.state["minted"] += int(amount)
+
+    def _menu(self, menu_id: str, title: str, body: str,
+              actions: list[tuple[str, str, str]]) -> dict[str, Any]:
+        menu = Menu(id=menu_id, title=title, body=redact_phones(body),
+                    actions=[MenuAction(a, label, cmd)
+                             for a, label, cmd in actions])
+        return {"whatsapp": render_whatsapp(menu),
+                "telegram": render_telegram(menu),
+                "numbered": render_numbered(menu),
+                "actions": [a.id for a in menu.actions]}
+
+    def _result(self, t: dict, op_id: str, ok: bool, reply: str,
+                menu: dict | None = None,
+                **extra: Any) -> dict[str, Any]:
+        out = {"ok": ok, "reply": redact_phones(reply), **extra}
+        if menu is not None:
+            out.update(menu)
+        return self._record(t, op_id, out)
+
+    def _hub_menu(self, hub: str) -> dict[str, Any]:
+        hubs = {
+            "work": ("💼 Work & Tax", [
+                ("w48_work", "Work a shift", "arena_septorch_work"),
+                ("w48_paytax", "Pay tax", "arena_septorch_paytax"),
+                ("w48_promotion", "Promotion", "arena_septorch_promotion")]),
+            "transport": ("🚌 Transport & Garage", [
+                ("w48_transport", "Ride / routes", "arena_septorch_transport"),
+                ("w48_garage", "Garage", "arena_septorch_garage"),
+                ("w48_collect", "Collect fares", "arena_septorch_collect")]),
+            "quest": ("🗺 Quests", [
+                ("w48_quest", "My quest", "arena_septorch_quest"),
+                ("w48_quest_claim", "Claim quest", "arena_septorch_quest_claim"),
+                ("w48_home", "Home", "arena_septorch")]),
+            "land": ("🏞 Global Land", [
+                ("w48_land", "Districts", "arena_septorch_land"),
+                ("w48_auction", "Auctions", "arena_septorch_auction"),
+                ("w48_rentinfo", "Rent info", "arena_septorch_rentinfo")]),
+            "vault": ("🔐 Safe & Bunker", [
+                ("w48_safe", "Safe", "arena_septorch_safe"),
+                ("w48_bunker", "Bunker", "arena_septorch_bunker"),
+                ("w48_deposit", "Deposit", "arena_septorch_deposit")]),
+            "gov": ("🏛 Council & Justice", [
+                ("w48_council", "Council", "arena_septorch_council"),
+                ("w48_decree", "Decrees", "arena_septorch_decree"),
+                ("w48_bail", "Bail / pardon", "arena_septorch_bail")]),
+            "pass": ("🎟 Pass", [
+                ("w48_pass", "Pass tiers", "arena_septorch_pass"),
+                ("w48_checkout", "Checkout (fake)", "arena_septorch_checkout"),
+                ("w48_home", "Home", "arena_septorch")]),
+        }
+        title, actions = hubs.get(hub, ("🌍 Septorch", [
+            ("w48_work", "Work", "arena_septorch_work"),
+            ("w48_land", "Land", "arena_septorch_land"),
+            ("w48_pass", "Pass", "arena_septorch_pass")]))
+        return self._menu(f"w48_{hub}", title, "", actions)
+
+    def _bump(self, t: dict, m: dict, counter: str,
+              now: float, tenant: str = "") -> dict | None:
+        m["counters"][counter] = m["counters"].get(counter, 0) + 1
+        return self._check_hidden(t, m, now, tenant)
+
+    def _hidden(self, t: dict, tenant: str) -> dict:
+        if not t["hidden"]:
+            seed = _seeded(tenant, t["season"], "hidden")
+            t["hidden"] = {
+                "counter": _HIDDEN[seed % len(_HIDDEN)],
+                "target": 3 + seed % 5, "revealed": False}
+        return t["hidden"]
+
+    def _check_hidden(self, t: dict, m: dict,
+                      now: float, tenant: str = "") -> dict | None:
+        h = self._hidden(t, tenant)
+        if t["world_first"] or h["revealed"]:
+            return None
+        if m["counters"].get(h["counter"], 0) >= h["target"]:
+            h["revealed"] = True
+            t["world_first"] = {"name": m["name"], "at": now,
+                                "counter": h["counter"],
+                                "target": h["target"]}
+            prize = 25_000
+            m["wallet"] += prize
+            self._mint(prize)
+            return {"world_first": True, "prize": prize,
+                    "objective": f"{h['counter']} x{h['target']}"}
+        return None
+
+    def _jailed(self, t: dict, member: str, now: float) -> bool:
+        rec = t["jail"].get(canonical_member_key(member))
+        return bool(rec and rec["until"] > now
+                    and not rec.get("released"))
+
+    # -- genesis / audit ------------------------------------------
+    def grant(self, tenant: str, member: str, amount: int, *,
+              name: str = "", op_id: str = "",
+              now: float | None = None) -> dict[str, Any]:
+        """Genesis/onboarding grant — the tracked money source."""
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if int(amount) <= 0:
+            raise SeptorchError("grant amount must be positive")
+        m = self._member(t, member, name)
+        m["wallet"] += int(amount)
+        self._mint(int(amount))
+        return self._result(t, op_id, True,
+                            f"Granted {format_big(amount)} sparks.",
+                            self._hub_menu("home"),
+                            wallet=m["wallet"])
+
+    def audit_conservation(self) -> dict[str, Any]:
+        held = 0
+        for t in self.state["tenants"].values():
+            held += t["treasury"] + t["escrow"]
+            for m in t["members"].values():
+                held += (m["wallet"] + m["bank"] + m["safe"]
+                         + m["pending"])
+        expected = self.state["minted"] - self.state["burned"]
+        return {"ok": held == expected, "held": held,
+                "expected": expected, "minted": self.state["minted"],
+                "burned": self.state["burned"],
+                "tenants": len(self.state["tenants"])}
+
+    def balance(self, tenant: str, member: str) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        m = self._member(t, member)
+        return {"name": m["name"], "wallet": m["wallet"],
+                "bank": m["bank"], "safe": m["safe"],
+                "safe_fmt": format_big(m["safe"]),
+                "pending": m["pending"], "diamonds": m["diamonds"],
+                "bunker_diamonds": m["bunker_diamonds"],
+                "tax_due": m["tax_due"], "pass": m["pass"],
+                "rank": m["rank"], "xp": m["xp"]}
+
+    # -- work / tax / transport / garage / promotion / quest ------
+    def work(self, tenant: str, member: str, *, name: str = "",
+             op_id: str = "", now: float | None = None,
+             ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member, name)
+        if self._jailed(t, member, now):
+            return self._result(t, op_id, False,
+                                "You are in jail — no shifts.",
+                                self._hub_menu("gov"))
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._result(t, op_id, False,
+                                "Work is daytime only. Rest, then "
+                                "return at dawn.", self._hub_menu("work"),
+                                phase="night")
+        day = int(now // 86400)
+        seed = _seeded(tenant, canonical_member_key(member), day,
+                       m["counters"].get("work_shifts", 0))
+        job = _JOBS[seed % len(_JOBS)]
+        wage = 800 + seed % 2400 + m["rank"] * 500
+        tax = wage * t["tax_rate_bps"] // 10_000
+        m["wallet"] += wage - tax
+        m["tax_due"] += tax
+        m["xp"] += 10 + seed % 15
+        self._mint(wage - tax)  # net wage is the tracked source;
+        # tax portion is owed to treasury, minted on payment below
+        m["_tax_minted"] = m.get("_tax_minted", 0)
+        wf = self._bump(t, m, "work_shifts", now, tenant)
+        self._quest_progress(m, "work_shifts")
+        return self._result(
+            t, op_id, True,
+            f"Shift done as {job}: +{format_big(wage - tax)} sparks "
+            f"(tax due {format_big(m['tax_due'])}).",
+            self._hub_menu("work"), job=job, wage=wage, tax=tax,
+            wallet=m["wallet"], xp=m["xp"], world_first=wf)
+
+    def paytax(self, tenant: str, member: str, amount: int = 0, *,
+               op_id: str = "", now: float | None = None,
+               ) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        due = m["tax_due"]
+        if due <= 0:
+            return self._result(t, op_id, True, "No tax due. 🎉",
+                                self._hub_menu("work"), tax_due=0)
+        pay = due if amount <= 0 else min(int(amount), due)
+        pay = min(pay, m["wallet"] + m["bank"])
+        if pay <= 0:
+            return self._result(t, op_id, False,
+                                f"Tax due {format_big(due)} but no "
+                                "funds to pay with.",
+                                self._hub_menu("work"), tax_due=due,
+                                shortfall=due)
+        from_wallet = min(pay, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= pay - from_wallet
+        m["tax_due"] -= pay
+        t["treasury"] += pay  # withheld pre-mint; held->treasury
+        return self._result(t, op_id, True,
+                            f"Paid {format_big(pay)} tax. "
+                            f"Remaining {format_big(m['tax_due'])}.",
+                            self._hub_menu("work"), paid=pay,
+                            tax_due=m["tax_due"])
+
+    def transport_ride(self, tenant: str, member: str, *,
+                       op_id: str = "", now: float | None = None,
+                       ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._result(t, op_id, False,
+                                "Transport runs by day.",
+                                self._hub_menu("transport"),
+                                phase="night")
+        fare = 120 + _seeded(tenant, now // 3600) % 380
+        if m["wallet"] < fare:
+            return self._result(t, op_id, False,
+                                f"Fare is {fare}; shortfall "
+                                f"{fare - m['wallet']}.",
+                                self._hub_menu("transport"),
+                                fare=fare,
+                                shortfall=fare - m["wallet"])
+        m["wallet"] -= fare
+        t["treasury"] += fare
+        # Vehicle owners earn a share of the route into pending.
+        remaining = fare
+        for other in t["members"].values():
+            if other["vehicle"] and remaining > 0:
+                bps = VEHICLES[other["vehicle"]]["fare_bps"] \
+                    + other["vehicle_level"] * 100
+                share = min(remaining, fare * bps // 10_000)
+                other["pending"] += share
+                t["treasury"] -= share
+                remaining -= share
+        self._bump(t, m, "rides", now, tenant)
+        self._quest_progress(m, "rides")
+        return self._result(t, op_id, True,
+                            f"Ride done, fare {fare} sparks.",
+                            self._hub_menu("transport"), fare=fare,
+                            wallet=m["wallet"])
+
+    def garage_buy(self, tenant: str, member: str, vehicle: str, *,
+                   op_id: str = "", now: float | None = None,
+                   ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if vehicle not in VEHICLES:
+            raise SeptorchError(f"unknown vehicle {vehicle!r}")
+        m = self._member(t, member)
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._result(t, op_id, False,
+                                "Garage is daytime only.",
+                                self._hub_menu("transport"))
+        price = VEHICLES[vehicle]["price"]
+        if m["wallet"] + m["bank"] < price:
+            return self._result(t, op_id, False,
+                                f"{VEHICLES[vehicle]['label']} costs "
+                                f"{format_big(price)}; shortfall "
+                                f"{format_big(price - m['wallet'] - m['bank'])}.",
+                                self._hub_menu("transport"),
+                                shortfall=price - m["wallet"] - m["bank"])
+        from_wallet = min(price, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= price - from_wallet
+        t["treasury"] += price
+        m["vehicle"] = vehicle
+        m["vehicle_level"] = 0
+        return self._result(t, op_id, True,
+                            f"Garage: {VEHICLES[vehicle]['label']} "
+                            "is yours. Fares now accrue — collect!",
+                            self._hub_menu("transport"),
+                            vehicle=vehicle)
+
+    def promotion(self, tenant: str, member: str, *,
+                  op_id: str = "", now: float | None = None,
+                  ) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        need = (m["rank"] + 1) * 100
+        if m["xp"] < need:
+            return self._result(t, op_id, False,
+                                f"Promotion needs {need} XP; you "
+                                f"have {m['xp']} (short {need - m['xp']}).",
+                                self._hub_menu("work"),
+                                xp=m["xp"], need=need,
+                                shortfall=need - m["xp"])
+        # Generated exam: deterministic question, auto-graded pass
+        # when XP gate is met (exam flavour, gate is the law).
+        seed = _seeded(tenant, canonical_member_key(member), m["rank"])
+        m["rank"] += 1
+        bonus = 2_000 * m["rank"]
+        m["wallet"] += bonus
+        self._mint(bonus)
+        return self._result(t, op_id, True,
+                            f"Exam #{seed % 900 + 100} passed — "
+                            f"rank {m['rank']}! Bonus "
+                            f"{format_big(bonus)}.",
+                            self._hub_menu("work"), rank=m["rank"],
+                            bonus=bonus)
+
+    def _quest_progress(self, m: dict, counter: str) -> None:
+        q = m.get("quest")
+        if q and not q["done"] and q["counter"] == counter:
+            q["progress"] += 1
+            q["done"] = q["progress"] >= q["target"]
+
+    def quest(self, tenant: str, member: str, *,
+              op_id: str = "", now: float | None = None,
+              ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        if not m["quest"] or m["quest"].get("claimed"):
+            seed = _seeded(tenant, canonical_member_key(member),
+                           int(now // 86400), "quest")
+            pool = [c for c in _HIDDEN if c != "quests_done"]
+            counter = pool[seed % len(pool)]
+            target = 2 + seed % 4
+            m["quest"] = {"counter": counter, "target": target,
+                          "progress": 0, "done": False,
+                          "claimed": False,
+                          "reward": 1_500 + seed % 4_000,
+                          "text": _QUESTS[seed % len(_QUESTS)]
+                          .format(n=target)}
+        q = m["quest"]
+        return self._result(t, op_id, True,
+                            f"Quest: {q['text']} "
+                            f"({q['progress']}/{q['target']}) "
+                            f"reward {format_big(q['reward'])}.",
+                            self._hub_menu("quest"), quest=dict(q))
+
+    def quest_claim(self, tenant: str, member: str, *,
+                    op_id: str = "", now: float | None = None,
+                    ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        q = m.get("quest")
+        if not q or not q["done"] or q["claimed"]:
+            return self._result(t, op_id, False,
+                                "No completed quest to claim.",
+                                self._hub_menu("quest"))
+        q["claimed"] = True
+        m["wallet"] += q["reward"]
+        self._mint(q["reward"])
+        wf = self._bump(t, m, "quests_done", now, tenant)
+        return self._result(t, op_id, True,
+                            f"Quest reward {format_big(q['reward'])} "
+                            "paid.", self._hub_menu("quest"),
+                            reward=q["reward"], world_first=wf)
+
+    # -- collect / deposit / safe / bunker ------------------------
+    def collect(self, tenant: str, member: str, *,
+                op_id: str = "", now: float | None = None,
+                ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        rent = self._accrue_rent(t, m, now)
+        amount = m["pending"]
+        m["pending"] = 0
+        m["wallet"] += amount
+        wf = self._bump(t, m, "collects", now, tenant) if amount else None
+        if rent:
+            self._bump(t, m, "rent_collects", now, tenant)
+            self._quest_progress(m, "rent_collects")
+        self._quest_progress(m, "collects")
+        return self._result(t, op_id, True,
+                            f"Collected {format_big(amount)} sparks"
+                            + (f" (rent {format_big(rent)})." if rent
+                               else "."),
+                            self._hub_menu("transport"),
+                            collected=amount, rent=rent,
+                            wallet=m["wallet"], world_first=wf)
+
+    def deposit(self, tenant: str, member: str, amount: int, *,
+                to: str = "bank", op_id: str = "",
+                now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if to not in ("bank", "safe") or int(amount) <= 0:
+            raise SeptorchError("deposit amount>0 to bank|safe")
+        m = self._member(t, member)
+        amount = int(amount)
+        if m["wallet"] < amount:
+            return self._result(t, op_id, False,
+                                f"Shortfall {format_big(amount - m['wallet'])}.",
+                                self._hub_menu("vault"),
+                                shortfall=amount - m["wallet"])
+        if to == "safe":
+            cap = dict(_SAFE_TIERS)[m["safe_tier"]]
+            if m["safe"] + amount > cap:
+                return self._result(
+                    t, op_id, False,
+                    f"Safe tier {m['safe_tier']} caps at "
+                    f"{format_big(cap)}; upgrade the safe.",
+                    self._hub_menu("vault"), cap=cap,
+                    shortfall=m["safe"] + amount - cap)
+        m["wallet"] -= amount
+        m[to] += amount
+        wf = self._bump(t, m, "deposits", now, tenant)
+        self._quest_progress(m, "deposits")
+        return self._result(t, op_id, True,
+                            f"Deposited {format_big(amount)} to {to}. "
+                            f"{to}: {format_big(m[to])}.",
+                            self._hub_menu("vault"), to=to,
+                            balance=m[to], world_first=wf)
+
+    def safe_upgrade(self, tenant: str, member: str, *,
+                     op_id: str = "") -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        if m["safe_tier"] >= 3:
+            return self._result(t, op_id, False,
+                                "Safe already at top tier (billions+).",
+                                self._hub_menu("vault"))
+        cost = (50_000, 2_000_000, 50_000_000)[m["safe_tier"]]
+        if m["wallet"] + m["bank"] < cost:
+            return self._result(t, op_id, False,
+                                f"Upgrade costs {format_big(cost)}; "
+                                f"shortfall {format_big(cost - m['wallet'] - m['bank'])}.",
+                                self._hub_menu("vault"),
+                                shortfall=cost - m["wallet"] - m["bank"])
+        from_wallet = min(cost, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= cost - from_wallet
+        t["treasury"] += cost
+        m["safe_tier"] += 1
+        cap = dict(_SAFE_TIERS)[m["safe_tier"]]
+        return self._result(t, op_id, True,
+                            f"Safe tier {m['safe_tier']}: holds "
+                            f"{format_big(cap)}.",
+                            self._hub_menu("vault"), cap=cap)
+
+    def bunker_stash(self, tenant: str, member: str, diamonds: int,
+                     *, op_id: str = "") -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        diamonds = int(diamonds)
+        if diamonds > 0:  # stash
+            if m["diamonds"] < diamonds:
+                return self._result(t, op_id, False,
+                                    "Not enough diamonds on hand.",
+                                    self._hub_menu("vault"),
+                                    shortfall=diamonds - m["diamonds"])
+            m["diamonds"] -= diamonds
+            m["bunker_diamonds"] += diamonds
+        elif diamonds < 0:  # retrieve
+            take = min(-diamonds, m["bunker_diamonds"])
+            m["bunker_diamonds"] -= take
+            m["diamonds"] += take
+            diamonds = -take
+        return self._result(t, op_id, True,
+                            f"Bunker holds {m['bunker_diamonds']} "
+                            f"diamonds; on hand {m['diamonds']}.",
+                            self._hub_menu("vault"),
+                            bunker_diamonds=m["bunker_diamonds"],
+                            diamonds=m["diamonds"])
+
+    def grant_diamonds(self, tenant: str, member: str, amount: int,
+                       *, op_id: str = "") -> dict[str, Any]:
+        """Mining/event source for diamonds (tracked separately
+        from sparks; diamonds move, they are never rob-minted)."""
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        m["diamonds"] += int(amount)
+        return self._result(t, op_id, True,
+                            f"+{amount} diamonds.",
+                            self._hub_menu("vault"),
+                            diamonds=m["diamonds"])
+
+    def buy_gun(self, tenant: str, member: str, gun: str, *,
+                op_id: str = "") -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if gun not in GUNS:
+            raise SeptorchError(f"unknown gun {gun!r}")
+        m = self._member(t, member)
+        price = GUNS[gun]["price"]
+        if m["wallet"] < price:
+            return self._result(t, op_id, False,
+                                f"{GUNS[gun]['label']} costs "
+                                f"{format_big(price)}; shortfall "
+                                f"{format_big(price - m['wallet'])}.",
+                                self._hub_menu("vault"),
+                                shortfall=price - m["wallet"])
+        m["wallet"] -= price
+        t["treasury"] += price
+        m["gun"] = gun
+        return self._result(t, op_id, True,
+                            f"{GUNS[gun]['label']} acquired "
+                            f"(power {GUNS[gun]['power']}).",
+                            self._hub_menu("vault"), gun=gun)
+
+    def rob(self, tenant: str, member: str, target: str, *,
+            op_id: str = "", now: float | None = None,
+            ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        atk = self._member(t, member)
+        vic = self._member(t, target)
+        if canonical_member_key(member) == canonical_member_key(target):
+            return self._result(t, op_id, False,
+                                "You cannot rob yourself.",
+                                self._hub_menu("vault"))
+        if day_phase(now, t["tz_offset"]) == "day":
+            return self._result(t, op_id, False,
+                                "Robbery is a night game.",
+                                self._hub_menu("vault"), phase="day")
+        atk_power = GUNS.get(atk["gun"], {}).get("power", 0)
+        def_power = GUNS.get(vic["gun"], {}).get("power", 0)
+        # Bunker diamonds are untouchable; wallet + loose diamonds
+        # are exposed, safe/bank are not.
+        seed = _seeded(tenant, op_id or now, atk["name"], vic["name"])
+        success = (seed % 10) + atk_power > 4 + def_power
+        if not success:
+            fine = min(atk["wallet"], 1_000)
+            atk["wallet"] -= fine
+            t["treasury"] += fine
+            return self._result(t, op_id, False,
+                                f"Robbery failed — {vic['name']}'s "
+                                f"defence held. Fine {fine}.",
+                                self._hub_menu("vault"), fine=fine)
+        loot = vic["wallet"] // 4
+        dia = vic["diamonds"] // 3
+        vic["wallet"] -= loot
+        atk["wallet"] += loot
+        vic["diamonds"] -= dia
+        atk["diamonds"] += dia
+        return self._result(t, op_id, True,
+                            f"Robbed {vic['name']}: "
+                            f"{format_big(loot)} sparks, {dia} "
+                            "diamonds. (Bunker/safe untouched.)",
+                            self._hub_menu("vault"), loot=loot,
+                            diamonds=dia)
+
+    # -- global land: sold-out / restock / auction ----------------
+    def land_board(self, tenant: str, *,
+                   now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        self._maybe_restock(now)
+        rows = []
+        for did, spec in DISTRICTS.items():
+            pool = self.state["global_land"][did]
+            rows.append({"district": did, "label": spec["label"],
+                         "available": pool["available"],
+                         "total": spec["plots"],
+                         "sold_out": pool["available"] <= 0,
+                         "price": spec["base_price"],
+                         "restock_at": pool["restock_at"]})
+        lines = [f"{r['label']}: "
+                 + ("SOLD OUT" if r["sold_out"]
+                    else f"{r['available']}/{r['total']} plots")
+                 + f" @ {format_big(r['price'])}" for r in rows]
+        return self._result(t, "", True,
+                            "🌍 Global land\n" + "\n".join(lines),
+                            self._hub_menu("land"), districts=rows)
+
+    def _maybe_restock(self, now: float) -> list[str]:
+        restocked = []
+        for did, spec in DISTRICTS.items():
+            pool = self.state["global_land"][did]
+            if pool["available"] <= 0 and pool["restock_at"] \
+                    and now >= pool["restock_at"]:
+                wave = 1 + _seeded(did, int(now // 86400)) % 3
+                pool["available"] = min(spec["plots"], wave)
+                pool["restock_at"] = 0.0
+                restocked.append(did)
+        return restocked
+
+    def land_buy(self, tenant: str, member: str, district: str,
+                 qty: int = 1, *, bulk: bool = False,
+                 op_id: str = "", now: float | None = None,
+                 ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if district not in DISTRICTS:
+            raise SeptorchError(f"unknown district {district!r}")
+        self._maybe_restock(now)
+        pool = self.state["global_land"][district]
+        spec = DISTRICTS[district]
+        m = self._member(t, member)
+        if pool["available"] <= 0:
+            if not pool["restock_at"]:
+                pool["restock_at"] = now + 3600 * (
+                    6 + _seeded(district, int(now // 86400)) % 18)
+            return self._result(t, op_id, False,
+                                f"{spec['label']} is SOLD OUT "
+                                f"globally. Restock wave lands "
+                                f"around {datetime.fromtimestamp(pool['restock_at'], timezone.utc):%H:%M} UTC — or bid at auction.",
+                                self._hub_menu("land"),
+                                sold_out=True,
+                                restock_at=pool["restock_at"])
+        qty = max(1, int(qty))
+        quote = bulk_quote(unit_price=spec["base_price"], qty=qty,
+                           balance=m["wallet"] + m["bank"])
+        buy_qty = qty
+        if quote["affordable_qty"] < qty:
+            if not bulk or quote["affordable_qty"] <= 0:
+                return self._result(
+                    t, op_id, False,
+                    f"Bulk math: {qty} plots = "
+                    f"{format_big(quote['total'])}; shortfall "
+                    f"{format_big(quote['money_shortfall'])}; "
+                    f"affordable {quote['affordable_qty']}.",
+                    self._hub_menu("land"), quote=quote)
+            buy_qty = quote["affordable_qty"]
+        buy_qty = min(buy_qty, pool["available"])
+        quote = bulk_quote(unit_price=spec["base_price"], qty=buy_qty,
+                           balance=m["wallet"] + m["bank"])
+        total = quote["total"]
+        from_wallet = min(total, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= total - from_wallet
+        t["treasury"] += total
+        pool["available"] -= buy_qty
+        key = f"{tenant}|{canonical_member_key(member)}"
+        pool["owners"][key] = pool["owners"].get(key, 0) + buy_qty
+        for _ in range(buy_qty):
+            m["plots"].append({"district": district,
+                               "bought_at": now,
+                               "last_rent_at": now})
+        if pool["available"] <= 0 and not pool["restock_at"]:
+            pool["restock_at"] = now + 3600 * (
+                6 + _seeded(district, int(now // 86400)) % 18)
+        return self._result(t, op_id, True,
+                            f"Bought {buy_qty} plot(s) in "
+                            f"{spec['label']} for "
+                            f"{format_big(total)}.",
+                            self._hub_menu("land"), bought=buy_qty,
+                            total=total, quote=quote,
+                            available=pool["available"])
+
+    def bulk_build(self, tenant: str, member: str, qty: int, *,
+                   unit_price: int = 5_000, partial: bool = False,
+                   op_id: str = "") -> dict[str, Any]:
+        """Bulk build with material shortfall math (cement/steel)."""
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        quote = bulk_quote(
+            unit_price=int(unit_price), qty=int(qty),
+            balance=m["wallet"] + m["bank"],
+            materials=m["materials"],
+            per_unit_materials={"cement": 2, "steel": 1})
+        build = int(qty)
+        if not quote["can_afford_all"]:
+            if not partial or quote["affordable_qty"] <= 0:
+                return self._result(
+                    t, op_id, False,
+                    f"Build {qty}: {format_big(quote['total'])}; "
+                    f"money shortfall "
+                    f"{format_big(quote['money_shortfall'])}; "
+                    f"materials short {quote['material_shortfall']}; "
+                    f"affordable {quote['affordable_qty']}.",
+                    self._hub_menu("land"), quote=quote)
+            build = quote["affordable_qty"]
+            quote = bulk_quote(
+                unit_price=int(unit_price), qty=build,
+                balance=m["wallet"] + m["bank"],
+                materials=m["materials"],
+                per_unit_materials={"cement": 2, "steel": 1})
+        total = quote["total"]
+        from_wallet = min(total, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= total - from_wallet
+        t["treasury"] += total
+        m["materials"]["cement"] = m["materials"].get("cement", 0) \
+            - 2 * build
+        m["materials"]["steel"] = m["materials"].get("steel", 0) \
+            - build
+        m["counters"]["built"] = m["counters"].get("built", 0) + build
+        return self._result(t, op_id, True,
+                            f"Built {build} unit(s) for "
+                            f"{format_big(total)}.",
+                            self._hub_menu("land"), built=build,
+                            quote=quote)
+
+    def auction_open(self, tenant: str, member: str, district: str,
+                     *, op_id: str = "", now: float | None = None,
+                     duration: float = 3600) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if district not in DISTRICTS:
+            raise SeptorchError(f"unknown district {district!r}")
+        pool = self.state["global_land"][district]
+        t["seq"] += 1
+        aid = f"auc-{district}-{t['seq']}"
+        pool["auctions"][aid] = {
+            "id": aid, "district": district, "tenant": tenant,
+            "seller": canonical_member_key(member),
+            "reserve": DISTRICTS[district]["base_price"],
+            "high_bid": 0, "high_bidder": "", "high_tenant": "",
+            "ends_at": now + duration, "settled": False}
+        return self._result(t, op_id, True,
+                            f"Auction {aid} open for "
+                            f"{DISTRICTS[district]['label']} "
+                            f"(reserve {format_big(DISTRICTS[district]['base_price'])}).",
+                            self._hub_menu("land"), auction_id=aid)
+
+    def _auction(self, auction_id: str) -> tuple[dict, dict]:
+        for pool in self.state["global_land"].values():
+            if auction_id in pool["auctions"]:
+                return pool, pool["auctions"][auction_id]
+        raise SeptorchError(f"unknown auction {auction_id!r}")
+
+    def auction_bid(self, tenant: str, member: str, auction_id: str,
+                    amount: int, *, op_id: str = "",
+                    now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        pool, auc = self._auction(auction_id)
+        m = self._member(t, member)
+        amount = int(amount)
+        if auc["settled"] or now >= auc["ends_at"]:
+            return self._result(t, op_id, False,
+                                "Auction closed.", self._hub_menu("land"))
+        floor = max(auc["reserve"], auc["high_bid"] + 1)
+        if amount < floor:
+            return self._result(t, op_id, False,
+                                f"Bid must beat {format_big(floor - 1)}; "
+                                f"shortfall {format_big(floor - amount)}.",
+                                self._hub_menu("land"),
+                                shortfall=floor - amount)
+        if m["wallet"] + m["bank"] < amount:
+            return self._result(t, op_id, False,
+                                f"Shortfall {format_big(amount - m['wallet'] - m['bank'])}.",
+                                self._hub_menu("land"),
+                                shortfall=amount - m["wallet"] - m["bank"])
+        # Refund previous high bidder from escrow, exactly.
+        if auc["high_bidder"]:
+            prev_t = self._tenant(auc["high_tenant"])
+            prev = self._member(prev_t, auc["high_bidder"])
+            prev_t["escrow"] -= auc["high_bid"]
+            prev["wallet"] += auc["high_bid"]
+        from_wallet = min(amount, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= amount - from_wallet
+        t["escrow"] += amount
+        auc["high_bid"] = amount
+        auc["high_bidder"] = canonical_member_key(member)
+        auc["high_tenant"] = tenant
+        return self._result(t, op_id, True,
+                            f"High bid {format_big(amount)} on "
+                            f"{auction_id}.", self._hub_menu("land"),
+                            high_bid=amount)
+
+    def auction_settle(self, tenant: str, auction_id: str, *,
+                       op_id: str = "", now: float | None = None,
+                       force: bool = False) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        pool, auc = self._auction(auction_id)
+        if auc["settled"]:
+            return self._result(t, op_id, True,
+                                "Already settled — exactly once.",
+                                self._hub_menu("land"),
+                                settled=True, duplicate_settle=True)
+        if now < auc["ends_at"] and not force:
+            return self._result(t, op_id, False,
+                                "Auction still running.",
+                                self._hub_menu("land"))
+        auc["settled"] = True
+        if not auc["high_bidder"]:
+            return self._result(t, op_id, True,
+                                "No bids — plot returns to pool.",
+                                self._hub_menu("land"), settled=True)
+        win_t = self._tenant(auc["high_tenant"])
+        winner = self._member(win_t, auc["high_bidder"])
+        win_t["escrow"] -= auc["high_bid"]
+        seller_t = self._tenant(auc["tenant"])
+        seller_t["treasury"] += auc["high_bid"]
+        winner["plots"].append({"district": auc["district"],
+                                "bought_at": now,
+                                "last_rent_at": now})
+        key = f"{auc['high_tenant']}|{auc['high_bidder']}"
+        pool["owners"][key] = pool["owners"].get(key, 0) + 1
+        wf = self._bump(win_t, winner, "auctions_won", now, auc["high_tenant"])
+        self._quest_progress(winner, "auctions_won")
+        return self._result(t, op_id, True,
+                            f"{winner['name']} wins "
+                            f"{DISTRICTS[auc['district']]['label']} "
+                            f"for {format_big(auc['high_bid'])}.",
+                            self._hub_menu("land"), settled=True,
+                            winner=winner["name"],
+                            price=auc["high_bid"], world_first=wf)
+
+    # -- rentinfo / monopoly / pass / daytime ---------------------
+    def rent_breakdown(self, t: dict, m: dict, plot: dict,
+                       now: float) -> dict[str, Any]:
+        spec = DISTRICTS[plot["district"]]
+        owned = sum(1 for p in m["plots"]
+                    if p["district"] == plot["district"])
+        monopoly = owned >= max(2, spec["plots"] // 3)
+        days = max(0.0, (now - plot["last_rent_at"]) / 86400)
+        base = int(spec["base_rent"] * days)
+        mono_bonus = base // 2 if monopoly else 0
+        pass_bps = PASS_TIERS[m["pass"]]["rent_boost_bps"]
+        pass_bonus = (base + mono_bonus) * pass_bps // 10_000
+        gross = base + mono_bonus + pass_bonus
+        if t["rent_cap_bps"]:
+            gross = min(gross, base * (10_000 + t["rent_cap_bps"])
+                        // 10_000)
+        tax = gross * t["tax_rate_bps"] // 10_000
+        upkeep = gross * 500 // 10_000
+        return {"district": plot["district"], "label": spec["label"],
+                "days": round(days, 3), "base": base,
+                "monopoly": monopoly, "monopoly_bonus": mono_bonus,
+                "pass": m["pass"], "pass_bonus": pass_bonus,
+                "gross": gross, "tax": tax, "upkeep": upkeep,
+                "net": gross - tax - upkeep}
+
+    def rentinfo(self, tenant: str, member: str, *,
+                 now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        m = self._member(t, member)
+        rows = [self.rent_breakdown(t, m, p, now) for p in m["plots"]]
+        total_net = sum(r["net"] for r in rows)
+        lines = [f"{r['label']}: base {format_big(r['base'])}"
+                 + (f" +monopoly {format_big(r['monopoly_bonus'])}"
+                    if r["monopoly"] else "")
+                 + (f" +pass {format_big(r['pass_bonus'])}"
+                    if r["pass_bonus"] else "")
+                 + f" -tax {format_big(r['tax'])}"
+                   f" -upkeep {format_big(r['upkeep'])}"
+                   f" = net {format_big(r['net'])}" for r in rows]
+        phase = day_phase(now, t["tz_offset"])
+        return self._result(
+            t, "", True,
+            "🧾 Rent info (" + phase + ")\n"
+            + ("\n".join(lines) or "No plots yet — buy global land.")
+            + f"\nTotal net due: {format_big(total_net)}"
+            + ("" if phase == "day" else " (collect by day)"),
+            self._hub_menu("land"), rows=rows, total_net=total_net,
+            phase=phase)
+
+    def _accrue_rent(self, t: dict, m: dict, now: float) -> int:
+        if day_phase(now, t["tz_offset"]) != "day" or not m["plots"]:
+            return 0
+        total = 0
+        for plot in m["plots"]:
+            row = self.rent_breakdown(t, m, plot, now)
+            if row["net"] > 0:
+                total += row["net"]
+                m["tax_due"] += row["tax"]
+                plot["last_rent_at"] = now
+        if total:
+            m["pending"] += total
+            self._mint(total)
+        return total
+
+    # -- pass + fake Paystack checkout, numbered fallback ---------
+    def pass_checkout(self, tenant: str, member: str, tier: str, *,
+                      op_id: str = "", now: float | None = None,
+                      ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if tier not in PASS_TIERS or tier == "free":
+            raise SeptorchError("choose silver|gold|diamond")
+        m = self._member(t, member)
+        t["seq"] += 1
+        ref = f"fake-paystack-{_seeded(tenant, member, t['seq']):x}"[:32]
+        t["checkouts"][ref] = {
+            "ref": ref, "member": canonical_member_key(member),
+            "tier": tier, "amount_kobo": PASS_TIERS[tier]["price_kobo"],
+            "provider": "paystack", "mode": "fake",
+            "status": "pending", "created_at": now}
+        menu = self._menu(
+            "w48_checkout",
+            f"🎟 {PASS_TIERS[tier]['label']} checkout",
+            f"₦{PASS_TIERS[tier]['price_kobo'] / 100:,.2f} via "
+            "Paystack (FAKE/sandbox — no real payment). "
+            f"Ref {ref}",
+            [("w48_pay_fake", "Pay (fake)", "arena_septorch_pay"),
+             ("w48_pay_cancel", "Cancel", "arena_septorch_pass"),
+             ("w48_pass", "Other tiers", "arena_septorch_pass")])
+        return self._result(t, op_id, True,
+                            menu["numbered"], menu, ref=ref,
+                            provider="paystack", mode="fake",
+                            amount_kobo=PASS_TIERS[tier]["price_kobo"],
+                            tier=tier, status="pending")
+
+    def pass_confirm(self, tenant: str, ref: str, *,
+                     reply: str = "", op_id: str = "",
+                     now: float | None = None) -> dict[str, Any]:
+        """Confirm fake checkout.  ``reply`` accepts the numbered
+        fallback (\"1\" = pay fake, \"2\" = cancel) or button ids.
+        Webhook-style replays are idempotent."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        co = t["checkouts"].get(ref)
+        if not co:
+            raise SeptorchError("unknown checkout ref")
+        action = {"1": "pay", "w48_pay_fake": "pay",
+                  "arena:w48_pay_fake": "pay", "pay": "pay",
+                  "2": "cancel", "w48_pay_cancel": "cancel",
+                  "arena:w48_pay_cancel": "cancel",
+                  "cancel": "cancel"}.get(str(reply).strip(), "pay")
+        if co["status"] == "paid":
+            return self._result(t, op_id, True,
+                                "Already paid (fake) — pass active, "
+                                "replay ignored.",
+                                self._hub_menu("pass"), status="paid",
+                                tier=co["tier"], mode="fake",
+                                duplicate_confirm=True)
+        if action == "cancel":
+            co["status"] = "cancelled"
+            return self._result(t, op_id, True,
+                                "Checkout cancelled. No charge "
+                                "(fake).", self._hub_menu("pass"),
+                                status="cancelled", mode="fake")
+        co["status"] = "paid"
+        co["paid_at"] = now
+        m = self._member(t, co["member"])
+        m["pass"] = co["tier"]
+        return self._result(t, op_id, True,
+                            f"{PASS_TIERS[co['tier']]['label']} "
+                            "active! (Fake Paystack — no real "
+                            "payment taken.)",
+                            self._hub_menu("pass"), status="paid",
+                            tier=co["tier"], mode="fake")
+
+    # -- council / jail / decree / bail / pardon ------------------
+    def council_appoint(self, tenant: str, member: str, *,
+                        name: str = "", op_id: str = "",
+                        ) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member, name)
+        key = canonical_member_key(member)
+        if key not in t["council"]:
+            if len(t["council"]) >= 6:
+                return self._result(t, op_id, False,
+                                    "Council of Six is full.",
+                                    self._hub_menu("gov"))
+            t["council"].append(key)
+        names = [self._member(t, k)["name"] for k in t["council"]]
+        return self._result(t, op_id, True,
+                            "🏛 Council: " + ", ".join(names),
+                            self._hub_menu("gov"), council=names)
+
+    def decree_propose(self, tenant: str, member: str, kind: str,
+                       value: int = 0, *, op_id: str = "",
+                       ) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if kind not in DECREE_KINDS:
+            raise SeptorchError(f"decree kind in {DECREE_KINDS}")
+        if canonical_member_key(member) not in t["council"]:
+            return self._result(t, op_id, False,
+                                "Only council seats propose decrees.",
+                                self._hub_menu("gov"))
+        t["seq"] += 1
+        did = f"decree-{t['seq']}"
+        t["decrees"][did] = {"id": did, "kind": kind,
+                             "value": int(value),
+                             "votes": [canonical_member_key(member)],
+                             "enacted": False}
+        return self._result(t, op_id, True,
+                            f"Decree {did} ({kind}={value}) proposed; "
+                            "needs council majority.",
+                            self._hub_menu("gov"), decree_id=did)
+
+    def decree_vote(self, tenant: str, member: str, decree_id: str,
+                    *, op_id: str = "",
+                    now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        dec = t["decrees"].get(decree_id)
+        if not dec:
+            raise SeptorchError("unknown decree")
+        key = canonical_member_key(member)
+        if key not in t["council"]:
+            return self._result(t, op_id, False,
+                                "Only council votes count.",
+                                self._hub_menu("gov"))
+        if key not in dec["votes"]:
+            dec["votes"].append(key)
+        threshold = len(t["council"]) // 2 + 1
+        enacted = False
+        if not dec["enacted"] and len(dec["votes"]) >= threshold:
+            dec["enacted"] = True
+            enacted = True
+            if dec["kind"] == "tax_rate":
+                t["tax_rate_bps"] = max(0, min(5000, dec["value"]))
+            elif dec["kind"] == "rent_cap":
+                t["rent_cap_bps"] = max(0, dec["value"])
+            elif dec["kind"] == "amnesty":
+                for rec in t["jail"].values():
+                    rec["released"] = True
+            elif dec["kind"] == "restock":
+                for pool in self.state["global_land"].values():
+                    if pool["available"] <= 0:
+                        pool["restock_at"] = now
+                self._maybe_restock(now)
+        return self._result(t, op_id, True,
+                            f"Decree {decree_id}: "
+                            f"{len(dec['votes'])}/{threshold} votes"
+                            + (" — ENACTED." if enacted else "."),
+                            self._hub_menu("gov"), enacted=enacted,
+                            votes=len(dec["votes"]),
+                            threshold=threshold)
+
+    def jail(self, tenant: str, member: str, target: str, *,
+             hours: float = 12, op_id: str = "",
+             now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if canonical_member_key(member) not in t["council"]:
+            return self._result(t, op_id, False,
+                                "Only council jails.",
+                                self._hub_menu("gov"))
+        vic = self._member(t, target)
+        bail = 5_000 + int(hours) * 500
+        t["jail"][canonical_member_key(target)] = {
+            "until": now + hours * 3600, "bail": bail,
+            "released": False, "bailed": False}
+        return self._result(t, op_id, True,
+                            f"{vic['name']} jailed {hours}h. Bail "
+                            f"{format_big(bail)}.",
+                            self._hub_menu("gov"), bail=bail)
+
+    def bail(self, tenant: str, payer: str, target: str, *,
+             op_id: str = "", now: float | None = None,
+             ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        rec = t["jail"].get(canonical_member_key(target))
+        vic = self._member(t, target)
+        if not rec or rec["released"] or rec["until"] <= now:
+            return self._result(t, op_id, True,
+                                f"{vic['name']} is not jailed.",
+                                self._hub_menu("gov"))
+        m = self._member(t, payer)
+        amount = rec["bail"]
+        if m["wallet"] + m["bank"] < amount:
+            return self._result(t, op_id, False,
+                                f"Bail {format_big(amount)}; "
+                                f"shortfall {format_big(amount - m['wallet'] - m['bank'])}.",
+                                self._hub_menu("gov"),
+                                shortfall=amount - m["wallet"]
+                                - m["bank"])
+        from_wallet = min(amount, m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= amount - from_wallet
+        t["treasury"] += amount
+        rec["released"] = True
+        rec["bailed"] = True
+        return self._result(t, op_id, True,
+                            f"Bail paid — {vic['name']} walks free.",
+                            self._hub_menu("gov"), paid=amount)
+
+    def pardon(self, tenant: str, member: str, target: str, *,
+               op_id: str = "", now: float | None = None,
+               ) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        if canonical_member_key(member) not in t["council"]:
+            return self._result(t, op_id, False,
+                                "Only council pardons.",
+                                self._hub_menu("gov"))
+        vic = self._member(t, target)
+        rec = t["jail"].get(canonical_member_key(target))
+        if rec:
+            rec["released"] = True
+            rec["pardoned"] = True
+        vic["tax_due"] = 0
+        return self._result(t, op_id, True,
+                            f"{vic['name']} pardoned — jail and "
+                            "tax slate wiped.",
+                            self._hub_menu("gov"))
+
+    # -- hidden objective / world-first status --------------------
+    def hidden_status(self, tenant: str) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        h = self._hidden(t, tenant)
+        if t["world_first"]:
+            return {"revealed": True, "world_first": t["world_first"],
+                    "objective": f"{h['counter']} x{h['target']}"}
+        return {"revealed": False,
+                "hint": "A hidden objective is live this season. "
+                        "First to complete it takes world-first."}
+
+    # -- dispatch (buttons + numbered) ----------------------------
+    def dispatch(self, tenant: str, member: str, action: str,
+                 args: dict[str, Any] | None = None, *,
+                 op_id: str = "", now: float | None = None,
+                 name: str = "") -> dict[str, Any]:
+        """One entry for button ids, numbered picks and verbs."""
+        args = args or {}
+        a = str(action).strip().lower()
+        a = a.removeprefix("arena:").removeprefix("w48_")
+        routes = {
+            "work": lambda: self.work(tenant, member, name=name,
+                                      op_id=op_id, now=now),
+            "paytax": lambda: self.paytax(
+                tenant, member, int(args.get("amount", 0)),
+                op_id=op_id, now=now),
+            "transport": lambda: self.transport_ride(
+                tenant, member, op_id=op_id, now=now),
+            "garage": lambda: self.garage_buy(
+                tenant, member, args.get("vehicle", "okada"),
+                op_id=op_id, now=now),
+            "promotion": lambda: self.promotion(
+                tenant, member, op_id=op_id, now=now),
+            "quest": lambda: self.quest(tenant, member,
+                                        op_id=op_id, now=now),
+            "quest_claim": lambda: self.quest_claim(
+                tenant, member, op_id=op_id, now=now),
+            "collect": lambda: self.collect(tenant, member,
+                                            op_id=op_id, now=now),
+            "deposit": lambda: self.deposit(
+                tenant, member, int(args.get("amount", 0)),
+                to=args.get("to", "bank"), op_id=op_id, now=now),
+            "land": lambda: self.land_board(tenant, now=now),
+            "rentinfo": lambda: self.rentinfo(tenant, member,
+                                              now=now),
+            "pass": lambda: self._result(
+                self._tenant(tenant), "", True,
+                "🎟 Pass tiers: " + ", ".join(
+                    f"{k} ₦{v['price_kobo'] / 100:,.0f} (fake)"
+                    for k, v in PASS_TIERS.items() if k != "free"),
+                self._hub_menu("pass")),
+            "home": lambda: self._result(
+                self._tenant(tenant), "", True,
+                "🌍 Septorch — work, land, council, pass.",
+                self._hub_menu("home")),
+        }
+        if a.isdigit():  # numbered fallback against home hub
+            picks = ["work", "land", "pass"]
+            idx = int(a) - 1
+            if 0 <= idx < len(picks):
+                a = picks[idx]
+        if a not in routes:
+            t = self._tenant(tenant)
+            return self._result(t, "", False,
+                                f"Unknown Septorch action {a!r}.",
+                                self._hub_menu("home"))
+        return routes[a]()
+
+
+# -- integrator surface -------------------------------------------
+_COMMANDS = [
+    ("arena_septorch", "Septorch home (buttons + numbered)"),
+    ("arena_septorch_work", "Work a generated shift (daytime)"),
+    ("arena_septorch_paytax", "Pay accrued tax"),
+    ("arena_septorch_transport", "Ride transport / fares"),
+    ("arena_septorch_garage", "Buy a garage vehicle"),
+    ("arena_septorch_promotion", "Promotion exam"),
+    ("arena_septorch_quest", "Generated quest"),
+    ("arena_septorch_collect", "Collect pending + rent"),
+    ("arena_septorch_deposit", "Deposit to bank/safe"),
+    ("arena_septorch_land", "Global land board / sold-out"),
+    ("arena_septorch_auction", "Land auctions (escrow)"),
+    ("arena_septorch_rentinfo", "Rent breakdown"),
+    ("arena_septorch_pass", "Pass tiers"),
+    ("arena_septorch_checkout", "Pass checkout (fake Paystack)"),
+    ("arena_septorch_bunker", "Bunker diamonds"),
+    ("arena_septorch_safe", "Safe (billions)"),
+    ("arena_septorch_council", "Council of Six"),
+    ("arena_septorch_decree", "Decrees"),
+    ("arena_septorch_bail", "Bail / pardon"),
+]
+
+
+def catalog_entries() -> list[dict[str, Any]]:
+    return [{"command": c, "what": w, "usage": f"/{c}",
+             "example": f"/{c}", "group": "septorch"}
+            for c, w in _COMMANDS]
+
+
+def control_entries() -> list[dict[str, Any]]:
+    return [{"command": c, "arity": (0, None), "admin": False,
+             "help": {"what": w, "usage": f"/{c}",
+                      "example": f"/{c}",
+                      "related": ["arena_septorch"]}}
+            for c, w in _COMMANDS]
+
+
+def parity_cells() -> list[dict[str, Any]]:
+    cells = []
+    for command, _ in _COMMANDS:
+        for surface in ("wa-whatsmeow", "wa-cloud", "telegram",
+                        "numbered"):
+            cells.append({
+                "command": command, "surface": surface,
+                "status": "works" if surface == "numbered"
+                else "degraded",
+                "note": "buttons code-rendered, live tap not "
+                        "probed" if surface != "numbered"
+                else "numbered fallback always works"})
+    return cells
+
+
+def septorch_integrator_bundle() -> dict[str, Any]:
+    return {"catalog": catalog_entries(),
+            "control": control_entries(),
+            "parity": parity_cells(),
+            "world_factory": SeptorchWorld,
+            "fake_payment": True,
+            "note": "Paystack leg is fake/sandbox; wire a real "
+                    "provider only behind explicit owner setup."}
+
+
+def audit_septorch(world: SeptorchWorld | None = None,
+                   ) -> dict[str, Any]:
+    world = world or SeptorchWorld()
+    return {"conservation": world.audit_conservation(),
+            "commands": len(_COMMANDS),
+            "districts": list(DISTRICTS),
+            "pass_tiers": list(PASS_TIERS),
+            "fake_payment": True,
+            "surfaces": ["work", "tax", "transport", "garage",
+                         "promotion", "quest", "land", "auction",
+                         "bulk", "collect", "paytax", "deposit",
+                         "hidden", "pass", "bunker", "rob", "gun",
+                         "diamonds", "council", "jail", "decree",
+                         "bail", "pardon", "safe", "rentinfo",
+                         "monopoly", "daytime"]}

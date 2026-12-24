@@ -127,6 +127,8 @@ from .button_pagination import (
     list_unverified_threshold_from_env,
     parse_nav_data,
     plan_pages,
+    scrub_nav_tokens,
+    strip_nav_buttons,
 )
 from .failures import record_failure
 from .live_edit import LiveEditQueue
@@ -870,6 +872,14 @@ class WhatsAppAdapter(ChatAdapter):
         #: the render probe
         #: reads it back.
         self._buttons_form_pref: str = ""
+        #: True only when the preference is the OWNER's explicit
+        #: pin (/pair buttons). Evidence-learned preferences
+        #: (the unacked ladder) are False — and a learned "text"
+        #: must never pre-empt a native/list attempt on the
+        #: owner's self-chat or a help menu (wave 48: no tap
+        #: coming back is not a route failure; the plain list
+        #: it produced, wa_page token and all, is the live bug).
+        self._buttons_form_pinned: bool = False
         #: The buttons_form the bridge reported for the most recent
         #: button-carrying send ("" = none yet / not reported).
         self._last_buttons_form: str = ""
@@ -1048,6 +1058,16 @@ class WhatsAppAdapter(ChatAdapter):
             self._buttons_unacked_list = 0
             self._buttons_form_proven = True
             form = str(form or "").strip().lower()
+            # Wave 48 healing: a tap on a reprobed native/list
+            # keyboard proves the learned "text" verdict stale —
+            # clear it to the proven form so every surface
+            # attempts buttons again, not just self-chat/help.
+            proven_form = form or self._last_buttons_form
+            if self._buttons_form_pref == "text" \
+                    and not self._buttons_form_pinned \
+                    and proven_form in ("interactive", "list"):
+                self._buttons_form_pref = (
+                    "list" if proven_form == "list" else "")
             if form in ("interactive", "list", "text"):
                 self._last_buttons_form = form
             self._save_buttons_form()
@@ -1172,10 +1192,13 @@ class WhatsAppAdapter(ChatAdapter):
                          else "quick")
         if form == "text":
             if requested == "text" \
-                    or self._buttons_form_pref == "text":
-                # Text was ordered (the evidence ladder's last
-                # rung, or the owner's pin) and text is what
-                # went out — the form working, not degrading.
+                    or (self._buttons_form_pref == "text"
+                        and self._buttons_form_pinned):
+                # Text was ordered (the owner's pin) and text is
+                # what went out — the form working, not
+                # degrading. A wave-48 reprobe (learned text,
+                # native/list attempted) degrading to text is an
+                # ACTUAL route failure and ledgers below.
                 # No ledger entry, no flip, counts untouched:
                 # only a tap (a copied command coming back)
                 # proves or resets anything here.
@@ -1198,6 +1221,7 @@ class WhatsAppAdapter(ChatAdapter):
             # refusal does not abandon a form that may render.
             if self._buttons_form_pref != "list":
                 self._buttons_form_pref = "list"
+                self._buttons_form_pinned = False
                 self._save_buttons_form()
                 _log.info("whatsapp: buttons_form=text for %s — this "
                           "account's sends now use the list form "
@@ -1236,6 +1260,7 @@ class WhatsAppAdapter(ChatAdapter):
             return
         self._buttons_unacked_interactive = 0
         self._buttons_form_pref = "list"
+        self._buttons_form_pinned = False
         self._save_buttons_form()
         record_failure(
             "whatsapp.WhatsAppAdapter.send.buttons.unverified",
@@ -1270,6 +1295,7 @@ class WhatsAppAdapter(ChatAdapter):
         self._buttons_unacked_list = 0
         self._buttons_unacked_interactive = 0
         self._buttons_form_pref = "text"
+        self._buttons_form_pinned = False
         self._save_buttons_form()
         record_failure(
             "whatsapp.WhatsAppAdapter.send.buttons"
@@ -1320,16 +1346,19 @@ class WhatsAppAdapter(ChatAdapter):
             # plus how many messages the plan spreads it over
             # (a 44-button shop keyboard is native over 42 nav
             # pages, never one 44-row ListMessage).
+            reprobe = (direction == "send"
+                       and self._buttons_reprobe(chat, buttons))
             requested = self._buttons_requested_form(
-                buttons, nav=direction == "send")
+                buttons, nav=direction == "send", reprobe=reprobe)
             # A "send" journal entry names the nav plan when the
             # send paged one page at a time (the same decision the
             # send path made, so the count matches what went out);
             # an edit journals the bridge's send-every-page shape
             # instead. The nav key here is a placeholder — the
             # journal counts pages, it never renders one.
-            nav_form = (self._nav_paging_form(buttons)
-                        if direction == "send" else None)
+            nav_form = (self._nav_paging_form(
+                buttons, reprobe=reprobe)
+                if direction == "send" else None)
             pages = plan_pages(
                 buttons, requested,
                 page_size=button_page_size_from_env(),
@@ -1570,10 +1599,18 @@ class WhatsAppAdapter(ChatAdapter):
                         f"{continued_body(page, len(pages))}")
             else:
                 body = continued_body(page, len(pages))
+            # A nav page exists only because native/list was
+            # attempted; rendering it as text would print the
+            # wa_page token (wave 48). Pin the session's own
+            # form for this render — fallback to text lines
+            # happens only if the bridge actually refuses it,
+            # and the bridges filter nav data from those lines.
             result = self.send(
                 chat, body,
                 buttons=[[pair for pair in wanted.buttons]],
-                output_kind="wa_page_nav")
+                output_kind="wa_page_nav",
+                buttons_form=("list" if form == "list"
+                              else "quick"))
             if result.ok:
                 # The nav tap was a walk, not a command — it must
                 # not lend its text as the origin of the next
@@ -1646,7 +1683,8 @@ class WhatsAppAdapter(ChatAdapter):
         """
         return self._buttons_requested_form(buttons) == "list"
 
-    def _nav_paging_form(self, buttons: Any) -> str | None:
+    def _nav_paging_form(self, buttons: Any, *,
+                         reprobe: bool = False) -> str | None:
         """The requested form one-page-at-a-time navigation uses
         for this keyboard, or None when nav paging does not
         apply: navigation off (NM_WA_BUTTON_NAV), text overflow,
@@ -1665,7 +1703,7 @@ class WhatsAppAdapter(ChatAdapter):
             return None
         if button_overflow_from_env() != "paginate":
             return None
-        if self._buttons_form_pref == "text":
+        if self._buttons_form_pref == "text" and not reprobe:
             return None
         form = ("list" if self._buttons_form_pref == "list"
                 else button_nav_form_from_env())
@@ -1677,7 +1715,8 @@ class WhatsAppAdapter(ChatAdapter):
 
     def _buttons_requested_form(self, buttons: Any, *,
                                 nav: bool = True,
-                                override: str = "") -> str:
+                                override: str = "",
+                                reprobe: bool = False) -> str:
         """The form a keyboard goes out in — the adapter's ONE
         policy, named: "text" when the evidence ladder (or the
         owner's pin) put the account there, the nav form
@@ -1701,9 +1740,15 @@ class WhatsAppAdapter(ChatAdapter):
             # ladder still learns from the reported form; the
             # preference itself is not rewritten by an override.
             return override
-        if self._buttons_form_pref == "text":
+        if self._buttons_form_pref == "text" and not reprobe:
             return "text"
-        nav_form = self._nav_paging_form(buttons) if nav else None
+        # Wave 48 reprobe: a learned (unpinned) "text" preference
+        # is stale inference — no tap is not a failed route — so
+        # the self-chat / help send attempts native/list first
+        # and only an actual bridge degradation on THIS send
+        # falls back to text lines.
+        nav_form = (self._nav_paging_form(buttons, reprobe=reprobe)
+                    if nav else None)
         if nav_form is not None:
             return nav_form
         if self._buttons_form_pref == "list":
@@ -1712,9 +1757,46 @@ class WhatsAppAdapter(ChatAdapter):
                 if sum(len(row) for row in buttons if row) > 3
                 else "quick")
 
+    #: Origins whose keyboard always reprobes native/list past
+    #: a learned text verdict (wave 48 live bug: WA self-chat
+    #: /help plain list). Help everywhere + self-chat anything.
+    _REPROBE_ORIGINS = frozenset(
+        {"help", "list", "menu", "commands"})
+
+    def _buttons_reprobe(self, chat: ChatRef, buttons: Any, *,
+                         origin_command: str | None = None) -> bool:
+        """True when this send must attempt native/list buttons
+        first despite a learned "text" preference: the owner's
+        self-chat (any command) or a help/menu origin (any
+        chat). An owner-pinned text preference is honoured —
+        that is an instruction, not stale inference. Never
+        raises."""
+        try:
+            if not buttons \
+                    or self._buttons_form_pref != "text" \
+                    or self._buttons_form_pinned:
+                return False
+            origin = str(origin_command or "").strip().lstrip("/")
+            if not origin and self._last_inbound_was_command.get(
+                    chat.chat_id):
+                origin = str(
+                    self._last_command.get(chat.chat_id, "")
+                ).strip().lstrip("/")
+            kind = origin.split(None, 1)[0].lower() if origin else ""
+            if kind in self._REPROBE_ORIGINS:
+                return True
+            return self._is_self_chat(
+                self._jid(chat),
+                str(getattr(chat, "kind", "") or ""))
+        except Exception as exc:  # noqa: BLE001 - policy never breaks a send
+            record_failure(
+                "whatsapp.WhatsAppAdapter._buttons_reprobe", exc)
+            return False
+
     def _buttons_wire_fields(self, buttons: Any, *,
                              nav: bool = True,
-                             override: str = "") -> dict[str, Any]:
+                             override: str = "",
+                             reprobe: bool = False) -> dict[str, Any]:
         """The bridge-request fields that carry the form policy
         for one keyboard: ``buttons_style`` when the form is
         not native, plus the pagination contract —
@@ -1729,7 +1811,7 @@ class WhatsAppAdapter(ChatAdapter):
         path's override (see :meth:`_buttons_requested_form`).
         """
         requested = self._buttons_requested_form(
-            buttons, nav=nav, override=override)
+            buttons, nav=nav, override=override, reprobe=reprobe)
         fields: dict[str, Any] = {}
         if requested in ("list", "text"):
             fields["buttons_style"] = requested
@@ -1767,6 +1849,12 @@ class WhatsAppAdapter(ChatAdapter):
         pref = str((data or {}).get("preference") or "")
         if pref in ("", "list", "text"):
             self._buttons_form_pref = pref
+        # Legacy stores carry no pin source: treat as learned
+        # (wave 48) so a stale ladder verdict self-heals via
+        # the self-chat/help reprobe instead of pinning plain
+        # text forever. An owner pin re-persists as pinned.
+        self._buttons_form_pinned = bool(
+            (data or {}).get("pinned")) and bool(pref)
         last = str((data or {}).get("last_form") or "")
         if last:
             self._last_buttons_form = last
@@ -1977,6 +2065,7 @@ class WhatsAppAdapter(ChatAdapter):
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"preference": self._buttons_form_pref,
+                           "pinned": self._buttons_form_pinned,
                            "last_form": self._last_buttons_form,
                            "proven": self._buttons_form_proven,
                            "unacked_interactive":
@@ -1994,6 +2083,7 @@ class WhatsAppAdapter(ChatAdapter):
         a tap has ever proven the form in force, and the
         unverified count against its threshold."""
         return {"preference": self._buttons_form_pref or "quick",
+                "pinned": self._buttons_form_pinned,
                 "last_form": self._last_buttons_form,
                 "proven": self._buttons_form_proven,
                 "unacked_interactive":
@@ -2016,6 +2106,7 @@ class WhatsAppAdapter(ChatAdapter):
         style = str(style or "").strip().lower()
         self._buttons_form_pref = (
             style if style in ("list", "text") else "")
+        self._buttons_form_pinned = bool(self._buttons_form_pref)
         self._buttons_unacked_interactive = 0
         self._buttons_unacked_list = 0
         self._buttons_form_proven = False
@@ -2478,7 +2569,9 @@ class WhatsAppAdapter(ChatAdapter):
                 result, outcome_known = self._send_text_outcome(
                     chat, chunk, reply_to=reply_to if i == 0 else "",
                     buttons=entry_buttons if i == 0 else None,
-                    mentions=entry_mentions if i == 0 else None)
+                    mentions=entry_mentions if i == 0 else None,
+                    reprobe=(self._buttons_reprobe(
+                        chat, entry_buttons) if i == 0 else False))
                 if not result.ok:
                     if outcome_known:
                         entry["_outcome_known"] = True
@@ -3616,6 +3709,7 @@ class WhatsAppAdapter(ChatAdapter):
                            mentions: Any = None,
                            fresh: bool = False,
                            buttons_form: str = "",
+                           reprobe: bool = False,
                            ) -> tuple[SendResult, bool]:
         """One text send; returns ``(result, outcome_known)``.
 
@@ -3643,6 +3737,9 @@ class WhatsAppAdapter(ChatAdapter):
         (2026-11-04: the flood, then silence).
         """
         started = time.perf_counter()
+        # Wave 48: internal nav tokens never reach the user,
+        # whatever path composed this body.
+        text = scrub_nav_tokens(text)
         jid = self._jid(chat)
         key = (jid, text)
         prior = self._unconfirmed_at(key)
@@ -3685,7 +3782,8 @@ class WhatsAppAdapter(ChatAdapter):
         # the old way instead of breaking the send.
         send_buttons = buttons
         if buttons and not buttons_form:
-            nav_form = self._nav_paging_form(buttons)
+            nav_form = self._nav_paging_form(
+                buttons, reprobe=reprobe)
             if nav_form is not None:
                 nav_key = self._open_button_page_session(
                     chat, text, buttons, nav_form)
@@ -3699,6 +3797,16 @@ class WhatsAppAdapter(ChatAdapter):
                         send_buttons = [[
                             (label, data)
                             for label, data in pages[0].buttons]]
+        if buttons and self._buttons_requested_form(
+                buttons, override=buttons_form,
+                reprobe=reprobe) == "text":
+            # Text rendering must never print internal nav
+            # buttons (wave 48 wa_page leak): drop them; item
+            # buttons ride as copyable lines. If nothing is
+            # left, the send is plain text.
+            send_buttons = strip_nav_buttons(send_buttons) or None
+            if send_buttons is None:
+                buttons = None
         if buttons:
             # The bridge renders what WhatsApp supports natively
             # and degrades the rest to text action lines — the
@@ -3720,7 +3828,7 @@ class WhatsAppAdapter(ChatAdapter):
             # (or ≤3-button interactive pages) instead of one
             # over-cap message.
             request.update(self._buttons_wire_fields(
-                buttons, override=buttons_form))
+                buttons, override=buttons_form, reprobe=reprobe))
         for attempt in (1, 2):
             try:
                 response = self._send_cmd(request)
@@ -3757,7 +3865,8 @@ class WhatsAppAdapter(ChatAdapter):
                     self._note_buttons_form(
                         str(response.get("buttons_form") or ""), jid,
                         requested_form=self._buttons_requested_form(
-                            buttons, override=buttons_form))
+                            buttons, override=buttons_form,
+                            reprobe=reprobe))
                     self._last_send_buttons_form = str(
                         response.get("buttons_form") or "unknown")
                     # The dispatched datas are what a tap comes
@@ -3812,12 +3921,13 @@ class WhatsAppAdapter(ChatAdapter):
                          buttons: Any = None,
                          mentions: Any = None,
                          fresh: bool = False,
-                         buttons_form: str = "") -> SendResult:
+                         buttons_form: str = "",
+                         reprobe: bool = False) -> SendResult:
         """One text send with a single retry on transient bridge failure."""
         result, _outcome_known = self._send_text_outcome(
             chat, text, reply_to=reply_to, buttons=buttons,
             mentions=mentions, fresh=fresh,
-            buttons_form=buttons_form)
+            buttons_form=buttons_form, reprobe=reprobe)
         return result
 
     def _send_rendered_image(self, chat: ChatRef, text: str, *,
@@ -3923,6 +4033,10 @@ class WhatsAppAdapter(ChatAdapter):
                 output_kind=output_kind,
                 output_meta=output_meta)
         derived = (not declared) and bool(buttons)
+        # Wave 48: self-chat / help attempts native/list first
+        # past a learned text verdict (see _buttons_reprobe).
+        reprobe = self._buttons_reprobe(
+            chat, buttons, origin_command=origin_command)
         if not self.connected.is_set():
             queued = self._enqueue({
                 "kind": "text",
@@ -3981,7 +4095,8 @@ class WhatsAppAdapter(ChatAdapter):
                 buttons=buttons if i == 0 else None,
                 mentions=mentions if i == 0 else None,
                 fresh=fresh,
-                buttons_form=buttons_form if i == 0 else "")
+                buttons_form=buttons_form if i == 0 else "",
+                reprobe=reprobe if i == 0 else False)
             if not result.ok:
                 return result
         assert result is not None

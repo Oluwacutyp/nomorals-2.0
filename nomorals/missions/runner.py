@@ -1904,6 +1904,11 @@ class MissionRunner:
                     done_at = self._clock()
                     try:
                         outcome = future.result()
+                    except (KeyboardInterrupt, SystemExit):
+                        # Process-death signals are not step failures:
+                        # settling them FAILED would burn a mission a
+                        # kill leaves RUNNING for boot resume.
+                        raise
                     except BaseException as exc:  # noqa: BLE001 - a thread must not kill the batch
                         _log.warning("mission %s step %s raised in worker: %s",
                                      mission.id, step.name, exc)
@@ -2643,6 +2648,8 @@ class MissionRunner:
             )
         if "error" in box:
             exc = box["error"]
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise exc
             return StepOutcome(
                 step=step.name, ok=False,
                 detail=f"{type(exc).__name__}: {exc}",

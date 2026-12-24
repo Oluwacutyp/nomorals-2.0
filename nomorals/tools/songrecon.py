@@ -37,6 +37,10 @@ def register(registry: Any) -> None:
             "originality band), catalog (local catalog stats)."
         ),
         capability=Capability.MODEL_CALL,
+        # "ok" is the domain verdict (hit/miss/unknown action with
+        # stage/text/receipt), not a tool failure: under dict_ok a
+        # miss collapsed to Err and the receipt text was lost.
+        result_protocol="raw",
         parameters={
             "action": "str — identify|enroll|match|lineage|catalog "
                       "(default identify)",

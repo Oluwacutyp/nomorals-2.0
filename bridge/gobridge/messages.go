@@ -1253,9 +1253,30 @@ func parseButtons(req request) []waButton {
 	return flat
 }
 
+// isNavData reports internal next/back nav data
+// (wa_page <key> <n>): adapter plumbing, never user copy
+// (wave 48) — text degradations drop nav buttons instead of
+// printing the token.
+func isNavData(cmd string) bool {
+	fields := strings.Fields(strings.TrimPrefix(
+		strings.TrimSpace(cmd), "/"))
+	if len(fields) != 3 || fields[0] != "wa_page" {
+		return false
+	}
+	for _, r := range fields[2] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return fields[1] != ""
+}
+
 func buttonLines(items []waButton) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
+		if isNavData(it.cmd) {
+			continue
+		}
 		// The command rides WhatsApp monospace (```/cmd```) so
 		// it is individually long-press-copyable (2026-12-11).
 		parts = append(parts, "• "+it.label+" — ```/"+
