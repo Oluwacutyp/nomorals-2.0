@@ -1546,9 +1546,19 @@ document.getElementById('link-btn').onclick = () => handler.open();
         Multiple client credentials connect side by side (``__client__``,
         ``__client__#2``, …); the pinned account wins when it names a
         client row, else the most recently connected client is active.
-        Bank ``item:`` rows are never client credentials."""
+        Bank ``item:`` rows are never client credentials.
+
+        A vault that cannot even be listed (sealed, corrupt) is
+        the same documented absent-credential value as a failed
+        ``get``: None, and ``_require_client`` refuses honestly.
+        The multi-credential ``list_all`` read must not leak a
+        raw vault crash past that contract."""
+        try:
+            listed = self.vault.list_all(service=self._service)
+        except Exception:  # noqa: BLE001 - absent credential is normal
+            return None
         rows = [
-            r for r in self.vault.list_all(service=self._service)
+            r for r in listed
             if r.username == "__client__"
             or r.username.startswith("__client__#")
         ]
@@ -1556,7 +1566,8 @@ document.getElementById('link-btn').onclick = () => handler.open();
             return None
         pinned = [r for r in rows if r.username == self._account]
         chosen = pinned[0] if pinned else max(
-            rows, key=lambda r: (r.updated_at or 0.0, r.username))
+            rows, key=lambda r: (getattr(r, "updated_at", 0.0) or 0.0,
+                                 r.username))
         try:
             return self.vault.get(self._service, chosen.username)
         except Exception:  # noqa: BLE001 - absent credential is normal
@@ -1594,8 +1605,18 @@ document.getElementById('link-btn').onclick = () => handler.open();
                 "metadata": {},
                 "_ephemeral": True,
             }]
+        try:
+            listed = self.vault.list_all(service=self._service)
+        except Exception as exc:  # noqa: BLE001 - vault unreadable
+            # Not "no banks linked": the vault itself cannot be
+            # read, and saying otherwise would fabricate an
+            # empty account list out of a sealed vault.
+            raise ConnectorError(
+                "plaid credential vault could not be read — "
+                f"unlock it and try again ({exc})"
+            ) from exc
         items = []
-        for cred in self.vault.list_all(service=self._service):
+        for cred in listed:
             if cred.username == "__client__" or \
                     cred.username.startswith("__client__#"):
                 continue

@@ -1,0 +1,176 @@
+"""Wave 61 drill wiring: claimed guards proven against real code.
+
+The production caller (anticipation idle schedule -> live drill
+tick) must run, proof must persist owner-scoped, stale/failed/
+never-drilled claims must be named honestly, failure must learn
+with the true label, and a clean pass must not over-block or
+inflate priors.
+"""
+import importlib
+import json
+
+import pytest
+
+from nomorals.anticipation import AnticipationDepartment
+from nomorals.anticipation.drill_wiring import (
+    GUARD_CLAIMS, LiveDrillWiring, ProbeResult, ProofStore,
+    probe_live_guard)
+from nomorals.anticipation.drills import DRILL_MECHANISMS
+from nomorals.anticipation.engine import AnticipationEngine
+
+
+def _wiring(tmp_path, **kw):
+    return LiveDrillWiring(
+        AnticipationEngine(),
+        store=ProofStore(tmp_path / "state" / "drill_proofs.json"),
+        **kw)
+
+
+def test_every_mechanism_claims_a_real_live_guard():
+    assert set(GUARD_CLAIMS) == set(DRILL_MECHANISMS)
+    assert len(GUARD_CLAIMS) == 27
+    for mech, claim in GUARD_CLAIMS.items():
+        assert claim.live_module and claim.live_symbol, mech
+        assert claim.department, mech
+        # The claimed module really exists in the tree (light ones
+        # imported; heavy partner modules checked by spec only).
+        if not claim.live_module.startswith("nomorals.agents"):
+            importlib.import_module(claim.live_module)
+
+
+def test_never_drilled_is_named_not_proven(tmp_path):
+    wiring = _wiring(tmp_path)
+    audit = wiring.audit_claims()
+    assert not audit["all_proven"]
+    assert set(audit["named"]) == set(DRILL_MECHANISMS)
+    assert all(r["status"] == "never_drilled"
+               for r in audit["claims"].values())
+    assert wiring.health()["status_counts"] == {"never_drilled": 27}
+
+
+def test_tick_runs_persists_and_clean_pass_no_overblock(tmp_path):
+    wiring = _wiring(tmp_path, profile="tiny")
+    before = dict(wiring.engine.priors())
+    result = wiring.tick()
+    assert len(result.drilled) == 3          # profile-sized slice
+    assert not result.failed, result.to_dict()
+    assert result.learning == []             # clean pass learns nothing
+    assert wiring.engine.priors() == before  # no prior inflation
+    # Proof persisted owner-scoped and survives a fresh wiring.
+    path = tmp_path / "state" / "drill_proofs.json"
+    data = json.loads(path.read_text())
+    assert data["scope"] == "owner"
+    assert set(data["proofs"]) == set(result.drilled)
+    fresh = _wiring(tmp_path)
+    for mech in result.drilled:
+        assert fresh.claim_status(mech) in ("proven",
+                                            "proven_with_gap")
+        proof = fresh.proofs()[mech]
+        assert proof["live_probe"]["clean_passed"]
+        assert proof["live_probe"]["held"]
+        assert proof["reference_drill"]["proven"]
+
+
+def test_gap_claims_never_counted_proven(tmp_path):
+    wiring = _wiring(tmp_path)
+    proof = wiring.drill_live_one("retry_storm")
+    assert proof["status"] == "proven_with_gap"
+    assert "send_retry" in proof["gap"]
+    audit = wiring.audit_claims()
+    assert "retry_storm" in audit["named"]
+    assert "close gap" in audit["claims"]["retry_storm"]["settle_by"]
+    # A gapless guard can be plain proven.
+    proof = wiring.drill_live_one("cross_tenant_leak")
+    assert proof["status"] == "proven"
+
+
+def test_stale_proof_flagged(tmp_path):
+    now = [1_700_000_000.0]
+    wiring = _wiring(tmp_path, clock=lambda: now[0],
+                     proof_ttl_s=3600)
+    wiring.drill_live_one("cross_tenant_leak")
+    assert wiring.claim_status("cross_tenant_leak") == "proven"
+    now[0] += 3601
+    assert wiring.claim_status("cross_tenant_leak") == "stale"
+    audit = wiring.audit_claims()
+    assert audit["claims"]["cross_tenant_leak"]["status"] == "stale"
+    # Stale is due before fresh proofs.
+    assert "cross_tenant_leak" in wiring.due_mechanisms(limit=27)
+
+
+def test_failure_learns_with_true_label(tmp_path):
+    def broken(mech):
+        return ProbeResult(clean_passed=True, held=False,
+                           detail="guard did not hold (injected)")
+    wiring = _wiring(tmp_path, probe=broken)
+    before = wiring.engine.priors().get("cross_tenant_leak", 0.0)
+    result = wiring.tick(mechanisms=["cross_tenant_leak"])
+    assert result.failed == ["cross_tenant_leak"]
+    assert result.learning == [{"mechanism": "cross_tenant_leak",
+                                "label": "guard_failed"}]
+    assert wiring.engine.priors()["cross_tenant_leak"] > before
+    assert wiring.curriculum_cases[0].mechanism == "cross_tenant_leak"
+    assert wiring.claim_status("cross_tenant_leak") == "failed"
+    assert not wiring.health()["ok"]
+    # Failed proof is due first next tick.
+    assert wiring.due_mechanisms(limit=1) == ["cross_tenant_leak"]
+
+
+def test_overblocking_probe_is_failure_not_proof(tmp_path):
+    def overblock(mech):
+        return ProbeResult(clean_passed=False, held=True,
+                           detail="legitimate action refused")
+    wiring = _wiring(tmp_path, probe=overblock)
+    proof = wiring.drill_live_one("silent_drop")
+    assert proof["status"] == "failed"
+
+
+def test_idle_schedule_is_the_production_caller(tmp_path):
+    dept = AnticipationDepartment()
+    dept._drill_wiring = _wiring(tmp_path, profile="tiny")
+    specs = dept.idle_schedule()
+    drill = [s for s in specs if s.name == "anticipation_drill_guards"]
+    assert len(drill) == 1
+    spec = drill[0]
+    assert spec.category == "evals" and spec.preemptible
+    slices = list(spec.make_work())
+    assert slices[0]["stage"] == "start"
+    assert slices[-1]["stage"] == "done"
+    assert len(slices[-1]["drilled"]) == 3
+    assert all(s["category"] == "evals" for s in slices)
+    # Department health surfaces drill proof honestly.
+    health = dept.health()
+    assert health["drills"]["claims"] == 27
+    assert health["drills"]["status_counts"].get(
+        "never_drilled", 0) == 24
+
+
+def test_tick_preemption_persists_completed_proofs(tmp_path):
+    wiring = _wiring(tmp_path, profile="standard")
+    gen = wiring.tick_slices()
+    next(gen)                      # start
+    first = next(gen)              # one mechanism drilled
+    gen.close()                    # owner work preempts
+    fresh = _wiring(tmp_path)
+    assert fresh.claim_status(first["mechanism"]) in (
+        "proven", "proven_with_gap")
+
+
+def test_corrupt_proof_store_quarantined_not_emptied(tmp_path):
+    path = tmp_path / "drill_proofs.json"
+    path.write_text("{corrupt", encoding="utf-8")
+    store = ProofStore(path)
+    assert store.load() == {}
+    assert store.quarantined
+    assert (tmp_path / "drill_proofs.json.corrupt").exists()
+
+
+@pytest.mark.parametrize("mech", [
+    "duplicate_delivery", "cross_tenant_leak", "confused_deputy",
+    "ordering_inversion", "split_brain", "stale_state_decision",
+    "silent_member_or_audience", "wrong_recipient_resolution",
+])
+def test_real_guard_probes_hold_and_clean_passes(mech):
+    result = probe_live_guard(mech)
+    assert result.clean_passed, result.detail
+    assert result.held, result.detail

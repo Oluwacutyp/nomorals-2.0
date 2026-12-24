@@ -1078,6 +1078,16 @@ class BeatProducer(_BeatPlanner):
             return {"ok": False,
                     "reason": f"beat producer needs numpy+scipy: {exc}"}
         engine = (engine or "auto").strip().lower()
+        if engine == "fluidsynth":
+            # Forced rung refuses BEFORE rendering a beat it would
+            # throw away: no binary/soundfont, no track.
+            from .synth_backend import choose_synth
+            if choose_synth(self.context).name != "fluidsynth":
+                return {"ok": False,
+                        "reason": "fluidsynth harmony requested but no "
+                        "fluidsynth binary or soundfont on this machine "
+                        "(install: apt install fluidsynth + "
+                        "nm music soundfont install)"}
         if engine == "ace-step":
             return self._produce_acestep(spec, seed=seed, workdir=workdir,
                                          lora=lora)

@@ -129,8 +129,10 @@ def test_singing_backend_unavailable_honest():
 # ── longform ──────────────────────────────────────────────────────────────
 
 def test_split_sentences_packs():
+    # Explicit sizing: the bare default is unlimited-one-chunk
+    # (caps law); packing is the opt-in pair's behaviour.
     text = "Hello world. This is a test. " * 50
-    chunks = split_sentences(text)
+    chunks = split_sentences(text, target_chars=600, max_chars=1200)
     assert len(chunks) > 1
     for c in chunks:
         assert len(c) <= 1200
@@ -172,7 +174,8 @@ def test_longform_synthesizer_with_fake_tts(tmp_path):
                 w.writeframes(samples.tobytes())
             return {"path": p}
 
-    synth = LongFormSynthesizer(FakeTTS(), mood="neutral")
+    synth = LongFormSynthesizer(FakeTTS(), mood="neutral",
+                                target_chars=600, max_chars=1200)
     text = "First sentence here. Second sentence here. " * 20
     result = synth.synthesize(text, str(tmp_path / "out.wav"))
     assert result["ok"]

@@ -23,6 +23,8 @@ from .deep_foresight import (AlternativePlanner, CausalHypothesis,
                              DeepForesight, DeepRehearsal, EtaModel,
                              HypothesisBoard, IncidentSeed, RouteLeg,
                              SystemMap, sibling_hunt)
+from .drill_wiring import (GUARD_CLAIMS, GuardClaim, LiveDrillWiring,
+                           ProofStore, probe_live_guard)
 from .drills import (DRILL_MECHANISMS, DrillContext, DrillOutcome,
                      DrillRange, DrillReport, FakeWorld, GuardSet,
                      HeldOutReport, reference_guards, weakened_guards)
@@ -74,6 +76,9 @@ __all__ = [
     "DRILL_MECHANISMS", "DrillContext", "DrillOutcome", "DrillRange",
     "DrillReport", "FakeWorld", "GuardSet", "HeldOutReport",
     "reference_guards", "weakened_guards",
+    # wave 61 live drill wiring: claims against real guards
+    "GUARD_CLAIMS", "GuardClaim", "LiveDrillWiring", "ProofStore",
+    "probe_live_guard",
 ]
 
 
@@ -125,6 +130,7 @@ class AnticipationDepartment:
 
     # -- idle scheduling (wave 19): labelled, preemptible farm work --
     def idle_schedule(self, **kw: Any) -> list[IdleScheduleSpec]:
+        kw.setdefault("drill_wiring", self.drill_wiring())
         return anticipation_idle_schedule(self.engine, **kw)
 
     def submit_idle_cycle(self, farm: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -154,9 +160,23 @@ class AnticipationDepartment:
         return self.drill_range().audit_guard_proofs(claimed_guards,
                                                      **kw)
 
+    # -- live drill wiring (wave 61): proof against real guards --
+    def drill_wiring(self, **kw: Any) -> LiveDrillWiring:
+        if getattr(self, "_drill_wiring", None) is None:
+            self._drill_wiring = LiveDrillWiring(self.engine, **kw)
+        return self._drill_wiring
+
+    def drill_tick(self, **kw: Any) -> dict[str, Any]:
+        return self.drill_wiring().tick(**kw).to_dict()
+
+    def guard_claims(self, **kw: Any) -> dict[str, Any]:
+        return self.drill_wiring().audit_claims(**kw)
+
     def health(self) -> dict[str, Any]:
         status = self.engine.status()
-        return {"department": self.name, "ok": True, **status}
+        drills = self.drill_wiring().health()
+        return {"department": self.name, "ok": drills["ok"],
+                **status, "drills": drills}
 
     def status(self) -> dict[str, Any]:
         return self.health()

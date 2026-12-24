@@ -310,6 +310,31 @@ class BrainDocumentNotesTest(unittest.TestCase):
         self.assertIn("photo", " ".join(notes).lower())
 
 
+class TurnExtrasPollutionTest(unittest.TestCase):
+    def test_snapshot_without_active_turn_does_not_shadow_extras(
+            self) -> None:
+        # Chunk-order root: a direct _process_inner drive reaches
+        # the brain seam's snapshot without begin_turn. That must
+        # not leave ABSENT markers on the thread shadowing the
+        # next reader's shared extras (the open document went
+        # invisible for every later test in the chunk).
+        from nomorals.core.turn_extras import (
+            end_turn, snapshot_turn_extras, turn_extra)
+
+        end_turn()
+        snapshot_turn_extras(SimpleNamespace(extras={}))
+        brain = _brain({"document_error": {
+            "name": "mystery.xyz", "reason": "I can't open it."}})
+        self.assertEqual(
+            turn_extra(brain.context, "document_error"),
+            brain.context.extras["document_error"])
+        parts = brain._no_model_document_parts(_msg())
+        self.assertIsNotNone(parts)
+        assert parts is not None
+        self.assertIn("couldn't open", " ".join(parts))
+        end_turn()
+
+
 class NoModelDocumentPartsTest(unittest.TestCase):
     def test_no_model_serves_the_digest(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nm-fo-") as tmp:

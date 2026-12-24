@@ -9,7 +9,9 @@ Pins:
     read as tier/connection refusals with the manual step, never a
     generic error, never retryable; X metrics ARE real (public_metrics);
 (c) the weekly pipeline's default platform set is exactly
-    (linkedin, x, telegram, whatsapp-status), linkedin first, and the
+    (linkedin, x, telegram, whatsapp-status, instagram, facebook,
+    threads) — every surface with a real adapter + tone profile —
+    linkedin first, and the
     fan-out applies adapt_tone per platform — one queued draft per
     platform per text, carrying that platform's own text;
 (d) WA-status / TG-channel draft posting routes through the
@@ -228,7 +230,8 @@ def test_x_metrics_best_effort_empty(monkeypatch):
 
 def test_weekly_default_platform_set_exact():
     assert DEFAULT_PLATFORMS == ("linkedin", "x", "telegram",
-                                 "whatsapp-status")
+                                 "whatsapp-status", "instagram",
+                                 "facebook", "threads")
     default = inspect.signature(weekly_content).parameters["platforms"].default
     assert tuple(default) == DEFAULT_PLATFORMS
     assert default[0] == "linkedin"

@@ -189,16 +189,20 @@ def _brain_tone(draft: Any, context: Any) -> ToneVerdict | None:
         return None
 
 
-def pick_voicebank(preferred: str = "") -> str:
+def pick_voicebank(preferred: str = "", *, svs_dir: str = "") -> str:
     """The DiffSinger bank to sing with: preferred name, else the default
     bank in ~/.nomorals/svs/ (a dir with dsdict.yaml or dsconfig.yaml).
-    Returns "" when no bank is installed — the caller refuses honestly.
+    ``svs_dir`` overrides the bank root (the label voice resolver
+    passes its own root through — it used to land in ``preferred``,
+    where a directory path matched no bank name and silently fell
+    back to the default root). Returns "" when no bank is
+    installed — the caller refuses honestly.
     """
     import os
 
     from ..voice.singing import SVS_DIR
     try:
-        base = SVS_DIR()
+        base = svs_dir or SVS_DIR()
     except Exception:  # noqa: BLE001
         return ""
     try:

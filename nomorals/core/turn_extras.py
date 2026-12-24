@@ -59,18 +59,33 @@ def snapshot_turn_extras(context: Any,
     this after the turn's attachment glue / document / link openers
     have run and right before the brain turn, so the slot holds THIS
     turn's values. Absent keys are recorded as absent.
+
+    Only an ACTIVE turn (one that called :func:`begin_turn`) gets a
+    snapshot. A caller that reaches the brain seam without the
+    runtime's turn wrapper (a direct ``_process_inner`` drive) has no
+    turn to isolate: creating a slot here would leave its ABSENT
+    markers on the thread forever, shadowing every later reader's
+    shared extras (the gapfix_fileopen chunk-order failure — an
+    earlier file's direct drive made the open document invisible).
+    With no active turn the snapshot is a no-op and readers fall
+    back to the shared extras, which is exactly what the snapshot
+    would have copied.
     """
-    shared = getattr(context, "extras", None) or {}
-    slot: dict[str, Any] = getattr(_LOCAL, "extras", None)
+    slot: dict[str, Any] | None = getattr(_LOCAL, "extras", None)
     if slot is None:
-        slot = _LOCAL.extras = {}
+        return
+    shared = getattr(context, "extras", None) or {}
     for key in keys:
         slot[key] = shared[key] if key in shared else _ABSENT
 
 
 def end_turn() -> None:
-    """Clear this thread's turn-extras slot (turn finished)."""
-    _LOCAL.extras = {}
+    """Clear this thread's turn-extras slot (turn finished).
+
+    The slot goes back to None — "no active turn" — not an empty
+    dict, so a later snapshot without ``begin_turn`` stays a no-op
+    instead of resurrecting a stale slot."""
+    _LOCAL.extras = None
 
 
 def turn_extra(context: Any, key: str, default: Any = None) -> Any:

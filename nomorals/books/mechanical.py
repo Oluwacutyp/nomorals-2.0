@@ -225,8 +225,15 @@ def synthesize_for_read_aloud(text: str, *, tts: Any = None,
             # voice.longform's splitter and speak every chunk — the
             # whole text, never a silent first-3000.
             try:
+                from ..voice.longform import chunk_chars
                 from ..voice.longform import split_sentences as _chunks
-                chunks = _chunks(speak_text)
+                # Explicit sizing: the bare splitter default is
+                # unlimited-one-chunk, which would hand the whole
+                # >3000-char text to one speak() call — the exact
+                # shape this fallback exists to avoid. Env wins.
+                _target, _max = chunk_chars(2400, 3000)
+                chunks = _chunks(speak_text, max_chars=_max,
+                                 target_chars=_target)
             except Exception:  # noqa: BLE001 - plain slicing fallback
                 chunks = [speak_text[i:i + 3000]
                           for i in range(0, len(speak_text), 3000)]

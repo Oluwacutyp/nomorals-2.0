@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-60 working tree
-- **Test files:** 2,933 (`tests/test_*.py`)
-- **Test functions:** 59,675 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-61 working tree
+- **Test files:** 2,934 (`tests/test_*.py`)
+- **Test functions:** 59,689 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,784,668 non-blank, non-comment lines across 7,010 files (1,870,737 lines in `nomorals/` across 4,034 files)
+- **Python in repo :** 2,786,192 non-blank, non-comment lines across 7,012 files (1,871,870 lines in `nomorals/` across 4,035 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -1161,4 +1161,18 @@ classified in `docs/WAVE60_SUITE.md`. Census 59,675 test functions /
 missing 0. Arena Masquerade Ball behind the carnival door (zero new
 primaries); anticipation pre-mortem rehearsal drills proving all 27
 guard mechanisms by execution on fake legs. Full-suite green still
+owed, not claimed; live proof with Stephanie still owed.
+
+## Wave-61 — queue-47 root-fixes + drill guards live wiring + campaign (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Frozen-plan campaign
+resumed from the wave-60 base snapshot (`1cfa45fc`): **99/156 chunks,
+1,443/2,279 files, executed 30,417, passed 29,641, failed 544,
+errors 28, skipped 204, wall 626 s** (was 96/156, 29,458 executed).
+Wave-60 queue of 47 root-fixed in the live tree; new queue of 22
+classified in `docs/WAVE61_SUITE.md`. Census 59,689 test functions /
+2,934 test files; commands unchanged 1015 (566 public), parity
+missing 0. Anticipation drill guards wired live: 27 mechanisms mapped
+to real guards, 15 proven / 12 proven-with-gap on fake legs, hourly
+idle-lane caller (`docs/WAVE61_DRILLS.md`). Full-suite green still
 owed, not claimed; live proof with Stephanie still owed.

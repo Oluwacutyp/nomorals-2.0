@@ -506,29 +506,36 @@ def test_arbitration_room_owner_wins_over_known_claim(
 
 
 def test_arbitration_non_game_group_command(split_whatsapp):
-    """Rule (3) does NOT defer non-game group commands on
-    unproven standing when the claims ARE shared: they fall
-    through to rule (4) and run at once — the claimed-once
-    contract pins immediate exactly-once handling. The first
-    runtime claims the shared ledger and handles; the second
-    reads the sibling's claim and defers (rule 4, cmdsilence
-    lane 62: a claim is not proof of an answer, so the loser
-    watches for the winner's answer and fails over only if none
-    comes — the old silent stand-down was the silence hole).
-    The deferral never mutes the command: the winner's answer
-    resolves it by observation, or the sweep drops it on the
-    proven answer claim."""
+    """With the bot VERIFIED ABSENT, non-game group commands fall
+    through rule (3) to the rule (4) claim race and run at once
+    — the claimed-once contract pins immediate exactly-once
+    handling. The first runtime claims the shared ledger and
+    handles; the second reads the sibling's claim and defers
+    (rule 4, cmdsilence lane 62: a claim is not proof of an
+    answer, so the loser watches for the winner's answer and
+    fails over only if none comes — the old silent stand-down
+    was the silence hole). Unproven standing is NOT this shape
+    any more: since fc4a7a83 it defers instead of racing the
+    bot (pinned by test_gapfix_arbitration_stress and the
+    unknown-group pin below)."""
     (rt_a, _ad_a, _ctx_a), (rt_b, _ad_b, _ctx_b) = split_whatsapp
     _mark_group_known_blocked(rt_b)
+    for rt in (rt_a, rt_b):
+        rt._group_surface().note_bot_presence(GROUP_KEY, False)
     assert _arbitrate(rt_b, "/play haza", "p1") == "handle"
     assert _arbitrate(rt_a, "/play haza", "p1") == "defer"
 
 
-def test_arbitration_unknown_group_handles(split_whatsapp):
-    """A group the surface never saw is not a deferral: no bot
-    copy is expected there, so the command is handled at once."""
+def test_arbitration_unknown_group_defers(split_whatsapp):
+    """A group the surface never saw has UNPROVEN bot standing:
+    the bot may be in the room and its copy may be coming, so
+    the command defers and watches (fc4a7a83 — racing the claim
+    is how the userbot answered bot-owned groups). The sweep
+    fails over if no answer comes, so a bot-less group still
+    gets its answer; the fresh-game e2e below pins that
+    failover landing exactly once."""
     (_rt_a, _ad_a, _ctx_a), (rt_b, _ad_b, _ctx_b) = split_whatsapp
-    assert _arbitrate(rt_b, "/play haza", "p1") == "handle"
+    assert _arbitrate(rt_b, "/play haza", "p1") == "defer"
 
 
 # ── 3. the /game quit trap ────────────────────────────────────
@@ -729,8 +736,15 @@ def test_whatsapp_send_game_kind_derives_keyboard_and_journals():
         assert sent, calls
         payloads = [str(data) for row in (sent[0].get("buttons") or [])
                     for _label, data in row]
-        assert "game rematch" in payloads, payloads
+        # The generic Rematch/Next/Leaderboard strip is gone (it
+        # stamped meaningless rematches on non-settle game
+        # output): a no-game-live reply earns the game family's
+        # navigation — list, leaderboard, home. A settle's own
+        # rematch still derives from its text/actions.
+        assert "game list" in payloads, payloads
         assert "game leaderboard" in payloads, payloads
+        assert "menu" in payloads, payloads
+        assert "game rematch" not in payloads, payloads
         rows = _journal_rows(tmp.name)
         assert len(rows) == 1, rows
         row = rows[0]

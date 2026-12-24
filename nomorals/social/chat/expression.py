@@ -1988,6 +1988,11 @@ MEDIA_DELIVERED_KINDS: frozenset[str] = frozenset(
      "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
      "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
      "ffgirl", "removebg", "qr", "couplepp", "pp",
+     # the later media makers answer the same way — the edited
+     # photo / product shot / flyer IS the reply, "" on success;
+     # without these rows a successful send drew a false
+     # "produced no reply" bug line after the picture.
+     "imgedit", "productshot", "flyer",
      # the download family (presentation law, 2026-11-05): /play,
      # /download, /tiktok, /instagram, /spotify and /aio answer by
      # sending their own ONE ack message and editing it as the job

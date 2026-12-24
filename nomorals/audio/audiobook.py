@@ -297,15 +297,24 @@ def _default_tts_fn(text: str, voice_ref: str, *,
     try:
         if not voice_ref or not Path(voice_ref).exists():
             return None
-        from ..voice.longform import synthesize_long
+        from ..voice.longform import chunk_chars, synthesize_long
         from ..voice.tts import UniversalTTS
         tmp = tempfile.mkdtemp(prefix="audiobook-tts-")
         tts = UniversalTTS(backend="auto", voices_dir=tmp, audience="private")
         voice_name = "audiobook-narrator"
         tts.voices.upload_voice(voice_name, voice_ref, language=lang or "en")
         out_path = os.path.join(tmp, "chapter-longform.wav")
+        # A chapter is long-form by definition: opt into the
+        # 600/1200 sentence-chunk pair (the bare longform default
+        # is unlimited-one-chunk, which would hand the whole
+        # chapter to one backend call and let one degenerate
+        # sentence poison it). The NM_VOICE_LONGFORM_* env, when
+        # set — explicit 0 included — still wins.
+        target_chars, max_chars = chunk_chars(600, 1200)
         res = synthesize_long(text, tts, voice_name=voice_name,
-                              mood="neutral", out_path=out_path)
+                              mood="neutral", out_path=out_path,
+                              target_chars=target_chars,
+                              max_chars=max_chars)
         if not res.get("ok"):
             return None
         failed = res.get("failed_chunks") or []

@@ -936,6 +936,22 @@ def _archiveorg_answered_empty(src) -> bool:
     return isinstance(docs, list) and docs == []
 
 
+def test_8_archiveorg_film_search_parses_docs():
+    """Hermetic: the advancedsearch JSON shape parses into real
+    candidates (the live check below is not the only coverage)."""
+    from nomorals.media.film_sources import ArchiveOrgFilmSource
+
+    src = ArchiveOrgFilmSource()
+    src._get = lambda url, timeout=0: json.dumps({"response": {
+        "docs": [{"identifier": "avatar-2009", "title": "Avatar",
+                  "year": "2009", "description": "a film"},
+                 {"identifier": "", "title": "no id"}]}})
+    results = src.search("Avatar", limit=3)
+    assert len(results) == 1
+    assert results[0].title == "Avatar"
+    assert results[0].url == "https://archive.org/details/avatar-2009"
+
+
 def test_8_archiveorg_film_search_live():
     """Live check: skip (not fail) when the network is unavailable
     or the live service answers empty under load."""
@@ -946,6 +962,17 @@ def test_8_archiveorg_film_search_live():
         results = src.search("Avatar", limit=3)
     except Exception as exc:  # noqa: BLE001 - offline env
         pytest.skip(f"no network for live film check: {exc}")
+    if not results and (
+            getattr(src, "_last_status", None) in (None, 0)
+            or (getattr(src, "_last_status", 0) or 0) >= 400):
+        # Transport failure (status 0: DNS/SSL/proxy — the isolated
+        # campaign shape) or an HTTP error: the service never
+        # answered, so this proves nothing about the code. Skip,
+        # do not pass, do not fail — the parse pin above is the
+        # hermetic coverage.
+        pytest.skip("archive.org unreachable: "
+                    f"status={src._last_status} "
+                    f"error={src._last_error!r}")
     if not results and _archiveorg_answered_empty(src):
         # archive.org answered HTTP 200 with valid JSON and zero
         # docs — its transient empty answer under batch/concurrent

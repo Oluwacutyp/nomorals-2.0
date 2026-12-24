@@ -191,7 +191,9 @@ def install_soundfont(*, dest_dir: str = "",
 
     Returns the installed path.  Raises on download/verification failure.
     """
-    from urllib.request import urlretrieve
+    import ssl
+    import urllib.error
+    import urllib.request
 
     target_dir = Path(dest_dir).expanduser() if dest_dir else (
         nm_path("soundfonts"))
@@ -203,14 +205,44 @@ def install_soundfont(*, dest_dir: str = "",
         _log.warning("existing soundfont failed checksum — re-downloading")
         target.unlink()
 
-    def _hook(blocks: int, block_size: int, total: int) -> None:
-        if progress is not None and total > 0:
-            done = min(total, blocks * block_size)
-            progress(f"{done / 1048576:.1f} / {total / 1048576:.1f} MB")
+    tmp = target.with_name(target.name + ".download")
 
-    tmp = target.with_suffix(".sf2.download")
+    def _download(context: Any = None) -> None:
+        req = urllib.request.Request(
+            SOUNDFONT["url"],
+            headers={"User-Agent": "nomorals-soundfont-install"})
+        with urllib.request.urlopen(
+                req, timeout=120, context=context) as resp, \
+                open(tmp, "wb") as fh:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                done += len(chunk)
+                if progress is not None and total > 0:
+                    progress(f"{done / 1048576:.1f} / "
+                             f"{total / 1048576:.1f} MB")
+
     try:
-        urlretrieve(SOUNDFONT["url"], str(tmp), reporthook=_hook)
+        _download()
+    except (ssl.SSLError, urllib.error.URLError) as exc:
+        # A bare box (isolated HOME, termux, a venv whose OpenSSL
+        # points at a missing CA file) fails verification before
+        # any bytes move. Retry once against certifi's bundle when
+        # it is provisioned — same URL, same checksum gate below;
+        # a genuine network failure still raises honestly.
+        tmp.unlink(missing_ok=True)
+        try:
+            import certifi
+            _download(ssl.create_default_context(
+                cafile=certifi.where()))
+        except Exception:  # noqa: BLE001 - report the first failure
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"soundfont download failed: {exc}") from exc
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"soundfont download failed: {exc}") from exc

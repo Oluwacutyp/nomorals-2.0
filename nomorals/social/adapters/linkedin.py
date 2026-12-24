@@ -64,6 +64,16 @@ def wired_connector_builder() -> Callable[[], Any] | None:
     return _BUILDER
 
 
+#: Sentinel for "no builder argument given": distinct from an
+#: explicit ``connector_builder=None``, which is a statement —
+#: this adapter is deliberately unwired and must refuse in words
+#: even when a process-wide builder is installed. Without the
+#: distinction, explicit-None silently fell through to whatever
+#: global an earlier composition root had wired (order-dependent
+#: vault opens in tests and embedded processes alike).
+_UNSET: Any = object()
+
+
 class LinkedInAdapter(PlatformAdapter):
     """Posts text to LinkedIn through the native connector."""
 
@@ -74,14 +84,16 @@ class LinkedInAdapter(PlatformAdapter):
 
     def __init__(
         self,
-        connector_builder: Callable[[], Any] | None = None,
+        connector_builder: Callable[[], Any] | None = _UNSET,
     ) -> None:
-        # An explicit builder wins (tests, embedding); otherwise the
-        # composition-root builder installed at startup is used.
+        # An explicit builder wins (tests, embedding); explicit
+        # None means deliberately unwired; only the omitted
+        # argument falls back to the composition-root builder
+        # installed at startup.
         self._builder = connector_builder
 
     def _connector(self) -> Any | None:
-        builder = self._builder or _BUILDER
+        builder = _BUILDER if self._builder is _UNSET else self._builder
         if builder is None:
             return None
         return builder()

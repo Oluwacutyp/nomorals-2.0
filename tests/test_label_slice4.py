@@ -107,6 +107,73 @@ def _ctx(tmp_path):
         settings=SimpleNamespace(workspace_dir=str(tmp_path)))
 
 
+# ── optional-stack probes (hermetic treatment, label_slice3 law) ────
+# The DiffSinger bank + onnxruntime and the fluidsynth binary +
+# soundfont are PROVISIONED extras, absent under an isolated HOME.
+# Tests probe honestly: where the stack is present they assert the
+# real rung; where it is not they assert the honest fallback /
+# refusal the product actually ships (DSP harmony, provision named,
+# status truthful) — never a skip dressed as a pass, never a fake
+# claim that the real rung ran.
+
+def _fluidsynth_stack() -> bool:
+    st = soundfont_status()
+    return bool(st["installed"] and st["binary"])
+
+
+def _diffsinger_stack() -> bool:
+    import importlib.util
+    if importlib.util.find_spec("onnxruntime") is None:
+        return False
+    return bool(resolve_label_voice("")["bank"])
+
+
+def _fake_svs(tmp_path):
+    """A hermetic SVS root carrying one bank dir (dsconfig.yaml)."""
+    svs = tmp_path / "svs"
+    bank = svs / "TIGER"
+    bank.mkdir(parents=True)
+    (bank / "dsconfig.yaml").write_text("sample_rate: 44100\n")
+    return str(svs)
+
+
+def _fake_vocal_fn(notes, tone, steps=20):
+    """Hermetic vocal double (test_music_label precedent): pitched
+    harmonic bursts per note, articulation gaps, SP rests silent.
+    Renders the draft's actual notes so listen-back can judge it;
+    never claims to be a DiffSinger bank."""
+    import math
+    import tempfile
+    sr = SR
+    samples = array("h")
+    for note in notes:
+        n = max(1, int(float(note.duration_s) * sr))
+        if str(getattr(note, "lyric", "")) == "SP" or not note.dynamics:
+            samples.extend([0] * n)
+            continue
+        freq = 440.0 * (2.0 ** ((int(note.midi) - 69) / 12.0))
+        gain = 0.95 * max(0.35, min(1.0, float(note.dynamics)))
+        sung = max(1, int(n * 0.65))
+        for i in range(sung):
+            env = min(1.0, i / (0.02 * sr)) * min(
+                1.0, (n - i) / (0.05 * sr))
+            t = i / sr
+            val = (math.sin(2 * math.pi * freq * t)
+                   + 0.4 * math.sin(4 * math.pi * freq * t)
+                   + 0.15 * math.sin(6 * math.pi * freq * t)) / 1.55
+            samples.append(int(gain * 32767 * env * val))
+        samples.extend([0] * (n - sung))
+    fd, path = tempfile.mkstemp(prefix="label-vocal-double-",
+                                suffix=".wav")
+    os.close(fd)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(samples.tobytes())
+    return {"path": path, "sample_rate": sr}
+
+
 # ── the blend plan ──────────────────────────────────────────────────
 
 def test_blend_plan_places_riser_fill_loop():
@@ -355,10 +422,17 @@ def _char(name, rvc_model="", voice_name=""):
                            voice_name=voice_name)
 
 
-def test_resolve_voice_default_bank():
-    res = resolve_label_voice("")
+def test_resolve_voice_default_bank(tmp_path):
+    # Hermetic: a bank root carrying a bank resolves it as default.
+    res = resolve_label_voice("", svs_dir=_fake_svs(tmp_path))
     assert res["ok"] and res["source"] == "default"
-    assert res["bank"] and not res["rvc_model"]
+    assert res["bank"] == "TIGER" and not res["rvc_model"]
+    # The real root, probed honestly: a provisioned box names its
+    # bank; a bare box resolves ok with bank "" (the sing stage
+    # then refuses naming the provision — never a silent fake).
+    real = resolve_label_voice("")
+    assert real["ok"] and real["source"] == "default"
+    assert isinstance(real["bank"], str) and not real["rvc_model"]
 
 
 def test_resolve_voice_unknown_refuses_with_names():
@@ -404,7 +478,8 @@ def test_resolve_voice_character_with_installed_model(tmp_path):
     store = _FakeStore([_char("Ana", rvc_model="ana-v1",
                               voice_name="ana-tts")])
     res = resolve_label_voice("Ana", character_store=store,
-                              models_dir=str(models))
+                              models_dir=str(models),
+                              svs_dir=_fake_svs(tmp_path))
     assert res["ok"] and res["source"] == "character"
     assert res["character"] == "Ana"
     assert res["rvc_model"] == "ana-v1"
@@ -438,20 +513,44 @@ def test_rvc_status_shape():
 def test_soundfont_status_reports_real():
     st = soundfont_status()
     assert set(st) >= {"installed", "binary", "path", "name", "source"}
-    # slice 4 provisioned the GeneralUser soundfont on this box.
-    assert st["installed"] is True, st
-    assert st["binary"] is True, st
-    assert st["name"] == "GeneralUser-GS.sf2"
-    assert st["path"] == find_soundfont()
-    assert st["path"] and os.path.getsize(st["path"]) > 30_000_000
+    if _fluidsynth_stack():
+        # provisioned box: the GeneralUser soundfont, real bytes.
+        assert st["installed"] is True, st
+        assert st["binary"] is True, st
+        assert st["name"] == "GeneralUser-GS.sf2"
+        assert st["path"] == find_soundfont()
+        assert st["path"] and os.path.getsize(st["path"]) > 30_000_000
+    else:
+        # bare box (isolated HOME): status says so honestly and
+        # names the way in — it never claims a rung it cannot run.
+        assert st["installed"] is bool(find_soundfont()), st
+        assert st["path"] == find_soundfont()
+        assert st["offer"]["install_command"] == \
+            "nm music soundfont install"
+        assert st["offer"]["url"].startswith("https://")
 
 
-def test_install_soundfont_idempotent():
-    # already installed + checksum matches: returns the path without
-    # re-downloading (no network on a re-run).
-    path = install_soundfont()
-    assert path == find_soundfont()
+def test_install_soundfont_idempotent(tmp_path):
+    if find_soundfont().endswith("GeneralUser-GS.sf2"):
+        # already installed + checksum matches: returns the path
+        # without re-downloading (no network on a re-run).
+        path = install_soundfont()
+        assert path == find_soundfont()
+        assert os.path.getsize(path) > 30_000_000
+        return
+    # Bare box: install into a hermetic dest. With network it
+    # provisions for real (checksum-gated, then idempotent);
+    # without, it refuses honestly and leaves no partial file.
+    dest = tmp_path / "soundfonts"
+    try:
+        path = install_soundfont(dest_dir=str(dest))
+    except RuntimeError as exc:
+        assert "download failed" in str(exc), exc
+        assert not (dest / "GeneralUser-GS.sf2").exists()
+        assert not list(dest.glob("*.download"))
+        return
     assert os.path.getsize(path) > 30_000_000
+    assert install_soundfont(dest_dir=str(dest)) == path
 
 
 # ── the label path: voice + blend ───────────────────────────────────
@@ -561,9 +660,15 @@ def test_run_label_flagship_blend_and_fluidsynth(tmp_path):
     (section_lift, then groove) — both failures are on the record
     in the prove's DESIGN.md; the test asserts the pass because
     the fixes are what this slice shipped."""
+    # Probe the optional stacks: provisioned box = real bank +
+    # fluidsynth harmony; bare box = injected vocal double (named
+    # as a double in the manifest) + DSP harmony. Either way the
+    # blend/session/listen-back assertions below run for real.
+    real_vocal = _diffsinger_stack()
     res = run_label("lagos nights", style="afrobeats", ctx=_ctx(tmp_path),
                     workdir=tmp_path / "out", steps=20,
                     draft_fn=_fake_draft_full, judge_fn=judge_draft,
+                    vocal_fn=None if real_vocal else _fake_vocal_fn,
                     tone_fn=lambda d, *, context=None, explicit_tone="":
                         decide_tone(d, context=None,
                                     explicit_tone=explicit_tone),
@@ -579,14 +684,28 @@ def test_run_label_flagship_blend_and_fluidsynth(tmp_path):
     assert len(blend["clips"]) == 3
     for c in blend["clips"]:
         assert c["ok"] and c["peak"] > 0.05
-    # the harmony: the fluidsynth rung ran — real instruments.
-    assert manifest["beat"]["engine"] == "fluidsynth", manifest["beat"]
-    assert "real instruments" in manifest["realness"]
-    assert manifest["soundfont"]["installed"] is True
-    assert manifest["soundfont"]["name"] == "GeneralUser-GS.sf2"
-    # the voice: the default bank sang (no voice requested).
+    if _fluidsynth_stack():
+        # the harmony: the fluidsynth rung ran — real instruments.
+        assert manifest["beat"]["engine"] == "fluidsynth", \
+            manifest["beat"]
+        assert "real instruments" in manifest["realness"]
+        assert manifest["soundfont"]["installed"] is True
+        assert manifest["soundfont"]["name"] == "GeneralUser-GS.sf2"
+    else:
+        # bare box: DSP harmony, and the manifest says so plainly.
+        assert manifest["beat"]["engine"] == "dsp", manifest["beat"]
+        assert "DSP harmony" in manifest["realness"]
+    # the voice: the default bank sang (no voice requested) — or,
+    # on a bare box, the double sang and is named as one.
     assert manifest["voice"]["source"] == "default"
-    assert manifest["voice"]["bank"]
+    vocal_stage = [s for s in manifest["stages"]
+                   if s["name"] == "vocal"][0]
+    if real_vocal:
+        assert manifest["voice"]["bank"]
+        assert vocal_stage["status"] == "real"
+    else:
+        assert vocal_stage["status"] == "double"
+        assert "test double" in vocal_stage["detail"]
     # the session is v2 and carries the clips.
     session_path = manifest["mix"].get("session_path", "")
     assert session_path and os.path.exists(session_path)
@@ -615,10 +734,22 @@ def test_produce_beat_uses_fluidsynth(tmp_path):
     draft = _SD.from_dict(_FULL_DRAFT)
     spec = _spec_from_draft(draft, style="afrobeats", key="A minor")
     res = _produce_beat(_ctx(tmp_path), spec, 7,
-                        workdir="music-label/soundfont-check/beat")
+                        workdir=str(tmp_path / "soundfont-check"))
     assert res["ok"], res.get("reason")
-    assert res["engine"] == "fluidsynth", res
-    assert "fluidsynth" in str(res.get("engine_detail", "")).lower()
+    if _fluidsynth_stack():
+        assert res["engine"] == "fluidsynth", res
+        assert "fluidsynth" in str(
+            res.get("engine_detail", "")).lower()
+    else:
+        # bare box: DSP harmony, named as such; forcing the
+        # fluidsynth rung refuses honestly instead of faking it.
+        assert res["engine"] == "dsp", res
+        assert "dsp" in str(res.get("engine_detail", "")).lower()
+        forced = _produce_beat(_ctx(tmp_path), spec, 7,
+                               workdir=str(tmp_path / "forced"),
+                               engine="fluidsynth")
+        assert not forced["ok"], forced
+        assert "fluidsynth" in str(forced.get("reason", "")).lower()
     chords = (res.get("stems", {}) or {}).get("chords", "")
     assert chords and os.path.exists(chords)
     data, _ = _read_mono(chords)
@@ -640,10 +771,28 @@ def test_fluidsynth_harmony_level_matches_dsp(tmp_path):
     d["tempo"] = 102
     draft = _SD.from_dict(d)
     spec = _spec_from_draft(draft, style="afrobeats", key="A minor")
+    if not _fluidsynth_stack():
+        # bare box: the DSP harmony level is the reference the
+        # soundfont rung is matched TO — pin it sane, and pin the
+        # forced rung refusing instead of rendering DSP in disguise.
+        res = BeatProducer(_ctx(tmp_path)).produce(
+            spec, seed=7, workdir=str(tmp_path / "level-dsp"),
+            engine="dsp")
+        assert res["ok"], res.get("reason")
+        chords = (res.get("stems", {}) or {}).get("chords", "")
+        data, _ = _read_mono(chords)
+        assert 0.005 < _rms(data) < 0.1, _rms(data)
+        forced = BeatProducer(_ctx(tmp_path)).produce(
+            spec, seed=7, workdir=str(tmp_path / "level-forced"),
+            engine="fluidsynth")
+        assert not forced["ok"], forced
+        assert "fluidsynth" in str(forced.get("reason", "")).lower()
+        return
     levels = {}
     for engine in ("dsp", "fluidsynth"):
         res = BeatProducer(_ctx(tmp_path)).produce(
-            spec, seed=7, workdir=f"level-{engine}", engine=engine)
+            spec, seed=7, workdir=str(tmp_path / f"level-{engine}"),
+            engine=engine)
         assert res["ok"], res.get("reason")
         chords = (res.get("stems", {}) or {}).get("chords", "")
         data, _ = _read_mono(chords)
@@ -667,8 +816,20 @@ def test_fluidsynth_harmony_covers_the_whole_song(tmp_path):
     spec = _spec_from_draft(draft, style="afrobeats", key="A minor")
     plan = BeatProducer(_ctx(tmp_path)).plan(spec, seed=7)
     wd = str(tmp_path / "harmony")
-    path = _fluidsynth_harmony(plan, wd, _ctx(tmp_path))
-    assert path and os.path.exists(path), path
+    if not _fluidsynth_stack():
+        # bare box: the fluidsynth rung honestly returns None and
+        # the DSP harmony stem carries the same coverage contract
+        # (whole song, chorus motif, outro present).
+        assert _fluidsynth_harmony(plan, wd, _ctx(tmp_path)) is None
+        res = BeatProducer(_ctx(tmp_path)).produce(
+            spec, seed=7, workdir=str(tmp_path / "coverage-dsp"),
+            engine="dsp")
+        assert res["ok"], res.get("reason")
+        path = (res.get("stems", {}) or {}).get("chords", "")
+        assert path and os.path.exists(path), path
+    else:
+        path = _fluidsynth_harmony(plan, wd, _ctx(tmp_path))
+        assert path and os.path.exists(path), path
     data, sr = _read_mono(path)
     assert len(data) / sr > 35, f"harmony only {len(data)/sr:.1f}s"
     bar = 240.0 / 124.0
@@ -713,7 +874,42 @@ def test_rvc_wiring_converts_through_sing(tmp_path, monkeypatch):
     draft = _SD.from_dict(_FULL_DRAFT)
     from nomorals.tools.music import _notes_for_draft
     notes = _notes_for_draft(draft)
-    backend = DiffSingerBackend(voicebank="TIGER", steps=8)
+    if _diffsinger_stack():
+        backend = DiffSingerBackend(voicebank="TIGER", steps=8)
+    else:
+        # Bare box: no bank/onnxruntime. Build the backend without
+        # __init__ (label_slice3 law) with exactly the state sing()
+        # reads and fake ONNX sessions — the wiring under test is
+        # sing() → list_models → convert → converted path, which
+        # runs for real; only the acoustic/vocoder inference is a
+        # stand-in, like the converter already was.
+        backend = DiffSingerBackend.__new__(DiffSingerBackend)
+        backend.voicebank = "TIGER"
+        backend.sample_rate = SR
+        backend.hop_size = 512
+        backend.steps = 8
+        backend._spk_embed = None
+        backend._files = {
+            "table": ["sp", "ah", "aa", "l", "la", "n", "ng", "m",
+                      "k", "t", "s", "r", "iy", "eh", "ow", "uw"],
+            "max_depth": 100}
+
+        class _FakeAcoustic:
+            def run(self, _out, inputs):
+                frames = int(inputs["durations"].sum())
+                return [np.zeros((1, frames, 80), dtype=np.float32)]
+
+        class _FakeVocoder:
+            def run(self, _out, inputs):
+                frames = int(inputs["mel"].shape[1])
+                t = np.arange(frames * 512) / SR
+                return [(0.3 * np.sin(2 * np.pi * 220 * t)).astype(
+                    np.float32)]
+
+        backend._sessions = {"acoustic": _FakeAcoustic(),
+                             "vocoder": _FakeVocoder()}
+        backend._load_sessions = lambda: backend._sessions
     res = backend.sing(notes, rvc_model="ana-v1")
     assert res["ok"]
+    assert res["rvc_applied"] is True, res
     assert res["path"].endswith("converted.wav"), res["path"]

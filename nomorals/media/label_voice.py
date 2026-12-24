@@ -124,7 +124,7 @@ def resolve_label_voice(requested: str = "", *,
     """
     from ..media.tone import pick_voicebank
     req = (requested or "").strip()
-    default_bank = pick_voicebank(svs_dir) if svs_dir else pick_voicebank()
+    default_bank = pick_voicebank(svs_dir=svs_dir)
     if not req:
         return {"ok": True, "bank": default_bank, "rvc_model": "",
                 "character": "", "character_voice_name": "",

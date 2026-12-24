@@ -883,6 +883,12 @@ def _produce_beat(ctx: Any, spec: Any, seed: int, workdir: str,
     if res.get("ok"):
         return res
     beat_reason = str(res.get("reason", "beat producer failed"))
+    if engine == "fluidsynth":
+        # Forced rung: harmony MUST come from the soundfont. The
+        # producer already refused honestly (no binary/soundfont);
+        # falling back to the synth bed would ship a track that
+        # claims the rung it never ran.
+        return {"ok": False, "reason": beat_reason}
     if engine == "ace-step":
         # the neural rung could not run here — the DSP producer is
         # the next rung, not the old synth bed.
@@ -1454,7 +1460,9 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             # for this track, and where to get them when they were
             # not.
             "soundfont": soundfont_status(),
-            "models_used": ([tone.voice or "default DiffSinger bank"]
+            "models_used": ((["injected vocal renderer (test double)"]
+                             if vocal_fn is not None else
+                             [tone.voice or "default DiffSinger bank"])
                             + ([f"rvc:{tone.rvc_model}"]
                                if getattr(tone, "rvc_model", "") else [])
                             + [f"beat-producer-{beat_info.get('engine', '?')}",

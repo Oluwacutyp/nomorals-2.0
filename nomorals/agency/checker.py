@@ -341,18 +341,19 @@ class Checker:
         if not ingested:
             return CheckResult(False, reason="maker-checker: wisdom claim "
                                              "carries no ingested items")
-        if db is None:
-            return CheckResult(False, reason="maker-checker: no DB to "
-                                             "verify wisdom ingest against")
         # Independent record: the ingest pipeline marks queue rows 'done'.
         # Queue-derived slugs ("q-<sha256(url)[:10]>") are reversible by
         # scanning the table — a fabricated slug has no done row.
+        # Manifest slugs verify against the organ's pending re-read
+        # below, so a missing DB only blocks queue slugs.
         import hashlib
-        try:
-            rows = db.query(
-                "SELECT url, status FROM wisdom_ingest_queue") or []
-        except Exception:  # noqa: BLE001 - missing table = no record
-            rows = []
+        rows = []
+        if db is not None:
+            try:
+                rows = db.query(
+                    "SELECT url, status FROM wisdom_ingest_queue") or []
+            except Exception:  # noqa: BLE001 - missing table = no record
+                rows = []
         done = set()
         for r in rows:
             if (r.get("status") or "") == "done" and r.get("url"):
@@ -369,14 +370,42 @@ class Checker:
                         checks=checks)
                 checks.append(f"wisdom: queue ingest {slug} completed")
             else:
-                # Manifest slug: NO independent record exists. The organ
-                # signal alone is unverified — it must not pass as
-                # verified (unverified is never verified).
-                return CheckResult(
-                    False, reason=f"maker-checker: wisdom manifest slug "
-                                  f"{slug} has no independent record "
-                                  "(organ signal only, unverified)",
-                    checks=checks)
+                # Manifest slug: the independent record is the
+                # organ's pending manifest re-read — the slug must
+                # no longer be pending (its entry carries
+                # ingested_at now), the same shape as research's
+                # open_gaps re-read. Rejecting every manifest slug
+                # outright (the old code) made the per-trigger
+                # handler uncompletable: the organ ingested, the
+                # checker refused, the trigger blocked forever.
+                organ = adapters.get("wisdom")
+                pending_fn = getattr(organ, "_pending_manifest", None)
+                if not callable(pending_fn):
+                    return CheckResult(
+                        False, reason=f"maker-checker: wisdom manifest "
+                                      f"slug {slug} has no independent "
+                                      "record (no organ pending "
+                                      "re-read available)",
+                        checks=checks)
+                try:
+                    pending = pending_fn() or []
+                except Exception as exc:  # noqa: BLE001
+                    return CheckResult(
+                        False, reason="maker-checker: wisdom pending "
+                                      f"re-read failed: {exc}",
+                        checks=checks)
+                pending_slugs = {
+                    str(e.get("slug", "") if isinstance(e, dict)
+                        else getattr(e, "slug", ""))
+                    for e in pending}
+                if slug in pending_slugs:
+                    return CheckResult(
+                        False, reason=f"maker-checker: wisdom slug "
+                                      f"{slug} still pending on "
+                                      "organ re-read",
+                        checks=checks)
+                checks.append(
+                    f"wisdom: manifest slug {slug} no longer pending")
         return CheckResult(True, checks=checks)
 
     def _check_impossible(self, claimed, adapters, db):

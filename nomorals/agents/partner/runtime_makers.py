@@ -156,6 +156,18 @@ class RuntimeMakersMixin:
         everything else is text — or one honest line."""
         kind = str(kind or "").strip().lower()
         tail = str(tail or "").strip()
+        # The later media makers ride this same door (one maker
+        # dispatch surface, MAKER_COMMANDS whole); each carries
+        # its own gate — imgedit/productshot the §33 group gate,
+        # flyer the owner-only check — so they dispatch before
+        # the shared gate below, exactly as their old separate
+        # runtime branches behaved.
+        if kind == "imgedit":
+            return self._control_imgedit(tail, message)
+        if kind == "productshot":
+            return self._control_productshot(tail, message)
+        if kind == "flyer":
+            return self._control_flyer(tail, message)
         if message is not None and not self._group_gate(message, kind):
             return ("this room isn't claimed for my bot systems "
                     "(§33) — my makers only run where my bot "

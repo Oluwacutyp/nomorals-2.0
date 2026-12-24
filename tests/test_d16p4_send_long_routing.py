@@ -124,7 +124,13 @@ class TestSeam:
         # ONE introduction — no chunk dump
         assert len(gw.sent) == 1 and gw.files == []
         intro = gw.sent[0][0]
-        assert "nothing is cut" in intro
+        # Owner order 2026-12-07: no system preamble ("…the full
+        # text preserved — nothing is cut") — the intro opens with
+        # the content itself; completeness is proven by paging to
+        # the end below, not by a claim line.
+        assert "nothing is cut" not in intro
+        assert "reading copy below" not in intro
+        assert "Weekly research digest" in intro.split("\n\n")[1]
         # the intro's own controls page through the whole document,
         # driven through the real dispatch (the shipped callback
         # path: a tap re-enters as the /read command)

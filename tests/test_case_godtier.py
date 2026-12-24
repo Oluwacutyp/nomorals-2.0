@@ -241,22 +241,30 @@ class InvestigationGameTests(unittest.TestCase):
 class PoolTests(unittest.TestCase):
     def test_wyrr_pool_is_large(self):
         self.assertGreaterEqual(len(WYRR_PAIRS), 60)
+        self.assertEqual(len(set(WYRR_PAIRS)), len(WYRR_PAIRS))
         for a, b in WYRR_PAIRS:
             self.assertTrue(a and b and a != b)
 
     def test_auction_pool_is_large(self):
         self.assertGreaterEqual(len(AUCTION_ITEMS), 36)
+        names = [name for name, _, _ in AUCTION_ITEMS]
+        self.assertEqual(len(set(names)), len(names))
         for name, low, high in AUCTION_ITEMS:
             self.assertTrue(name)
             self.assertLess(low, high)
 
     def test_spy_pool_is_large(self):
-        self.assertGreaterEqual(len(SPY_WORDS), 60)  # 61 after expansion
+        self.assertGreaterEqual(len(SPY_WORDS), 60)  # 69 after expansion
         words = [w for w, _ in SPY_WORDS]
+        # Unique WORDS; associations may repeat on purpose (the
+        # shared-association double-agent entries) — a repeated
+        # word ("ocean" twice) is pool drift, not a variant.
         self.assertEqual(len(set(words)), len(words))
 
     def test_trivia_pool_is_large(self):
         self.assertGreaterEqual(len(TRIVIA), 140)
+        questions = [q for q, _ in TRIVIA]
+        self.assertEqual(len(set(questions)), len(questions))
         for q, a in TRIVIA:
             self.assertTrue(q and a)
 

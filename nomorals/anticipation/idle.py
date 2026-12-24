@@ -139,11 +139,20 @@ def _cache_warm_work(engine: AnticipationEngine, budget: int,
 def anticipation_idle_schedule(
         engine: Optional[AnticipationEngine] = None, *,
         simulate_budget: int = 2000, foresight_budget: int = 40,
-        cache_budget: int = 240) -> list[IdleScheduleSpec]:
+        cache_budget: int = 240,
+        drill_wiring: Any = None,
+        include_drills: bool = True) -> list[IdleScheduleSpec]:
     """The labelled idle schedule for anticipation.  Intervals are
-    defaults for the integrator's scheduler, not timers started here."""
+    defaults for the integrator's scheduler, not timers started here.
+
+    Wave 61: the schedule includes the live drill tick — the
+    production caller that refreshes guard proofs against the real
+    guards (fake legs, profile-sized slices, proof persisted per
+    mechanism).  The partner runtime already drives this schedule
+    on the farm idle lane, so drills run off the hot path and the
+    owner lane never waits behind them."""
     engine = engine or AnticipationEngine()
-    return [
+    specs = [
         IdleScheduleSpec(
             "anticipation_simulate", "speculative",
             "idle:speculative:anticipation:simulate", 900,
@@ -165,6 +174,20 @@ def anticipation_idle_schedule(
             "warm pre-mortems for common actions",
             lambda: _cache_warm_work(engine, cache_budget)),
     ]
+    if include_drills:
+        def _drill_work() -> Iterator[dict[str, Any]]:
+            wiring = drill_wiring
+            if wiring is None:
+                from .drill_wiring import LiveDrillWiring
+                wiring = LiveDrillWiring(engine)
+            yield from wiring.tick_slices()
+        specs.append(IdleScheduleSpec(
+            "anticipation_drill_guards", "evals",
+            "idle:evals:anticipation:drill_guards", 3600,
+            "live guard drills: refresh proof against real guards "
+            "(fake legs, oldest/failed proof first)",
+            _drill_work))
+    return specs
 
 
 def run_idle_cycle(engine: Optional[AnticipationEngine] = None, *,

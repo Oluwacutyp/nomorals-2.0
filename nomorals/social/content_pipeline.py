@@ -59,9 +59,12 @@ _ENGAGEMENT_KEYS = (
 #: Default research budget for one weekly run (USD). Bounded, always.
 DEFAULT_RESEARCH_BUDGET_USD = 1.0
 
-#: The weekly run's default platform set (WS3 P3): the owner's REAL
-#: surfaces, LinkedIn first — the surfaces his accounts actually post
-#: to — replacing the old x-only default. Every production caller
+#: The weekly run's default platform set (WS3 P3, since expanded
+#: to every surface with a real adapter + tone profile —
+#: instagram/facebook/threads joined linkedin/x/telegram/
+#: whatsapp-status): the owner's REAL surfaces, LinkedIn first —
+#: the surfaces his accounts actually post to — replacing the old
+#: x-only default. Every production caller
 #: (the social tool, the weekly job) passes no platform set, so this
 #: tuple IS the production default. The fan-out queues one review
 #: draft per platform per text, each carrying that platform's own

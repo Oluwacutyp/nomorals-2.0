@@ -251,7 +251,10 @@ class MediaNotesTest(unittest.TestCase):
 
 class BrainGuardTest(unittest.TestCase):
     """_generate_and_persist: untranscribed + text-less voice note gets
-    ONE honest reply with NO model call; transcribed notes flow on."""
+    ONE honest reply with NO model call; transcribed notes flow on.
+    The reply shape is the declared tuple (parts, degraded,
+    degraded_note) its production callers unpack — pins read
+    ``parts``, never the tuple itself."""
 
     def _brain(self, tools: Any) -> Any:
         brain = PartnerBrain.__new__(PartnerBrain)
@@ -269,6 +272,8 @@ class BrainGuardTest(unittest.TestCase):
         brain.relationship = mock.Mock()
         brain._history = lambda *a, **k: []
         brain._persist_outbound = mock.Mock()
+        brain.mood = mock.Mock()
+        brain.mood.current.return_value.label = "calm"
         brain._note_reply = mock.Mock()
         brain._log_training_pair = mock.Mock()
         brain._maybe_curate = mock.Mock()
@@ -281,7 +286,8 @@ class BrainGuardTest(unittest.TestCase):
     def test_untranscribed_voice_note_never_reaches_model(self) -> None:
         brain = self._brain(_FailingTools("no STT backend installed"))
         msg = _msg(media=[_voice_media()])
-        parts = brain._generate_and_persist(msg, {"is_owner": False, "in_us": False})
+        parts, _degraded, _note = brain._generate_and_persist(
+            msg, {"is_owner": False, "in_us": False})
         joined = " ".join(parts)
         self.assertIn("couldn't transcribe that voice note", joined)
         self.assertIn("no STT backend", joined)
@@ -294,7 +300,8 @@ class BrainGuardTest(unittest.TestCase):
         brain = self._brain(_FailingTools("no STT backend installed"))
         msg = _msg(media=[MediaRef(path="/tmp/song.mp3", kind="audio",
                                    mime="audio/mpeg", name="song.mp3")])
-        parts = brain._generate_and_persist(msg, {"is_owner": False, "in_us": False})
+        parts, _degraded, _note = brain._generate_and_persist(
+            msg, {"is_owner": False, "in_us": False})
         self.assertIn("couldn't transcribe that audio file", " ".join(parts))
         brain.responder.respond_bounded.assert_not_called()
 
@@ -305,7 +312,8 @@ class BrainGuardTest(unittest.TestCase):
             parts=["heard: hello there"], model="test",
             degraded=False, degraded_note="")
         msg = _msg(media=[_voice_media()])
-        parts = brain._generate_and_persist(msg, {"is_owner": False, "in_us": False})
+        parts, _degraded, _note = brain._generate_and_persist(
+            msg, {"is_owner": False, "in_us": False})
         self.assertIn("heard: hello there", parts)
         brain.responder.respond_bounded.assert_called_once()
 
@@ -318,7 +326,8 @@ class BrainGuardTest(unittest.TestCase):
             parts=["got your text"], model="test",
             degraded=False, degraded_note="")
         msg = _msg(text="also see this", media=[_voice_media()])
-        parts = brain._generate_and_persist(msg, {"is_owner": False, "in_us": False})
+        parts, _degraded, _note = brain._generate_and_persist(
+            msg, {"is_owner": False, "in_us": False})
         self.assertIn("got your text", parts)
         media_notes = (brain.responder.respond_bounded.call_args.kwargs
                        .get("media_notes") or [])

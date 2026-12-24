@@ -117,7 +117,7 @@ monitor - Watches a URL or file and alerts you (with a short diff) when its cont
 immune - defensive immune system — thymus negative selection, innate scan, antibody memory, seven-rung revoke-only police, fever, drift, case files.
 impossible - Impossible Made Possible — always-on cross-domain conceive-and-solve: formulate, classify, prior art, TRIZ transfer, feasibility gate, falsifier, attempt.
 arena - three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the li...
-trial - plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.
+trial - plan / store / send trial-account signups you asked for (stored encrypted; as many accounts per service as you want — only your own /account config cap can refuse, labelled owner-configured); full auto signups (forms, CAPTCHA solver, temp email/SMS) wit...
 exec - Execution system: runs code in the sandbox with structured results (stdout, stderr, exit code, wall time, timeout flag, files written).
 db - inspect the database: tables, schema, counts, or a query (read-only SELECT, limit forced, max 5000 rows).
 remember - store something in her long-term memory.

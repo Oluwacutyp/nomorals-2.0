@@ -96,6 +96,14 @@ def test_api_healthy_json_and_non_json_200():
 # ---------------------------------------------------------------- 1549
 
 class VaultBoom:
+    """A sealed vault: EVERY read crashes, including the
+    multi-credential ``list_all`` the crash path now reads
+    first — a double with only ``get`` modelled a vault shape
+    production no longer has."""
+
+    def list_all(self, service=None):
+        raise RuntimeError("vault sealed")
+
     def get(self, service, username):
         raise RuntimeError("vault sealed")
 
@@ -153,3 +161,15 @@ def test_items_all_unreadable_refuses_instead_of_fake_empty_list():
     with pytest.raises(ConnectorError) as ei:
         conn._items()
     assert "no banks linked" in str(ei.value)
+
+
+def test_items_vault_list_crash_is_connector_error_not_fake_empty():
+    # Sibling of the _client_credential crash: list_all itself
+    # raising must surface as a named vault refusal, never a
+    # raw crash and never "no banks linked" over a sealed vault.
+    conn = PlaidConnector(_vault(), http=PHttp(Resp(200)))
+    conn.vault = VaultBoom()
+    with pytest.raises(ConnectorError) as ei:
+        conn._items()
+    assert "vault could not be read" in str(ei.value)
+    assert "no banks linked" not in str(ei.value)

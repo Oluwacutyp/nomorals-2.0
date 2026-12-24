@@ -33,6 +33,7 @@ _log = get_logger(__name__)
 
 __all__ = [
     "split_sentences",
+    "chunk_chars",
     "LongFormSynthesizer",
     "synthesize_long",
 ]
@@ -40,10 +41,16 @@ __all__ = [
 _SENT_RE = re.compile(r"(?<=[.!?…])\s+(?=[A-Z0-9\"“\(\[])")
 
 # Chunk sizing is configurable, never a hard cap: 0 = unlimited (the
-# default — the whole text is one chunk, nothing is split or dropped).
-# Set NM_VOICE_LONGFORM_TARGET_CHARS / NM_VOICE_LONGFORM_MAX_CHARS to
-# chunk for autoregressive backends that wander on long inputs
-# (LACI: degradation past ~500 words; 600/1200 is a sane opt-in pair).
+# bare default — the whole text is one chunk, nothing is split or
+# dropped). Set NM_VOICE_LONGFORM_TARGET_CHARS /
+# NM_VOICE_LONGFORM_MAX_CHARS to chunk for autoregressive backends
+# that wander on long inputs (LACI: degradation past ~500 words;
+# 600/1200 is a sane pair). Callers whose contract IS chunked
+# long-form rendering (the audiobook chapter path, speak_long)
+# opt into that pair through chunk_chars() — the env, when set
+# (including an explicit 0), always wins over their default, so
+# the caps law holds and no chapter silently renders as one
+# backend-wandering mega-chunk either.
 def _env_chars(name: str) -> int:
     try:
         return max(0, int(os.environ.get(name, "") or 0))
@@ -57,6 +64,23 @@ def _target_chars() -> int:
 
 def _max_chars() -> int:
     return _env_chars("NM_VOICE_LONGFORM_MAX_CHARS")
+
+
+def chunk_chars(default_target: int = 600,
+                default_max: int = 1200) -> tuple[int, int]:
+    """(target, max) chunk sizing for a caller that needs chunking.
+
+    The ``NM_VOICE_LONGFORM_*_CHARS`` env wins whenever it is set
+    at all — an explicit ``0`` is the owner choosing one chunk —
+    and the caller's quality defaults apply only when the env is
+    silent."""
+    target = (_env_chars("NM_VOICE_LONGFORM_TARGET_CHARS")
+              if "NM_VOICE_LONGFORM_TARGET_CHARS" in os.environ
+              else max(0, int(default_target)))
+    max_c = (_env_chars("NM_VOICE_LONGFORM_MAX_CHARS")
+             if "NM_VOICE_LONGFORM_MAX_CHARS" in os.environ
+             else max(0, int(default_max)))
+    return target, max_c
 
 
 def split_sentences(text: str, *, max_chars: int | None = None,
@@ -155,10 +179,17 @@ class LongFormSynthesizer:
     """Stateful long-form renderer over a UniversalTTS."""
 
     def __init__(self, tts: Any, voice_name: str = "",
-                 mood: str = "neutral") -> None:
+                 mood: str = "neutral", *,
+                 target_chars: int | None = None,
+                 max_chars: int | None = None) -> None:
         self.tts = tts
         self.voice_name = voice_name
         self.mood = mood
+        # None = the env-or-unlimited caps default; an explicit
+        # sizing (chunk_chars() at the caller) is how a surface
+        # whose contract is chunked rendering opts in.
+        self.target_chars = target_chars
+        self.max_chars = max_chars
         # Rolling prosody context (seeded neutral, adapted per chunk)
         self._rate_hint = 1.0
         self._energy_hint = 1.0
@@ -189,7 +220,9 @@ class LongFormSynthesizer:
         index (from a previous run's ``chapters``). Returns chapters:
         ``[{"index", "text", "start_s", "end_s", "failed"}]``.
         """
-        chunks = split_sentences(text)
+        chunks = split_sentences(
+            text, max_chars=self.max_chars,
+            target_chars=self.target_chars)
         if not chunks:
             raise ValueError("nothing to synthesize")
         resume_from = max(0, min(resume_from, len(chunks) - 1))
@@ -259,7 +292,11 @@ class LongFormSynthesizer:
 def synthesize_long(text: str, tts: Any, voice_name: str = "",
                     mood: str = "neutral",
                     out_path: str = "",
-                    progress_cb: Any = None) -> dict[str, Any]:
+                    progress_cb: Any = None, *,
+                    target_chars: int | None = None,
+                    max_chars: int | None = None) -> dict[str, Any]:
     """One-call long-form synthesis."""
-    return LongFormSynthesizer(tts, voice_name, mood).synthesize(
+    return LongFormSynthesizer(
+        tts, voice_name, mood, target_chars=target_chars,
+        max_chars=max_chars).synthesize(
         text, out_path, progress_cb=progress_cb)

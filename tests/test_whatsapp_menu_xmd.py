@@ -37,7 +37,10 @@ from nomorals.social.chat.platform_limits import for_platform
 from nomorals.social.chat.style import small_caps
 from nomorals.version import __version__
 
-_CMD_LINE = re.compile(r"^┃ ✫✧│ (/[a-z0-9_]+)", re.M)
+# Hyphenated kinds (/grill-me, /map-route, /arena-research) are
+# real registry commands: the token capture must take the whole
+# typable string, not truncate at the hyphen into a phantom kind.
+_CMD_LINE = re.compile(r"^┃ ✫✧│ (/[a-z0-9_-]+)", re.M)
 _HEADER_TOTAL = re.compile(r"ᴛᴏᴛᴀʟ ᴄᴏᴍᴍᴀɴᴅs: (\d+)")
 
 

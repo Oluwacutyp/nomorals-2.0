@@ -135,18 +135,25 @@ class MakerError(Exception):
     dressed as a result."""
 
 
-#: Every wave-E kind, in registry order.  Naming (recorded):
-#: /quote is wave D's text-quote command and was NOT taken;
-#: the card maker is /qcard.  The FEI census skins are
-#: separate kinds over the one maker (the /tl alias
+#: Every maker kind, in registry order — the wave-E set plus
+#: the later media makers (/imgedit, /productshot, /flyer),
+#: which dispatch through the same ``_control_makers`` door
+#: and sit in the same list group; a maker that is only in
+#: some of the tables is drift, not a department.  Naming
+#: (recorded): /quote is wave D's text-quote command and was
+#: NOT taken; the card maker is /qcard.  The FEI census skins
+#: are separate kinds over the one maker (the /tl alias
 #: precedent): canvasquote/iqc/wndwqute → the quote style,
 #: meme2 → the meme style, fakettc → ttc, nokiamsg → chat,
 #: fakeff/ffgirl → ff, fakeffduo → duo, pp → /couplepp.
+#: /flyer is the one owner-only maker (it publishes the
+#: shop's prices), so it is personal scope, never public.
 MAKER_COMMANDS: tuple[str, ...] = (
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
     "ffgirl",
-    "removebg", "qr", "ocr", "shorturl", "unshorten", "bible",
+    "removebg", "imgedit", "productshot", "flyer",
+    "qr", "ocr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
 )
 
@@ -175,7 +182,8 @@ CARD_STYLES: tuple[str, ...] = ("quote", "ttc", "chat", "ff",
 MEDIA_KINDS: frozenset[str] = frozenset({
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
-    "ffgirl", "removebg", "qr", "couplepp", "pp",
+    "ffgirl", "removebg", "imgedit", "productshot", "flyer",
+    "qr", "couplepp", "pp",
 })
 
 

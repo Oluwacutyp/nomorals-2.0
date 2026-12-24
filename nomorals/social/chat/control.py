@@ -3846,31 +3846,37 @@ def _whatsapp_greeting() -> str:
         return "✨ *Devon — command menu*"
 
 
-#: Max description chars per command row in the WhatsApp menu.
+#: Widest description chars per command row in the WhatsApp menu.
 #: The one-liners run long (median 60, p90 202, worst 1,294 chars),
 #: and the full menu is ONE WhatsApp message under the real 65,536-char
-#: protocol cap — at full length it measured 67,149, over by 1,613.
-#: Truncating each description at the render layer bounds every
-#: command's menu cost, so the menu can only grow ~100 chars per new
-#: command instead of re-opening the cap failure at every ship; the
-#: three cap tests are the tripwire. The full text still lives in
-#: /help <command>, and the Telegram menu (paged by design) keeps
-#: its full descriptions — the trim is WhatsApp-only, where the
-#: single-message cap is real.
+#: protocol cap. A fixed width only postpones the cap failure: at
+#: width 80 the catalog's growth to 1,020 WhatsApp-visible commands
+#: rendered 82,469 chars, over by 16,933. So the full menu renders
+#: at the widest width at or under this ceiling that actually fits
+#: the cap (binary-searched at render time — descriptions shrink
+#: gracefully as the catalog grows, commands are never dropped,
+#: and a single-section page keeps the full width). The full text
+#: still lives in /help <command>, and the Telegram menu (paged by
+#: design) keeps its full descriptions — the trim is WhatsApp-only,
+#: where the single-message cap is real.
 WHATSAPP_MENU_DESC_WIDTH = 80
 
 
-def _whatsapp_menu_desc(desc: str) -> str:
-    """One menu description, cut word-aware at
-    WHATSAPP_MENU_DESC_WIDTH with an ellipsis. Short descs pass
-    through untouched; the command token itself is never cut (it
-    rides before the " — ", outside this helper)."""
+def _whatsapp_menu_desc(desc: str,
+                        width: int = WHATSAPP_MENU_DESC_WIDTH) -> str:
+    """One menu description, cut word-aware at ``width`` with an
+    ellipsis. Short descs pass through untouched; the command
+    token itself is never cut (it rides before the " — ", outside
+    this helper). ``width <= 0`` drops the description entirely —
+    the last rung before the gateway would have to chunk."""
+    if width <= 0:
+        return ""
     text = (desc or "").strip()
-    if len(text) <= WHATSAPP_MENU_DESC_WIDTH:
+    if len(text) <= width:
         return text
-    head = text[:WHATSAPP_MENU_DESC_WIDTH]
+    head = text[:width]
     cut = head.rsplit(" ", 1)[0].strip()
-    if len(cut) < WHATSAPP_MENU_DESC_WIDTH // 2:
+    if len(cut) < width // 2:
         cut = head.strip()
     return cut + "…"
 
@@ -3907,8 +3913,10 @@ def whatsapp_menu(page: str = "") -> str:
     * ``page=""`` — the full menu, ONE message: the whole render
       sits under WhatsApp's 65,536-char protocol cap
       (platform_limits) because descriptions are truncated at the
-      render layer (:data:`WHATSAPP_MENU_DESC_WIDTH`), so no
-      chunking applies on this surface.
+      render layer at the widest width that fits the cap
+      (:data:`WHATSAPP_MENU_DESC_WIDTH` is the ceiling), so no
+      chunking applies on this surface and no command is dropped
+      however large the catalog grows.
     * ``page="3"`` / ``page="voice"`` — just that section, same
       frame.
 
@@ -3921,12 +3929,14 @@ def whatsapp_menu(page: str = "") -> str:
         sections = _whatsapp_sections()
 
         def _box(emoji: str, title: str,
-                 items: list[tuple[str, str]]) -> list[str]:
+                 items: list[tuple[str, str]],
+                 width: int = WHATSAPP_MENU_DESC_WIDTH) -> list[str]:
             head = f"{emoji} {small_caps(title)}".strip()
             box = [xmd_frame_top(head)]
             for command, desc in items:
-                row = (f"{command} — {_whatsapp_menu_desc(desc)}"
-                       if desc else command)
+                trimmed = _whatsapp_menu_desc(desc, width)
+                row = (f"{command} — {trimmed}"
+                       if trimmed else command)
                 box.append(xmd_frame_line(row, "✫✧│"))
             box.append(xmd_frame_bottom())
             return box
@@ -3966,19 +3976,42 @@ def whatsapp_menu(page: str = "") -> str:
             ("📚", "total commands", str(total)),
             ("🔐", "mode", "owner-gated"),
         ]
-        lines = [xmd_frame_top(f"🤖 {small_caps('Devon')}")]
-        for icon, label, value in fields:
-            lines.append(xmd_frame_line(
-                f"{icon} {small_caps(label)}: {value}", "✫"))
-        lines.append(xmd_frame_bottom())
-        lines += ["", "_the text form of the menu — /menu opens "
-                      "the tappable one where buttons live_"]
-        for emoji, title, items in sections:
-            lines.append("")
-            lines += _box(emoji, title, items)
-        lines += ["", "_say it in plain words, or use a command — "
-                      "/help <command> gives one command's full page_"]
-        return "\n".join(_stamped(lines)).rstrip()
+        def _render(width: int) -> str:
+            lines = [xmd_frame_top(f"🤖 {small_caps('Devon')}")]
+            for icon, label, value in fields:
+                lines.append(xmd_frame_line(
+                    f"{icon} {small_caps(label)}: {value}", "✫"))
+            lines.append(xmd_frame_bottom())
+            lines += ["", "_the text form of the menu — /menu opens "
+                          "the tappable one where buttons live_"]
+            for emoji, title, items in sections:
+                lines.append("")
+                lines += _box(emoji, title, items, width)
+            lines += ["", "_say it in plain words, or use a command — "
+                          "/help <command> gives one command's full page_"]
+            return "\n".join(_stamped(lines)).rstrip()
+
+        # Widest description width that fits ONE WhatsApp message.
+        # Rendered length grows monotonically with width, so binary
+        # search it; width 0 (commands only, nothing dropped) is
+        # the floor — if even that outgrows the cap one day, the
+        # complete menu still returns and the gateway chunks it,
+        # rather than commands silently vanishing from the menu.
+        from .platform_limits import for_platform
+        cap = for_platform("whatsapp").max_text
+        rendered = _render(WHATSAPP_MENU_DESC_WIDTH)
+        if len(rendered) < cap:
+            return rendered
+        lo, hi = 0, WHATSAPP_MENU_DESC_WIDTH  # lo fits-or-floor, hi over
+        best = _render(0)
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            candidate = _render(mid)
+            if len(candidate) < cap:
+                lo, best = mid, candidate
+            else:
+                hi = mid
+        return best
     except Exception as exc:  # noqa: BLE001
         record_failure('control.whatsapp_menu', exc)
         return help_text()

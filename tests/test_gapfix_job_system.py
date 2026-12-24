@@ -630,10 +630,15 @@ def _context(tmpdir: str) -> Any:
 
 
 def _server(context: Any) -> APIServer:
+    # The owner token IS the owner principal (resolve_principal
+    # maps token= to OWNER_PRINCIPAL); registering it again as
+    # an extra principal named "owner" is the wiring bug the
+    # wave-22 auth guard refuses — a duplicate token would
+    # inherit the owner rate-limit exemption by name. Only the
+    # empty-grant principal is an extra.
     return APIServer(
         context, token=OWNER_TOKEN, max_body_bytes=64 * 1024,
         principals={
-            OWNER_TOKEN: ("owner", CapabilitySet.all()),
             EMPTY_TOKEN: ("empty", CapabilitySet.of()),
         },
     )

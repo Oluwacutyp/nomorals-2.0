@@ -324,7 +324,8 @@ def test_longform_chapters_progress_resume():
     text = " ".join(
         f"Sentence {i} carries the story forward with feeling."
         for i in range(40))
-    synth = LongFormSynthesizer(ChunkTTS(), "", "neutral")
+    synth = LongFormSynthesizer(ChunkTTS(), "", "neutral",
+                                target_chars=600, max_chars=1200)
     seen: list[int] = []
     res = synth.synthesize(text, progress_cb=lambda d, t, c: seen.append(d))
     assert res["ok"] and res["chapters"]

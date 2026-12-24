@@ -97,7 +97,12 @@ def test_registry_presence_all_tables():
     flat = [k for _, ks in LIST_GROUPS for k in ks]
     for kind in MAKER_COMMANDS:
         assert kind in CONTROL_COMMANDS, kind
-        assert kind in PUBLIC_COMMANDS, kind
+        # /flyer is the one owner-only maker (it publishes the
+        # shop's prices): personal scope, never promised public.
+        if kind == "flyer":
+            assert kind not in PUBLIC_COMMANDS, kind
+        else:
+            assert kind in PUBLIC_COMMANDS, kind
         assert kind in COMMAND_DETAILS, kind
         assert kind in LIST_ONELINERS, kind
         assert flat.count(kind) == 1, kind
@@ -123,15 +128,19 @@ def test_media_kinds_ride_the_delivered_set():
     # a created emoji answers by sending its sticker) +
     # "quote" (2026-11-10: /quote answers by attaching its
     # rendered PNG card) + "mock" (2026-11-11: /mock answers
-    # by attaching its rendered mock screen) — nothing more,
-    # nothing less.
+    # by attaching its rendered mock screen) + the later media
+    # makers "imgedit"/"productshot"/"flyer" (their edited
+    # photo / product shot / flyer IS the reply, "" on success
+    # — without the rows a successful send drew a false
+    # "produced no reply" bug line after the picture) —
+    # nothing more, nothing less.
     assert frozenset({
         "steal", "sticker", "convert", "gif", "react", "emoji",
         "dog", "cat", "fox", "meme", "nasa", "pokemon", "quote",
         "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
         "fakemsg", "fakettc", "nokiamsg", "fakeff",
         "fakeffduo", "ffgirl", "removebg", "qr", "couplepp",
-        "pp",
+        "pp", "imgedit", "productshot", "flyer",
         "play", "download", "tiktok", "ttdl", "instagram",
         "spotify", "aio", "mock"}) == MEDIA_DELIVERED_KINDS
 
@@ -309,9 +318,15 @@ def test_removebg_service_sends_the_cutout(tmp_path):
     assert "background removed" in caption
 
 
-def test_removebg_unprovisioned_is_one_honest_line(tmp_path):
-    # this box has no rembg; the ensure seam refuses — the
-    # answer names the rung and the failed self-install
+def test_removebg_unprovisioned_is_one_honest_line(tmp_path,
+                                                   monkeypatch):
+    # Hermetic absence: whether this box happens to carry rembg
+    # must not decide the pin — availability is stubbed off and
+    # the ensure seam refuses; the answer names the rung and
+    # the failed self-install.
+    from nomorals.social.chat import makers as makers_mod
+
+    monkeypatch.setattr(makers_mod, "rembg_available", lambda: False)
     svc = _service(tmp_path, ensure_rembg_fn=lambda: False)
     out = svc.removebg(PNG_BYTES, send=_Send())
     assert out["sent"] is False
@@ -402,7 +417,13 @@ def test_qr_make_delivers_a_png(tmp_path):
     assert caption == "https://example.com/join"
 
 
-def test_qr_make_unprovisioned_line(tmp_path):
+def test_qr_make_unprovisioned_line(tmp_path, monkeypatch):
+    # Hermetic absence (the sandbox venv carries qrcode, so an
+    # unstubbed pin silently renders instead of refusing):
+    # availability off + ensure seam refusing = the honest line.
+    from nomorals.social.chat import makers as makers_mod
+
+    monkeypatch.setattr(makers_mod, "qrcode_available", lambda: False)
     svc = _service(tmp_path, ensure_qrcode_fn=lambda: False)
     out = svc.qr_make("hello", send=_Send())
     assert out["sent"] is False
@@ -777,7 +798,7 @@ def test_couplepp_delivers_the_labelled_pair(tmp_path):
     assert "left half" in cap1 and "right half" in cap2
 
 
-def test_couplepp_sheds_a_bad_pool_and_dies_honestly(tmp_path):
+def test_couplepp_sheds_a_bad_pool_and_draws_her_own_when_down(tmp_path):
     html = _Pool("waifu.pics", url="https://i.waifu.pics/x.jpg")
     good = _Pool("nekos.best", url="https://nekos.best/y.png")
     svc = _service(
@@ -786,11 +807,20 @@ def test_couplepp_sheds_a_bad_pool_and_dies_honestly(tmp_path):
         if "waifu" in url else ART_BYTES)
     out = svc.couplepp(send=_Send())
     assert out["sent"] is True and out["source"] == "nekos.best"
+    # Every pool down is not a dead end: her own studio draws
+    # the pair (one artwork, split — the pair law holds) and
+    # the caption says so in words; the pool-down copy rides
+    # the delivered pair, it is not a refusal.
     down = _service(tmp_path, chains={"couplepp": [
         _Pool("waifu.pics", error=RuntimeError("down"))]})
-    out = down.couplepp(send=_Send())
-    assert out["sent"] is False
-    assert "pools are down" in out["reason"]
+    send = _Send()
+    out = down.couplepp(send=send)
+    assert out["sent"] is True and out["source"] == "self:render"
+    assert out["parts"] == 2 and len(send.calls) == 2
+    (_r1, cap1), (_r2, cap2) = send.calls
+    assert "my own artwork" in cap1
+    assert "pools are down" in cap1
+    assert "left half" in cap1 and "right half" in cap2
 
 
 # ── the runtime handler (mixin rig, wave-D pattern) ──────────
@@ -975,11 +1005,27 @@ def test_handler_shorturl_reply_names_the_destination(tmp_path):
                    "full destination: "
                    "https://example.com/a/very/long/path\n"
                    "— via is.gd")
+    # Pools down: her own studio draws the pair, so the handler
+    # returns "" (the pair WAS the reply) and the pool-down copy
+    # rides the first photo's caption.
     rt._makers_service_obj = _service(tmp_path, chains={
         "couplepp": [_Pool("waifu.pics",
                            error=RuntimeError("down"))]})
     out = rt._control_makers("couplepp", "", _Msg(chat))
-    assert "pools are down" in out
+    assert out == ""
+    assert len(_adapter.media_sent) == 2
+    assert "pools are down" in _adapter.media_sent[0][1]
+    assert "my own artwork" in _adapter.media_sent[0][1]
+    # Shortener pool down: the honest copy surfaces as text.
+    def _boom(url):
+        raise RuntimeError("down")
+
+    rt._makers_service_obj = _service(tmp_path, chains={
+        "shorturl": [IsGdProvider(fetcher=_boom)]})
+    out = rt._control_makers(
+        "shorturl", "https://example.com/a/very/long/path",
+        _Msg(chat))
+    assert "every shortener seed is down" in out
 
 
 def test_handler_couplepp_sends_the_pair(tmp_path):

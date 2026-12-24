@@ -13517,8 +13517,16 @@ class PartnerRuntime(
                 text, light=not buttons and "<" not in text)
         except Exception as e:  # noqa: BLE001 - the reply must land
             record_failure("runtime.PartnerRuntime._send_control_reply.stamp", e)
-        parse_mode = "HTML" if ("<b>" in text or "<code>" in text
-                                or "<i>" in text) else ""
+        # HTML parse mode + placeholder escaping are Telegram-family
+        # concerns only: on WhatsApp/Discord/local the stamp's <i>
+        # is converted by the adapter, and escaping <name> here
+        # shipped "&lt;name>" literally into the game list.
+        _html_surface = bool(
+            _limits is not None
+            and getattr(_limits, "supports_html", False))
+        parse_mode = "HTML" if (_html_surface and (
+            "<b>" in text or "<code>" in text
+            or "<i>" in text)) else ""
         if parse_mode:
             # A stray <name> (prose placeholder) in an HTML send
             # refuses the whole message — escape what Telegram
@@ -13723,10 +13731,11 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime._send_control_reply.tag", e)
         self._typing_for(message.chat, text)
-        parse_mode = "HTML" if ("<b>" in text or "<code>" in text
-                                or "<i>" in text or "<a " in text
-                                or "<a>" in text
-                                or "<blockquote" in text) else ""
+        parse_mode = "HTML" if (_html_surface and (
+            "<b>" in text or "<code>" in text
+            or "<i>" in text or "<a " in text
+            or "<a>" in text
+            or "<blockquote" in text)) else ""
         if parse_mode:
             # Same guard as the progress branch above: a stray
             # <name> in an HTML send refuses the whole message.
@@ -18401,36 +18410,21 @@ class PartnerRuntime(
             # tests/test_fun_oneshots.py pins the two equal.
             return self._control_fun(
                 kind, command.tail or "", message)
-        if kind == "imgedit":
-            # Direct image edits in chat: /imgedit filter|crop|resize|
-            # rotate|flip|text|watermark|meme|<free text> on a replied
-            # or attached photo — the op library as a command, delivered
-            # as a fresh media send (WhatsApp can't edit media in
-            # place). Handler lives beside /removebg in runtime_makers.
-            return self._control_imgedit(command.tail or "", message)
-        if kind == "productshot":
-            # One-shot product photo: bg-remove → clean studio
-            # background → per-platform resize → watermark / price
-            # overlay, filed under a SKU when one is given.
-            return self._control_productshot(command.tail or "", message)
-        if kind == "flyer":
-            # Post-ready promo flyer for a shop product (owner-only):
-            # price/stock come from the real shop catalog, never
-            # invented. Handler lives beside /productshot in
-            # runtime_makers.
-            return self._control_flyer(command.tail or "", message)
         if kind in {
                 "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
                 "fakemsg", "fakettc", "nokiamsg", "fakeff",
                 "fakeffduo", "ffgirl",
-                "removebg", "qr", "ocr", "shorturl", "unshorten", "bible",
+                "removebg", "imgedit", "productshot", "flyer",
+                "qr", "ocr", "shorturl", "unshorten", "bible",
                 "couplepp", "pp"}:
-            # The makers & tools (FEI gap wave E): the set is
-            # spelled out so the catalog's handler-path scan
-            # sees every kind; social/chat/makers.py's
+            # The makers & tools (FEI gap wave E + the later
+            # media makers /imgedit /productshot /flyer): the
+            # set is spelled out so the catalog's handler-path
+            # scan sees every kind; social/chat/makers.py's
             # MAKER_COMMANDS is the same set with its sources,
             # rungs and renderer, and tests/test_maker_tools.py
-            # pins the two equal.
+            # pins the two equal. One door: _control_makers
+            # dispatches every maker, each with its own gate.
             return self._control_makers(
                 kind, command.tail or "", message)
         if kind == "mock":

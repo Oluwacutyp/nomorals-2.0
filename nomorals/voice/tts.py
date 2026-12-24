@@ -4115,8 +4115,15 @@ class UniversalTTS:
         Sentence-boundary chunking, rolling prosody context, crossfade
         stitching, degenerate-chunk detection + one guarded regeneration.
         """
-        from .longform import LongFormSynthesizer
-        synth = LongFormSynthesizer(self, voice_name or "", mood)
+        from .longform import LongFormSynthesizer, chunk_chars
+        # speak_long's contract is chunked rendering: opt into
+        # the 600/1200 pair (env NM_VOICE_LONGFORM_* still wins,
+        # explicit 0 included) instead of inheriting the bare
+        # unlimited-one-chunk default.
+        target_chars, max_chars = chunk_chars(600, 1200)
+        synth = LongFormSynthesizer(
+            self, voice_name or "", mood,
+            target_chars=target_chars, max_chars=max_chars)
         return synth.synthesize(text, out_path)
 
     def _insert_pauses(self, audio: Any, pause_points: List[tuple],
