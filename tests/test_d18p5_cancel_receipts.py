@@ -309,7 +309,10 @@ class BrowserFacadeTests(unittest.TestCase):
 class MediaFacadeTests(unittest.TestCase):
     def test_queued_confirmed_running_requested_unknown_raises(self):
         db = _file_db(self)
-        mgr = JobManager(db=db)
+        # workers=1: the queued-cancel leg needs a job that is
+        # genuinely QUEUED behind the blocker; the parallel
+        # default runs (and finishes) it before the cancel lands.
+        mgr = JobManager(db=db, workers=1)
         gate = threading.Event()
         self.addCleanup(gate.set)
 

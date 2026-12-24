@@ -3373,15 +3373,30 @@ def _menu_session_index(topic: str, sections) -> int | None:
     return None
 
 
+#: Framing the card render adds around a page's command lines
+#: (title, note, stamp, blank lines) plus HTML-escape expansion.
+#: The page budget is a RENDERED-page budget, so paging reserves
+#: this much of it — measuring raw lines alone let pages render
+#: past the budget (wave-53 campaign: 3,772/4,032 chars against
+#: the 3,200 budget as descriptions grew escapable markup).
+_MENU_PAGE_FRAMING_RESERVE = 700
+
+
 def _menu_session_pages(items) -> list[list[tuple[str, str]]]:
     """Split one section's items into pages under the rendered-size
-    budget (lines are ``/cmd — desc`` exactly as the menu renders)."""
+    budget (lines are ``/cmd — desc`` exactly as the menu renders,
+    HTML-escaped, with the card framing reserved)."""
+    from .style import escape as _escape
+
+    budget = (max(1, MENU_SESSION_PAGE_MAX - _MENU_PAGE_FRAMING_RESERVE)
+              if MENU_SESSION_PAGE_MAX else 0)
     pages: list = []
     current: list = []
     size = 0
     for item in items:
-        line_len = len(item[0]) + (len(item[1]) + 3 if item[1] else 0) + 1
-        if current and MENU_SESSION_PAGE_MAX and size + line_len > MENU_SESSION_PAGE_MAX:
+        line_len = (len(_escape(item[0]))
+                    + (len(_escape(item[1])) + 3 if item[1] else 0) + 1)
+        if current and budget and size + line_len > budget:
             pages.append(current)
             current, size = [], 0
         current.append(item)

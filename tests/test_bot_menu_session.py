@@ -75,13 +75,20 @@ class MenuSessionRenderTests(unittest.TestCase):
         self.assertEqual(flat[-1], flat[0])
 
     def test_home_lists_every_section_with_counts(self):
+        # The home renders section names/counts in the designed
+        # surface forms (styled name, circled number) — pin those
+        # exact forms, so a dropped section still fails here.
+        from nomorals.social.chat.design import surface_name, surface_number
         from nomorals.social.chat.style import escape
         home = menu_session_render(platform="telegram-personal",
                                    home=True)
         for _emoji, title, items in menu_sections("telegram-personal"):
             if items:
-                self.assertIn(escape(title), home.text)
-                self.assertIn(f"{len(items)} commands", home.text)
+                self.assertIn(escape(surface_name("help", title)),
+                              home.text)
+                self.assertIn(
+                    f"{surface_number('help', len(items))} commands",
+                    home.text)
 
     def test_every_page_within_budget_and_an_edit(self):
         for render in _walk_pages():
@@ -253,12 +260,24 @@ class BotDmMenuFlowTests(unittest.TestCase):
             rt.gateway.sends[0].kwargs.get("reply_keyboard"))
 
     def test_gated_bot_home_is_public_only(self):
+        # Audience law (2026-12-22): public-only follows the CALLER,
+        # not the surface — a stranger on the gated bot gets the
+        # public catalog; the owner's DM on the same bot is a
+        # private audience and keeps the full menu + Power row.
         rt, _adapter, chat = _dm_runtime(platform="telegram-bot")
-        reply = rt.handle_control("/menu", chat.key,
-                                  message=_msg(chat, "/menu"))
+        rt._owner_chats.discard(chat.key)
+        stranger = SimpleNamespace(chat=chat, text="/menu", meta={},
+                                   sender="stranger-7")
+        reply = rt.handle_control("/menu", chat.key, message=stranger)
         flat = [data for row in reply.buttons for _l, data in row]
         self.assertNotIn("power status", flat)
         self.assertNotIn("trial", reply.text)
+        rt._owner_chats.add(chat.key)
+        owner_reply = rt.handle_control(
+            "/menu", chat.key, message=_msg(chat, "/menu"))
+        owner_flat = [data for row in owner_reply.buttons
+                      for _l, data in row]
+        self.assertIn("power status", owner_flat)
 
     def test_group_list_rides_the_menu_session(self):
         # Supersedes test_group_list_stays_the_text_catalog: the

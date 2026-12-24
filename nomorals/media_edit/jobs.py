@@ -389,7 +389,9 @@ class JobManager:
             args: tuple = (), kwargs: dict[str, Any] | None = None,
             *, input_ref: str = "", backend: str = "",
             priority: str = "standard",
-            work_kind: str = "") -> str:
+            work_kind: str = "", idempotency_key: str = "",
+            owner_key: str = "",
+            verify_artifact: bool = False) -> str:
         """Enqueue a picklable entrypoint by physics.
 
         Unlike closure jobs, ``entrypoint(*args, **kwargs)`` takes

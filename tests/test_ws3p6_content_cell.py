@@ -364,19 +364,33 @@ def test_series_stamps_the_draft_itself(db, queue):
 # ── (e) the _draft_post_fn remainder, closed ──────────────────────────
 
 class _FakeUnifiedScheduler:
-    """register_action + schedule_once, the unified scheduler's
-    shape — schedule_post's real counterparty."""
+    """The canonical scheduler shape schedule_post arms since
+    wave 16: add(name, spec, kind, payload) one-shot tool jobs
+    (the schedule_once + social.post_draft seam is retired).
+    Firing the armed job goes through fire_draft_post, exactly
+    as the real scheduler's __draft_post__ tool dispatch does."""
 
     def __init__(self):
-        self.actions = {}
-        self.once = []
+        self.jobs = []
 
-    def register_action(self, task_id, fn):
-        self.actions[task_id] = fn
+    def list_jobs(self):
+        return list(self.jobs)
 
-    def schedule_once(self, task_id, when_ts, action, params):
-        self.once.append((task_id, when_ts, action, params))
-        return None
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+
+    def add(self, name, spec, kind, payload, routine=False):
+        job = {"id": f"job-{len(self.jobs) + 1}", "name": name,
+               "spec": spec, "kind": kind, "payload": payload,
+               "routine": routine}
+        self.jobs.append(job)
+        return job
+
+    def fire(self):
+        job = self.jobs[-1]
+        assert job["payload"]["tool"] == drafts_module.DRAFT_POST_TOOL
+        return drafts_module.fire_draft_post(
+            job["payload"]["args"]["draft_id"], scheduler=self)
 
 
 class _FakeManager:
@@ -405,8 +419,7 @@ def test_scheduled_fire_without_poster_fails_loudly(queue,
     queue.propose(draft.id)
     schedule_post(scheduler, queue, draft.id, MIDDAY_TS + 3600)
     assert queue.get(draft.id).status == "scheduled"
-    fire = scheduler.actions["social.post_draft"]
-    result = fire({"draft_id": draft.id})
+    result = scheduler.fire()
     assert result["ok"] is False
     assert "no draft poster wired" in result["error"]
     assert queue.get(draft.id).status == "scheduled"  # never faked
@@ -422,8 +435,7 @@ def test_scheduled_fire_posts_through_the_wired_poster(
     draft = queue.create_draft("post me at six", platforms=["x"])
     queue.propose(draft.id)
     schedule_post(scheduler, queue, draft.id, MIDDAY_TS + 3600)
-    result = scheduler.actions["social.post_draft"](
-        {"draft_id": draft.id})
+    result = scheduler.fire()
     assert result["ok"] is True
     assert manager.published == [("post me at six", ["x"])]
     assert queue.get(draft.id).status == "posted"
@@ -442,7 +454,7 @@ def test_schedule_post_refuses_a_scheduler_with_neither_shape(queue):
 
     draft = queue.create_draft("stays in review", platforms=["x"])
     queue.propose(draft.id)
-    with pytest.raises(RuntimeError, match="neither schedule_once"):
+    with pytest.raises(RuntimeError, match="non-canonical scheduler"):
         schedule_post(_NeitherShape(), queue, draft.id,
                       MIDDAY_TS + 3600)
     # Refused BEFORE any state moved -- arm-before-state.

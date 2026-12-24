@@ -521,6 +521,24 @@ def _effects(workdir: Path) -> list[str]:
         conn.close()
 
 
+def _completed_steps(workdir: Path) -> list[str]:
+    path = workdir / "mission.db"
+    if not path.is_file():
+        return []
+    try:
+        from nomorals.missions import MissionStore
+        db = Database(path)
+        try:
+            missions = MissionStore(db).list()
+        finally:
+            db.close()
+    except Exception:
+        return []
+    if not missions:
+        return []
+    return sorted(missions[0].state.get("completed_steps") or [])
+
+
 class MissionRecoveryDrillTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -575,8 +593,15 @@ class MissionRecoveryDrillTests(unittest.TestCase):
                 if proc.poll() is not None:
                     out = proc.stdout.read() if proc.stdout else ""
                     self.fail(f"mission child exited early (rc={proc.returncode}):\n{out}")
+                # Effects alone do not prove the checkpoint landed:
+                # s3's effect records inside its agent, before the
+                # outcome returns and settles. Wait for the DURABLE
+                # completed_steps too — with s4 blocked in the same
+                # parallel wave, that only lands if finished
+                # siblings settle without waiting for the wave.
                 if (workdir / "blocked.txt").is_file() and \
-                        Counter(_effects(workdir)) == Counter({"s1": 1, "s2": 1, "s3": 1}):
+                        Counter(_effects(workdir)) == Counter({"s1": 1, "s2": 1, "s3": 1}) and \
+                        _completed_steps(workdir) == ["s1", "s2", "s3"]:
                     break
                 time.sleep(0.1)
             else:

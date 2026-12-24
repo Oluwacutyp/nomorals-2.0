@@ -565,7 +565,7 @@ def test_catalog_counts_after_wave32():
     # wave32: partial 65->86, gap 32->11 (21 gaps lifted).
     # Wave33 lifted the last 11, so the live catalog now reads
     # partial 97 / gap 0 (see test_wave33_platform.py).
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     assert c["by_platform"]["whatsapp"]["gap"] == 0

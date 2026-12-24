@@ -1841,8 +1841,29 @@ class MissionRunner:
             # (wave-26 campaign: cancel during step a still ran b, c).
             wave = min(slots, max_parallel)
             batch, pending = pending[:wave], pending[wave:]
-            for step, outcome in self._execute_batch(mission, batch,
-                                                     max_parallel):
+            # Settle each OK outcome the moment it lands, not when
+            # the whole wave drains: a sibling blocked forever (or
+            # a process kill mid-wave) must not hold a finished
+            # step's checkpoint hostage — its effect already
+            # happened, and an uncheckpointed completion re-runs
+            # on resume (wave-53 recovery drill: s3 done, s4
+            # blocked, completed_steps read [s1, s2]). Failures
+            # still settle after the wave in plan order, so
+            # fail-fast/replan see every completed sibling.
+            settled_ok: set[str] = set()
+
+            def _settle_ok(step: Any, outcome: StepOutcome) -> None:
+                if outcome.ok and step.name not in settled_ok:
+                    settled_ok.add(step.name)
+                    self._settle_outcome(
+                        mission, step, outcome, st,
+                        plan_steps=plan_steps)
+
+            for step, outcome in self._execute_batch(
+                    mission, batch, max_parallel,
+                    on_complete=_settle_ok):
+                if step.name in settled_ok:
+                    continue
                 verdict = self._settle_outcome(
                     mission, step, outcome, st, plan_steps=plan_steps)
                 if verdict == "fail":
@@ -1854,7 +1875,9 @@ class MissionRunner:
         return "continue"
 
     def _execute_batch(self, mission: Mission, batch: list[Any],
-                       max_parallel: int) -> list[tuple[Any, StepOutcome]]:
+                       max_parallel: int,
+                       on_complete: Any = None,
+                       ) -> list[tuple[Any, StepOutcome]]:
         """Execute one wave of independent steps; return ``(step, outcome)``
         pairs in plan order. A worker that raises becomes a failed outcome —
         a thread must never take the batch down with it.
@@ -1922,6 +1945,11 @@ class MissionRunner:
                     outcome = self._enforce_schedule_timeout(
                         step, outcome, queued_s)
                     results[step.name] = (step, outcome)
+                    if on_complete is not None:
+                        # Main-thread, as each future lands — the
+                        # caller checkpoints finished work without
+                        # waiting for a blocked sibling.
+                        on_complete(step, outcome)
                 if waiting:
                     time.sleep(0.05)
         finally:

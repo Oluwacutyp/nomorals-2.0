@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-52 working tree
-- **Test files:** 2,911 (`tests/test_*.py`)
-- **Test functions:** 59,213 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-53 working tree
+- **Test files:** 2,914 (`tests/test_*.py`)
+- **Test functions:** 59,283 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,748,203 non-blank, non-comment lines across 6,966 files (1,843,990 lines in `nomorals/` across 4,012 files)
+- **Python in repo :** 2,755,956 non-blank, non-comment lines across 6,972 files (1,850,343 lines in `nomorals/` across 4,015 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -976,3 +976,82 @@ Status: **NOT GREEN — campaign INCOMPLETE.** 72/156 chunks,
 1,047/2,279 files, executed 22,095, passed 21,526, failed 367,
 errors 28, skipped 174. Queue 45 root-fixed. Details:
 `docs/WAVE52_SUITE.md`.
+
+## Wave-53 — queue root-fixed + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** 76/156 chunks,
+1,106/2,279 files, executed 23,297, passed 22,702, failed 386,
+errors 28, skipped 181, wall 551s (was 72/156, 1,047 files,
+22,095 executed, 367 failed, 28 errors). Snapshot isolated from
+concurrent builders (`git archive HEAD` 2a4339d5 to
+`~/workspace/suite-runs-w53/snapshot` + this builder's files
+overlaid), frozen-plan campaign resumed in place
+(`~/workspace/suite-runs-w38/campaign`), `--shards 6
+--parallel 2 --chunk-files 15 --chunk-timeout 600
+--deadline-seconds 480 --resume`, sandbox venv, env -i.
+New chunks: shard2-chunk021 (7 failed), shard2-chunk022
+(1 failed), shard2-chunk023 (4 failed), shard3-chunk000
+(7 failed); shard0-chunk021 bisected leaves re-ran clean
+(295/295, chunk still records its prior timeout). Recorded
+totals still carry pre-fix failures inside frozen chunk
+summaries until those chunks re-run; isolated whole-file runs
+below are this wave's proof. Full-suite green remains owed
+and is not claimed.
+
+Queue from wave 52 reproduced isolated first: 11 failed +
+13 errors across bot_menu_session/d18p5/staged_set/batchc/
+ws3p6 (research_loop's 2 passed isolated — chunk pollution,
+below). Root-fixed, not quarantined:
+
+- **bot_menu_session 4**: menu paging measured raw lines, so
+  card framing + HTML-escape expansion rendered pages past
+  the 3,200 budget (3,772/4,032 chars) — paging now measures
+  escaped lines and reserves framing. Home pin now expects
+  the designed surface name/number forms. Gated-bot pin now
+  follows the audience law: stranger on the bot is
+  public-only, owner's DM on the same bot keeps Power.
+- **d18p5_cancel_receipts 1**: queued-cancel leg needs a
+  genuinely queued job; fixture pins `workers=1` (parallel
+  default finished the job before the cancel landed).
+- **research_loop 2**: `pick_topics` harvests the
+  process-global failure ledger, so a sibling test's recorded
+  failures leaked in as topics in-chunk; Topics/Tick classes
+  clear the ledger in setUp.
+- **staged_set 1 + 13 errors**: master still was a hardcoded
+  `~/.cache` path on one machine; fixture now paints a real
+  deterministic 1280x720 master (bottle in its measured box)
+  in tmp.
+- **batchc_recoverability 1**: parallel mission wave settled
+  outcomes only when the whole wave drained, so a finished
+  sibling's checkpoint was held hostage by a blocked one
+  (completed_steps read [s1, s2] with s3's effect done) —
+  OK outcomes now settle/checkpoint as they land, failures
+  still settle after the wave in plan order. Drill waits for
+  the durable checkpoint, not just effects.
+- **ws3p6_content_cell 3**: fake scheduler still spoke the
+  retired schedule_once shape; it now arms canonical
+  `add()` one-shot `__draft_post__` jobs and fires through
+  `fire_draft_post`; neither-shape pin names the
+  non-canonical refusal.
+- **wave21_workkind 1** (new queue, fixed same wave):
+  `submit_entrypoint` passed idempotency/owner/verify
+  kwargs it never declared (NameError on every call) —
+  signature now declares and forwards them.
+- **wave32_platform 1 NOT fixed here**: catalog counts moved
+  (implemented 169/partial 8 vs pinned 159/18) — census
+  counts are the integrator's lane this wave, left named.
+
+Proof (isolated venv, env -i, separate HOME/NM_HOME/TMPDIR):
+bot_menu + d18p5 + research_loop + ws3p6 + caps_slice25
+neighbour = 108 passed; staged_set = 15 passed; batchc
+killed-mission drill = 1 passed (305s, stale-claim window);
+wave21 kind leg = 1 passed.
+
+Owed (named, not claimed): 80 chunks remain in the frozen
+record; new queue 18 (gapfix_bughunter 5, github_public_read
+3, wave5_cli_boot 3, source_retry_bound 2, member_lookup 1,
+pvp 1, wisdom_corpus 1, learn_tutor 1, mcp_server 1) plus
+wave32 catalog counts (integrator); recorded 386-failure +
+28-error totals include pre-fix classes until chunks re-run;
+next campaign must include post-plan test files; full-suite
+green.

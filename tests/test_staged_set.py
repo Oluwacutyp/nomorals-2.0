@@ -29,18 +29,46 @@ from nomorals.media.directed.staged_set import (
     stage_for_realroom,
 )
 
-MASTER = "/home/hatch/.cache/nomorals/kaggle-realism/da83ec62dfa68648/candidate-2.png"
+@pytest.fixture(scope="module")
+def master(tmp_path_factory):
+    """A real 1280x720 master still, painted deterministically in
+    tmp — never a path in one machine's cache (the hardcoded
+    ~/.cache master errored every leg on any other box / isolated
+    HOME, wave-53 campaign). The bottle box (x 490..590,
+    y 420..610) carries a white pump bottle shape, as the set's
+    cutout coordinates are measured from that composition."""
+    from PIL import ImageDraw
+
+    path = tmp_path_factory.mktemp("master") / "master.png"
+    img = Image.new("RGB", (1280, 720), (42, 33, 24))
+    draw = ImageDraw.Draw(img)
+    for y in range(720):  # warm wall gradient, deterministic
+        draw.line([(0, y), (1280, y)],
+                  fill=(42 + y // 24, 33 + y // 32, 24 + y // 48))
+    draw.rectangle([900, 60, 1180, 560], fill=(210, 205, 195))  # door
+    draw.rectangle([40, 40, 300, 620], fill=(150, 128, 92))     # curtain
+    draw.ellipse([520, 90, 760, 330], fill=(196, 160, 128))     # Ana
+    draw.rectangle([500, 330, 780, 720], fill=(24, 32, 64))     # navy top
+    # Bottle fills its measured cutout box near-uniformly (white
+    # pump bottle, pale label): the staged cutout lands back on it
+    # at projection scale, so hard synthetic edges inside the box
+    # would read as a doubled bottle in the pixel check.
+    draw.rectangle([490, 420, 590, 610], fill=(242, 240, 236))
+    draw.rectangle([505, 480, 575, 560], fill=(228, 224, 216))  # label
+    draw.rectangle([532, 420, 548, 450], fill=(236, 234, 230))  # pump
+    img.save(str(path), format="PNG")
+    return str(path)
 
 
 @pytest.fixture(scope="module")
-def staged(tmp_path_factory):
+def staged(tmp_path_factory, master):
     # Module-scoped: the build is deterministic and read-only, and
     # each build paints five procedural tiles (the textures organ
     # evaluates per pixel in Python). Rebuilding per test would
     # make the suite minutes long on this box for no extra proof;
     # the determinism test builds twice on its own.
     return build_realroom_set(
-        MASTER, workdir=str(tmp_path_factory.mktemp("set")))
+        master, workdir=str(tmp_path_factory.mktemp("set")))
 
 
 def test_one_location_across_all_shots(staged):
@@ -48,7 +76,7 @@ def test_one_location_across_all_shots(staged):
     a per-shot room. A second room is how run 8 swapped furniture."""
     locations = {staged.scene.location.name}
     assert locations == {SET_LOCATION}
-    assert staged.scene.location.backdrop == MASTER
+    assert staged.scene.location.backdrop == staged.master_png
     assert len(staged.scene.shots) == 10
 
 
@@ -85,19 +113,19 @@ def test_character_posed_with_identity_reference(staged):
     identity reference across shots."""
     ana = staged.scene.characters[0]
     assert ana.name == "Ana"
-    assert ana.ref_image == MASTER
+    assert ana.ref_image == staged.master_png
     assert "facing camera" in ana.pose
     assert "forward" in ana.pose
     for shot in staged.scene.shots:
         assert shot.character == "Ana"
 
 
-def test_staged_frame_renders_deterministic(staged, tmp_path):
+def test_staged_frame_renders_deterministic(staged, master, tmp_path):
     """The staged frame renders and is deterministic: the same set
     built twice gives the same pixels — staging is data, not luck."""
     first = Image.open(staged.start_frame)
     assert first.size == (1280, 720)
-    again = build_realroom_set(MASTER, workdir=str(tmp_path / "set2"))
+    again = build_realroom_set(master, workdir=str(tmp_path / "set2"))
     second = Image.open(again.start_frame)
     assert second.size == (1280, 720)
     h1 = hashlib.md5(first.tobytes()).hexdigest()
@@ -150,7 +178,7 @@ def test_generation_inputs_read_the_set(staged):
     """The generation step reads the set — image, prompt prefix,
     grade, beats — and invents nothing of its own."""
     inputs = generation_inputs(staged)
-    assert inputs["image"] == MASTER
+    assert inputs["image"] == staged.master_png
     assert inputs["prompt_prefix"] == staged.set_reference
     assert inputs["grade"] == staged.grade
     assert len(inputs["beats"]) == 10
@@ -192,18 +220,18 @@ def test_grade_frames_grades_a_directory(tmp_path, staged):
         grade_frames([str(tmp_path / "nope.png")])
 
 
-def test_missing_master_and_empty_beats_refuse(tmp_path):
+def test_missing_master_and_empty_beats_refuse(master, tmp_path):
     """A set staged from nothing is a lie — both refusals name
     the problem."""
     with pytest.raises(StagedSetError):
         build_realroom_set("/nonexistent/master.png",
                            workdir=str(tmp_path / "x"))
     with pytest.raises(StagedSetError):
-        build_realroom_set(MASTER, beats=(),
+        build_realroom_set(master, beats=(),
                            workdir=str(tmp_path / "y"))
 
 
-def test_staged_frame_matches_master_outside_the_bottle(staged):
+def test_staged_frame_matches_master_outside_the_bottle(staged, master):
     """The staged frame IS the master composition: outside the
     bottle's box the pixels are identical to the master (nothing
     else was drawn), and inside it the cutout lands on the bottle
@@ -211,7 +239,7 @@ def test_staged_frame_matches_master_outside_the_bottle(staged):
     position would double the bottle and blow the inside number."""
     import numpy as np
     master = np.asarray(
-        Image.open(MASTER).convert("RGB"), dtype=np.float64)
+        Image.open(master).convert("RGB"), dtype=np.float64)
     frame = np.asarray(
         Image.open(staged.start_frame).convert("RGB"),
         dtype=np.float64)
@@ -233,11 +261,11 @@ def test_staged_frame_matches_master_outside_the_bottle(staged):
     assert inside.mean() < 5.0, f"inside-box mean diff {inside.mean():.2f}"
 
 
-def test_hookup_entry_is_the_same_build(tmp_path):
+def test_hookup_entry_is_the_same_build(master, tmp_path):
     """stage_for_realroom — the hookup the 195 chain calls at step
     0 — builds the same set as the builder."""
-    via_hookup = stage_for_realroom(MASTER, workdir=str(tmp_path / "h"))
-    direct = build_realroom_set(MASTER, workdir=str(tmp_path / "d"))
+    via_hookup = stage_for_realroom(master, workdir=str(tmp_path / "h"))
+    direct = build_realroom_set(master, workdir=str(tmp_path / "d"))
     assert via_hookup.set_reference == direct.set_reference
     assert via_hookup.materials == direct.materials
     assert via_hookup.textures.keys() == direct.textures.keys()

@@ -167,6 +167,13 @@ class JobTests(unittest.TestCase):
 
 
 class TopicsTests(unittest.TestCase):
+    def setUp(self):
+        # pick_topics harvests the process-global failure ledger;
+        # a sibling test's recorded failures must not leak topics
+        # into this class (wave-53 campaign chunk pollution).
+        from nomorals.agents.failures import clear_failures
+        clear_failures()
+
     def test_default_seeds(self):
         ctx = _ctx()
         topics = rl.owner_topics(ctx)
@@ -213,6 +220,10 @@ class TopicsTests(unittest.TestCase):
 
 
 class TickTests(unittest.TestCase):
+    def setUp(self):
+        from nomorals.agents.failures import clear_failures
+        clear_failures()
+
     def _enabled_ctx(self):
         ctx = _ctx()
         _enable_research(ctx)
