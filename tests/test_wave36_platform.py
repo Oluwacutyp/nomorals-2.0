@@ -402,8 +402,8 @@ def test_next_ten_honest_partial_registry():
             assert "live-proof owed" in by_id[fid].remedy, fid
         else:
             assert by_id[fid].status is ParityStatus.PARTIAL, fid
-    assert counts()["by_status"]["partial"] == 62
-    assert counts()["by_status"]["implemented"] == 115
+    assert counts()["by_status"]["partial"] == 46
+    assert counts()["by_status"]["implemented"] == 131
 
 
 def test_build_next_services_fake_and_pool():

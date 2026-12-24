@@ -24,7 +24,7 @@ def test_further_ten_registered_honest_partial():
     assert all(w.status == "partial" and w.live_owed
                for w in FURTHER_WIRING)
     wired = {w.feature_id: w for w in GAP_WIRING}
-    assert len(GAP_WIRING) == 104  # +8 wave-39 unverified rows
+    assert len(GAP_WIRING) == 105  # +8 wave-39 unverified rows
     promoted41 = {"dc.markdown_spoiler_silent"}
     for fid in FURTHER_FEATURES:
         assert fid in wired and wired[fid].status == (
@@ -39,7 +39,7 @@ def test_further_ten_registered_honest_partial():
             assert rows[fid].status.value == "partial", fid
             assert "further_partial" in rows[fid].evidence, fid
     assert counts()["by_status"] == {
-        "implemented": 115, "partial": 62, "gap": 0,
+        "implemented": 131, "partial": 46, "gap": 0,
         "platform-limited": 4, "unverified": 0}  # wave-39
     assert verify_evidence(Path(__file__).parent.parent) == []
     svc = build_gap_services()

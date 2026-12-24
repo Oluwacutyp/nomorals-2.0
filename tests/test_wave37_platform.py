@@ -238,7 +238,7 @@ def test_deeper_registry_honest_partial_vs_catalog():
             assert "wave37" in row.remedy
     # wave-36 rows re-judged too, counts unchanged
     assert counts()["by_status"] == {
-        "implemented": 115, "partial": 62, "gap": 0,
+        "implemented": 131, "partial": 46, "gap": 0,
         "platform-limited": 4, "unverified": 0}
     assert verify_evidence(ROOT) == []
 

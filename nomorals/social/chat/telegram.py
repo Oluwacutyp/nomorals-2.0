@@ -12090,6 +12090,243 @@ class TelegramBotAdapter(ChatAdapter):
         return {"payload": str(payload or ""), "route": target,
                 "matched": target is not None}
 
+    # -- wave 42: suggested posts / premium gift / profile /
+    #    login widget / proxy links / translation lifecycles --
+    @staticmethod
+    def parse_suggested_post(msg: dict[str, Any]
+                             ) -> dict[str, Any] | None:
+        info = (msg or {}).get("suggested_post_info")
+        if not isinstance(info, dict):
+            return None
+        price = info.get("price") or {}
+        return {"state": str(info.get("state") or ""),
+                "price_amount": price.get("amount"),
+                "price_currency": str(price.get("currency") or ""),
+                "send_date": info.get("send_date")}
+
+    def approve_suggested_post(self, chat: Any, message_id: int, *,
+                               send_date: int = 0
+                               ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "chat_id": self._chat_id(chat),
+            "message_id": int(message_id)}
+        if send_date:
+            params["send_date"] = int(send_date)
+        return self._verdict("approveSuggestedPost", **params)
+
+    def decline_suggested_post(self, chat: Any, message_id: int, *,
+                               comment: str = ""
+                               ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "chat_id": self._chat_id(chat),
+            "message_id": int(message_id)}
+        if comment:
+            params["comment"] = str(comment)[:128]
+        return self._verdict("declineSuggestedPost", **params)
+
+    def gift_premium_subscription(self, user_id: int, *,
+                                  month_count: int = 3,
+                                  star_count: int = 0,
+                                  text: str = "",
+                                  owner_approved: bool = False
+                                  ) -> dict[str, Any]:
+        """giftPremiumSubscription spends the bot's Stars: owner
+        approval hard gate; month/star pairing is Telegram's
+        (3/6/12 months), validated before traffic."""
+        if not owner_approved:
+            return {"ok": False, "error": (
+                "giftPremiumSubscription spends Stars; "
+                "owner_approved=True required")}
+        if int(month_count) not in (3, 6, 12):
+            return {"ok": False, "error": (
+                "premium gift month_count is 3, 6 or 12")}
+        if int(star_count) <= 0:
+            return {"ok": False, "error": (
+                "premium gift needs the star_count Telegram "
+                "quotes for that duration; never guessed")}
+        params: dict[str, Any] = {
+            "user_id": int(user_id),
+            "month_count": int(month_count),
+            "star_count": int(star_count)}
+        if text:
+            params["text"] = str(text)[:128]
+        return self._verdict("giftPremiumSubscription", **params)
+
+    def get_bot_profile(self) -> dict[str, Any]:
+        """Bot profile read: name/description/short description
+        in one verdict (getMyName + descriptions)."""
+        out: dict[str, Any] = {"ok": True}
+        for method, key in (("getMyName", "name"),
+                            ("getMyDescription", "description"),
+                            ("getMyShortDescription",
+                             "short_description")):
+            verdict = self._verdict(method)
+            if not verdict.get("ok"):
+                return verdict
+            result = verdict.get("result") or {}
+            out[key] = str(result.get(key) or "") \
+                if isinstance(result, dict) else str(result)
+        return out
+
+    def set_bot_profile(self, *, name: str = "",
+                        description: str = "",
+                        short_description: str = "",
+                        language_code: str = ""
+                        ) -> dict[str, Any]:
+        """Bot profile write with Bot API caps (name 64,
+        description 512, short 120). The userbot own-profile
+        leg is a different route and is named, not conflated."""
+        calls = []
+        if name:
+            if len(name) > 64:
+                return {"ok": False, "error": "bot name caps 64"}
+            calls.append(("setMyName", {"name": name}))
+        if description:
+            if len(description) > 512:
+                return {"ok": False,
+                        "error": "bot description caps 512"}
+            calls.append(("setMyDescription",
+                          {"description": description}))
+        if short_description:
+            if len(short_description) > 120:
+                return {"ok": False,
+                        "error": "short description caps 120"}
+            calls.append(("setMyShortDescription",
+                          {"short_description": short_description}))
+        if not calls:
+            return {"ok": False, "error": "nothing to set"}
+        done = []
+        for method, params in calls:
+            if language_code:
+                params["language_code"] = language_code
+            verdict = self._verdict(method, **params)
+            if not verdict.get("ok"):
+                return {"ok": False, "done": done,
+                        "failed": method,
+                        "error": verdict.get("error")}
+            done.append(method)
+        return {"ok": True, "done": done,
+                "userbot_profile_route": "separate MTProto leg, "
+                "live proof owed"}
+
+    @staticmethod
+    def verify_login_widget(data: dict[str, Any], bot_token: str,
+                            *, max_age_s: int = 86400,
+                            now: float | None = None
+                            ) -> dict[str, Any]:
+        """Telegram Login widget verification: HMAC-SHA256 keyed
+        by SHA256(bot_token) over the sorted data-check-string.
+        Exact algorithm; stale auth_date refuses."""
+        import hashlib
+        import hmac as _hmac
+        import time as _time
+        data = dict(data or {})
+        given = str(data.pop("hash", "") or "")
+        if not given or not bot_token:
+            return {"ok": False, "error": "hash and token required"}
+        check = "\n".join(f"{k}={data[k]}" for k in sorted(data))
+        secret = hashlib.sha256(bot_token.encode()).digest()
+        expect = _hmac.new(secret, check.encode(),
+                           hashlib.sha256).hexdigest()
+        if not _hmac.compare_digest(expect, given):
+            return {"ok": False, "error": "login hash mismatch"}
+        auth_date = int(data.get("auth_date") or 0)
+        age = (now if now is not None else _time.time()) - auth_date
+        if auth_date <= 0 or age > max_age_s or age < -300:
+            return {"ok": False, "error": "login auth_date stale"}
+        return {"ok": True, "user_id": data.get("id"),
+                "username": str(data.get("username") or "")}
+
+    def login_widget_embed(self, *, auth_url: str,
+                           size: str = "large",
+                           request_access: bool = False
+                           ) -> dict[str, Any]:
+        username = str(getattr(self, "_bot_username", "") or "")
+        if not username:
+            return {"ok": False, "error": (
+                "bot username unknown yet (getMe first); the "
+                "widget embed is never guessed")}
+        if size not in ("small", "medium", "large"):
+            return {"ok": False, "error": "widget size invalid"}
+        access = ' data-request-access="write"' \
+            if request_access else ""
+        html = (
+            '<script async src="https://telegram.org/js/'
+            'telegram-widget.js?22" '
+            f'data-telegram-login="{username}" '
+            f'data-size="{size}" data-auth-url="{auth_url}"'
+            f'{access}></script>')
+        return {"ok": True, "html": html, "username": username}
+
+    @staticmethod
+    def build_proxy_link(server: str, port: int, secret: str
+                         ) -> dict[str, Any]:
+        server = str(server or "").strip()
+        secret = str(secret or "").strip()
+        if not server or not secret:
+            return {"ok": False,
+                    "error": "proxy link needs server and secret"}
+        if not 1 <= int(port) <= 65535:
+            return {"ok": False, "error": "proxy port invalid"}
+        if not all(c in "0123456789abcdefABCDEF" for c in secret) \
+                or len(secret) % 2:
+            return {"ok": False,
+                    "error": "proxy secret is even-length hex"}
+        return {"ok": True, "link": (
+            f"https://t.me/proxy?server={server}&port={int(port)}"
+            f"&secret={secret.lower()}")}
+
+    @staticmethod
+    def parse_proxy_link(link: str) -> dict[str, Any] | None:
+        from urllib.parse import parse_qs, urlparse
+        parsed = urlparse(str(link or ""))
+        if parsed.netloc not in ("t.me", "telegram.me") \
+                or parsed.path != "/proxy":
+            return None
+        qs = parse_qs(parsed.query)
+        try:
+            return {"server": qs["server"][0],
+                    "port": int(qs["port"][0]),
+                    "secret": qs["secret"][0].lower()}
+        except (KeyError, IndexError, ValueError):
+            return None
+
+    def translate_message(self, chat: Any, message_id: int,
+                          text: str, translator, *,
+                          target_lang: str = "en",
+                          edit: bool = False) -> dict[str, Any]:
+        """In-chat translation, Devon leg: injected translator,
+        result edited in or posted as reply. Unbound translator
+        refuses by name; output is labelled Devon translation,
+        never passed off as Telegram Premium native."""
+        if translator is None:
+            return {"ok": False, "error": (
+                "translation needs a bound translator")}
+        source = str(text or "").strip()
+        if not source:
+            return {"ok": False, "error": "nothing to translate"}
+        try:
+            out = str(translator(source, target_lang)
+                      or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:300]}
+        if not out:
+            return {"ok": False,
+                    "error": "translator returned no text"}
+        labelled = f"{out}\n\n— Devon translation ({target_lang})"
+        if edit:
+            verdict = self._verdict(
+                "editMessageText", chat_id=self._chat_id(chat),
+                message_id=int(message_id),
+                text=labelled[:4096])
+        else:
+            verdict = self._verdict(
+                "sendMessage", chat_id=self._chat_id(chat),
+                text=labelled[:4096],
+                reply_parameters={"message_id": int(message_id)})
+        verdict["translation"] = out
+        verdict["native_premium"] = False
+        return verdict
 
     def health(self) -> dict[str, Any]:
         info = super().health()

@@ -857,11 +857,43 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
     plan_json = plan.to_json()
     if resume and plan_path.is_file():
         old = json.loads(plan_path.read_text(encoding="utf-8"))
-        if old.get("files") != plan_json["files"] or \
-                old.get("chunks") != plan_json["chunks"]:
+        # Frozen-plan resume (wave 42): the stored assignment is the
+        # campaign's identity. A refreshed tree (new test files, a
+        # file gaining/losing test defs) must not abort the resume
+        # or silently reshuffle chunks under recorded results --
+        # LPT assignment is weight-sensitive, so one edited file
+        # used to mismatch the whole plan. Shard shape still must
+        # match, and every stored file must still exist; files the
+        # tree gained since are named and left to the next campaign.
+        if old.get("shards") != plan.shards or \
+                old.get("chunk_files") != plan.chunk_files:
             raise SystemExit(
-                "suite_shards: --resume plan mismatch (tree or shard "
-                "shape changed since campaign start); use a fresh --out")
+                "suite_shards: --resume shard shape changed since "
+                "campaign start; use a fresh --out")
+        root = Path(plan.root)
+        missing = [f for f in old.get("files", [])
+                   if not (root / f).is_file()]
+        if missing:
+            raise SystemExit(
+                "suite_shards: --resume stored plan names "
+                f"{len(missing)} file(s) absent from the tree "
+                f"(first: {missing[0]}); use a fresh --out")
+        gained = sorted(set(plan.files) - set(old.get("files", [])))
+        if gained:
+            print(f"[resume] frozen plan: {len(gained)} test file(s) "
+                  "added since campaign start are NOT in this "
+                  f"campaign (first: {gained[0]}); they belong to "
+                  "the next campaign", flush=True)
+        weights = {f: file_weight(root / f) for f in old["files"]}
+        plan = Plan(
+            root=plan.root, shards=plan.shards,
+            chunk_files=plan.chunk_files, files=list(old["files"]),
+            weights=weights,
+            chunks=[ChunkPlan(
+                shard=int(c["shard"]), chunk=int(c["chunk"]),
+                files=list(c["files"]),
+                weight=sum(weights.get(f, 1) for f in c["files"]))
+                for c in old["chunks"]])
     else:
         plan_path.write_text(json.dumps(plan_json, indent=1) + "\n",
                              encoding="utf-8")

@@ -1090,10 +1090,27 @@ def _chronicle(arena, tenant, member, argv, **kw):
     lines = ["📜 Chronicle"]
     lines += [f"Year {e['era_year']}: {e['text']}"
               for e in chronicle["entries"][:5]]
+    snapshot = _record_snapshot(
+        arena, "chronicle", tenant,
+        _fun_day(kw).isoformat(), chronicle)
+    # Wave 42: the chronicle page carries its own history --
+    # snapshot index + drift named inline, never hidden.
+    history = drift = None
+    try:
+        store = _snapshot_store(arena)
+        if store.persistent:
+            history = store.render_history(tenant, limit=5)
+            drift = store.drift_report(tenant)
+            lines.append(history["plain"])
+            if drift["drift_count"]:
+                lines.append(
+                    f"⚠️ {drift['drift_count']} generator-drift "
+                    "note(s) — originals kept as history")
+    except Exception as exc:  # noqa: BLE001 - named, not fatal
+        history = {"error": str(exc)[:200]}
     return {"ok": True, "chronicle": chronicle,
-            "snapshot": _record_snapshot(
-                arena, "chronicle", tenant,
-                _fun_day(kw).isoformat(), chronicle),
+            "snapshot": snapshot, "history": history,
+            "drift": drift,
             "reply_text": "\n".join(lines)}
 
 

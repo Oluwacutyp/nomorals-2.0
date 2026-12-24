@@ -60,6 +60,7 @@ from nomorals.media.layout.model import (
     ParaFormat,
     Story,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "layout"
@@ -548,8 +549,18 @@ class TestParity:
 
 class TestAttribution:
     def test_attribution_verifies(self) -> None:
+        # Upstream clone absent on this box: pins skip by name
+        # (materialcraft sibling shape), never a silent pass and
+        # never a false failure for absence.
+        from nomorals.media.layout.attribution import (
+            DEFAULT_CLONE_ROOT)
         result = verify_attribution()
         assert result["failed"] == []
+        if not DEFAULT_CLONE_ROOT.is_dir():
+            assert result["checked"] == 0
+            assert len(result["skipped"]) >= 10
+            assert result["noted"] >= 1
+            return
         assert result["skipped"] == []
         assert result["checked"] >= 10
 
@@ -558,8 +569,12 @@ class TestAttribution:
 
 class TestTool:
     def _registry(self, home):
+        # Deny-closed registry: designcraft is FS_WRITE, so the
+        # test context carries the owner grant explicitly
+        # (materialcraft/cadcraft sibling shape).
         registry = ToolRegistry(context=SimpleNamespace(
-            settings=SimpleNamespace(), home=Path(home)))
+            settings=SimpleNamespace(), home=Path(home),
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         return registry
 

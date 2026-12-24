@@ -79,6 +79,7 @@ from nomorals.social.chat.control import (
     LIST_ONELINERS,
     PUBLIC_COMMANDS,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 # importlib, not `import ... as`: the security package's bare `recon`
@@ -516,7 +517,8 @@ class EvidenceTests(unittest.TestCase):
         # EvidenceChain and the evidence_verify tool must agree on the
         # slug: "My Case!" used to verify as "my-case-" (missing).
         home = self.tmp
-        ctx = SimpleNamespace(home=str(home))
+        ctx = SimpleNamespace(home=str(home),
+                              capabilities=CapabilitySet.all())
         reg = ToolRegistry(ctx)
         evidence_mod.register(reg)
         out = reg.call("evidence_add", case="My Case!", module="recon",
@@ -644,7 +646,8 @@ class ReportTests(unittest.TestCase):
 
 class RegisterTests(unittest.TestCase):
     def test_register_builtins_clean_and_new_tools_present(self):
-        reg = ToolRegistry(SimpleNamespace())
+        reg = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         reg.register_builtins()
         failed = [f["module"] for f in reg.failed_modules()]
         self.assertNotIn("security", failed)
@@ -707,7 +710,8 @@ class ChatSurfaceTests(unittest.TestCase):
                              f"/{kind} must sit in exactly one /list group")
 
     def test_usage_on_empty_input(self):
-        rt = _FakeRuntime(ToolRegistry(SimpleNamespace()), "/nonexistent")
+        rt = _FakeRuntime(ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all())), "/nonexistent")
         for verb, method in (
                 ("combo", RuntimeSystemMixin._control_combo),
                 ("enum", RuntimeSystemMixin._control_enum),
@@ -723,7 +727,8 @@ class ChatSurfaceTests(unittest.TestCase):
     def test_enum_roundtrip_free_everywhere(self):
         def fake_client(timeout=15, proxy_url=""):
             return FakeClient({})
-        reg = ToolRegistry(SimpleNamespace())
+        reg = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         reg.register_builtins()
         with mock.patch.object(enum_mod, "HttpClient", fake_client):
             rt = _FakeRuntime(reg, "/nonexistent")
@@ -734,7 +739,8 @@ class ChatSurfaceTests(unittest.TestCase):
     def test_recon_roundtrip(self):
         fake = {("www.example.com", "A"): ["1.1.1.1"],
                 ("example.com", "NS"): []}
-        reg = ToolRegistry(SimpleNamespace())
+        reg = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         reg.register_builtins()
         with (mock.patch.object(recon_mod, "crt_sh",
                                 return_value=["www.example.com"]),
@@ -752,7 +758,8 @@ class ChatSurfaceTests(unittest.TestCase):
 
     def test_subbrute_roundtrip(self):
         fake_dns = {"www.example.com": ["1.1.1.1"]}
-        reg = ToolRegistry(SimpleNamespace())
+        reg = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         reg.register_builtins()
         with (mock.patch.object(subbrute_mod, "dns_lookup",
                                 lambda h, t="A", timeout=8:
@@ -773,7 +780,8 @@ class ChatSurfaceTests(unittest.TestCase):
                                    "url": "https://example.com/"},
                           response={"status": 200, "body": "NoSuchBucket"},
                           detail={}))
-        reg = ToolRegistry(SimpleNamespace(home=str(tmp)))
+        reg = ToolRegistry(SimpleNamespace(
+            home=str(tmp), capabilities=CapabilitySet.all()))
         reg.register_builtins()
         rt = _FakeRuntime(reg, str(tmp))
         self.assertIn("intact",
@@ -793,7 +801,8 @@ class ChatSurfaceTests(unittest.TestCase):
                                    "url": "https://example.com/"},
                           response={"status": 200, "body": "NoSuchBucket"},
                           detail={"note": "cname to s3"}))
-        reg = ToolRegistry(SimpleNamespace(home=str(tmp)))
+        reg = ToolRegistry(SimpleNamespace(
+            home=str(tmp), capabilities=CapabilitySet.all()))
         reg.register_builtins()
         rt = _FakeRuntime(reg, str(tmp))
         self.assertIn("critical",
@@ -813,7 +822,8 @@ class ChatSurfaceTests(unittest.TestCase):
 
     def test_combo_roundtrip(self):
         tmp = Path(tempfile.mkdtemp())
-        reg = ToolRegistry(SimpleNamespace(home=str(tmp)))
+        reg = ToolRegistry(SimpleNamespace(
+            home=str(tmp), capabilities=CapabilitySet.all()))
         reg.register_builtins()
         with mock.patch.object(cc_mod, "HttpClient", FakeClient):
             rt = _FakeRuntime(reg, str(tmp))

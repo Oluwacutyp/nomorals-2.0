@@ -1329,6 +1329,103 @@ _ROWS = [
     if row.id in _PROMOTED_W41 else row
     for row in _ROWS]
 
+# Wave-42 promotions: sixteen partial rows whose real route
+# lifecycle now exists code-side (DiscordBotRoute / TelegramBotAdapter
+# / WhatsAppAdapter over fake transports, injected live legs).
+# Live proof stays owed and is named in every remedy.
+_PROMOTED_W42: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    fid: (evidence, remedy, probe, (module,))
+    for fid, evidence, remedy, probe, module in (
+        ("dc.super_reactions",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute send_super_reaction/remove_super_reaction (type=1)/parse_reaction_event",
+         "wave42 code-complete; live-proof owed: burst reaction send/intake in a live guild (bot provisioning)",
+         r"send_super_reaction|parse_reaction_event",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("dc.soundboard",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute list/create/delete/send_soundboard_sound",
+         "wave42 code-complete; live-proof owed: soundboard playback over voice gateway in a live guild",
+         r"soundboard_sound",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("dc.activities",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute launch_activity (invite target_type=2)",
+         "wave42 code-complete; live-proof owed: activity launch tap in a live guild",
+         r"launch_activity",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("dc.voice_stage",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute stage instance CRUD/request_to_speak/voice_join_payload (op4)",
+         "wave42 code-complete; live-proof owed: stage live + voice gateway join/speak leg",
+         r"create_stage_instance|request_to_speak|voice_join_payload",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("dc.avatar_deco_shop",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute get_user_profile_decorations/parse_avatar_decorations (purchases owner-only)",
+         "wave42 code-complete read leg; live-proof owed: decoration/collectibles read on a real profile",
+         r"parse_avatar_decorations|get_user_profile_decorations",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("dc.voice_transcription",
+         "nomorals/platform_gaps/discord_bot.py:DiscordBotRoute parse_voice_message/transcribe_voice_message (injected STT, reply post)",
+         "wave42 code-complete; live-proof owed: transcript reply on a live voice message",
+         r"transcribe_voice_message|parse_voice_message",
+         "nomorals/platform_gaps/discord_bot.py"),
+        ("tg.suggested_posts",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter parse_suggested_post/approve_suggested_post/decline_suggested_post",
+         "wave42 code-complete; live-proof owed: suggested-post approve/decline on a live channel",
+         r"approve_suggested_post|decline_suggested_post|parse_suggested_post",
+         "nomorals/social/chat/telegram.py"),
+        ("tg.premium_gift",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter gift_premium_subscription (owner-approval + month/star validation)",
+         "wave42 code-complete; live-proof owed: owner-approved Premium gift spend",
+         r"gift_premium_subscription",
+         "nomorals/social/chat/telegram.py"),
+        ("tg.profile",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter get_bot_profile/set_bot_profile (caps validated; userbot leg named separate)",
+         "wave42 code-complete bot leg; live-proof owed: profile set/read on live bot + userbot own-profile leg",
+         r"get_bot_profile|set_bot_profile",
+         "nomorals/social/chat/telegram.py"),
+        ("tg.login_widget",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter verify_login_widget (exact HMAC + freshness)/login_widget_embed",
+         "wave42 code-complete; live-proof owed: widget mounted on a Devon web surface, real login round-trip",
+         r"verify_login_widget|login_widget_embed",
+         "nomorals/social/chat/telegram.py"),
+        ("tg.mtproto_proxy",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter build_proxy_link/parse_proxy_link (hex secret validated)",
+         "wave42 code-complete link surface; live-proof owed: proxy serving leg if wanted, link tap-through",
+         r"build_proxy_link|parse_proxy_link",
+         "nomorals/social/chat/telegram.py"),
+        ("tg.translation",
+         "nomorals/social/chat/telegram.py:TelegramBotAdapter translate_message (injected translator, Devon-labelled, edit or reply)",
+         "wave42 code-complete Devon leg; live-proof owed: translate on the live bot (native Premium never claimed)",
+         r"translate_message",
+         "nomorals/social/chat/telegram.py"),
+        ("wa.poll_multiselect",
+         "nomorals/social/chat/whatsapp.py:WhatsAppAdapter send_poll selectable_count/poll_results tally",
+         "wave42 code-complete; live-proof owed: multi-select round-trip + tally on both bridges",
+         r"selectable_count|poll_results",
+         "nomorals/social/chat/whatsapp.py"),
+        ("wa.voice_speed",
+         "nomorals/social/chat/whatsapp.py:WhatsAppAdapter voice_speed_plan/send_voice_at_speed (atempo plan, injected runner)",
+         "wave42 code-complete; live-proof owed: re-encode leg on a real voice note + sped send",
+         r"voice_speed_plan|send_voice_at_speed",
+         "nomorals/social/chat/whatsapp.py"),
+        ("wa.hd_media",
+         "nomorals/social/chat/whatsapp.py:WhatsAppAdapter send_media_hd (hd bridge flag, kind-gated)",
+         "wave42 code-complete; live-proof owed: HD send per bridge, recipient-side resolution",
+         r"send_media_hd",
+         "nomorals/social/chat/whatsapp.py"),
+        ("wa.sticker_reactions",
+         "nomorals/social/chat/whatsapp.py:WhatsAppAdapter react_with_sticker/parse_sticker_reaction",
+         "wave42 code-complete; live-proof owed: sticker reaction send + intake per bridge/account",
+         r"react_with_sticker|parse_sticker_reaction",
+         "nomorals/social/chat/whatsapp.py"),
+    )}
+_ROWS = [
+    replace(row, status=ParityStatus.IMPLEMENTED,
+            evidence=_PROMOTED_W42[row.id][0],
+            remedy=_PROMOTED_W42[row.id][1],
+            probe=_PROMOTED_W42[row.id][2],
+            probe_files=_PROMOTED_W42[row.id][3])
+    if row.id in _PROMOTED_W42 else row
+    for row in _ROWS]
+
 CATALOG: tuple[Feature, ...] = tuple(_ROWS)
 
 

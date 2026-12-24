@@ -727,6 +727,89 @@ PROBES: dict[str, dict[str, Any]] = {
                   "that refusal is the gate working, ack it "
                   "only when a real approved send lands.",
     },
+    "arena-history": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that "
+                 "group on her phone",
+        "summary": "Wave-42 world history: chronicle page carries "
+                   "the snapshot index with drift named inline; "
+                   "export bundle re-verifies every record hash; "
+                   "import into a scratch store replays identical "
+                   "records and refuses tampered bundles by name.",
+        "steps": [
+            "POST {probe, phase:'history'}: ack total>=4, "
+            "drift_count integer, history_rendered=true.",
+            "POST {probe, phase:'bundle'}: ack bundle_records>=4, "
+            "bundle_hash present, import_replayed==bundle_records "
+            "on re-import, tamper_refused=true.",
+            "Stephanie corroborates: chronicle in the test group "
+            "shows the world-history page under the entries.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, "
+                 "which renders chronicle+history into the one "
+                 "test group",
+        "env_required": ["LIVE_PROOF_ARENA_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_ARENA_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_ARENA_SURFACE (default: "
+                         "whatsapp)",
+                         "LIVE_PROOF_ARENA_ACCOUNT_LABEL "
+                         "(default: devon-arena-test)"],
+        "unlocks": "surface proof for the arena surface (fresh "
+                   "6h); the world-history/bundle claim",
+        "remedy": "History empty: snapshots unbound on the "
+                  "deployment (data_dir). Bundle hash mismatch: "
+                  "export travelled corrupted -- re-export, never "
+                  "hand-edit history to pass. Tamper not refused: "
+                  "import leg broken, history is not portable "
+                  "until it refuses.",
+    },
+    "platform-implemented-3": {
+        "kind": "surface",
+        "where": "Devon deployment with the provisioned Discord "
+                 "bot account in ONE test guild, the Telegram bot "
+                 "in ONE test chat, and WhatsApp bridges on ONE "
+                 "test account; Stephanie watches on her phone",
+        "summary": "Wave-42 partial -> implemented rows, leg by "
+                   "leg: Discord super reactions, soundboard, "
+                   "activities, stage/voice, avatar decorations "
+                   "read, voice transcription; Telegram suggested "
+                   "posts, premium gift, profile, login widget, "
+                   "proxy links, translation; WhatsApp poll "
+                   "multi-select, voice speed, HD media, sticker "
+                   "reactions. Spend leg (premium gift) acks only "
+                   "with owner approval. A refused leg keeps its "
+                   "row honest and fails this probe by name.",
+        "steps": [
+            "POST {probe, phase:'discord'}: six Discord "
+            "lifecycles in the test guild; ack flags per leg, "
+            "all true required.",
+            "POST {probe, phase:'telegram'}: six Telegram "
+            "lifecycles in the test chat; ack flags per leg, "
+            "all true required.",
+            "POST {probe, phase:'whatsapp'}: four WhatsApp "
+            "lifecycles on the test account; ack flags per leg, "
+            "all true required.",
+            "Stephanie corroborates renders on her phone in all "
+            "three spaces.",
+        ],
+        "sends": "three POSTs to the deployment probe endpoint, "
+                 "which drives the three routes in the designated "
+                 "test spaces",
+        "env_required": ["LIVE_PROOF_PLATFORM_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_PLATFORM_BEARER (only if "
+                         "the endpoint needs auth)",
+                         "LIVE_PROOF_PLATFORM_ACCOUNT_LABEL "
+                         "(default: devon-platform-test)"],
+        "unlocks": "surface proof (fresh 6h); live evidence for "
+                   "the 16 wave-42 implemented rows",
+        "remedy": "A leg refused keeps its row code-complete, "
+                  "live-owed, never faked. Premium gift refused: "
+                  "owner approval/Stars -- ack only a real "
+                  "approved send. WhatsApp leg refused: bridge "
+                  "verb absent on that engine -- name the engine.",
+    },
     "goldenswing-doctor": {
         "kind": None,
         "where": "the RDP, inside the GoldenSwing repo next to MT5 -- "
@@ -1589,6 +1672,94 @@ def _live_platform_implemented_2(env: Mapping[str, str],
                     "legs acked; corroborate in the guild and "
                     "chat on the phone")
 
+
+def _live_arena_history(env: Mapping[str, str],
+                        transport: Transport
+                        ) -> tuple[dict, str]:
+    hist, raw1, lat1 = _probe_post(
+        env, "LIVE_PROOF_ARENA_PROBE_URL",
+        "LIVE_PROOF_ARENA_BEARER",
+        {"probe": "arena-history", "phase": "history"},
+        transport, "arena-history")
+    if _ack_int(hist, "total", "arena-history") < 4 \
+            or hist.get("history_rendered") is not True:
+        raise ProbeFailure(
+            "arena history not proven (total>=4 and "
+            "history_rendered required)")
+    _ack_int(hist, "drift_count", "arena-history")
+    bundle, raw2, lat2 = _probe_post(
+        env, "LIVE_PROOF_ARENA_PROBE_URL",
+        "LIVE_PROOF_ARENA_BEARER",
+        {"probe": "arena-history", "phase": "bundle"},
+        transport, "arena-history")
+    records = _ack_int(bundle, "bundle_records", "arena-history")
+    if records < 4 or not str(bundle.get("bundle_hash") or "") \
+            or _ack_int(bundle, "import_replayed",
+                        "arena-history") != records \
+            or bundle.get("tamper_refused") is not True:
+        raise ProbeFailure(
+            "arena bundle not proven (records>=4, hash present, "
+            "re-import replays all, tamper refused required)")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(lat1 + lat2, 1),
+        surface=(env.get("LIVE_PROOF_ARENA_SURFACE")
+                 or "whatsapp"),
+        account_label=(env.get("LIVE_PROOF_ARENA_ACCOUNT_LABEL")
+                       or "devon-arena-test"),
+        probe="arena-history",
+        round_trip_command="history + bundle round-trip",
+        round_trip_target="test group")
+    return record, ("world history rendered, bundle exported "
+                    "and re-imported replay-clean, tamper "
+                    "refused; corroborate chronicle history "
+                    "page in the group")
+
+
+def _live_platform_implemented_3(env: Mapping[str, str],
+                                 transport: Transport
+                                 ) -> tuple[dict, str]:
+    phases = (
+        ("discord", ("super_reactions", "soundboard",
+                     "activities", "voice_stage",
+                     "avatar_deco_read",
+                     "voice_transcription")),
+        ("telegram", ("suggested_posts", "premium_gift",
+                      "profile", "login_widget", "proxy_link",
+                      "translation")),
+        ("whatsapp", ("poll_multiselect", "voice_speed",
+                      "hd_media", "sticker_reactions")),
+    )
+    raws, latency = b"", 0.0
+    for phase, legs in phases:
+        ack, raw, lat = _probe_post(
+            env, "LIVE_PROOF_PLATFORM_PROBE_URL",
+            "LIVE_PROOF_PLATFORM_BEARER",
+            {"probe": "platform-implemented-3", "phase": phase},
+            transport, "platform-implemented-3")
+        missing = [leg for leg in legs if ack.get(leg) is not True]
+        if missing:
+            raise ProbeFailure(
+                f"{phase} legs not proven: "
+                f"{', '.join(missing)} -- those rows stay "
+                "code-complete, live-owed")
+        raws += raw
+        latency += lat
+    record = make_probe_record(
+        "surface", evidence=raws,
+        latency_ms=round(latency, 1),
+        surface="discord",
+        account_label=(
+            env.get("LIVE_PROOF_PLATFORM_ACCOUNT_LABEL")
+            or "devon-platform-test"),
+        probe="platform-implemented-3",
+        round_trip_command="discord + telegram + whatsapp "
+                           "wave-42 lifecycles",
+        round_trip_target="test guild + test chat + test account")
+    return record, ("discord, telegram and whatsapp wave-42 "
+                    "lifecycle legs acked; corroborate in all "
+                    "three spaces on the phone")
+
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "provider": _live_provider,
     "deployment": _live_deployment,
@@ -1604,6 +1775,8 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "platform-implemented": _live_platform_implemented,
     "arena-snapshot": _live_arena_snapshot,
     "platform-implemented-2": _live_platform_implemented_2,
+    "arena-history": _live_arena_history,
+    "platform-implemented-3": _live_platform_implemented_3,
 }
 
 

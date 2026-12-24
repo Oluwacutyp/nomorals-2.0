@@ -54,8 +54,13 @@ def _resolve_fixture(name: str, fixtures_dir: Path | None) -> Path | None:
 def _registry():
     global _REGISTRY
     if _REGISTRY is None:
+        from nomorals.core.policy import CapabilitySet
         from nomorals.tools.registry import ToolRegistry
-        _REGISTRY = ToolRegistry(SimpleNamespace())
+        # Parity runs the real tools: the registry context
+        # carries the owner grant explicitly (deny-closed
+        # registry, capability-context class).
+        _REGISTRY = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         _REGISTRY.register_builtins()
     return _REGISTRY
 
@@ -134,7 +139,7 @@ def _facts_for(case: dict, fixture: Path | None,
             registry.register(
                 "probe_overlimit", lambda payload=payload: dict(payload),
                 description="Parity probe: returns an over-limit result.",
-                capability="", kind="read", effects=E.READ_ONLY)
+                capability="fs.read", kind="read", effects=E.READ_ONLY)
             engine = CraftEngine(registry, max_result_bytes=1024)
             result = engine.call("probe_overlimit", {})
             facts["over_limit"] = bool(result.get("over_limit"))

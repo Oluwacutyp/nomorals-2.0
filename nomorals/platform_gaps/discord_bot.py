@@ -1331,6 +1331,223 @@ class DiscordBotRoute:
         return {"message_id": response_id(resp),
                 "welcomed_user_id": parsed["user_id"]}
 
+    # wave 42: super reactions / soundboard / activities / stage /
+    # avatar decorations / voice transcription lifecycles
+    def send_super_reaction(self, channel_id, message_id, emoji):
+        """Super reaction = reaction type 1 (burst). The bot route
+        sends the real shape; whether the account may burst is
+        Discord's verdict, never pre-claimed here."""
+        emoji = str(emoji or "").strip()
+        if not emoji:
+            raise GapError("super reaction needs an emoji")
+        resp = self.transport.request(
+            f"PUT /channels/{channel_id}/messages/{message_id}"
+            f"/reactions/{emoji}/@me?type=1", {})
+        return {"ok": True, "type": 1, "emoji": emoji,
+                "response": resp}
+
+    def remove_super_reaction(self, channel_id, message_id, emoji):
+        resp = self.transport.request(
+            f"DELETE /channels/{channel_id}/messages/{message_id}"
+            f"/reactions/{emoji}/@me?type=1", {})
+        return {"ok": True, "type": 1, "response": resp}
+
+    @staticmethod
+    def parse_reaction_event(event):
+        event = event or {}
+        emoji = event.get("emoji") or {}
+        if not event.get("message_id"):
+            return None
+        return {"message_id": str(event["message_id"]),
+                "channel_id": str(event.get("channel_id") or ""),
+                "user_id": str(event.get("user_id") or ""),
+                "emoji": str(emoji.get("name") or ""),
+                "emoji_id": str(emoji.get("id") or ""),
+                "burst": bool(event.get("burst")),
+                "type": 1 if event.get("burst") else 0}
+
+    def list_soundboard_sounds(self, guild_id):
+        return self._list(
+            f"GET /guilds/{guild_id}/soundboard-sounds", "items")
+
+    def create_soundboard_sound(self, guild_id, name, *,
+                                sound_b64, volume=1.0, emoji_id="",
+                                emoji_name=""):
+        name = require_text(name, "soundboard name", max_len=32)
+        if not sound_b64:
+            raise GapError("soundboard sound needs audio data")
+        if not 0.0 <= float(volume) <= 1.0:
+            raise GapError("soundboard volume is 0..1")
+        payload = {"name": name, "sound": sound_b64,
+                   "volume": float(volume)}
+        if emoji_id:
+            payload["emoji_id"] = str(emoji_id)
+        if emoji_name:
+            payload["emoji_name"] = str(emoji_name)
+        resp = self.transport.request(
+            f"POST /guilds/{guild_id}/soundboard-sounds", payload)
+        return {"sound_id": response_id(resp), "name": name}
+
+    def delete_soundboard_sound(self, guild_id, sound_id):
+        resp = self.transport.request(
+            f"DELETE /guilds/{guild_id}/soundboard-sounds/"
+            f"{sound_id}", {})
+        return {"ok": True, "response": resp}
+
+    def send_soundboard_sound(self, channel_id, sound_id, *,
+                              source_guild_id=""):
+        """Playback rides the voice gateway: without a source
+        guild for a guild sound Discord cannot resolve it, so
+        that shape refuses here instead of failing silently."""
+        if not str(sound_id or "").strip():
+            raise GapError("soundboard send needs a sound_id")
+        payload = {"sound_id": str(sound_id)}
+        if source_guild_id:
+            payload["source_guild_id"] = str(source_guild_id)
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/send-soundboard-sound",
+            payload)
+        return {"ok": True, "sound_id": str(sound_id),
+                "response": resp}
+
+    def launch_activity(self, channel_id, application_id, *,
+                        max_age_s=0):
+        """Embedded activity = invite with target_type 2 and the
+        activity's application id; the returned invite is the
+        launch surface members tap."""
+        if not str(application_id or "").strip():
+            raise GapError("activity launch needs application_id")
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/invites",
+            {"max_age": int(max_age_s), "target_type": 2,
+             "target_application_id": str(application_id)})
+        code = str((resp or {}).get("code") or
+                   ((resp or {}).get("result") or {}).get("code")
+                   or "")
+        return {"invite_code": code,
+                "url": f"https://discord.gg/{code}" if code else "",
+                "application_id": str(application_id)}
+
+    def create_stage_instance(self, channel_id, topic, *,
+                              privacy_level=2):
+        topic = require_text(topic, "stage topic", max_len=120)
+        if privacy_level not in (1, 2):
+            raise GapError("stage privacy_level is 1 or 2")
+        resp = self.transport.request(
+            "POST /stage-instances",
+            {"channel_id": str(channel_id), "topic": topic,
+             "privacy_level": int(privacy_level)})
+        return {"stage_id": response_id(resp), "topic": topic}
+
+    def modify_stage_instance(self, channel_id, *, topic="",
+                              privacy_level=None):
+        payload = {}
+        if topic:
+            payload["topic"] = require_text(topic, "stage topic",
+                                            max_len=120)
+        if privacy_level is not None:
+            if privacy_level not in (1, 2):
+                raise GapError("stage privacy_level is 1 or 2")
+            payload["privacy_level"] = int(privacy_level)
+        if not payload:
+            raise GapError("stage modify needs topic or privacy")
+        resp = self.transport.request(
+            f"PATCH /stage-instances/{channel_id}", payload)
+        return {"ok": True, "response": resp}
+
+    def delete_stage_instance(self, channel_id):
+        resp = self.transport.request(
+            f"DELETE /stage-instances/{channel_id}", {})
+        return {"ok": True, "response": resp}
+
+    def request_to_speak(self, guild_id, *, channel_id,
+                         suppress=False):
+        """Stage voice-state: request_to_speak_timestamp set =
+        hand raised; suppress=True is moderator mute."""
+        from datetime import datetime, timezone
+        payload = {"channel_id": str(channel_id),
+                   "suppress": bool(suppress),
+                   "request_to_speak_timestamp":
+                   datetime.now(timezone.utc).isoformat()}
+        resp = self.transport.request(
+            f"PATCH /guilds/{guild_id}/voice-states/@me", payload)
+        return {"ok": True, "requested": True, "response": resp}
+
+    @staticmethod
+    def voice_join_payload(guild_id, channel_id, *,
+                           self_mute=False, self_deaf=False):
+        """Gateway op-4 voice-state update: the join leg's exact
+        payload. Speaking needs the voice gateway + UDP leg,
+        which is deployment state, named not faked."""
+        return {"op": 4, "d": {
+            "guild_id": str(guild_id),
+            "channel_id": str(channel_id) if channel_id else None,
+            "self_mute": bool(self_mute),
+            "self_deaf": bool(self_deaf)}}
+
+    def get_user_profile_decorations(self, user_id):
+        resp = self.transport.request(f"GET /users/{user_id}", {})
+        user = (resp or {}).get("result") or resp or {}
+        return self.parse_avatar_decorations(user)
+
+    @staticmethod
+    def parse_avatar_decorations(user):
+        """Avatar decoration + collectibles read. Purchases are
+        the owner's shop surface; Devon reads, never buys."""
+        user = user or {}
+        deco = user.get("avatar_decoration_data") or {}
+        collectibles = user.get("collectibles") or {}
+        return {"user_id": str(user.get("id") or ""),
+                "avatar_decoration": {
+                    "asset": str(deco.get("asset") or ""),
+                    "sku_id": str(deco.get("sku_id") or "")}
+                if deco else None,
+                "collectibles": collectibles,
+                "purchases_owner_only": True}
+
+    @staticmethod
+    def parse_voice_message(message):
+        """Voice message = attachment with waveform/duration and
+        message flag 8192 (IS_VOICE_MESSAGE)."""
+        message = message or {}
+        flags = int(message.get("flags") or 0)
+        for att in message.get("attachments") or []:
+            if isinstance(att, dict) and (
+                    att.get("waveform") is not None
+                    or flags & 8192):
+                return {"message_id": str(message.get("id") or ""),
+                        "channel_id": str(
+                            message.get("channel_id") or ""),
+                        "url": str(att.get("url") or ""),
+                        "duration_secs": att.get("duration_secs"),
+                        "is_voice_message": bool(flags & 8192)}
+        return None
+
+    def transcribe_voice_message(self, message, transcriber, *,
+                                 reply=True):
+        """Devon STT leg: injected transcriber over the voice
+        attachment, transcript posted as a reply. No transcriber
+        bound = refusal by name, never an invented transcript."""
+        parsed = self.parse_voice_message(message)
+        if parsed is None:
+            raise GapError("not a voice message")
+        if transcriber is None:
+            raise GapError(
+                "voice transcription needs a bound transcriber")
+        text = str(transcriber(parsed) or "").strip()
+        if not text:
+            raise GapError("transcriber returned no text")
+        out = {"transcript": text[:2000], "source": parsed}
+        if reply:
+            resp = self.transport.request(
+                f"POST /channels/{parsed['channel_id']}/messages",
+                {"content": text[:2000],
+                 "message_reference": {
+                     "message_id": parsed["message_id"]},
+                 "allowed_mentions": {"parse": []}})
+            out["reply_id"] = response_id(resp)
+        return out
+
 
 def entity_select_menu(custom_id: str, kind: str, *,
                        placeholder: str = "",

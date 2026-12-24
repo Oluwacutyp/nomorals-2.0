@@ -5319,6 +5319,139 @@ class WhatsAppAdapter(ChatAdapter):
             "chat": self._jid(chat), "message_id": message_id},
             timeout=15)
 
+    # -- wave 42: voice speed / HD media / sticker reactions --
+    @staticmethod
+    def voice_speed_plan(duration_s: float, speed: float,
+                         source_path: str = "",
+                         output_path: str = "") -> dict[str, Any]:
+        """Atempo re-encode plan for WhatsApp's viewer speeds
+        (1.5x/2x). Native speed is viewer-side; Devon delivers
+        the sped note as a new voice note — labelled, exact."""
+        if float(duration_s) <= 0:
+            return {"ok": False, "error": "duration must be > 0"}
+        if float(speed) not in (1.0, 1.5, 2.0):
+            return {"ok": False, "error": (
+                "voice speed must be 1.0, 1.5 or 2.0 "
+                "(WhatsApp's viewer speeds)")}
+        stages, remaining = [], float(speed)
+        while remaining > 2.0:
+            stages.append(2.0)
+            remaining /= 2.0
+        stages.append(remaining)
+        filt = ",".join(f"atempo={s:g}" for s in stages)
+        argv = ["ffmpeg", "-y", "-i", source_path or "<in>",
+                "-filter:a", filt, "-vn",
+                output_path or "<out>"]
+        return {"ok": True, "speed": float(speed),
+                "duration_s": float(duration_s),
+                "new_duration_s": float(duration_s) / float(speed),
+                "filter": filt, "argv": argv}
+
+    def send_voice_at_speed(self, chat: ChatRef, audio_path: str,
+                            *, duration_s: float, speed: float,
+                            runner=None,
+                            output_path: str = ""
+                            ) -> dict[str, Any]:
+        """Re-encode via injected runner(argv)->output_path, then
+        send as a voice note. No runner bound = the plan comes
+        back unexecuted, never a fake sped send."""
+        plan = self.voice_speed_plan(
+            duration_s, speed, source_path=str(audio_path or ""),
+            output_path=output_path)
+        if not plan.get("ok"):
+            return plan
+        if runner is None:
+            return {"ok": False, "plan": plan, "error": (
+                "voice-speed re-encode needs a bound runner; "
+                "plan returned unexecuted")}
+        try:
+            produced = str(runner(plan["argv"]) or output_path)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "plan": plan,
+                    "error": str(exc)[:300]}
+        if not produced:
+            return {"ok": False, "plan": plan,
+                    "error": "runner produced no output path"}
+        sent = self.send_voice(
+            chat, produced,
+            caption=f"{speed:g}x voice note (Devon re-encode)")
+        return {"ok": bool(sent.ok), "plan": plan,
+                "message_id": sent.message_id,
+                "error": sent.error}
+
+    def send_media_hd(self, chat: ChatRef, media_path: str, *,
+                      kind: str = "image", caption: str = "",
+                      width: int = 0, height: int = 0
+                      ) -> dict[str, Any]:
+        """HD photo/video send: the bridge verb carries hd=True
+        so bridges skip the standard-quality downscale. Kinds
+        HD cannot apply to refuse before traffic."""
+        kind = str(kind or "").lower()
+        if kind not in ("image", "photo", "video"):
+            return {"ok": False, "error": (
+                f"HD send applies to photos/videos, not {kind}")}
+        if not str(media_path or "").strip():
+            return {"ok": False, "error": "HD send needs a path"}
+        payload: dict[str, Any] = {
+            "chat": self._jid(chat), "path": str(media_path),
+            "kind": kind, "caption": str(caption or ""),
+            "hd": True, "quality": "hd"}
+        if width and height:
+            payload["width"] = int(width)
+            payload["height"] = int(height)
+        verdict = self._admin_cmd("send_media", payload,
+                                  timeout=60)
+        if isinstance(verdict, dict):
+            verdict.setdefault("hd_requested", True)
+        return verdict
+
+    def react_with_sticker(self, chat: ChatRef, message_id: str,
+                           sticker_path: str, *,
+                           key: dict[str, Any] | None = None
+                           ) -> dict[str, Any]:
+        """Sticker reaction: bridges' ``sticker_reaction`` verb.
+        A missing sticker file refuses here; the emoji react
+        path is never silently substituted."""
+        message_id = str(message_id or "").strip()
+        sticker_path = str(sticker_path or "").strip()
+        if not message_id or not sticker_path:
+            return {"ok": False, "error": (
+                "sticker reaction needs message_id and "
+                "sticker_path")}
+        payload: dict[str, Any] = {
+            "chat": self._jid(chat), "message_id": message_id,
+            "sticker_path": sticker_path}
+        if key is not None:
+            shaped = _wa_message_key({"key": key})
+            if shaped is None:
+                return {"ok": False, "error": (
+                    "sticker reaction key needs remoteJid "
+                    "and id")}
+            payload["key"] = shaped
+        return self._admin_cmd("sticker_reaction", payload,
+                               timeout=20)
+
+    @staticmethod
+    def parse_sticker_reaction(event: dict[str, Any]
+                               ) -> dict[str, Any] | None:
+        event = event or {}
+        reaction = event.get("sticker_reaction") or \
+            event.get("reaction") or {}
+        if not isinstance(reaction, dict):
+            return None
+        sticker = reaction.get("sticker") or {}
+        if not sticker and not reaction.get("sticker_id"):
+            return None
+        return {"message_id": str(
+                    event.get("message_id") or
+                    reaction.get("message_id") or ""),
+                "sender": str(event.get("sender") or
+                              reaction.get("sender") or ""),
+                "sticker_id": str(
+                    reaction.get("sticker_id") or
+                    sticker.get("id") or ""),
+                "removed": bool(reaction.get("removed"))}
+
     def send_location(self, chat: ChatRef, latitude: float,
                       longitude: float) -> SendResult:
         """Drop a static location pin via the bridges'

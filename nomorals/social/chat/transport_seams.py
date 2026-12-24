@@ -76,7 +76,7 @@ from __future__ import annotations
 import copy
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from typing import Any, Callable, Mapping, Optional, Protocol
 from urllib.parse import quote
 
@@ -1949,7 +1949,39 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               ("tg-userbot",), (),
               live_owed="per-bet route probe; catalog split "
                         "when verifiable"),
+    # Wave-42: wa.voice_speed was the one catalog row with no
+    # wiring entry; adapter lifecycle now exists.
+    GapWiring("wa.voice_speed", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_media",),
+              status="implemented",
+              live_owed="atempo re-encode on a real voice note + "
+                        "sped send proof"),
 )
+
+# Wave-42 status reconciliation: wiring status must agree with
+# the parity catalog. Sixteen rows promoted this wave, plus
+# fourteen earlier rows (Discord bot-admin family, Telegram
+# payments) whose catalog status was implemented while wiring
+# still said partial -- drift root-fixed here in one named pass
+# instead of fourteen scattered edits.
+_W42_IMPLEMENTED = frozenset({
+    "dc.super_reactions", "dc.soundboard", "dc.activities",
+    "dc.voice_stage", "dc.avatar_deco_shop",
+    "dc.voice_transcription", "tg.suggested_posts",
+    "tg.premium_gift", "tg.profile", "tg.login_widget",
+    "tg.mtproto_proxy", "tg.translation", "wa.poll_multiselect",
+    "wa.hd_media", "wa.sticker_reactions",
+    "dc.slash_commands", "dc.autocomplete_context_menu",
+    "dc.components", "dc.automod", "dc.audit_log",
+    "dc.roles_permissions", "dc.pinned", "dc.webhooks",
+    "dc.invites_slowmode_admin", "dc.events",
+    "dc.forum_channels", "dc.media_channels",
+    "tg.stars_payments", "tg.payments_fiat",
+})
+GAP_WIRING = tuple(
+    _dc_replace(w, status="implemented")
+    if w.feature_id in _W42_IMPLEMENTED else w
+    for w in GAP_WIRING)
 
 
 @dataclass
