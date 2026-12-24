@@ -1,6 +1,6 @@
 """Capability ladder: vertical mission proof, not score theatre.
 
-Fifteen unsupervised missions Devon must complete end-to-end --
+Seventeen unsupervised missions Devon must complete end-to-end --
 research-build-test, multi-group ops, self-improve own module,
 long-horizon recovery, wave-19's harder combinations (novel-fault
 anticipation/heal, multi-tenant stranger onboarding,
@@ -19,7 +19,14 @@ gateway honesty + exactly-once recovery), and wave-24's
 spellings without LID false-merge, exactly-once ledger under
 duplicates/concurrency, sanitizer-collision tenant isolation,
 caps/mining decay, prize funding, tenant-scoped identity history
-through the real economy/registry departments) -- each
+through the real economy/registry departments), and wave-28's
+(arena living world + governance: tenant-local day/night economy,
+referendum laws bending tax per tenant, generated NPCs/news with
+novelty, exactly-once tick under duplicate/concurrent firing
+through the real arena; home automation: presence hysteresis,
+safety interlocks with owner sovereignty, scene partial-failure
+reporting, away-queue TTL/idempotency, tariff energy budget +
+critical-protected load shed through the real home hub) -- each
 with seeded held-out variants, an independent verifier, before/after
 scoring, a failure record that must cause a changed strategy before
 any learning delta is claimed, and time/cost/intervention accounting.
@@ -53,11 +60,12 @@ from .schedule import (build_daily_job_spec, daily_run,
                        install_schedule, load_tech_radar_inputs)
 from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
                        WAVE21_MISSIONS, WAVE23_MISSIONS,
-                       WAVE24_MISSIONS)
+                       WAVE24_MISSIONS, WAVE28_MISSIONS)
 
 __all__ = [
     "SCHEMA", "MISSIONS", "HARDER_MISSIONS", "WAVE20_MISSIONS",
     "WAVE21_MISSIONS", "WAVE23_MISSIONS", "WAVE24_MISSIONS",
+    "WAVE28_MISSIONS",
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",

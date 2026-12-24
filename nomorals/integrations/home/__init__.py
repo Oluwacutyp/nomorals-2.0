@@ -20,7 +20,11 @@ device registry (multi-route dedupe), local scenes/routines,
 presence, energy, safety interlocks with owner sovereignty,
 Matter/HomeKit/Alexa/Google/HA bridge translation + multi-admin,
 and away parity (offline queue, state sync), composed by
-:class:`HomeHub`.  See ``docs/WAVE27_HOME.md``.
+:class:`HomeHub`.  See ``docs/WAVE27_HOME.md``.  Wave 28 wires the
+hub into chat/CLI/brain surfaces (:mod:`.surface`), feeds sun
+routines from a local NOAA provider (:mod:`.sun`) and samples metered
+devices into the energy ledger (:mod:`.energy_poll`).  See
+``docs/WAVE28_HOME.md``.
 
 The emulator doubles in :mod:`.emulators` are the test oracles: strict
 protocol servers with assertion logs, implemented independently of
@@ -40,6 +44,7 @@ from .bridges import (
 )
 from .contract import BackendCapabilities, HomeBackend, HomeDevice, clamp_int
 from .energy import EnergyLedger, Tariff
+from .energy_poll import EnergyPoller, extract_watts
 from .errors import ControlNotEnabledError, HomeDeviceNotFoundError
 from .fakes import FakeHomeBackend
 from .gate import ControlGate
@@ -53,10 +58,20 @@ from .subscriptions import (
     WemoSubscriptionManager,
     parse_state,
 )
+from .sun import SunTimesProvider, provider_from_env, sun_times
+from .surface import ACTIONS as HOME_ACTIONS
+from .surface import HomeSurface
 from .wemo import UrllibWemoTransport, WemoBackend
 from .zwave import RazberryBackend, UrllibZwaveTransport
 
 __all__ = [
+    "sun_times",
+    "provider_from_env",
+    "extract_watts",
+    "SunTimesProvider",
+    "HOME_ACTIONS",
+    "HomeSurface",
+    "EnergyPoller",
     "ECOSYSTEMS",
     "Action",
     "BackendCapabilities",

@@ -1,9 +1,14 @@
-"""telegram-bot public gate: conversation + games only.
+"""telegram-bot public gate: identity + audience (2026-12-22).
 
-On the ``telegram-bot`` endpoint every known non-game slash command is
-answered with a friendly redirect instead of running — owner/system
-controls live on the userbot (``telegram`` endpoint). Game commands and
-natural chat pass through untouched, and the userbot keeps full powers.
+The owner is the owner on EVERY surface, public bot included:
+identity authorizes personal controls, the audience decides
+privacy. So on ``telegram-bot`` the owner's DM runs owner commands
+(/model, /upgrade, /start), a stranger's DM gets the honest
+owner-only denial (never the control), game commands pass for
+everyone, and an unknown slash gets the helpdesk did-you-mean card
+instead of a brain guess. The userbot keeps full powers. (This
+replaces the pre-2026-12-22 surface veto this file originally
+pinned; see tests/test_surface_gating_pass55.py.)
 """
 
 from __future__ import annotations
@@ -83,37 +88,51 @@ class PublicBotGateTest(unittest.TestCase):
     def _setup(self, platform: str) -> None:
         self.runtime, self.adapter, self.context, self.tmp = _make_runtime(platform)
 
-    # ── telegram-bot: blocked ──────────────────────────────────────────
-    def test_owner_model_blocked_on_telegram_bot(self) -> None:
+    # ── telegram-bot: owner identity runs, stranger denied ─────
+    def test_owner_model_runs_on_telegram_bot(self) -> None:
         self._setup("telegram-bot")
-        with mock.patch.object(self.runtime, "handle_control") as hc:
+        with mock.patch.object(self.runtime, "handle_control",
+                               return_value="mocked control") as hc:
             self.runtime._process(_msg("telegram-bot", "/model", owner=True))
-        hc.assert_not_called()
-        self.assertEqual(len(self.adapter.sent), 1)
-        self.assertIn("not something I can do here", self.adapter.sent[0])
+        hc.assert_called_once()
+        self.assertEqual(self.adapter.sent,
+                         ["mocked control\n<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>"])
 
-    def test_owner_upgrade_blocked_on_telegram_bot(self) -> None:
+    def test_owner_upgrade_runs_on_telegram_bot(self) -> None:
         self._setup("telegram-bot")
-        with mock.patch.object(self.runtime, "handle_control") as hc:
+        with mock.patch.object(self.runtime, "handle_control",
+                               return_value="mocked control") as hc:
             self.runtime._process(_msg("telegram-bot", "/upgrade", owner=True))
-        hc.assert_not_called()
+        hc.assert_called_once()
         self.assertEqual(len(self.adapter.sent), 1)
-        self.assertIn("conversation and games", self.adapter.sent[0])
+        self.assertIn("mocked control", self.adapter.sent[0])
 
-    def test_stranger_model_blocked_on_telegram_bot(self) -> None:
-        self._setup("telegram-bot")
-        self.runtime._process(_msg("telegram-bot", "/model"))
-        self.assertEqual(len(self.adapter.sent), 1)
-        self.assertIn("not something I can do here", self.adapter.sent[0])
-
-    def test_start_blocked_on_telegram_bot(self) -> None:
-        # /start is a platform control (start_platform), not a greeting.
+    def test_stranger_model_denied_on_telegram_bot(self) -> None:
         self._setup("telegram-bot")
         with mock.patch.object(self.runtime, "handle_control") as hc:
+            self.runtime._process(_msg("telegram-bot", "/model"))
+        hc.assert_not_called()
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("just for the owner", self.adapter.sent[0])
+
+    def test_start_runs_for_owner_on_telegram_bot(self) -> None:
+        # /start is a platform control (start_platform), not a
+        # greeting — and identity authorizes it on the public bot.
+        self._setup("telegram-bot")
+        with mock.patch.object(self.runtime, "handle_control",
+                               return_value="mocked control") as hc:
             self.runtime._process(_msg("telegram-bot", "/start local",
                                        owner=True))
+        hc.assert_called_once()
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_stranger_start_denied_on_telegram_bot(self) -> None:
+        self._setup("telegram-bot")
+        with mock.patch.object(self.runtime, "handle_control") as hc:
+            self.runtime._process(_msg("telegram-bot", "/start local"))
         hc.assert_not_called()
         self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("just for the owner", self.adapter.sent[0])
 
     # ── telegram-bot: allowed ──────────────────────────────────────────
     def test_game_command_passes_gate_on_telegram_bot(self) -> None:
@@ -135,13 +154,13 @@ class PublicBotGateTest(unittest.TestCase):
         self.assertEqual(self.adapter.sent,
                          ["mocked gift\n<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>"])
 
-    def test_unknown_slash_falls_through_to_chat(self) -> None:
-        # Unknown slashes are ordinary text, not blocked. The
-        # example must be genuinely unregistered — "/shrug" was
-        # used here until the reaction commands landed (it is a
-        # real command now: control.py "shrug": (0, None)), so the
-        # runtime correctly routed it to handle_control and this
-        # test failed on a true premise.
+    def test_unknown_slash_gets_helpdesk_card_not_chat(self) -> None:
+        # Unknown slashes get the helpdesk did-you-mean card
+        # (wave: help bot) — never handle_control, never a brain
+        # guess. The example must be genuinely unregistered —
+        # "/shrug" was used here until the reaction commands
+        # landed (it is a real command now), so the runtime
+        # correctly routed it to handle_control.
         self._setup("telegram-bot")
         outcome = mock.Mock()
         outcome.parts = []
@@ -151,8 +170,11 @@ class PublicBotGateTest(unittest.TestCase):
                                    return_value=outcome) as bm:
                 self.runtime._process(_msg("telegram-bot", "/frobnicate"))
         hc.assert_not_called()
-        bm.assert_called_once()
-        self.assertEqual(self.adapter.sent, [])
+        bm.assert_not_called()
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("UNKNOWN COMMAND /FROBNICATE",
+                      self.adapter.sent[0])
+        self.assertIn("did you mean:", self.adapter.sent[0])
 
     # ── userbot untouched ──────────────────────────────────────────────
     def test_owner_model_runs_on_userbot(self) -> None:

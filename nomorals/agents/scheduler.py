@@ -1401,19 +1401,19 @@ class Scheduler:
 
     @property
     def _last_guard_timeout(self) -> dict[str, Any] | None:
-        local = self.__dict__.get("_run_local")
-        if local is None:
-            local = threading.local()
-            self.__dict__["_run_local"] = local
-        return getattr(local, "guard_timeout", None)
+        # Instance-level, NOT thread-local (wave 28): the guard runs
+        # on a lane worker (run_now submits to the interactive lane),
+        # while the alert/caller reads the diagnostic from its own
+        # thread — thread-local storage made the histogram + db_lock
+        # report invisible (None) to exactly the reader it exists
+        # for. It is the LAST timeout by definition; the record
+        # carries job_id/job_name so a concurrent overwrite is
+        # attributable, never mistaken for another job's report.
+        return self.__dict__.get("_guard_timeout_value")
 
     @_last_guard_timeout.setter
     def _last_guard_timeout(self, value: dict[str, Any] | None) -> None:
-        local = self.__dict__.get("_run_local")
-        if local is None:
-            local = threading.local()
-            self.__dict__["_run_local"] = local
-        local.guard_timeout = value
+        self.__dict__["_guard_timeout_value"] = value
 
     def _active_inc(self, job_id: str) -> None:
         with self._lock:
@@ -4914,6 +4914,7 @@ class Scheduler:
                         job_id, job_name, worker, stuck, samples,
                         timeout_s, interrupted, observed)
                     self._last_guard_timeout = {
+                        "job_id": job_id, "job_name": job_name,
                         "stuck": stuck, "abandoned": outstanding,
                         "timeout_s": float(timeout_s),
                         "samples": dict(samples),

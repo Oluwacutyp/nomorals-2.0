@@ -214,7 +214,19 @@ def test_1553_scheduler_list_failure_treated_as_unscheduled():
         out = mb.ensure_briefing_job(ctx)
         assert len(Sched.calls) == 1
         assert out.get("name") == "briefing"
-        assert "already_scheduled" not in out
-        _assert_no_record(before)
+        # Explicit status fields (not absence): created fresh.
+        assert out.get("already_scheduled") is False
+        assert out.get("scheduled") is True
+        assert out.get("status") == "created"
+        # Supersession (wave 28, cf. site 731): the list_jobs
+        # failure records now — a scheduler that cannot list is a
+        # hidden outcome worth the ledger; the job is still
+        # created (treated as unscheduled, above).
+        after = list(_rf())
+        new = [f for f in after if f not in before]
+        assert len(new) == 1, new
+        assert new[0].site == \
+            "morning_briefing.ensure_briefing_job.list_jobs"
+        assert "scheduler table boom" in new[0].message
     finally:
         _unpatch("nomorals.agents.scheduler", orig)

@@ -164,8 +164,10 @@ def test_owner_dm_answers_in_order(harness):
 
 
 def test_group_messages_never_use_owner_pool(harness):
-    """Groups stay on the main pool even when the owner speaks in
-    them; stranger DMs and the owner's gated-bot DM do too."""
+    """Groups stay on the group lanes even when the owner speaks
+    in them; stranger DMs ride the chat pool; the owner's DM rides
+    the owner pool on EVERY surface (identity + audience,
+    2026-12-22 — the public-bot DM included)."""
     harness.rt.on_message(_msg(
         "telegram", "grp", kind=ChatKind.GROUP, sender_id=OWNER_ID,
         text="owner-in-group"))
@@ -178,9 +180,9 @@ def test_group_messages_never_use_owner_pool(harness):
     for text in ("owner-in-group", "stranger", "gated-owner"):
         assert harness.done.setdefault(text, threading.Event()).wait(
             timeout=5.0), text
-        # Groups ride the group lanes; DMs ride the chat pool. Neither
-        # ever touches the owner pool.
-        expected = "nm-group" if text == "owner-in-group" else "partner-chat"
+        expected = {"owner-in-group": "nm-group",
+                    "stranger": "partner-chat",
+                    "gated-owner": "partner-owner"}[text]
         assert harness.threads[text].startswith(expected), text
 
 

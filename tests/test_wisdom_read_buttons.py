@@ -83,6 +83,8 @@ class ReadButtonsTests(unittest.TestCase):
         return self.rt.sent[0]
 
     def test_page1_carries_next_only(self):
+        # No emoji tone marker in labels (⚪ rejected — color is
+        # the platform button style; test_buttons_all_colors).
         text = self._read("gth 1")
         self.assertIn("page 1/", text)
         self.assertIn("next \u2192 /wisdom read gth 2", text)
@@ -90,7 +92,7 @@ class ReadButtonsTests(unittest.TestCase):
         kb = personal_buttons_for(text, "/wisdom read gth 1")
         self.assertIsNotNone(kb)
         assert kb is not None
-        self.assertEqual(_labels(kb), ["\u26aa Next \u27a1\ufe0f"])
+        self.assertEqual(_labels(kb), ["Next \u27a1\ufe0f"])
         self.assertEqual(_callbacks(kb), ["wisdom read gth 2"])
 
     def test_next_tap_shows_page2_with_both_buttons(self):
@@ -104,7 +106,7 @@ class ReadButtonsTests(unittest.TestCase):
         kb2 = personal_buttons_for(page2, f"/{next_cb}")
         self.assertIsNotNone(kb2)
         assert kb2 is not None
-        self.assertEqual(_labels(kb2), ["\u26aa \u2b05\ufe0f Previous", "\u26aa Next \u27a1\ufe0f"])
+        self.assertEqual(_labels(kb2), ["\u2b05\ufe0f Previous", "Next \u27a1\ufe0f"])
         self.assertEqual(_callbacks(kb2),
                          ["wisdom read gth 1", "wisdom read gth 3"])
 
@@ -117,7 +119,7 @@ class ReadButtonsTests(unittest.TestCase):
         page1 = self._read("gth 1")
         kb1 = personal_buttons_for(page1, f"/{prev_cb}")
         assert kb1 is not None
-        self.assertEqual(_labels(kb1), ["\u26aa Next \u27a1\ufe0f"])
+        self.assertEqual(_labels(kb1), ["Next \u27a1\ufe0f"])
         self.assertEqual(_callbacks(kb1), ["wisdom read gth 2"])
 
     def test_last_page_carries_prev_only(self):
@@ -129,7 +131,7 @@ class ReadButtonsTests(unittest.TestCase):
         kb = personal_buttons_for(text, f"/wisdom read gth {total}")
         self.assertIsNotNone(kb)
         assert kb is not None
-        self.assertEqual(_labels(kb), ["\u26aa \u2b05\ufe0f Previous"])
+        self.assertEqual(_labels(kb), ["\u2b05\ufe0f Previous"])
         self.assertEqual(_callbacks(kb), [f"wisdom read gth {total - 1}"])
 
     def test_chapter_page_buttons_carry_chapter(self):

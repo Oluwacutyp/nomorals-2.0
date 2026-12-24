@@ -18,6 +18,7 @@ transport use, and the owner is never denied by an interlock.
 from __future__ import annotations
 
 import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ...core.errors import CapabilityDenied
@@ -25,12 +26,14 @@ from .away import Command, CommandQueue, StateSync
 from .bridges import MultiAdmin, parity_report
 from .contract import HomeBackend
 from .energy import EnergyLedger
+from .energy_poll import EnergyPoller
 from .errors import ControlNotEnabledError
 from .gate import ControlGate
 from .presence import PresenceTracker
 from .registry import DeviceRegistry
 from .safety import InterlockEngine, Principal
 from .scenes import RoutineEngine
+from .sun import SunTimesProvider, provider_from_env
 
 __all__ = ["HomeHub"]
 
@@ -39,7 +42,9 @@ class HomeHub:
     def __init__(self, backends: dict[str, HomeBackend] | None = None, *,
                  gate: ControlGate | None = None,
                  registry: DeviceRegistry | None = None,
-                 clock: Any = None) -> None:
+                 clock: Any = None,
+                 sun_provider: SunTimesProvider | None = None,
+                 energy_interval_s: float = 60.0) -> None:
         self._clock = clock or time.time
         self.gate = gate or ControlGate()
         self.backends: dict[str, HomeBackend] = dict(backends or {})
@@ -52,6 +57,17 @@ class HomeHub:
         self.sync = StateSync(origin="hub")
         self.multi_admin = MultiAdmin(clock=self._clock)
         self.online = True
+        #: Sun-times feed (Wave 28): explicit provider wins, else the
+        #: owner's NM_HOME_LATITUDE/LONGITUDE env, else None — a named
+        #: absence, never a guessed location.
+        self.sun_provider = (sun_provider
+                             if sun_provider is not None
+                             else provider_from_env())
+        self._sun_feed_date: date | None = None
+        self.energy_poller = EnergyPoller(
+            self, interval_s=energy_interval_s, clock=self._clock)
+        if self.sun_provider is not None:
+            self.refresh_sun_times()
 
     def add_backend(self, backend: HomeBackend) -> None:
         self.backends[backend.name] = backend
@@ -163,8 +179,29 @@ class HomeHub:
     def run_scene(self, name: str, **kw: Any) -> dict[str, Any]:
         return self.routines.run_scene(name, self._controller(), **kw)
 
+    def run_routine(self, name: str, *, dry_run: bool = False
+                    ) -> dict[str, Any]:
+        """Run one routine's actions now (manual trigger), through
+        the gated control path with only that routine's own owner
+        pre-authorization."""
+        routine = self.routines.routines.get(name.lower())
+        if routine is None:
+            raise KeyError(f"no routine {name!r}; "
+                           f"known: {sorted(self.routines.routines)}")
+        from .scenes import Scene
+        scene = Scene(name=routine.name, actions=routine.actions)
+        result = scene.apply(
+            self._controller(preauthorized=routine.preauthorized),
+            dry_run=dry_run)
+        if not dry_run:
+            routine.last_run = self._clock()
+            routine.run_count += 1
+        return {"routine": routine.name, **result}
+
     def fire(self, event: dict[str, Any], **kw: Any) -> list[dict]:
+        local = self._local_now(self._clock())
         context = {"mode": self.presence.mode(),
+                   "hour": local.hour + local.minute / 60.0,
                    "states": {r.uid: r.state
                               for r in self.registry.all()}}
         context.update(kw.pop("context", {}))
@@ -201,6 +238,75 @@ class HomeHub:
                              "error": f"{type(exc).__name__}: {exc}"})
         return out
 
+    # ── sun feed / energy ingest / tick (Wave 28) ────────────────────
+    def _local_now(self, now: float) -> datetime:
+        """Wall-clock at the home: provider offset when configured,
+        else the host's local zone."""
+        if self.sun_provider is not None:
+            tz = timezone(timedelta(
+                hours=self.sun_provider.utc_offset_hours))
+            return datetime.fromtimestamp(now, tz=tz)
+        return datetime.fromtimestamp(now).astimezone()
+
+    def refresh_sun_times(self, day: date | None = None
+                          ) -> dict[str, Any]:
+        """Feed today's NOAA sun times into the routine engine.
+        Unconfigured → named absence, engine feed left empty."""
+        if self.sun_provider is None:
+            return {"configured": False,
+                    "reason": "set NM_HOME_LATITUDE and "
+                              "NM_HOME_LONGITUDE for sun routines"}
+        day = day or self._local_now(self._clock()).date()
+        times = self.sun_provider.for_date(day)
+        self.routines.sun_times = {
+            k: times[k] for k in ("sunrise", "sunset") if times[k]}
+        self._sun_feed_date = day
+        return {"configured": True, **times}
+
+    def sun_status(self) -> dict[str, Any]:
+        if self.sun_provider is None:
+            return {"configured": False,
+                    "reason": "set NM_HOME_LATITUDE and "
+                              "NM_HOME_LONGITUDE for sun routines"}
+        today = self._local_now(self._clock()).date()
+        if self._sun_feed_date != today:
+            self.refresh_sun_times(today)
+        return {"configured": True,
+                **self.sun_provider.for_date(today),
+                "engine_feed": dict(self.routines.sun_times)}
+
+    def poll_energy(self, **kw: Any) -> dict[str, Any]:
+        """One energy ingest sweep into the ledger."""
+        return self.energy_poller.poll_once(**kw)
+
+    def tick(self, *, now: float | None = None) -> dict[str, Any]:
+        """One heartbeat: refresh the sun feed on date change, apply
+        presence silence transitions (firing presence routines), and
+        fire time/sun routines for the current local minute.  The
+        partner/CLI surfaces call this; a scheduler may call it every
+        minute.  Deterministic under an injected clock."""
+        now = self._clock() if now is None else now
+        local = self._local_now(now)
+        sun = None
+        if self.sun_provider is not None \
+                and self._sun_feed_date != local.date():
+            sun = self.refresh_sun_times(local.date())
+        transitions = self.presence.tick(now=now)
+        fired: list[dict[str, Any]] = []
+        for event in transitions:
+            fired.extend(self.fire(
+                {"kind": "presence",
+                 "event": "arrive" if event["to"] == "home" else "depart",
+                 "person": event["person"]}, now=now))
+        fired.extend(self.fire(
+            {"kind": "time", "at": local.strftime("%H:%M"),
+             "weekday": local.weekday()}, now=now))
+        return {"at": now, "local_time": local.strftime("%H:%M"),
+                "mode": self.presence.mode(now=now),
+                "sun_refreshed": sun is not None,
+                "presence_transitions": transitions,
+                "routines_fired": fired}
+
     # ── status as data ───────────────────────────────────────────────
     def status(self, *, now: float | None = None) -> dict[str, Any]:
         now = self._clock() if now is None else now
@@ -215,6 +321,8 @@ class HomeHub:
             "queue": self.queue.status(),
             "watchdogs": self.safety.watchdogs(
                 records, mode=self.presence.mode(now=now), now=now),
+            "sun": self.sun_status(),
+            "energy_poll": self.energy_poller.status(),
             "ecosystem_parity": parity_report(records),
             "audit_tail": self.safety.audit[-10:],
         }

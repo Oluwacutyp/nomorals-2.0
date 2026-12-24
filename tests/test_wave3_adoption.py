@@ -312,7 +312,11 @@ def _categories(brain, own_key):
 @pytest.mark.parametrize("platform,chat_id,kind,is_owner,own", [
     ("telegram-bot", "-1", ChatKind.GROUP, False, "telegram:-1"),
     ("whatsapp", "2@g.us", ChatKind.GROUP, False, "whatsapp:2@g.us"),
-    ("telegram-bot", "42", ChatKind.DM, True, "telegram-bot:42"),
+    # Stranger DM on the public bot: restricted, no owner context.
+    # (The OWNER's DM on the same surface is ungated since the
+    # 2026-12-22 identity+audience correction — pinned in
+    # test_snapshot_owner_ungated_dm_gets_everything below.)
+    ("telegram-bot", "42", ChatKind.DM, False, "telegram-bot:42"),
     ("telegram-personal", "99", ChatKind.DM, False,
      "telegram-personal:99"),
     # Owner speaking in a group: group prompt, own-room only.
@@ -337,12 +341,20 @@ def test_snapshot_zero_leakage_restricted_surfaces(
     assert scope["restricted"] and not scope["allow_cross_chat"]
 
 
-def test_snapshot_owner_ungated_dm_gets_everything():
+@pytest.mark.parametrize("platform", [
+    "telegram-personal",
+    # Identity + audience (owner correction 2026-12-22): the
+    # owner's DM is a private audience on EVERY surface, public
+    # bot included — full owner context there is sovereignty,
+    # not leakage. Strangers/groups above stay restricted.
+    "telegram-bot",
+])
+def test_snapshot_owner_ungated_dm_gets_everything(platform):
     brain = _brain()
-    message = _message("telegram-personal", "42", ChatKind.DM)
+    message = _message(platform, "42", ChatKind.DM)
     scope, snap = brain.assemble_context_snapshot(
         message, is_owner=True,
-        categories=_categories(brain, "telegram-personal:42"))
+        categories=_categories(brain, f"{platform}:42"))
     prompt = "\n".join(
         ln for lines in snap.values() for ln in lines)
     assert "OWNER-PRIVATE-MEMORY" in prompt

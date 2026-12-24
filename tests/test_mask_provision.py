@@ -300,21 +300,32 @@ def _registry_with_fake_flow(monkeypatch, tmp_path, status):
 def test_tools_serve_status_and_carry_consent(monkeypatch, tmp_path):
     reg = _registry_with_fake_flow(monkeypatch, tmp_path,
                                    MISSING_BOTH)
-    out = reg.call("mask_rung_status")
+    # Owner surface: explicit grant (wave-26 craftfonts pattern).
+    # A bare system call stays denied — pinned, not bypassed.
+    from nomorals.core.policy import CapabilitySet
+
+    def _call(name, **kw):
+        return reg.call(name, actor="owner",
+                        capabilities=CapabilitySet.all(), **kw)
+
+    bare = reg.call("mask_rung_status")
+    assert not bare.ok and "fs.read" in str(
+        getattr(bare.error, "message", bare.error))
+    out = _call("mask_rung_status")
     assert out.ok, getattr(out.error, "message", out.error)
     assert set(out.value["rungs"]) == {
         "sam", "grabcut", "flood", "box", "file"}
     assert out.value["sam_provision"]["state"] == "offered"
 
-    out = reg.call("mask_rung_provision", decision="accept")
+    out = _call("mask_rung_provision", decision="accept")
     assert out.ok, getattr(out.error, "message", out.error)
     assert out.value["sam_provision"]["state"] == "installed"
 
-    out = reg.call("mask_rung_provision", decision="refuse")
+    out = _call("mask_rung_provision", decision="refuse")
     assert out.ok
     assert out.value["sam_provision"]["state"] == "refused"
 
-    out = reg.call("mask_rung_provision", decision="maybe")
+    out = _call("mask_rung_provision", decision="maybe")
     assert not out.ok
 
 

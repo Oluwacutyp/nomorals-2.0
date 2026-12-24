@@ -112,7 +112,10 @@ from __future__ import annotations
 #: stat-point backfill/ledger tool; measured live 2026-12-22:
 #: 1178 tools, 0 failed modules, derives needs-brain=False;
 #: finance feed verbs rode existing finance_trade/trading tools).
-TOOL_CENSUS = 1178
+#: 1180 after wave-28 (__arena_tick__ living-world heartbeat +
+#: __home_tick__ HomeHub heartbeat; measured live 2026-12-23
+#: integrator: 1180 tools, 0 failed modules).
+TOOL_CENSUS = 1180
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -143,7 +146,9 @@ NEEDS_BRAIN_CENSUS = 83
 #: 781 after feat/phone-osint added /phone (2026-12-16).
 #: 786 after slices 36-39 added /jobs (slice 36) and
 #: uno/clicker/guesssong/namethetune (slice 39), re-derived live.
-CONTROL_COMMAND_CENSUS = 805
+#: 848 after wave-28 (+43 living-world arena primaries,
+#: arena_home..arena_config; measured live 2026-12-23).
+CONTROL_COMMAND_CENSUS = 848
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -151,7 +156,9 @@ CONTROL_COMMAND_CENSUS = 805
 #: owner-only yet sat in the public grant; personal scope now,
 #: measured live 2026-12-22 wave-14M: 786 control, 338 public,
 #: all 786 listed, none unlisted).
-PUBLIC_COMMAND_CENSUS = 358
+#: 401 after wave-28 (the 43 arena primaries are public,
+#: multi-tenant; measured live 2026-12-23).
+PUBLIC_COMMAND_CENSUS = 401
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

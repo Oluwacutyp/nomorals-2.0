@@ -142,7 +142,7 @@ def test_hanging_tool_call_fails_fast_naming_the_stuck_call():
     assert ok is False
     assert timed_out is True
     assert elapsed < 10.0, elapsed
-    assert "timed out after 1s in " in summary, summary
+    assert "timed out after 1s silent in " in summary, summary
     assert "_hang_forever" in summary, summary
     assert "test_schedincident_fixes.py" in summary, summary
     assert "abandoned worker(s) outstanding" in summary, summary
@@ -332,7 +332,11 @@ def test_failure_alert_publishes_with_exactly_one_stamp(tmp_path, monkeypatch):
         assert result.get("delivered"), result
         assert len(adapter.sent) == 1, adapter.sent
         text = adapter.sent[0]
-        assert text.count(DEFAULT_STAMP_TEXT) == 1, text
+        # Exactly one stamp, in its styled face (the plain text
+        # form no longer renders; counting it read 0 while the
+        # styled stamp appeared twice).
+        from nomorals.social.chat.typography import STAMP_TEXT_STYLED
+        assert text.count(STAMP_TEXT_STYLED) == 1, text
         assert "timed out after 300s in presence.py:629:heartbeat" in text
         assert "did not resolve" not in text
     finally:

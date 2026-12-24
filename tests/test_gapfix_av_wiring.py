@@ -110,24 +110,53 @@ class _FakeScheduler:
 
 class _AvEnvCase(unittest.TestCase):
     """Base: the process-wide antivirus cache is restored after each
-    test so a faked engine never leaks into a later test file."""
+    test so a faked engine never leaks into a later test file.
+
+    Hermetic engine (wave 28): these tests pin clean/infected
+    verdicts, which only a real scanner can honestly give — the
+    builtin EICAR-only rung returns ``unknown`` on a no-match by
+    design, and a box without clamscan therefore failed every
+    clean pin. A fake ``clamscan`` on PATH (EICAR content ->
+    FOUND/exit 1, anything else OK/exit 0, the real clamscan
+    contract) + NM_AV=clamav makes the verdicts deterministic on
+    every box; the unknown/none paths are still pinned explicitly
+    inside their own tests."""
 
     def setUp(self):
         self._env = mock.patch.dict(os.environ, {}, clear=False)
         self._env.start()
-        os.environ.pop("NM_AV", None)
         os.environ.pop("NM_AV_QUARANTINE", None)
+        self._fake_bin = tempfile.TemporaryDirectory(
+            prefix="nm-fake-clamscan-")
+        fake = Path(self._fake_bin.name) / "clamscan"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "path = sys.argv[-1]\n"
+            "data = open(path, 'rb').read()\n"
+            "marker = b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE'\n"
+            "if marker in data:\n"
+            "    print(f'{path}: EICAR-Test-File FOUND')\n"
+            "    sys.exit(1)\n"
+            "print(f'{path}: OK')\n",
+            encoding="utf-8")
+        fake.chmod(0o755)
+        os.environ["PATH"] = (self._fake_bin.name + os.pathsep
+                              + os.environ.get("PATH", ""))
+        os.environ["NM_AV"] = "clamav"
         from nomorals.core.antivirus import detect_antivirus
 
-        detect_antivirus(refresh=True)
+        info = detect_antivirus(refresh=True)
+        assert info.primary == "clamav", info
 
     def tearDown(self):
         os.environ.pop("NM_AV", None)
         os.environ.pop("NM_AV_QUARANTINE", None)
         from nomorals.core.antivirus import detect_antivirus
 
-        detect_antivirus(refresh=True)
         self._env.stop()
+        detect_antivirus(refresh=True)
+        self._fake_bin.cleanup()
 
 
 # ── quarantine-dir resolution ──────────────────────────────────────
@@ -176,7 +205,7 @@ class IntakeScanTests(_AvEnvCase):
             self.assertTrue(report.ok)
             self.assertEqual(report.path, str(target))
             self.assertEqual(report.av["verdict"], "clean")
-            self.assertEqual(report.av["engine"], "builtin")
+            self.assertEqual(report.av["engine"], "clamav")
 
     def test_eicar_is_blocked_and_quarantined(self):
         from nomorals.media.downloader import _scan_intake
@@ -442,7 +471,7 @@ class AvCliTests(_AvEnvCase):
                 rc = _cmd_av(_ns(av_action="status"), _ctx(home))
             self.assertEqual(rc, 0)
             text = buf.getvalue()
-            self.assertIn("builtin", text)
+            self.assertIn("clamav", text)
             self.assertIn("last sweep", text)
             self.assertIn("scanned 1", text)
 

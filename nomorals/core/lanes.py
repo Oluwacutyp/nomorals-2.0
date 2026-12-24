@@ -2297,6 +2297,19 @@ class PriorityLaneExecutor:
         if not job.future.set_running_or_notify_cancel():
             self._finish(job, failed=False)
             return
+        # Wave 28: lane identity in the thread name while the job
+        # runs. Farm threads are shared (nm-farm-N) across every
+        # department, so a stack sample / thread dump could not say
+        # WHICH lane was stuck — the private-thread era named them
+        # (nm-group-N). Rename for the job's duration, restore after:
+        # diagnostics name the department again, the farm keeps its
+        # own name between jobs.
+        _thread = threading.current_thread()
+        _orig_name = _thread.name
+        _suffix = _orig_name.rsplit("-", 1)[-1]
+        if _suffix.isdigit() and not _orig_name.startswith(
+                self.thread_name_prefix):
+            _thread.name = f"{self.thread_name_prefix}-{_suffix}"
         try:
             if job.work_routes:
                 # Declared cpu/blocking delegates off-lane while
@@ -2327,6 +2340,8 @@ class PriorityLaneExecutor:
             if not job.future.done():
                 job.future.set_result(result)
             self._finish(job, failed=False)
+        finally:
+            _thread.name = _orig_name
 
     def _finish(self, job: _Job, *, failed: bool) -> None:
         with self._cond:

@@ -26,7 +26,15 @@ Wave 27 closes the declared-but-unwired gaps arena-side:
   arcs, seeded reproducibility + headline novelty, tenant
   isolation, catch-up digests.
 
-See docs/WAVE26_ARENA.md and docs/WAVE27_ARENA.md.
+Wave 28 binds both seams into the boot path: ``.binding``
+registers the tick tool body (known-tenant enumeration,
+persisted fairness, ledger notify), routes the 43 primaries +
+``/arena <living-verb>`` + menu replies with tenant/member/
+role/message-id exactly-once, and preserves the PvP/content
+``/arena`` verbs untouched.
+
+See docs/WAVE26_ARENA.md, docs/WAVE27_ARENA.md and
+docs/WAVE28_ARENA.md.
 """
 from .clock import local_date, phase_at
 from .commands import (HANDLERS, catalog_entries, dispatch,
@@ -43,6 +51,14 @@ from .menus import (COMMAND_INTENTS, MENUS, build_menu,
                     declared_commands, parse_reply,
                     render_numbered, render_telegram,
                     render_whatsapp)
+from .binding import (ARENA_KINDS, ARENA_VERBS,
+                      PRESERVED_ARENA_VERBS, ArenaCommandContext,
+                      ArenaResult, classify_arena_verb,
+                      deliver_arena_notifications,
+                      ensure_arena_tick_jobs_at_boot,
+                      handle_arena_command, handle_arena_menu_text,
+                      is_arena_kind, notify_destination,
+                      resolve_arena, run_arena_tick_tool)
 from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
                          ARENA_TICK_TOOL, catch_up_plan,
                          dry_run_plan, ensure_arena_tick_jobs,
@@ -69,4 +85,11 @@ __all__ = [
     # wave 27: living world depth
     "advance_living", "living_snapshot", "news_feed",
     "living_effects", "headline_novelty",
+    # wave 28: boot-path binding (tick tool + command routing)
+    "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
+    "ArenaCommandContext", "ArenaResult", "classify_arena_verb",
+    "is_arena_kind", "handle_arena_command",
+    "handle_arena_menu_text", "resolve_arena",
+    "deliver_arena_notifications", "notify_destination",
+    "run_arena_tick_tool", "ensure_arena_tick_jobs_at_boot",
 ]

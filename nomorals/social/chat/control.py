@@ -62,7 +62,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "detailed_help", "capability_brief",
            "list_catalog", "LIST_GROUPS", "LIST_ONELINERS", "GAME_COMMANDS",
            "GAME_START_COMMANDS",
-           "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "caller_may_run",
+           "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "ARENA_COMMANDS",
+           "caller_may_run",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
            "callback_may_run", "private_reply_required",
@@ -204,6 +205,28 @@ GAME_START_COMMANDS: frozenset[str] = frozenset(
                  "skill", "title", "stats", "daily", "mastery", "gift"}
 )
 
+#: The 43 living-world arena primaries (wave 28): public-first,
+#: multi-tenant — every group/DM tenant runs its own world, the
+#: engine enforces phase/role law in-room (arena_config is
+#: group-admin there, never a blanket owner gate).  Bare verbs are
+#: NOT registered (they collide with existing kinds); the
+#: ``/arena <verb>`` namespace routes through the same dispatch
+#: (arena.binding), preserving PvP/content ``/arena`` verbs.
+#: Pinned against arena.commands.catalog_entries() by tests.
+ARENA_COMMANDS: tuple[str, ...] = (
+    "arena_home", "arena_checkin", "arena_wallet", "arena_deposit",
+    "arena_withdraw", "arena_interest", "arena_launder", "arena_shield",
+    "arena_work", "arena_jobs", "arena_rent", "arena_night",
+    "arena_club", "arena_bottle", "arena_party", "arena_spray",
+    "arena_hustle", "arena_heist", "arena_heist_start", "arena_heist_join",
+    "arena_heist_go", "arena_rob", "arena_snitch", "arena_markets",
+    "arena_buy", "arena_sell", "arena_portfolio", "arena_property",
+    "arena_season", "arena_gov", "arena_citizen", "arena_offices",
+    "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
+    "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
+    "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+)
+
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
 #: from the menu AND denied by :func:`caller_may_run`.
@@ -287,6 +310,9 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "audiosticker", "saudio",
     "birthday", "bday", "birthdays", "bdays",
     "richmsg", "card", "arena",
+    # wave 28: the 43 living-world arena primaries — public-first,
+    # tenant-scoped, engine role/phase gates enforce in-room.
+    *ARENA_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
     "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -542,6 +568,11 @@ def command_audience(kind: str, tail: str = "", *,
 #: belongs in this map.
 _CALLBACK_STAMP_KINDS: dict[str, str] = {
     "draft": "drafts",
+    # wave 28: bound interactive-button taps (ix:<token>:<action>,
+    # social/chat/interactive.py) belong to the richmsg surface;
+    # the registry binding + handler own authorization, the stamp
+    # alone grants nothing.
+    "ix": "richmsg",
 }
 
 
@@ -594,6 +625,14 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
         return False
     kind = callback_command_kind(text)
     tail = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+    if text.startswith("ix:"):
+        # Bound button tap: a continuation of a menu already in
+        # this room.  dispatch_tap enforces tenant/room/member/
+        # expiry/exactly-once before any command runs, and the
+        # routed command re-checks its own grant — the adapter
+        # gate must not kill public members' taps (the same class
+        # as list/read continuations above).
+        return True
     if caller_may_run(kind, is_owner, tail):
         return True
     return command_scope(kind, tail) in (
@@ -706,7 +745,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "cipher": (0, None),     # /cipher enc|dec … with <pass> · /cipher vault put|get|list|rm
     # feature flags + arena + trial accounts
     "features": (0, 2),      # /features | /features <name> on|off
-    "arena": (0, None),      # /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>]
+    "arena": (0, None),      # /arena [challenge|raid|accept|status|run|topics|stream|export|approve|deny|…] content/PvP · /arena <living-verb> (checkin|wallet|menu|clock|…) wave 28
     "trial": (0, 5),         # /trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <tok>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]
     "identity": (0, 3),      # /identity [show|set <field> <value>|clear] — the profile bank for signups
     # reachability wave: capabilities that existed with no chat surface.
@@ -831,7 +870,51 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "bdays": (0, None),       # alias of /birthdays
     "richmsg": (0, None),     # /richmsg [catalog|buttons|poll|location|template|card] …
     "card": (0, None),        # /card <amount> <currency> [note…] — labelled creative card preview
-    "arena": (0, None),       # /arena [checkin|wallet|status|clock|menu]
+    # wave 28: 43 living-world arena primaries (arena.binding
+    # dispatch; arity 0..n — dispatch owns usage/implicit ids)
+    "arena_home": (0, None),  # /arena_home · /arena home
+    "arena_checkin": (0, None),  # /arena_checkin · /arena checkin
+    "arena_wallet": (0, None),  # /arena_wallet · /arena wallet
+    "arena_deposit": (0, None),  # /arena_deposit <amount|all> · /arena deposit
+    "arena_withdraw": (0, None),  # /arena_withdraw <amount|all> · /arena withdraw
+    "arena_interest": (0, None),  # /arena_interest · /arena interest
+    "arena_launder": (0, None),  # /arena_launder <amount|all> · /arena launder
+    "arena_shield": (0, None),  # /arena_shield · /arena shield
+    "arena_work": (0, None),  # /arena_work [job] · /arena work
+    "arena_jobs": (0, None),  # /arena_jobs · /arena jobs
+    "arena_rent": (0, None),  # /arena_rent · /arena rent
+    "arena_night": (0, None),  # /arena_night · /arena night
+    "arena_club": (0, None),  # /arena_club · /arena club
+    "arena_bottle": (0, None),  # /arena_bottle <bottle> · /arena bottle
+    "arena_party": (0, None),  # /arena_party [host|join <id>] · /arena party
+    "arena_spray": (0, None),  # /arena_spray <amount> · /arena spray
+    "arena_hustle": (0, None),  # /arena_hustle · /arena hustle
+    "arena_heist": (0, None),  # /arena_heist · /arena heist
+    "arena_heist_start": (0, None),  # /arena_heist_start <target> · /arena heist_start
+    "arena_heist_join": (0, None),  # /arena_heist_join <role> · /arena heist_join
+    "arena_heist_go": (0, None),  # /arena_heist_go · /arena heist_go
+    "arena_rob": (0, None),  # /arena_rob <member> · /arena rob
+    "arena_snitch": (0, None),  # /arena_snitch <member> · /arena snitch
+    "arena_markets": (0, None),  # /arena_markets · /arena markets
+    "arena_buy": (0, None),  # /arena_buy <asset> <units> · /arena buy
+    "arena_sell": (0, None),  # /arena_sell <asset> <units> · /arena sell
+    "arena_portfolio": (0, None),  # /arena_portfolio · /arena portfolio
+    "arena_property": (0, None),  # /arena_property [buy <tier>|sell <id>] · /arena property
+    "arena_season": (0, None),  # /arena_season · /arena season
+    "arena_gov": (0, None),  # /arena_gov · /arena gov
+    "arena_citizen": (0, None),  # /arena_citizen <region> · /arena citizen
+    "arena_offices": (0, None),  # /arena_offices · /arena offices
+    "arena_nominate": (0, None),  # /arena_nominate <office> · /arena nominate
+    "arena_vote": (0, None),  # /arena_vote <office> <candidate> · /arena vote
+    "arena_referendum": (0, None),  # /arena_referendum [propose <law>|vote <id> yes/no] · /arena referendum
+    "arena_tax": (0, None),  # /arena_tax · /arena tax
+    "arena_passport": (0, None),  # /arena_passport · /arena passport
+    "arena_visa": (0, None),  # /arena_visa <destination> · /arena visa
+    "arena_monopoly": (0, None),  # /arena_monopoly · /arena monopoly
+    "arena_monopoly_join": (0, None),  # /arena_monopoly_join <game> · /arena monopoly_join
+    "arena_monopoly_roll": (0, None),  # /arena_monopoly_roll · /arena monopoly_roll
+    "arena_monopoly_buy": (0, None),  # /arena_monopoly_buy · /arena monopoly_buy
+    "arena_config": (0, None),  # /arena_config <key> <value> · /arena config
     "create": (0, None),      # /create [scene|motion] <brief> — procedural creation: an executable description (studio composition / Scene3D document / motion explainer) rendered, inspected and repaired by her own engines — never a generation model
     # per-emotion reaction GIFs (wave C): /<emotion> [@someone] | as a reply —
     # sources + captions live in expression.REACTION_GIFS
@@ -2430,6 +2513,8 @@ PREV_PLACEHOLDER_MAX_CHARS = register_cap(
 #: is the documented cost, not a silent failure.
 NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *GAME_COMMANDS,
+    # living-world arena: stateful money/menu moves, one per message
+    *ARENA_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
     "provision", "models",
@@ -3029,6 +3114,12 @@ def _render_menu_card(card, platform: str):
     return render_card(card, platform=platform)
 
 
+#: Sentinel shielding command-name underscores from the plain
+#: dialect's italic pairing during menu_home_text's render
+#: (restored byte-exact after; never reaches a surface).
+_MENU_UNDERSCORE_SENTINEL = "\ue000"
+
+
 def menu_home_text(platform: str = "telegram", *,
                    public_only: bool = False) -> str:
     """The designed menu as TEXT, for surfaces that take text
@@ -3057,11 +3148,21 @@ def menu_home_text(platform: str = "telegram", *,
             card.block_lines([DIVIDER])
         for emoji, title, items in members:
             card.block_lines(
-                [" ".join(cmd for cmd, _desc in items)],
+                [" ".join(
+                    cmd.replace("_", _MENU_UNDERSCORE_SENTINEL)
+                    for cmd, _desc in items)],
                 title=f"{emoji} {title}")
     card.note("tap a button below to run it · /help for what "
               "each one does")
-    return render_card(card, platform="plain").text
+    # Wave 28 root fix: the plain dialect reads paired
+    # underscores as italic markers, so underscore commands
+    # (/arena_home, /arena_monopoly_join, /two_truths …)
+    # rendered with the underscores eaten — names that do not
+    # parse.  Command names are literal text, never prose
+    # markup: shield their underscores behind a sentinel for
+    # the render and restore them byte-exact afterwards.
+    rendered = render_card(card, platform="plain").text
+    return rendered.replace(_MENU_UNDERSCORE_SENTINEL, "_")
 
 
 def menu_session_render(topic: str = "", page: int = 1, *,
@@ -3841,10 +3942,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "the content arena: research a topic, stream drafts, review, export, approve builds. This is Devon's self-improvement arena — NOT the combat arena. For fights: /game arena (combat game), /arena challenge @user (PvP duel), /arena raid (raid boss).",
-              "usage": "/arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>|promote <build-id>|ship|apply <proposal-id>|reject <proposal-id> <reason>|scores|sample] — combat lives under /arena challenge | /arena raid | /game arena",
-              "example": "/arena run llama fine-tuning",
-              "related": "/features /research · /game arena · /pvp"},
+    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, monopoly, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 living-world primaries also run directly as /arena_<verb>.",
+              "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
+              "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
+              "related": "/arena_home · /features /research · /game arena · /pvp"},
     "trial": {"what": "plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.",
               "usage": "/trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <token>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]",
               "example": "/trial list", "related": "/say"},
@@ -4188,17 +4289,186 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "example": "/bdays today",
                 "related": "/birthdays · /birthday"},
     "richmsg": {"what": "rich messages from the catalogued department: button cards, polls, locations, templates, and the full kind catalog with its provenance stated (proto field claims are unverified until a route re-verifies them). Non-commerce specs preview and record on the transport seam; commerce always goes through the confirmation flow.",
-                "usage": "/richmsg [catalog] · /richmsg buttons <body> | <btn> | <btn>… · /richmsg poll <question> | <opt> | <opt>… · /richmsg location <lat> <lon> [name…] · /richmsg template <name> [lang] [params…]",
+                "usage": "/richmsg [catalog] · /richmsg buttons <body> | <btn> | <btn>… (quick-reply/CTA/list/native-flow specs, bound taps) · /richmsg poll <question> | <opt> | <opt>… · /richmsg location <lat> <lon> [name…] · /richmsg template <name> [lang] [params…]",
                 "example": "/richmsg poll Lunch where? | Sushi | Pizza | Home",
                 "related": "/card"},
     "card": {"what": "a creative payment-style card, designed for you — always labelled NOT A REAL PAYMENT REQUEST in-card, preview only: nothing is sent and no payment is requested. Amounts are exact minor units; the label cannot be stripped.",
                 "usage": "/card <amount> <currency> [note…]",
                 "example": "/card 250.00 USD thanks for lunch",
                 "related": "/richmsg"},
-    "arena": {"what": "living-world arena: seasons, tenant-local day/night, streaks, jobs, nightlife, heist, monopoly, clean/dirty money, heat, governance and generative daily/seasonal events. Global presets, tenant-configurable.",
-                "usage": "/arena [checkin|wallet|status|clock|menu]",
+    # wave 28: living-world arena primaries (also /arena <verb>)
+    "arena_home": {"what": "Living-world home menu (clock, season, wallet). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_home· /arena home',
+                "example": "/arena home",
+                "related": "/arena_home · /arena"},
+    "arena_checkin": {"what": "Daily check-in streak (tenant-local day). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_checkin· /arena checkin',
                 "example": "/arena checkin",
-                "related": "/balance · /daily"},
+                "related": "/arena_home · /arena"},
+    "arena_wallet": {"what": "Wallet clean/dirty, bank, heat. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_wallet· /arena wallet',
+                "example": "/arena wallet",
+                "related": "/arena_home · /arena"},
+    "arena_deposit": {"what": "Deposit clean money to bank. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_deposit <amount|all>· /arena deposit <amount|all>',
+                "example": "/arena deposit",
+                "related": "/arena_home · /arena"},
+    "arena_withdraw": {"what": "Withdraw from bank. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_withdraw <amount|all>· /arena withdraw <amount|all>',
+                "example": "/arena withdraw",
+                "related": "/arena_home · /arena"},
+    "arena_interest": {"what": "Claim daily bank interest. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_interest· /arena interest',
+                "example": "/arena interest",
+                "related": "/arena_home · /arena"},
+    "arena_launder": {"what": "Launder dirty money (fee + heat). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_launder <amount|all>· /arena launder <amount|all>',
+                "example": "/arena launder",
+                "related": "/arena_home · /arena"},
+    "arena_shield": {"what": "Buy robbery protection. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_shield· /arena shield',
+                "example": "/arena shield",
+                "related": "/arena_home · /arena"},
+    "arena_work": {"what": "Work a day shift (promotions, tax withheld). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_work [job]· /arena work [job]',
+                "example": "/arena work",
+                "related": "/arena_home · /arena"},
+    "arena_jobs": {"what": "Job ladder and your level. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_jobs· /arena jobs',
+                "example": "/arena jobs",
+                "related": "/arena_home · /arena"},
+    "arena_rent": {"what": "Claim property rent. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_rent· /arena rent',
+                "example": "/arena rent",
+                "related": "/arena_home · /arena"},
+    "arena_night": {"what": "Nightlife menu. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_night· /arena night',
+                "example": "/arena night",
+                "related": "/arena_home · /arena"},
+    "arena_club": {"what": "Enter the club. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_club· /arena club',
+                "example": "/arena club",
+                "related": "/arena_home · /arena"},
+    "arena_bottle": {"what": "Buy a bottle (prestige + spray bonus). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_bottle <bottle>· /arena bottle <bottle>',
+                "example": "/arena bottle",
+                "related": "/arena_home · /arena"},
+    "arena_party": {"what": "Host or join a party. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_party [host|join <id>]· /arena party [host|join <id>]',
+                "example": "/arena party",
+                "related": "/arena_home · /arena"},
+    "arena_spray": {"what": "Spray money on the party. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_spray <amount>· /arena spray <amount>',
+                "example": "/arena spray",
+                "related": "/arena_home · /arena"},
+    "arena_hustle": {"what": "Hustle for dirty money (heat). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_hustle· /arena hustle',
+                "example": "/arena hustle",
+                "related": "/arena_home · /arena"},
+    "arena_heist": {"what": "Heist crew menu. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_heist· /arena heist',
+                "example": "/arena heist",
+                "related": "/arena_home · /arena"},
+    "arena_heist_start": {"what": "Start a co-op heist lobby. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_heist_start <target>· /arena heist_start <target>',
+                "example": "/arena heist_start",
+                "related": "/arena_home · /arena"},
+    "arena_heist_join": {"what": "Join heist with a role. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_heist_join <role>· /arena heist_join <role>',
+                "example": "/arena heist_join",
+                "related": "/arena_home · /arena"},
+    "arena_heist_go": {"what": "Run the heist. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_heist_go· /arena heist_go',
+                "example": "/arena heist_go",
+                "related": "/arena_home · /arena"},
+    "arena_rob": {"what": "Rob a wallet (bank is safe, shields bite). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_rob <member>· /arena rob <member>',
+                "example": "/arena rob",
+                "related": "/arena_home · /arena"},
+    "arena_snitch": {"what": "Tip enforcement off (fee, raid odds, reward). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_snitch <member>· /arena snitch <member>',
+                "example": "/arena snitch",
+                "related": "/arena_home · /arena"},
+    "arena_markets": {"what": "Crypto/forex/stocks prices (24/7). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_markets· /arena markets',
+                "example": "/arena markets",
+                "related": "/arena_home · /arena"},
+    "arena_buy": {"what": "Buy an asset with clean money. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_buy <asset> <units>· /arena buy <asset> <units>',
+                "example": "/arena buy",
+                "related": "/arena_home · /arena"},
+    "arena_sell": {"what": "Sell an asset (tax on profit). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_sell <asset> <units>· /arena sell <asset> <units>',
+                "example": "/arena sell",
+                "related": "/arena_home · /arena"},
+    "arena_portfolio": {"what": "Holdings and P&L. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_portfolio· /arena portfolio',
+                "example": "/arena portfolio",
+                "related": "/arena_home · /arena"},
+    "arena_property": {"what": "Rent property. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_property [buy <tier>|sell <id>]· /arena property [buy <tier>|sell <id>]',
+                "example": "/arena property",
+                "related": "/arena_home · /arena"},
+    "arena_season": {"what": "Season, leaderboard, archive. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_season· /arena season',
+                "example": "/arena season",
+                "related": "/arena_home · /arena"},
+    "arena_gov": {"what": "Government menu. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_gov· /arena gov',
+                "example": "/arena gov",
+                "related": "/arena_home · /arena"},
+    "arena_citizen": {"what": "Register as a citizen. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_citizen <region>· /arena citizen <region>',
+                "example": "/arena citizen",
+                "related": "/arena_home · /arena"},
+    "arena_offices": {"what": "President/governors and terms. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_offices· /arena offices',
+                "example": "/arena offices",
+                "related": "/arena_home · /arena"},
+    "arena_nominate": {"what": "Stand for office. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_nominate <office>· /arena nominate <office>',
+                "example": "/arena nominate",
+                "related": "/arena_home · /arena"},
+    "arena_vote": {"what": "Vote in an election. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_vote <office> <candidate>· /arena vote <office> <candidate>',
+                "example": "/arena vote",
+                "related": "/arena_home · /arena"},
+    "arena_referendum": {"what": "Referendums and laws (council barred). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_referendum [propose <law>|vote <id> yes/no]· /arena referendum [propose <law>|vote <id> yes/no]',
+                "example": "/arena referendum",
+                "related": "/arena_home · /arena"},
+    "arena_tax": {"what": "Current tax rate / holiday. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_tax· /arena tax',
+                "example": "/arena tax",
+                "related": "/arena_home · /arena"},
+    "arena_passport": {"what": "Passport office (daytime). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_passport· /arena passport',
+                "example": "/arena passport",
+                "related": "/arena_home · /arena"},
+    "arena_visa": {"what": "Visa application (daytime). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_visa <destination>· /arena visa <destination>',
+                "example": "/arena visa",
+                "related": "/arena_home · /arena"},
+    "arena_monopoly": {"what": "Monopoly board game (24/7). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_monopoly· /arena monopoly',
+                "example": "/arena monopoly",
+                "related": "/arena_home · /arena"},
+    "arena_monopoly_join": {"what": "Join a monopoly game. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_monopoly_join <game>· /arena monopoly_join <game>',
+                "example": "/arena monopoly_join",
+                "related": "/arena_home · /arena"},
+    "arena_monopoly_roll": {"what": "Roll the dice. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_monopoly_roll· /arena monopoly_roll',
+                "example": "/arena monopoly_roll",
+                "related": "/arena_home · /arena"},
+    "arena_monopoly_buy": {"what": "Buy the tile you landed on. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_monopoly_buy· /arena monopoly_buy',
+                "example": "/arena monopoly_buy",
+                "related": "/arena_home · /arena"},
+    "arena_config": {"what": "Group-admin arena config (preset/tz/windows/theme). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_config <key> <value>· /arena config <key> <value>',
+                "example": "/arena config",
+                "related": "/arena_home · /arena"},
     "joke": {"what": "a joke, fetched fresh from her joke sources (JokeAPI in safe mode, then the official-joke-api — health-checked like every source; a two-parter lands in one message, punchline on its own line). All sources down earns one honest line, never an invented joke passed off as fetched.",
               "usage": "/joke",
               "example": "/joke",
@@ -7104,6 +7374,18 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "cleanup", "rmdeleted", "rminactive",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo", "addbot", "directory", "modsync", "motw", "referral", "welcomequests"]),
+    ("living-world arena — seasons · nightlife · governance",
+     ["arena_home", "arena_checkin", "arena_wallet", "arena_deposit",
+      "arena_withdraw", "arena_interest", "arena_launder", "arena_shield",
+      "arena_work", "arena_jobs", "arena_rent", "arena_night",
+      "arena_club", "arena_bottle", "arena_party", "arena_spray",
+      "arena_hustle", "arena_heist", "arena_heist_start", "arena_heist_join",
+      "arena_heist_go", "arena_rob", "arena_snitch", "arena_markets",
+      "arena_buy", "arena_sell", "arena_portfolio", "arena_property",
+      "arena_season", "arena_gov", "arena_citizen", "arena_offices",
+      "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
+      "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
+      "arena_monopoly_roll", "arena_monopoly_buy", "arena_config"]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
@@ -7141,6 +7423,7 @@ _GROUP_EMOJI = {
     "tools & automation": "⚙️",
     "platform control — updates & restarts": "🔄",
     "groups & communities": "👥",
+    "living-world arena — seasons · nightlife · governance": "🏟️",
     "discovery": "🧭",
     "fun one-shots — jokes · facts · pictures · space": "✨",
     "makers & tools — cards · qr · links · bible": "🎨",
@@ -7178,6 +7461,8 @@ _LIST_GROUP_ALIASES = {
     "games": "games — 48, DM + group, start them directly",
     "predict": "games — 48, DM + group, start them directly",
     "discovery": "discovery",
+    "arena": "living-world arena — seasons · nightlife · governance",
+    "living": "living-world arena — seasons · nightlife · governance",
 }
 
 #: one-line "what it does" per command. Explicit entries win; kinds with
@@ -7281,7 +7566,50 @@ LIST_ONELINERS: dict[str, str] = {
     "birthdays": "upcoming opted-in birthdays — /birthdays [upcoming [days]|today|banner]",
     "bdays": "alias of /birthdays",
     "richmsg": "rich messages: catalog, buttons, poll, location, template — /richmsg …",
-    "arena": "living-world arena — /arena [checkin|wallet|status|clock|menu]",
+    # wave 28: living-world arena primaries
+    "arena_home": 'Living-world home menu (clock, season, wallet) — /arena_home',
+    "arena_checkin": 'Daily check-in streak (tenant-local day) — /arena_checkin',
+    "arena_wallet": 'Wallet clean/dirty, bank, heat — /arena_wallet',
+    "arena_deposit": 'Deposit clean money to bank — /arena_deposit',
+    "arena_withdraw": 'Withdraw from bank — /arena_withdraw',
+    "arena_interest": 'Claim daily bank interest — /arena_interest',
+    "arena_launder": 'Launder dirty money (fee + heat) — /arena_launder',
+    "arena_shield": 'Buy robbery protection — /arena_shield',
+    "arena_work": 'Work a day shift (promotions, tax withheld) — /arena_work',
+    "arena_jobs": 'Job ladder and your level — /arena_jobs',
+    "arena_rent": 'Claim property rent — /arena_rent',
+    "arena_night": 'Nightlife menu — /arena_night',
+    "arena_club": 'Enter the club — /arena_club',
+    "arena_bottle": 'Buy a bottle (prestige + spray bonus) — /arena_bottle',
+    "arena_party": 'Host or join a party — /arena_party',
+    "arena_spray": 'Spray money on the party — /arena_spray',
+    "arena_hustle": 'Hustle for dirty money (heat) — /arena_hustle',
+    "arena_heist": 'Heist crew menu — /arena_heist',
+    "arena_heist_start": 'Start a co-op heist lobby — /arena_heist_start',
+    "arena_heist_join": 'Join heist with a role — /arena_heist_join',
+    "arena_heist_go": 'Run the heist — /arena_heist_go',
+    "arena_rob": 'Rob a wallet (bank is safe, shields bite) — /arena_rob',
+    "arena_snitch": 'Tip enforcement off (fee, raid odds, reward) — /arena_snitch',
+    "arena_markets": 'Crypto/forex/stocks prices (24/7) — /arena_markets',
+    "arena_buy": 'Buy an asset with clean money — /arena_buy',
+    "arena_sell": 'Sell an asset (tax on profit) — /arena_sell',
+    "arena_portfolio": 'Holdings and P&L — /arena_portfolio',
+    "arena_property": 'Rent property — /arena_property',
+    "arena_season": 'Season, leaderboard, archive — /arena_season',
+    "arena_gov": 'Government menu — /arena_gov',
+    "arena_citizen": 'Register as a citizen — /arena_citizen',
+    "arena_offices": 'President/governors and terms — /arena_offices',
+    "arena_nominate": 'Stand for office — /arena_nominate',
+    "arena_vote": 'Vote in an election — /arena_vote',
+    "arena_referendum": 'Referendums and laws (council barred) — /arena_referendum',
+    "arena_tax": 'Current tax rate / holiday — /arena_tax',
+    "arena_passport": 'Passport office (daytime) — /arena_passport',
+    "arena_visa": 'Visa application (daytime) — /arena_visa',
+    "arena_monopoly": 'Monopoly board game (24/7) — /arena_monopoly',
+    "arena_monopoly_join": 'Join a monopoly game — /arena_monopoly_join',
+    "arena_monopoly_roll": 'Roll the dice — /arena_monopoly_roll',
+    "arena_monopoly_buy": 'Buy the tile you landed on — /arena_monopoly_buy',
+    "arena_config": 'Group-admin arena config (preset/tz/windows/theme) — /arena_config',
     "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
     "awoo": "reaction GIF: awoos at them — /awoo [@someone] or as a reply",
@@ -7445,7 +7773,7 @@ LIST_ONELINERS: dict[str, str] = {
     "data": "training data: mine / list / fetch HF sets",
     "evolve": "self-improvement, test-gated (propose|apply|revert|publish)",
     "upgrade": "research→approve→evolve: review tickets, preview patches, approve/deny",
-    "arena": "content arena: research, stream, review, approve builds",
+    "arena": "content/PvP/living-world arena by verb — /arena menu|checkin|challenge|raid|run …",
     "trial": "ONE trial-account plan, stored encrypted",
     "remember": "store something in long-term memory",
     "recall": "what she remembers (top 5)",

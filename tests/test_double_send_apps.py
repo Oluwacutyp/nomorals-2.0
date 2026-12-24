@@ -56,6 +56,7 @@ class RecordingAdapter(ChatAdapter):
         super().__init__(media_dir="/tmp/nm-test-media")
         self.name = name
         self.sent: list[tuple[str, Any]] = []
+        self.sent_chats: list[Any] = []
 
     def run(self, handler) -> None:
         pass
@@ -64,6 +65,7 @@ class RecordingAdapter(ChatAdapter):
              buttons: Any = None, reply_keyboard: Any = None,
              parse_mode: str = "") -> SendResult:
         self.sent.append((text, buttons))
+        self.sent_chats.append(chat)
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
 
@@ -127,11 +129,24 @@ def _texts(adapter):
 
 
 def _apps_replies(adapter):
-    """Sends that carry the /apps answer (the list reply names
+    """Sends that carry the /apps ANSWER (the list reply names
     the command). The ⏳ working message is not the answer — it
-    names the command too, so it is excluded here."""
+    names the command too, so it is excluded here. The private-
+    lane pointer is not the answer either (wave 28): /apps is a
+    personal command, so in a group the answer lands in the
+    owner's DM and the room sees only the pointer — counting the
+    pointer as a second answer was the false double-send. The
+    pointer has its own counter below; exactly one ANSWER total
+    is still the law."""
     return [t for t in _texts(adapter)
-            if "apps" in t.lower() and not t.startswith("⏳")]
+            if "apps" in t.lower() and not t.startswith("⏳")
+            and "answered in your private lane" not in t]
+
+
+def _apps_pointers(adapter):
+    """In-room private-lane pointers for /apps (not answers)."""
+    return [t for t in _texts(adapter)
+            if "answered in your private lane" in t]
 
 
 def _tg_group_msg(text: str, message_id: str, *, platform: str,
@@ -316,6 +331,15 @@ def test_group_apps_unproven_presence_bot_answers_once(
         _tg_group_msg("/apps", "a1", platform="telegram-bot"))
     bot_replies = _apps_replies(ad_bot["telegram-bot"])
     assert len(bot_replies) == 1, bot_replies
+    # Personal answer -> owner's DM; room -> pointer only. The
+    # answer text never lands in the group chat.
+    assert len(_apps_pointers(ad_bot["telegram-bot"])) == 1
+    _chats = ad_bot["telegram-bot"].sent_chats
+    _answer_chats = [c for (t, _b), c in
+                     zip(ad_bot["telegram-bot"].sent, _chats)
+                     if t in bot_replies]
+    assert _answer_chats and all(
+        str(c.chat_id) == OWNER_TG_ID for c in _answer_chats), _chats
     # The bot's reply lands on the userbot stream, quoting the
     # command (missed-recognition shape: an ordinary post). The
     # quote is noted as the primary's answer — the post never

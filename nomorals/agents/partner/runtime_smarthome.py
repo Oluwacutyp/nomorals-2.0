@@ -32,14 +32,44 @@ class RuntimeSmarthomeMixin:
         /smarthome subscriptions          live subscriptions
         /smarthome events [sid]           recorded state-change events
         /smarthome health                 backends + gate status
+
+        HomeHub groups (Wave 28, shared chat/CLI grammar):
+        /smarthome devices [discover|room <room>|type <type>]
+        /smarthome rooms [devices <room>|assign <device> to <room>]
+        /smarthome scenes [run|plan|capture <name>] [--dry-run]
+        /smarthome routines [run|enable|disable <name>|tick]
+        /smarthome presence [signal <person> home|away [source]
+                             |override vacation|guest|clear
+                             |motion <room>]
+        /smarthome energy [poll|anomalies|shed <watts>|start|stop]
+        /smarthome safety [audit|hazard <kind> [execute]]
+        /smarthome away [online|offline|drain|queue]
+        /smarthome control <verb> <device> [confirm <token>] [inside]
+        /smarthome sun [refresh] | hub | tick
+
+        The chat lane is the owner: sovereign, never confirm-gated.
+        ``/smarthome as member <name> control unlock Front Door``
+        acts as that household member instead (downgrade only) —
+        risky actions then return a single-use confirm token to
+        resend as ``... confirm <token>``.
         """
         from ...tools.smarthome import smarthome_sync
 
         parts = (tail or "").split()
         if not parts:
             return self._control_smarthome_help()
+        # Optional principal downgrade: `as member <name> <verb> ...`
+        role, principal_name = "owner", "owner"
+        if parts[0] == "as" and len(parts) >= 4 and parts[1] in (
+                "member", "guest", "tenant", "automation"):
+            role, principal_name = parts[1], parts[2]
+            parts = parts[3:]
         verb = parts[0]
         rest = parts[1:]
+        from ...tools.smarthome import HUB_ACTIONS
+        if verb in HUB_ACTIONS:
+            return self._smarthome_hub(verb, rest, role=role,
+                                       principal_name=principal_name)
         try:
             if verb == "discover":
                 result = smarthome_sync(action="discover")
@@ -189,9 +219,112 @@ class RuntimeSmarthomeMixin:
             lines.append(line)
         return "\n".join(lines)
 
+    def _smarthome_hub(self, verb: str, rest: list[str], *,
+                       role: str, principal_name: str) -> str:
+        """One HomeHub command group, formatted for chat."""
+        from ...integrations.home.surface import parse_tokens
+        from ...tools.smarthome import smarthome_sync
+
+        op, kw = parse_tokens(verb, rest)
+        try:
+            result = smarthome_sync(
+                action=verb, op=op, role=role,
+                principal_name=principal_name, **kw)
+        except Exception as exc:  # noqa: BLE001 - chat never dies
+            record_failure(
+                "runtime_smarthome.RuntimeSmarthomeMixin._smarthome_hub",
+                exc)
+            return f"smarthome {verb} failed: {exc}"
+        if result.get("status") == "needs_confirmation":
+            return (f"smarthome: confirmation needed: {result.get('action')} "
+                    f"{result.get('uid')} — resend with "
+                    f"`confirm {result.get('confirm_token')}` "
+                    f"(single-use, expires in "
+                    f"{result.get('confirm_expires_in_s')}s)")
+        if not result.get("ok"):
+            return f"smarthome: {result.get('error')}"
+        return self._smarthome_hub_text(verb, result)
+
+    def _smarthome_hub_text(self, verb: str, result: dict) -> str:
+        if verb == "devices":
+            devices = result.get("devices", [])
+            if not devices:
+                return ("smarthome: no devices in the registry "
+                        "(run /smarthome devices discover)")
+            lines = ["smarthome devices:"]
+            for d in devices:
+                line = (f"  {d.get('name')} ({d.get('uid')}) — "
+                        f"{d.get('type')}")
+                if d.get("room"):
+                    line += f" in {d['room']}"
+                if d.get("stale"):
+                    line += " [stale]"
+                lines.append(line)
+            return "\n".join(lines)
+        if verb == "rooms" and "rooms" in result:
+            if not result["rooms"]:
+                return "smarthome: no rooms yet (discover devices first)"
+            return "smarthome rooms:\n" + "\n".join(
+                f"  {r['room']}: {r['devices']} device(s)"
+                for r in result["rooms"])
+        if verb == "scenes" and "scenes" in result:
+            names = [s["name"] for s in result["scenes"]]
+            return ("smarthome scenes: " + (", ".join(names) or "none"))
+        if verb == "routines" and "routines" in result:
+            lines = ["smarthome routines:"]
+            for r in result["routines"]:
+                lines.append(
+                    f"  {r['name']} ({'on' if r['enabled'] else 'off'}, "
+                    f"{r['runs']} run(s))")
+            if result.get("sun_times"):
+                lines.append(f"  sun: {result['sun_times']}")
+            return "\n".join(lines)
+        if verb == "presence" and "mode" in result:
+            people = ", ".join(
+                f"{p['name']}={p['state']}"
+                for p in result.get("people", [])) or "nobody tracked"
+            return (f"smarthome presence: mode={result['mode']} "
+                    f"({people}); occupied: "
+                    f"{result.get('occupied_rooms', [])}")
+        if verb == "energy" and "kwh" in result:
+            return (f"smarthome energy: {result['kwh']} kWh, "
+                    f"{result['cost']} {result['currency']}, now "
+                    f"{result['current_watts']} W")
+        if verb == "energy" and "sampled" in result:
+            return (f"smarthome energy poll: "
+                    f"{len(result['sampled'])} metered device(s), "
+                    f"{result['total_watts']} W total"
+                    + (f"; errors: {result['errors']}"
+                       if result.get("errors") else ""))
+        if verb == "safety" and "watchdogs" in result:
+            alerts = result["watchdogs"]
+            return ("smarthome safety: no watchdog alerts"
+                    if not alerts else "smarthome safety alerts:\n"
+                    + "\n".join(f"  {a['kind']} {a['uid']}"
+                                 for a in alerts))
+        if verb == "away" and "online" in result:
+            return (f"smarthome away: "
+                    f"{'online' if result['online'] else 'offline'}, "
+                    f"{result.get('queue', {}).get('pending', 0)} "
+                    f"queued command(s)")
+        if verb == "sun":
+            if not result.get("configured"):
+                return f"smarthome sun: not configured — {result.get('reason')}"
+            return (f"smarthome sun {result['date']}: sunrise "
+                    f"{result['sunrise']}, sunset {result['sunset']}, "
+                    f"solar noon {result['solar_noon']}")
+        if verb == "control":
+            return (f"smarthome: {result.get('action')} "
+                    f"{result.get('name')} — {result.get('status')} "
+                    f"{result.get('state', '')}")
+        lines = [f"{k}: {v}" for k, v in result.items() if k != "ok"]
+        return "\n".join(lines) if lines else "smarthome: ok"
+
     def _control_smarthome_help(self) -> str:
         return ("/smarthome discover | list | status <device> | "
                 "on|off|toggle <device> | brightness <device> <0-100> | "
                 "enable|disable <device> | gate | subscribe <device> | "
                 "unsubscribe <sid> | subscriptions | events [sid] | "
-                "health")
+                "health | devices | rooms | scenes | routines | "
+                "presence | energy | safety | away | "
+                "control <verb> <device> | sun | hub")

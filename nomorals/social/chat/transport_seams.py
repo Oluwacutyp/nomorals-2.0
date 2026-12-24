@@ -1,4 +1,13 @@
-"""Wave-27 production transport injection seams.
+"""Wave-27/28 production transport injection seams + boot binding.
+
+Wave 28 binds these seams in the production boot path:
+``build_boot_transport(adapters, env=...)`` (called by
+``PartnerRuntime`` at the adapter construction site, after gateway
+start, and on platform hot start/stop) constructs the pool and the
+gap services from the adapters that actually exist -- fake by
+default with live legs unbound, live only on
+``NM_TRANSPORT_MODE=live``, missing live seams refused by name.
+See the boot-binding section at the end of this module.
 
 Wave 26 left two honest holes: the department adapter layer
 (:mod:`.wave26_adapters`) takes an injected ``transport(envelope)``
@@ -92,6 +101,8 @@ __all__ = [
     "make_telegram_userbot_transport", "make_discord_transport",
     "TransportPool", "build_transport_pool", "GapServices",
     "build_gap_services", "GAP_WIRING", "GapWiring",
+    "BootTransport", "build_boot_transport",
+    "injections_from_adapters", "wa_route_for_adapter",
     "wa_gap_bridge_cmd", "classify_reply", "classify_exception",
 ]
 
@@ -411,7 +422,12 @@ def classify_reply(raw: Any) -> SendOutcome:
         return SendOutcome(
             ok=False, message_id=message_id, error=error,
             retryable=retryable,
-            delivery_unknown=bool(raw.get("delivery_unknown", False)))
+            # Bridge law: ``ambiguous`` (ack lost / mid-write
+            # failure) means the send may already be live -- that
+            # IS delivery-unknown, so failover must park, not retry
+            # on the next rung and double-send.
+            delivery_unknown=bool(raw.get("delivery_unknown", False)
+                                  or raw.get("ambiguous", False)))
     return SendOutcome(
         ok=bool(getattr(raw, "ok", False)),
         message_id=str(getattr(raw, "message_id", "") or ""),
@@ -1004,7 +1020,8 @@ def make_telegram_bot_transport(api_call: Any = None, *,
 def make_telegram_userbot_transport(adapter_call: Any = None, *,
                                     mode: str = "fake",
                                     script: Any = None,
-                                    secret_ref: Optional[SecretRef] = None
+                                    secret_ref: Optional[SecretRef] = None,
+                                    prober: Any = None
                                     ) -> RouteTransport:
     """Telegram MTProto userbot route.  ``adapter_call(method,
     chat_id, args)`` is the injected leg.  Bot-API-only gap verbs
@@ -1037,7 +1054,7 @@ def make_telegram_userbot_transport(adapter_call: Any = None, *,
 
     return InjectedRouteTransport(
         "tg-userbot", envelope_sender=send, requester=request,
-        secret_ref=secret_ref)
+        prober=prober, secret_ref=secret_ref)
 
 
 # ── Discord factory ──────────────────────────────────────────────────
@@ -1045,7 +1062,8 @@ def make_telegram_userbot_transport(adapter_call: Any = None, *,
 def make_discord_transport(rest_call: Any = None, *,
                            adapter_call: Any = None,
                            mode: str = "fake", script: Any = None,
-                           secret_ref: Optional[SecretRef] = None
+                           secret_ref: Optional[SecretRef] = None,
+                           prober: Any = None
                            ) -> RouteTransport:
     """Discord bot route.  Gap verbs are REST-shaped
     (``PUT /applications/.../commands``) and ride ``rest_call(
@@ -1096,8 +1114,8 @@ def make_discord_transport(rest_call: Any = None, *,
                 "rest_call was injected")
         return rest_call(method, dict(payload))
 
-    prober = (lambda: rest_call("GET /users/@me", {})) \
-        if rest_call is not None else None
+    if prober is None and rest_call is not None:
+        prober = lambda: rest_call("GET /users/@me", {})  # noqa: E731
     return InjectedRouteTransport(
         "discord-bot", envelope_sender=send, requester=request,
         prober=prober, secret_ref=secret_ref)
@@ -1284,6 +1302,15 @@ class TransportPool:
     def health_map(self) -> dict[str, RouteHealth]:
         return self.health.health_map(self.transports)
 
+    def adopt_state_from(self, other: "TransportPool") -> None:
+        """Carry health + dedupe ledger across a boot rebind (hot
+        adapter start/stop rebuilds the pool; the evidence and the
+        exactly-once ledger must not reset with it)."""
+        self.health = other.health
+        self.ledger = other.ledger
+        self._executor = AdapterExecutor(
+            self.send_envelope, ledger=self.ledger, clock=self.clock)
+
     def describe(self) -> dict[str, Any]:
         return redact_secrets({
             "config": self.config.snapshot(),
@@ -1357,19 +1384,26 @@ def build_transport_pool(
                     injection, mode=config.mode, script=script,
                     secret_ref=ref)
             elif route_id == "tg-userbot":
+                call = prober = None
+                if isinstance(injection, Mapping):
+                    call = injection.get("adapter_call")
+                    prober = injection.get("prober")
+                else:
+                    call = injection
                 transport = make_telegram_userbot_transport(
-                    injection, mode=config.mode, script=script,
-                    secret_ref=ref)
+                    call, mode=config.mode, script=script,
+                    secret_ref=ref, prober=prober)
             else:  # discord-bot
-                rest = adapter = None
+                rest = adapter = prober = None
                 if isinstance(injection, Mapping):
                     rest = injection.get("rest_call")
                     adapter = injection.get("adapter_call")
+                    prober = injection.get("prober")
                 else:
                     rest = injection
                 transport = make_discord_transport(
                     rest, adapter_call=adapter, mode=config.mode,
-                    script=script, secret_ref=ref)
+                    script=script, secret_ref=ref, prober=prober)
         except TransportConfigError as exc:
             missing.append(str(exc))
             continue
@@ -1481,15 +1515,21 @@ GAP_WIRING: tuple[GapWiring, ...] = (
 
 @dataclass
 class GapServices:
-    """Wave-26 gap departments wired over a transport pool."""
+    """Wave-26 gap departments wired over a transport pool.
+
+    A platform with no route in the pool is ``None`` here and named
+    in ``missing_platforms`` (boot partial construction) -- never a
+    fake department pretending the platform exists."""
     pool: TransportPool
-    whatsapp: Any
-    telegram: Any
-    discord: Any
+    whatsapp: Any = None
+    telegram: Any = None
+    discord: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
+    missing_platforms: tuple[str, ...] = ()
 
     def describe(self) -> dict[str, Any]:
         return {
+            "missing_platforms": list(self.missing_platforms),
             "wiring": [{"feature": w.feature_id,
                         "platform": w.platform,
                         "routes": list(w.routes),
@@ -1504,6 +1544,7 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                        config: Optional[TransportConfig] = None,
                        env: Optional[Mapping[str, str]] = None,
                        injections: Optional[Mapping[str, Any]] = None,
+                       partial: bool = False,
                        **pool_kwargs: Any) -> GapServices:
     """Construct the gap departments over pool transports.
 
@@ -1519,15 +1560,433 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
                                     injections=injections,
                                     **pool_kwargs)
     cfg = pool.config
+    present = {ROUTE_PLATFORM[r] for r in pool.transports}
+    missing = tuple(pl for pl in ("whatsapp", "telegram", "discord")
+                    if pl not in present)
+    if missing and not partial:
+        raise TransportConfigError(
+            "gap services need a route per platform; missing: "
+            + ", ".join(missing)
+            + " (pass partial=True at boot to construct what exists "
+              "and name the rest)")
     return GapServices(
         pool=pool,
-        whatsapp=WhatsAppGapService(pool.gap_transport("whatsapp")),
-        telegram=TelegramGapService(
+        whatsapp=(WhatsAppGapService(pool.gap_transport("whatsapp"))
+                  if "whatsapp" in present else None),
+        telegram=(TelegramGapService(
             pool.gap_transport("telegram"),
-            bot_username=cfg.tg_bot_username),
-        discord=DiscordBotRoute(
+            bot_username=cfg.tg_bot_username)
+            if "telegram" in present else None),
+        discord=(DiscordBotRoute(
             pool.gap_transport("discord"),
             application_id=cfg.discord_application_id,
             bot_token_ref=(cfg.secret_refs["discord-bot"].ref
                            if "discord-bot" in cfg.secret_refs
-                           else "")))
+                           else ""))
+            if "discord" in present else None),
+        missing_platforms=missing)
+
+
+# ── production boot binding (wave 28) ────────────────────────────────
+#
+# Wave 27 built the seams; this is the adapter-construction-site
+# wiring.  ``build_boot_transport(adapters, env=...)`` is what the
+# partner runtime calls once its gateway adapters exist (and again
+# when hot start/stop changes the adapter set):
+#
+# * **Fake by default.**  No ``NM_TRANSPORT_MODE=live`` in the env
+#   mapping => the pool is all-fake and the adapters' live callables
+#   are NOT bound, even though the adapters are present and running
+#   the main chat path.  Constructing/probing the boot transport in
+#   fake mode sends nothing and reads no credential.
+# * **Live binds from the existing adapters** -- WhatsApp bridge
+#   ``_send_cmd`` (rung from the bridge program/port), Telegram bot
+#   ``_api`` as ``api_call``, Telegram userbot and Discord through
+#   an ``adapter_call`` translation onto their send/react/media/edit
+#   verbs (Discord ``rest_call`` too, when the adapter exposes one;
+#   the stock discord.py adapter does not, so Discord gap REST verbs
+#   stay route-unsupported and named, never faked).  Credentials
+#   stay inside the adapters: config carries only ``secret://``
+#   references naming the adapter-bound credential.
+# * **Live refuses missing by name.**  Explicit
+#   ``NM_TRANSPORT_ROUTES`` with a route no present adapter can fill
+#   raises :class:`TransportConfigError` naming each missing seam.
+#   With no explicit routes, live routes derive from the adapters
+#   actually present (one WhatsApp adapter fills exactly one bridge
+#   rung -- demanding both would make live boot impossible), and
+#   live with no bindable adapter at all refuses naming every seam.
+# * **Gap services are constructed at boot** over the pool (partial
+#   when a platform has no route: that department is ``None`` and
+#   named in ``missing_platforms``).
+# * **Health/probe**: ``BootTransport.health()`` is a no-traffic
+#   snapshot; ``probe()`` runs each route's probe explicitly (fake =
+#   ok/no-traffic, WA = bridge ``status``, tg-bot = ``getMe``,
+#   userbot/Discord = adapter health, no socket of our own).
+
+
+def wa_route_for_adapter(adapter: Any,
+                         config: Optional[TransportConfig] = None
+                         ) -> str:
+    """Which WhatsApp bridge rung an adapter is attached to.
+
+    Bridge program string wins (``gobridge``/whatsmeow vs
+    baileys/node), then a port matching a configured endpoint, then
+    the documented default: the Go/whatsmeow bridge on 8787."""
+    program = str(getattr(adapter, "bridge_program", "") or "").lower()
+    if "baileys" in program or "node" in program:
+        return "wa-baileys"
+    if "whatsmeow" in program or "gobridge" in program \
+            or program.startswith("go"):
+        return "wa-whatsmeow"
+    port = getattr(adapter, "port", None)
+    endpoints = (config.bridge_endpoints if config is not None
+                 else TransportConfig().bridge_endpoints)
+    for route_id in ("wa-baileys", "wa-whatsmeow"):
+        if port is not None and endpoints.get(route_id, (None, None))[1] == port:
+            return route_id
+    return "wa-whatsmeow"
+
+
+def _result_dict(result: Any) -> dict[str, Any]:
+    """Adapter SendResult / dict / bare value -> reply dict."""
+    if isinstance(result, Mapping):
+        return dict(result)
+    ok = getattr(result, "ok", None)
+    if ok is None:
+        return {"ok": True, "result": result}
+    return {"ok": bool(ok),
+            "message_id": str(getattr(result, "message_id", "") or ""),
+            "error": str(getattr(result, "error", "") or "")}
+
+
+def _adapter_call(adapter: Any, platform: str
+                  ) -> Callable[[str, Any, Mapping[str, Any]], Any]:
+    """``adapter_call(method, chat_id, args)`` over a chat adapter's
+    send/react/send_media/edit verbs (userbot + Discord legs).
+
+    Unknown verbs raise :class:`RouteUnsupported` -- a named seam,
+    never a text lookalike.  ``set_chat_wallpaper`` likewise: no
+    adapter verb exists yet on either leg."""
+    from .base import ChatKind, ChatRef, MediaRef
+
+    def chat_ref(chat_id: Any) -> ChatRef:
+        cid = str(chat_id or "")
+        if platform == "discord":
+            kind = ChatKind.GROUP
+        else:
+            kind = ChatKind.GROUP if cid.startswith("-") else ChatKind.DM
+        return ChatRef(platform=platform, chat_id=cid, kind=kind)
+
+    def call(method: str, chat_id: Any,
+             args: Mapping[str, Any]) -> Any:
+        args = dict(args or {})
+        chat = chat_ref(chat_id)
+        if method in ("send", "sendMessage"):
+            return _result_dict(adapter.send(
+                chat, str(args.get("text") or ""),
+                reply_to=str(args.get("reply_to") or "")))
+        if method == "react":
+            return _result_dict(adapter.react(
+                chat, str(args.get("message_id") or ""),
+                str(args.get("emoji") or "")))
+        if method == "send_media":
+            media = MediaRef(
+                path=str(args.get("path") or ""),
+                kind=str(args.get("media_kind") or "document"),
+                voice_note=str(args.get("media_kind") or "") == "voice")
+            return _result_dict(adapter.send_media(
+                chat, media,
+                caption=str(args.get("caption") or ""),
+                reply_to=str(args.get("reply_to") or "")))
+        if method in ("edit_message", "editMessageText"):
+            return _result_dict(adapter.edit_message(
+                chat, str(args.get("message_id") or ""),
+                str(args.get("text") or "")))
+        raise RouteUnsupported(
+            f"{platform} adapter leg has no {method!r} verb "
+            "(named seam: add the adapter verb, do not fake it)")
+
+    return call
+
+
+def _health_prober(adapter: Any) -> Callable[[], Any]:
+    """Adapter ``health()`` as a route prober (no traffic: it reads
+    the adapter's own connection state)."""
+    def probe() -> Any:
+        health = adapter.health()
+        if not isinstance(health, Mapping):
+            return {"ok": bool(health)}
+        connected = health.get("connected", health.get("running"))
+        return {"ok": bool(connected),
+                "error": "" if connected else
+                f"adapter not connected (health: "
+                f"{redact_secrets(dict(health))})"}
+    return probe
+
+
+def _injections_from_adapters(
+        adapters: Mapping[str, Any],
+        config: Optional[TransportConfig] = None
+        ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
+    """(injections, sources, unusable) from present adapters.
+
+    Duck-typed on the seam each route needs; an adapter present
+    without its seam is named in ``unusable`` rather than silently
+    skipped, so a live refusal can say exactly what is missing."""
+    injections: dict[str, Any] = {}
+    sources: dict[str, str] = {}
+    unusable: dict[str, str] = {}
+
+    wa = adapters.get("whatsapp")
+    if wa is not None:
+        route = wa_route_for_adapter(wa, config)
+        send_cmd = getattr(wa, "_send_cmd", None)
+        if callable(send_cmd):
+            injections[route] = send_cmd
+            sources[route] = "whatsapp._send_cmd"
+        else:
+            unusable[route] = "whatsapp adapter has no _send_cmd seam"
+
+    bot = adapters.get("telegram-bot")
+    bot_name = "telegram-bot"
+    if bot is None and adapters.get("telegram-personal") is not None:
+        bot = adapters["telegram-personal"]
+        bot_name = "telegram-personal"
+    if bot is not None:
+        api = getattr(bot, "_api", None)
+        if callable(api):
+            def api_call(method: str, params: Mapping[str, Any],
+                         _api: Any = api) -> Any:
+                try:
+                    return {"ok": True,
+                            "result": _api(method, **dict(params))}
+                except Exception as exc:  # noqa: BLE001 - classified
+                    # _api raises on Bot API refusal; as a reply dict
+                    # the words classify (definitive vs flood/429).
+                    return {"ok": False,
+                            "error": f"{type(exc).__name__}: {exc}"}
+            injections["tg-bot"] = api_call
+            sources["tg-bot"] = f"{bot_name}._api"
+        else:
+            unusable["tg-bot"] = f"{bot_name} adapter has no _api seam"
+
+    userbot = adapters.get("telegram")
+    if userbot is not None:
+        if callable(getattr(userbot, "send", None)) \
+                and callable(getattr(userbot, "react", None)):
+            injection: dict[str, Any] = {
+                "adapter_call": _adapter_call(userbot, "telegram")}
+            if callable(getattr(userbot, "health", None)):
+                injection["prober"] = _health_prober(userbot)
+            injections["tg-userbot"] = injection
+            sources["tg-userbot"] = "telegram adapter_call"
+        else:
+            unusable["tg-userbot"] = \
+                "telegram adapter has no send/react verbs"
+
+    discord = adapters.get("discord")
+    if discord is not None:
+        if callable(getattr(discord, "send", None)) \
+                and callable(getattr(discord, "react", None)):
+            injection = {
+                "adapter_call": _adapter_call(discord, "discord")}
+            rest = getattr(discord, "rest_call", None) \
+                or getattr(discord, "_rest_call", None)
+            if callable(rest):
+                injection["rest_call"] = rest
+            if callable(getattr(discord, "health", None)):
+                injection["prober"] = _health_prober(discord)
+            injections["discord-bot"] = injection
+            sources["discord-bot"] = (
+                "discord adapter_call+rest_call" if "rest_call" in injection
+                else "discord adapter_call (no rest_call seam)")
+        else:
+            unusable["discord-bot"] = \
+                "discord adapter has no send/react verbs"
+
+    return injections, sources, unusable
+
+
+def injections_from_adapters(
+        adapters: Mapping[str, Any],
+        config: Optional[TransportConfig] = None) -> dict[str, Any]:
+    """Live-leg injections bound from existing adapters, keyed by
+    route id -- the mapping :func:`build_transport_pool` consumes.
+    Binding is not sending: nothing is called here."""
+    return _injections_from_adapters(adapters, config)[0]
+
+
+@dataclass
+class BootTransport:
+    """The boot-constructed transport department: pool + gap
+    services + the binding record (what bound, from which adapter,
+    what is missing and why).  ``health()`` never sends;
+    ``probe()`` is the explicit probe run."""
+    pool: TransportPool
+    gap_services: GapServices
+    mode: str                              # fake | live
+    bound_routes: tuple[str, ...] = ()
+    available_routes: tuple[str, ...] = ()
+    missing_routes: tuple[str, ...] = ()
+    sources: Mapping[str, str] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
+    dry_run: bool = False
+
+    @property
+    def config(self) -> TransportConfig:
+        return self.pool.config
+
+    def health(self) -> dict[str, Any]:
+        """No-traffic snapshot for status/console surfaces."""
+        return redact_secrets({
+            "ok": True, "mode": self.mode, "dry_run": self.dry_run,
+            "bound_routes": list(self.bound_routes),
+            "available_routes": list(self.available_routes),
+            "missing_routes": list(self.missing_routes),
+            "sources": dict(self.sources),
+            "notes": list(self.notes),
+            "gap_missing_platforms":
+                list(self.gap_services.missing_platforms),
+            "pool": self.pool.describe()})
+
+    describe = health
+
+    def probe(self) -> dict[str, Any]:
+        """Run every route's probe and fold it into health."""
+        results = self.pool.probe_all()
+        return {"probes": results,
+                "health": self.pool.health.snapshot(),
+                "mode": self.mode,
+                "bound_routes": list(self.bound_routes)}
+
+
+def _boot_config(config: TransportConfig,
+                 adapters: Mapping[str, Any],
+                 settings: Any,
+                 bound: Mapping[str, Any]) -> TransportConfig:
+    """Augment config from present adapters/settings -- endpoints,
+    bot username, application id, and secret *references* naming
+    the adapter-bound credential.  No credential value is read."""
+    from dataclasses import replace
+
+    refs = dict(config.secret_refs)
+    for route_id, ref in (
+            ("tg-bot", "secret://adapter/telegram-bot"),
+            ("tg-userbot", "secret://adapter/telegram-session"),
+            ("discord-bot", "secret://adapter/discord")):
+        if route_id in bound:
+            refs.setdefault(route_id, SecretRef(ref))
+    endpoints = dict(config.bridge_endpoints)
+    wa = adapters.get("whatsapp")
+    if wa is not None and getattr(wa, "host", None) \
+            and getattr(wa, "port", None):
+        endpoints[wa_route_for_adapter(wa, config)] = (
+            str(wa.host), int(wa.port))
+    chat = getattr(settings, "chat", None)
+    username = config.tg_bot_username
+    if not username:
+        bot = adapters.get("telegram-bot") \
+            or adapters.get("telegram-personal")
+        username = str(getattr(bot, "_bot_username", "") or "")
+    app_id = config.discord_application_id or str(
+        getattr(chat, "discord_application_id", "") or "")
+    return replace(config, secret_refs=refs,
+                   bridge_endpoints=endpoints,
+                   tg_bot_username=username.lstrip("@"),
+                   discord_application_id=app_id)
+
+
+def build_boot_transport(
+        adapters: Optional[Mapping[str, Any]] = None, *,
+        env: Optional[Mapping[str, str]] = None,
+        settings: Any = None,
+        dry_run: bool = False,
+        clock: Callable[[], float] = time.monotonic) -> BootTransport:
+    """Bind the transport pool + gap services at production boot.
+
+    ``adapters`` is the gateway's adapter map (name -> adapter);
+    ``env`` is an injected mapping (production passes
+    ``os.environ``; this function never reads it itself).  Fake by
+    default and under ``dry_run``; live binds from the adapters and
+    refuses missing seams by name (see section header)."""
+    from dataclasses import replace
+
+    adapters = dict(adapters or {})
+    env = dict(env or {})
+    config = TransportConfig.from_env(env)
+    injections, sources, unusable = _injections_from_adapters(
+        adapters, config)
+    available = tuple(r for r in ROUTE_IDS if r in injections)
+    notes: list[str] = []
+    for route_id, reason in sorted(unusable.items()):
+        notes.append(f"{route_id}: {reason}")
+    if "discord-bot" in injections and not (
+            isinstance(injections["discord-bot"], Mapping)
+            and injections["discord-bot"].get("rest_call")):
+        notes.append(
+            "discord-bot: adapter leg only (stock adapter exposes "
+            "no rest_call; Discord gap REST verbs are "
+            "route-unsupported until a bot REST leg is injected)")
+
+    if dry_run and config.mode == "live":
+        notes.append("dry_run: live transport forced fake "
+                     "(no traffic in a dry run)")
+    if config.mode != "live" or dry_run:
+        config = _boot_config(
+            replace(config, mode="fake"), adapters, settings, {})
+        pool = build_transport_pool(config, clock=clock)
+        return BootTransport(
+            pool=pool,
+            gap_services=build_gap_services(pool, partial=True),
+            mode="fake", bound_routes=(),
+            available_routes=available,
+            missing_routes=(), sources={},
+            notes=tuple(notes) + (
+                "fake default: adapter live legs available "
+                f"({', '.join(available) or 'none'}) but not bound; "
+                "set NM_TRANSPORT_MODE=live to bind them",),
+            dry_run=dry_run)
+
+    explicit_routes = bool(str(env.get("NM_TRANSPORT_ROUTES") or "")
+                           .strip())
+    if explicit_routes:
+        routes = config.routes
+    elif injections:
+        routes = tuple(r for r in ROUTE_IDS if r in injections)
+        notes.append(
+            "live routes derived from present adapters: "
+            + ", ".join(routes)
+            + " (set NM_TRANSPORT_ROUTES to demand specific routes)")
+    else:
+        raise TransportConfigError(
+            "transport boot refused (live): no bindable adapter "
+            "present -- missing seams: wa-baileys/wa-whatsmeow "
+            "send_cmd (whatsapp adapter), tg-bot api_call "
+            "(telegram-bot adapter), tg-userbot adapter_call "
+            "(telegram adapter), discord-bot adapter_call/rest_call "
+            "(discord adapter); adapters present: "
+            + (", ".join(sorted(adapters)) or "none")
+            + "; no socket opened, no credential read")
+    config = _boot_config(
+        replace(config, routes=routes,
+                prefer=tuple(r for r in config.prefer
+                             if r in routes)),
+        adapters, settings, injections)
+    try:
+        pool = build_transport_pool(
+            config, injections=injections, clock=clock)
+    except TransportConfigError as exc:
+        raise TransportConfigError(
+            f"transport boot refused (live): {exc}; adapters "
+            f"present: {', '.join(sorted(adapters)) or 'none'}"
+            + (f"; unusable: {unusable}" if unusable else "")
+        ) from exc
+    bound = tuple(r for r in routes if r in injections)
+    return BootTransport(
+        pool=pool,
+        gap_services=build_gap_services(pool, partial=True),
+        mode="live", bound_routes=bound,
+        available_routes=available,
+        missing_routes=tuple(r for r in routes if r not in bound),
+        sources={r: sources[r] for r in bound if r in sources},
+        notes=tuple(notes), dry_run=False)

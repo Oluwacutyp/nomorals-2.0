@@ -66,7 +66,14 @@ except ImportError:  # pragma: no cover - Windows host
     fcntl = None  # type: ignore[assignment]
 
 _DATA_DIR = Path.home() / ".devon" / "arena"
-_ADMIN_ALIASES = {"owner": "group_owner", "admin": "group_admin",
+# Role vocabulary is tenant-local and explicit.  Bare "owner" is
+# deliberately NOT an alias: it is ambiguous between the system
+# owner (never a tenant principal) and the group's owner, and
+# silently mapping it to group_owner is exactly how a system-owner
+# identity would leak arena config in someone else's group.
+# Callers must say group_owner/group_admin (the room's own
+# principals) or system_owner (refused by can()).
+_ADMIN_ALIASES = {"admin": "group_admin",
                   "group_owner": "group_owner",
                   "group_admin": "group_admin",
                   "moderator": "moderator", "member": "member",
@@ -142,12 +149,103 @@ class Arena:
         return state
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
+        # Wave 28 root fix: stamp the tenant INTO its own state.
+        # The directory stem is a reversible encoding, but a tick
+        # enumerating "known tenants" must never have to guess a
+        # tenant back out of a filename (legacy stems are lossy);
+        # the record carries its own identity, like every other
+        # group record in the system.
+        state["tenant"] = tenant
         path = self._path(tenant)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False),
                        encoding="utf-8")
         os.replace(tmp, path)
+
+    @staticmethod
+    def _decode_stem(stem: str) -> str | None:
+        """Inverse of ``safe_group_stem`` for pre-wave-28 state
+        files that carry no tenant stamp.  Returns the tenant
+        only when the decode round-trips exactly and names a
+        valid tenant — a lossy legacy stem decodes to nothing
+        rather than to a guessed tenant."""
+        out: list[str] = []
+        i = 0
+        while i < len(stem):
+            ch = stem[i]
+            if ch != "_":
+                out.append(ch)
+                i += 1
+            elif stem[i:i + 2] == "__":
+                out.append("_")
+                i += 2
+            elif stem[i:i + 2] == "_x":
+                end = stem.find("_", i + 2)
+                if end < 0:
+                    return None
+                try:
+                    out.append(chr(int(stem[i + 2:end], 16)))
+                except ValueError:
+                    return None
+                i = end + 1
+            else:
+                out.append(":")
+                i += 1
+        tenant = "".join(out)
+        try:
+            tenant = tenant_id_of(tenant)
+        except Exception:  # noqa: BLE001 - not a tenant stem
+            return None
+        return tenant if safe_group_stem(tenant) == stem else None
+
+    def known_tenants(self) -> dict[str, Any]:
+        """Every tenant with arena state on disk — the tick's
+        enumeration source (wave 28).
+
+        Reads the tenant stamp wave 28 writes into each state
+        file; pre-stamp files fall back to the reversible stem
+        decode (round-trip verified).  Unreadable/foreign files
+        are reported in ``skipped``, never silently ticked as a
+        guessed tenant and never allowed to block the rest."""
+        tenants: list[str] = []
+        skipped: list[dict[str, str]] = []
+        if not self.data_dir.is_dir():
+            return {"tenants": [], "skipped": []}
+        for child in sorted(self.data_dir.iterdir()):
+            state_file = child / "arena.json"
+            if not child.is_dir() or not state_file.is_file():
+                continue
+            tenant = None
+            try:
+                data = json.loads(
+                    state_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    stamped = str(data.get("tenant") or "").strip()
+                    if stamped:
+                        tenant = tenant_id_of(stamped)
+            except Exception as exc:  # noqa: BLE001 - isolate file
+                skipped.append({"stem": child.name,
+                                "error": f"{type(exc).__name__}: "
+                                         f"{exc}"[:200]})
+                continue
+            if tenant is None:
+                tenant = self._decode_stem(child.name)
+            if tenant is None:
+                skipped.append({"stem": child.name,
+                                "error": "no tenant stamp and stem "
+                                         "does not round-trip"})
+                continue
+            # the stamp must agree with where the file lives, or
+            # a copied/misfiled state would tick the wrong room
+            if safe_group_stem(tenant) != child.name:
+                skipped.append({"stem": child.name,
+                                "error": "tenant stamp disagrees "
+                                         "with state location"})
+                continue
+            tenants.append(tenant)
+        return {"tenants": sorted(dict.fromkeys(tenants)),
+                "skipped": skipped}
 
     def _run(self, tenant: str, op_id: str, now: float | None,
              fn: Callable[[dict[str, Any], dict[str, Any], float, str],
@@ -277,8 +375,11 @@ class Arena:
                   patch: dict[str, Any], *,
                   now: float | None = None,
                   op_id: str = "") -> dict[str, Any]:
-        """Group-admin config.  System owner is refused: tenant
-        settings belong to the group's own principals."""
+        """Group-admin config.  Only the tenant's own principals
+        (role group_owner/group_admin/moderator per can()) may
+        configure: the system owner (role system_owner, or the
+        ambiguous bare "owner") is refused — tenant settings
+        belong to the group's own principals."""
         def fn(state, cfg, moment, base_op):
             self._require_admin(tenant, actor, role)
             try:
@@ -2871,6 +2972,28 @@ class Arena:
                     "phase": action.phase}
         return self._run(tenant, op_id, now, fn)
 
+    def menu_session(self, tenant: str, member: str, *,
+                     now: float | None = None) -> dict[str, Any]:
+        """Peek (never consume) the member's live menu session —
+        the surface binding uses this to decide whether a bare
+        number / button payload is an arena menu reply at all,
+        without eating ordinary chat or another system's picks."""
+        def fn(state, cfg, moment):
+            key = canonical_member_key(member)
+            record = state["members"].get(key) or {}
+            session = record.get("menu") or {}
+            live = bool(session) and float(
+                session.get("expires_at") or 0) > moment
+            return {"ok": True, "live": live,
+                    "menu": session.get("id") if live else None,
+                    "action_ids": list(
+                        session.get("action_ids") or [])
+                    if live else [],
+                    "expires_at": float(
+                        session.get("expires_at") or 0)
+                    if live else 0.0}
+        return self._read(tenant, now, fn)
+
     # ── tick: the living world advances ──────────────────────────
     def tick(self, tenant: str, *, rng: Any = None,
              generator: Any = None,
@@ -3107,32 +3230,67 @@ class Arena:
     def deliver_notifications(intents: list[dict[str, Any]],
                               ledger: Any, transport: Callable,
                               *, surface: str = "arena",
+                              tenant: str = "",
                               now: float | None = None
                               ) -> list[dict[str, Any]]:
         """Deliver intents through the shared notification ledger:
         claim -> send via fake/real transport -> mark.  A replayed
-        intent is suppressed by the ledger, never re-sent."""
+        intent is suppressed by the ledger, never re-sent.
+
+        Wave 28: claims are tenant-scoped.  Event keys are only
+        unique inside a tenant (``arena:event:<id>`` in two rooms
+        is two events) and member ids repeat across rooms, so an
+        unscoped claim let one tenant's delivery suppress
+        another's — a cross-tenant exactly-once collision.  The
+        tenant rides the intent (tick batches tag it) or the
+        ``tenant=`` argument (command dispatch)."""
         results = []
         for intent in intents or []:
-            person = str(intent.get("member") or "group")
-            event_key = str(intent.get("event_key") or "")
+            member = str(intent.get("member") or "group")
+            scope = str(intent.get("tenant") or tenant or "")
+            person = f"{scope}:{member}" if scope else member
+            raw_key = str(intent.get("event_key") or "")
+            event_key = (f"{scope}:{raw_key}"
+                         if scope and raw_key else raw_key)
             claim = ledger.claim(
                 person=person, event_key=event_key,
                 notification_class="arena", surface=surface,
                 now=now)
             if not claim.claimed:
-                results.append({"member": person,
+                results.append({"member": member, "tenant": scope,
+                                "person": person,
                                 "event_key": event_key,
                                 "delivered": False,
                                 "suppressed": True,
                                 "reason": claim.reason})
                 continue
             try:
-                message_id = transport(person,
-                                       str(intent.get("text") or ""))
+                text = str(intent.get("text") or "")
+                # transports that want routing truth (tenant /
+                # member / kind) accept the enriched intent as a
+                # third argument; the original (person, text)
+                # fake-transport shape keeps working unchanged
+                import inspect as _inspect
+                try:
+                    params = _inspect.signature(
+                        transport).parameters
+                    wants_intent = len(params) >= 3 or any(
+                        p.kind is _inspect.Parameter.VAR_POSITIONAL
+                        for p in params.values())
+                except (TypeError, ValueError):
+                    wants_intent = False
+                if wants_intent:
+                    message_id = transport(
+                        person, text,
+                        {**intent, "tenant": scope,
+                         "member": member,
+                         "event_key": event_key})
+                else:
+                    message_id = transport(person, text)
             except Exception as exc:  # noqa: BLE001
                 ledger.mark_failed(claim, error=str(exc), now=now)
-                results.append({"member": person,
+                results.append({"member": member, "tenant": scope,
+                                "person": person,
                                 "event_key": event_key,
                                 "delivered": False,
                                 "error": str(exc)})
@@ -3140,7 +3298,8 @@ class Arena:
             ledger.mark_delivered(
                 claim, message_id=str(message_id or ""),
                 surface=surface, now=now)
-            results.append({"member": person,
+            results.append({"member": member, "tenant": scope,
+                            "person": person,
                             "event_key": event_key,
                             "delivered": True,
                             "message_id": str(message_id or "")})

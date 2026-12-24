@@ -255,7 +255,7 @@ def test_chat_plan():
 def test_chat_today_readiness_log():
     tc = TrainingCoach(store_path=_tmp(), bio=_mod_bio())
     tc.new_plan("strength")
-    today = control_train("today", coach=tc)
+    today = control_train("today", coach=tc, day=MON)
     assert "moderated" in today.lower() or "push" in today.lower()
     assert "logged" in control_train("log completed 6", coach=tc).lower()
     assert "readiness" in control_train("readiness", coach=tc).lower()
@@ -271,7 +271,7 @@ def test_chat_usage_and_garbage():
 def test_chat_low_readiness_today():
     tc = TrainingCoach(store_path=_tmp(), bio=_low_bio())
     tc.new_plan("strength")
-    assert "recovery day" in control_train("today", coach=tc).lower()
+    assert "recovery day" in control_train("today", coach=tc, day=MON).lower()
 
 
 # ── positioning guards ─────────────────────────────────────────────────

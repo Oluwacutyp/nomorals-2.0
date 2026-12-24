@@ -1300,8 +1300,14 @@ _USAGE = (
 
 
 def control_train(tail: str, *,
-                  coach: "TrainingCoach | None" = None) -> str:
-    """Chat entry: /train. Owner-only at the dispatch layer. Never raises."""
+                  coach: "TrainingCoach | None" = None,
+                  day: date | None = None) -> str:
+    """Chat entry: /train. Owner-only at the dispatch layer. Never raises.
+
+    ``day`` is the injectable clock for the today verb (wave 28):
+    production passes nothing (real today); tests pin a known
+    weekday instead of depending on the calendar date the suite
+    happens to run on."""
     try:
         raw = (tail or "").strip()
         tc = coach or TrainingCoach()
@@ -1323,7 +1329,7 @@ def control_train(tail: str, *,
             plan = tc.latest_plan()
             if plan is None:
                 return ("no plans yet — /train plan strength, for example.")
-            w = tc.today(plan)
+            w = tc.today(plan, day=day)
             return tc.format_workout(w)
 
         if verb == "readiness":

@@ -188,7 +188,9 @@ def _fixed_imports(path: Path, func_name: str, package: str,
 def test_brain_proactive_import_resolves():
     _fixed_imports(
         REPO_ROOT / "nomorals/agents/partner/brain.py",
-        "_generate_and_persist", "nomorals.agents.partner",
+        # The proactive import lives in the inner half since the
+        # provider-gate wrapper split _generate_and_persist.
+        "_generate_and_persist_inner", "nomorals.agents.partner",
         ((3, "memory.proactive"),))
 
 

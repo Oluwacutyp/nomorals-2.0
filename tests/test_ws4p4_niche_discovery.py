@@ -460,7 +460,18 @@ def test_tool_niches_adopt_dismiss_actions(tmp_path, monkeypatch):
     registry = ToolRegistry(ctx)
     tool_mod.register(registry)
 
-    out = registry.call("video_explore", action="niches")
+    # Owner surface: explicit grant (wave-26 craftfonts pattern);
+    # a bare system call stays denied, pinned below.
+    from nomorals.core.policy import CapabilitySet
+
+    def _call(**kw):
+        return registry.call("video_explore", actor="owner",
+                             capabilities=CapabilitySet.all(), **kw)
+
+    bare = registry.call("video_explore", action="niches")
+    assert not bare.ok and "fs.read" in str(
+        getattr(bare.error, "message", bare.error))
+    out = _call(action="niches")
     assert out.ok, out.error if not out.ok else ""
     payload = out.unwrap()
     assert [p["slug"] for p in payload["proposals"]] \
@@ -469,20 +480,23 @@ def test_tool_niches_adopt_dismiss_actions(tmp_path, monkeypatch):
         == FLOOR_SLUGS
     assert "NOT live" in payload["text"]
 
-    adopted = registry.call("video_explore", action="adopt",
-                            slug="gold_trading")
+    adopted = _call(action="adopt", slug="gold_trading")
     assert adopted.ok
     assert adopted.unwrap()["ok"] is True
     assert {row["slug"] for row in
-            registry.call("video_explore", action="niches")
+            _call(action="niches")
             .unwrap()["effective"]} == FLOOR_SLUGS | {"gold_trading"}
 
-    dismissed = registry.call("video_explore", action="dismiss",
-                              slug="#1")
-    # #1 no longer resolves (nothing proposed) — honest refusal
-    assert dismissed.unwrap()["ok"] is False
-    dismissed2 = registry.call("video_explore", action="dismiss",
-                               slug="gold_trading")
+    dismissed = _call(action="dismiss", slug="#1")
+    # #1 no longer resolves (nothing proposed) — honest refusal,
+    # surfaced as a typed Err carrying the domain reason (the
+    # registry dict_ok protocol), never a wrapped success.
+    assert not dismissed.ok
+    assert "no proposed niche" in str(
+        getattr(dismissed.error, "message", dismissed.error)) or \
+        "#1" in str(getattr(dismissed.error, "message",
+                            dismissed.error))
+    dismissed2 = _call(action="dismiss", slug="gold_trading")
     assert dismissed2.unwrap()["ok"] is True
     assert store.niche_proposal("gold_trading")["status"] \
         == NICHE_DISMISSED

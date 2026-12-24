@@ -5,12 +5,25 @@ tool discovers, from the terminal. Discovery and reads are open;
 control stays off per device until the owner enables it
 (``nm smarthome enable``) — the gate lives in the backends' control
 seam, so a refused control never reaches a device.
+
+Wave 28 adds the HomeHub command groups — ``devices | rooms |
+scenes | routines | presence | energy | safety | away | control |
+sun | hub | tick`` — sharing the chat grammar
+(``integrations.home.surface.parse_tokens``): e.g.
+``nm smarthome scenes run movie night``,
+``nm smarthome control unlock "Front Door"`` (owner: immediate;
+``--as member`` demonstrates the confirm-token flow:
+``... control unlock "Front Door" confirm <token>``).
+``register_hub_subparsers`` below is the parser wiring for the
+integrator to call from ``cmdline/parser.py``'s smarthome builder.
 """
 
 from __future__ import annotations
 
 __all__ = [
     "_cmd_smarthome",
+    "register_hub_subparsers",
+    "HUB_ACTIONS",
 ]
 
 import argparse
@@ -19,7 +32,7 @@ import json
 import sys
 from typing import Any
 
-from ...tools.smarthome import smarthome
+from ...tools.smarthome import HUB_ACTIONS, smarthome
 
 
 def _out(args: argparse.Namespace, obj: Any) -> int:
@@ -135,8 +148,112 @@ def _cmd_smarthome(args: argparse.Namespace, context: Any) -> int:
                       file=sys.stderr)
                 return 1
             return _out(args, result)
+        if action in HUB_ACTIONS:
+            return _cmd_hub(args, action)
         print(f"unknown smarthome action {action!r}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 — CLI prints, never traces
         print(f"smarthome {action} failed: {exc}", file=sys.stderr)
         return 1
+
+
+def register_hub_subparsers(smarthome_sub: Any) -> None:
+    """Parser wiring for the Wave 28 hub command groups.
+
+    Called by ``cmdline/parser.py``'s smarthome builder (integrator
+    lane); each group takes free ``rest`` tokens in the shared
+    chat/CLI grammar plus ``--as ROLE`` to act as a non-owner
+    principal (confirm-token flow) and ``--name`` for the principal.
+    """
+    for action in HUB_ACTIONS:
+        sub = smarthome_sub.add_parser(
+            action, help=f"home hub: {action} (see docs/WAVE28_HOME.md)")
+        sub.add_argument("rest", nargs="*", default=[],
+                         help="sub-verb and arguments, chat grammar")
+        sub.add_argument("--as", dest="role", default="owner",
+                         choices=["owner", "member", "guest",
+                                  "tenant", "automation"],
+                         help="principal role (default owner)")
+        sub.add_argument("--name", dest="principal_name", default="",
+                         help="principal name")
+
+
+def _cmd_hub(args: argparse.Namespace, action: str) -> int:
+    """Route one HomeHub command group through the brain tool."""
+    from ...integrations.home.surface import parse_tokens
+
+    rest = list(getattr(args, "rest", []) or [])
+    # Explicit flags, when a parser provides them, win over tokens.
+    op, kw = parse_tokens(action, rest)
+    if getattr(args, "op", ""):
+        op = args.op
+    for attr in ("name", "room", "device", "kind", "mode", "person"):
+        value = getattr(args, attr, "")
+        if value:
+            kw[attr] = value
+    if getattr(args, "confirm_token", ""):
+        kw["confirm_token"] = args.confirm_token
+    if getattr(args, "dry_run", False):
+        kw["dry_run"] = True
+    role = getattr(args, "role", "") or "owner"
+    result = asyncio.run(smarthome(
+        action=action, op=op, role=role,
+        principal_name=getattr(args, "principal_name", "") or role,
+        **kw))
+    if not result.get("ok") and result.get("status") != \
+            "needs_confirmation":
+        print(f"{action} failed: {result.get('error')}",
+              file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        return _out(args, result)
+    print(_hub_text(action, result))
+    return 0
+
+
+def _hub_text(action: str, result: dict[str, Any]) -> str:
+    """Human rendering of hub results; --json carries the full data."""
+    if result.get("status") == "needs_confirmation":
+        return (f"confirmation needed: {result.get('action')} "
+                f"{result.get('uid')} — rerun with "
+                f"`confirm {result.get('confirm_token')}` "
+                f"(expires in {result.get('confirm_expires_in_s')}s)")
+    if action == "devices":
+        return _devices_text([
+            {**d, "device_id": d.get("uid")} for d in
+            result.get("devices", [])]) or "no devices"
+    if action == "rooms" and "rooms" in result:
+        if not result["rooms"]:
+            return "no rooms yet (discover devices first)"
+        return "\n".join(
+            f"{r['room']}: {r['devices']} device(s) {r['types']}"
+            for r in result["rooms"])
+    if action == "energy" and "kwh" in result:
+        return (f"energy: {result['kwh']} kWh, {result['cost']} "
+                f"{result['currency']}, now "
+                f"{result['current_watts']} W across "
+                f"{len(result.get('devices', {}))} metered device(s)")
+    if action == "presence" and "mode" in result:
+        people = ", ".join(
+            f"{p['name']}={p['state']}"
+            for p in result.get("people", [])) or "nobody tracked"
+        return (f"presence: mode={result['mode']} ({people}); "
+                f"occupied: {result.get('occupied_rooms', [])}")
+    if action == "sun":
+        if not result.get("configured"):
+            return f"sun: not configured — {result.get('reason')}"
+        return (f"sun {result['date']}: sunrise {result['sunrise']}, "
+                f"sunset {result['sunset']}, solar noon "
+                f"{result['solar_noon']}")
+    if action == "away" and "online" in result:
+        queue = result.get("queue", {})
+        return (f"away: {'online' if result['online'] else 'offline'}"
+                f", {queue.get('pending', 0)} queued command(s)")
+    if action == "safety" and "watchdogs" in result:
+        alerts = result["watchdogs"]
+        return ("safety: no watchdog alerts" if not alerts else
+                "safety alerts:\n" + "\n".join(
+                    f"  {a['kind']} {a['uid']}" for a in alerts))
+    lines = [f"{key}: {value}" for key, value in result.items()
+             if key != "ok"]
+    return "\n".join(lines) if lines else "ok"

@@ -5624,6 +5624,11 @@ def _build_cmd_smarthome_111(sub: Any, _shared: dict[str, Any]) -> None:
                            help="device id or friendly name")
     sm_bright.add_argument("--value", type=int, default=None,
                            help="brightness percent 0-100")
+    # Wave 28: HomeHub command groups (devices|rooms|scenes|
+    # routines|presence|energy|safety|away|control|sun|hub|tick),
+    # same grammar as chat/tool via the shared surface layer.
+    from .commands.smarthome import register_hub_subparsers
+    register_hub_subparsers(smarthome_sub)
 
 
 def _build_cmd_installed_112(sub: Any, _shared: dict[str, Any]) -> None:

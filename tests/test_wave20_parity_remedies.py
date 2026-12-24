@@ -47,10 +47,13 @@ OWNER = dict(is_owner=True)
 def test_matrix_counts_unchanged_and_status_wired_live_owed():
     matrix = build_matrix()
     # wave 22: sms + webhook surfaces joined the matrix
-    # (786 x 13 = 10218 cells); verdicts still never reclassified
+    # (786 x 13 = 10218 cells); wave 26/28 added the 19
+    # department kinds + 43 arena primaries
+    # (848 x 13 = 11024 cells); verdicts still never
+    # reclassified, missing still zero
     assert matrix.counts() == {
-        "works": 5144, "degraded": 3409,
-        "platform-limited": 1665, "missing": 0}
+        "works": 5766, "degraded": 3469,
+        "platform-limited": 1789, "missing": 0}
     assert parity_gate(matrix).passed
     for group in gap_report(matrix):
         if group.verdict == "degraded":

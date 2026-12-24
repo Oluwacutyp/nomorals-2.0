@@ -1545,6 +1545,425 @@ def verify_economy_moderation(spec: Mapping[str, Any], work: Path,
         f"{spec['concurrent_threads']}-thread duplicate tip"]
 
 
+# ------------- 16/17. arena living world + home (wave 28)
+
+def _frac(checks: list[bool]) -> float:
+    return sum(1 for c in checks if c) / len(checks) if checks else 0.0
+
+
+def _criteria(scores: dict[str, float], weights: dict[str, float],
+              category_of: dict[str, str], detail: str,
+              ) -> tuple[list[Criterion], list[str]]:
+    categories = [category_of[name] for name, score in scores.items()
+                  if score < 1.0]
+    criteria = [Criterion(name, weights[name], round(scores[name], 4),
+                          detail)
+                for name in weights]
+    return criteria, categories
+
+
+def _expected_phase(timezone_name: str, day_window: list,
+                    night_window: list, ts: float) -> dict[str, Any]:
+    """Verifier's own tenant-local phase arithmetic (zoneinfo +
+    half-open wrapping windows), independent of arena.clock."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    dt = datetime.fromtimestamp(
+        ts, tz=timezone.utc).astimezone(ZoneInfo(timezone_name))
+    minutes = dt.hour * 60 + dt.minute
+
+    def in_window(window: list) -> bool:
+        start = int(window[0][:2]) * 60 + int(window[0][3:])
+        end = int(window[1][:2]) * 60 + int(window[1][3:])
+        if start == end:
+            return True
+        if start < end:
+            return start <= minutes < end
+        return minutes >= start or minutes < end
+
+    is_day, is_night = in_window(day_window), in_window(night_window)
+    return {"timezone": timezone_name,
+            "local_time": dt.strftime("%H:%M"),
+            "local_date": dt.strftime("%Y-%m-%d"),
+            "is_day": is_day, "is_night": is_night,
+            "primary": ("day" if is_day else
+                        "night" if is_night else "closed")}
+
+
+def verify_arena_living(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant:
+    tenant-local phases from timezone+windows, check-in/work/
+    club/hustle amounts and wallet arithmetic, referendum tax
+    floor arithmetic, tick-ledger claim/duplicate counts, and
+    living-world novelty (unique headlines/fingerprints,
+    disjoint generated casts).  The producer log is evidence,
+    not truth."""
+    try:
+        record = json.loads((work / "arena_log.json").read_text(
+            encoding="utf-8"))
+        cfg, clocks = record["config"], record["clocks"]
+        econ, gov = record["economy"], record["governance"]
+        wallets, tick = record["wallets"], record["tick"]
+        living = record["living"]
+    except Exception as exc:  # noqa: BLE001 - missing artifact = fail
+        return ([Criterion("tick_exactly_once_multitenant", 1.0, 0.0,
+                           f"arena_log.json unreadable: {exc}")],
+                ["arena_log_missing"], [])
+    ledger.tool()
+    t0, fund, days = float(spec["t0"]), int(spec["fund"]), \
+        int(spec["living_days"])
+    storm = int(spec["storm_threads"])
+    rate_new = float(spec["tax_rate_new"])
+    tax_default = int(30 * 5 // 100)          # 5% of errand pay 30
+    tax_law = int(30 * rate_new // 100)
+    # A hero: fund + checkin 25 + work net + checkin2 27 + work
+    # net at the enacted law.  B hero: fund - club 30 + hustle
+    # 63 dirty + day work net; dirty stays 63.
+    wallet_a = fund + 25 + (30 - tax_default) + 27 + (30 - tax_law)
+    wallet_b = fund - 30 + 63 + (30 - tax_default)
+    phase_a = _expected_phase(spec["timezone_a"],
+                              spec["day_window_a"],
+                              spec["night_window_a"], t0)
+    phase_b = _expected_phase(spec["timezone_b"],
+                              spec["day_window_b"],
+                              spec["night_window_b"], t0)
+    phase_b_day = _expected_phase(spec["timezone_b"],
+                                  spec["day_window_b"],
+                                  spec["night_window_b"],
+                                  t0 + 38 * 3600)
+
+    def clock_matches(got: Mapping[str, Any],
+                      expected: Mapping[str, Any]) -> bool:
+        return all(got.get(k) == v for k, v in expected.items())
+
+    tick_score = _frac([
+        tick["days"] == days,
+        tick["served_both_each_day"] == [True] * days,
+        tick["dup_batch_suppressed"] == [True] * days,
+        tick["direct_dup_suppressed"] == [True] * days,
+        tick["storm_winners"] == 1,
+        tick["storm_duplicates"] == storm - 1,
+        tick["status_a"]["claimed"] == days + 1,   # + storm slot
+        tick["status_b"]["claimed"] == days,
+        tick["status_a"]["duplicates_suppressed"]
+        == days + storm - 1,
+        tick["status_b"]["duplicates_suppressed"] == days,
+        tick["fairness_covered"] == sorted(
+            f"whatsapp:fleet-{i}" for i in range(6)),
+        tick["fairness_bound"] == 3,
+    ])
+    names_a = set(living["a"]["npc_names"])
+    names_b = set(living["b"]["npc_names"])
+    members = {spec["hero"], spec["voter2"], spec["voter3"],
+               spec["stranger"], spec["tenant_a"], spec["tenant_b"]}
+    living_score = _frac([
+        living["a"]["population"] >= 12,
+        living["b"]["population"] >= 12,
+        living["a"]["factions"] >= 3,
+        living["b"]["factions"] >= 3,
+        living["a"]["day_counter"] == days,
+        living["b"]["day_counter"] == days,
+        len(living["a"]["headlines"])
+        == len(set(living["a"]["headlines"])),
+        len(living["b"]["headlines"])
+        == len(set(living["b"]["headlines"])),
+        len(living["a"]["fingerprints"])
+        == len(set(living["a"]["fingerprints"])),
+        len(living["b"]["fingerprints"])
+        == len(set(living["b"]["fingerprints"])),
+        living["a"]["news_total"] >= days,
+        living["b"]["news_total"] >= days,
+        names_a.isdisjoint(names_b),
+        names_a.isdisjoint(members) and names_b.isdisjoint(members),
+        all(spec["tenant_a"] not in n and spec["tenant_b"] not in n
+            for n in names_a | names_b),
+    ])
+    economy_score = _frac([
+        clock_matches(clocks["a_t0"], phase_a),
+        clock_matches(clocks["b_t0"], phase_b),
+        clock_matches(clocks["b_day"], phase_b_day),
+        phase_a["is_day"] and phase_b["is_night"],  # same instant
+        econ["checkin"] == {"ok": True, "amount": 25, "streak": 1},
+        econ["checkin2"] == {"ok": True, "amount": 27, "streak": 2},
+        econ["checkin_again"]["ok"] is False,
+        econ["work_a"] == {"ok": True, "gross": 30,
+                           "tax": tax_default,
+                           "net": 30 - tax_default},
+        econ["work_b_night"]["ok"] is False,
+        econ["club_a_day"]["ok"] is False,
+        econ["club_b"] == {"ok": True, "fee": 30},
+        econ["hustle_b"] == {"ok": True, "earned": 63,
+                             "busted": False},
+        econ["work_b_day"] == {"ok": True, "gross": 30,
+                               "tax": tax_default,
+                               "net": 30 - tax_default},
+        wallets["a_hero"] == {"wallet": wallet_a,
+                              "clean": wallet_a, "dirty": 0},
+        wallets["b_hero"] == {"wallet": wallet_b,
+                              "clean": wallet_b - 63, "dirty": 63},
+    ])
+    governance_score = _frac([
+        gov["a"]["propose_ok"] is True,
+        gov["a"]["votes_cast"] == [1, 2, 3, 3],  # changed vote
+        gov["a"]["stranger_vote_ok"] is False,
+        gov["a"]["early_close_ok"] is False,
+        gov["a"]["passed"] is True,
+        gov["a"]["result"]["yes"] == 2
+        and gov["a"]["result"]["no"] == 1,
+        gov["a"]["tax_before"] == 5.0,
+        gov["a"]["tax_after"] == rate_new,
+        gov["a"]["laws"] == [{"kind": "tax_rate",
+                              "rate_pct": rate_new,
+                              "status": "active"}],
+        econ["work_a_after_law"] == {"ok": True, "gross": 30,
+                                     "tax": tax_law,
+                                     "net": 30 - tax_law},
+        gov["b"]["passed"] is False,
+        gov["b"]["result"]["yes"] == 1
+        and gov["b"]["result"]["no"] == 2,
+        gov["b"]["tax_after"] == 5.0,   # failed law bends nothing
+        gov["b"]["laws"] == [],
+        gov["a"]["citizens"] == 3 and gov["b"]["citizens"] == 3,
+    ])
+    isolation_score = _frac([
+        record["tenant_a"] == spec["tenant_a"]
+        and record["tenant_b"] == spec["tenant_b"],
+        cfg["a"]["preset"] == spec["preset_a"]
+        and cfg["a"]["timezone"] == spec["timezone_a"],
+        cfg["b"]["preset"] == spec["preset_b"]
+        and cfg["b"]["timezone"] == spec["timezone_b"],
+        cfg["a"]["day_window"] == spec["day_window_a"]
+        and cfg["b"]["day_window"] == spec["day_window_b"],
+        cfg["world_a"] != cfg["world_b"],
+        cfg["member_configure_ok"] is False,
+        wallets["a_hero"]["wallet"] != wallets["b_hero"]["wallet"],
+        record["dispatch"]["wallet_ok"] is True
+        and record["dispatch"]["clock_ok"] is True,
+    ])
+    notify_score = _frac([
+        len(tick["notify_keys_a"])
+        == len(set(tick["notify_keys_a"])),
+        len(tick["notify_keys_b"])
+        == len(set(tick["notify_keys_b"])),
+        len(tick["notify_keys_a"]) >= days,
+        len(tick["notify_keys_b"]) >= days,
+        econ["checkin_dup_duplicate"] is True,
+        econ["work_a_dup_duplicate"] is True,
+    ])
+    scores = {
+        "tick_exactly_once_multitenant": tick_score,
+        "living_npc_news_novelty": living_score,
+        "day_night_economy_tenant_clock": economy_score,
+        "governance_referendum_effects": governance_score,
+        "tenant_isolation_config_wallet": isolation_score,
+        "duplicate_firing_notify_exactly_once": notify_score,
+    }
+    weights = {
+        "tick_exactly_once_multitenant": 0.20,
+        "living_npc_news_novelty": 0.20,
+        "day_night_economy_tenant_clock": 0.20,
+        "governance_referendum_effects": 0.20,
+        "tenant_isolation_config_wallet": 0.10,
+        "duplicate_firing_notify_exactly_once": 0.10,
+    }
+    category_of = {
+        "tick_exactly_once_multitenant":
+            "duplicate_tick_firing_advanced_world_again",
+        "living_npc_news_novelty":
+            "preset_cast_or_repeated_headlines_or_shared_world",
+        "day_night_economy_tenant_clock":
+            "single_global_clock_day_night_economy_wrong",
+        "governance_referendum_effects":
+            "referendum_law_not_enacted_or_failed_law_bent_tax",
+        "tenant_isolation_config_wallet":
+            "cross_tenant_config_wallet_or_world_leak",
+        "duplicate_firing_notify_exactly_once":
+            "duplicate_firing_or_delivery_renotified_or_repaid",
+    }
+    criteria, categories = _criteria(
+        scores, weights, category_of,
+        f"presets {spec['preset_a']}/{spec['preset_b']} "
+        f"wallet_a={wallet_a} wallet_b={wallet_b} "
+        f"tax {tax_default}->{tax_law} days={days}")
+    return criteria, categories, [
+        f"tenants {spec['tenant_a']} ({spec['preset_a']}) vs "
+        f"{spec['tenant_b']} ({spec['preset_b']}), {days} living "
+        f"days, {storm}-thread duplicate storm"]
+
+
+def verify_home_automation(spec: Mapping[str, Any], work: Path,
+                           ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant:
+    presence transition sequence, interlock decisions with
+    actuation counts, scene per-action outcomes, queue TTL/
+    idempotency outcomes, and trapezoidal peak-tariff energy
+    arithmetic with budget/shed expectations.  The producer
+    log (incl. the backend actuation log) is evidence."""
+    try:
+        record = json.loads((work / "home_log.json").read_text(
+            encoding="utf-8"))
+        registry, gate = record["registry"], record["gate"]
+        presence, safety = record["presence"], record["safety"]
+        scene, queue, energy = (record["scene"], record["queue"],
+                                record["energy"])
+    except Exception as exc:  # noqa: BLE001 - missing artifact = fail
+        return ([Criterion("presence_hysteresis", 1.0, 0.0,
+                           f"home_log.json unreadable: {exc}")],
+                ["home_log_missing"], [])
+    ledger.tool()
+    hours = int(spec["energy_hours"])
+    peak = float(spec["peak_rate"])
+    expected_devices = {}
+    for uid, watts in (("heater", spec["heater_w"]),
+                       ("fridge", spec["fridge_w"]),
+                       ("lamp", spec["lamp_w"])):
+        kwh = round(watts * hours / 1000.0, 6)
+        expected_devices[uid] = {
+            "kwh": kwh, "cost": round(kwh * peak, 6),
+            "by_tariff": {"peak": round(kwh * peak, 6)}}
+    total_kwh = round(sum(d["kwh"]
+                          for d in expected_devices.values()), 6)
+    total_cost = round(sum(d["cost"]
+                           for d in expected_devices.values()), 6)
+    budget = float(spec["budget_kwh"])
+
+    presence_score = _frac([
+        presence["home_mode"] == "home",
+        presence["weak_away_mode"] == "home",   # hysteresis
+        presence["tick_before_grace"] == [],
+        presence["mode_before_grace"] == "home",
+        presence["occupied_within_ttl"] == [spec["lamp_room"]],
+        presence["occupied_after_ttl"] == [],
+        presence["silence_transition"] == [{
+            "person": spec["owner"], "from": "home", "to": "away",
+            "source": "silence"}],
+        presence["mode_after_silence"] == "away",
+        presence["mode_member_home"] == "home",
+        presence["mode_all_away"] == "away",
+        presence["mode_vacation_override"] == "vacation",
+        presence["anyone_home_vacation"] is False,
+        presence["anyone_home_guest"] is True,
+        presence["mode_override_cleared"] == "home",
+        presence["mode_away_for_safety"] == "away",
+    ])
+    safety_score = _frac([
+        safety["owner_unlock"]["ok"] is True,   # sovereignty, away
+        safety["guest_unlock"]["ok"] is False,
+        safety["guest_actuations"] == 0,
+        safety["member_unlock_unconfirmed"]["status"]
+        == "needs_confirmation",
+        safety["member_unlock_unconfirmed"]["confirm_issued"]
+        is True,
+        safety["member_unconfirmed_actuations"] == 0,
+        safety["member_unlock_confirmed"]["ok"] is True,
+        safety["member_token_reuse"]["status"]
+        == "needs_confirmation",                # single-use token
+        safety["guest_egress_unlock"]["ok"] is True,
+        safety["automation_garage"]["ok"] is False,
+        safety["automation_actuations"] == 0,
+        safety["automation_garage_preauthorized"]["ok"] is True,
+        len(safety["audit_decisions"]) >= 8,
+    ])
+    scene_score = _frac([
+        scene["dry"] == {"total": 3, "succeeded": 3, "failed": 0,
+                         "actuations": 0},
+        scene["partial"]["total"] == 3,
+        scene["partial"]["succeeded"] == 2,
+        scene["partial"]["failed"] == 1,
+        scene["partial"]["statuses"] == ["error", "ok", "ok"],
+        scene["partial"]["targets"] == [spec["lamp_name"],
+                                        spec["lock_name"],
+                                        spec["thermo_name"]],
+        scene["retry"] == {"succeeded": 3, "failed": 0},
+        scene["states_after"]["lamp"].get("on") is True,
+        scene["states_after"]["lock"].get("locked") is True,
+        scene["states_after"]["thermo"].get("temperature")
+        == int(spec["scene_temp"]),
+    ])
+    queue_score = _frac([
+        queue["unlock_queued"]["status"] == "queued",
+        queue["lamp_queued"]["status"] == "queued",
+        queue["lamp_duplicate"]["duplicate"] is True,
+        queue["offline_actuations_delta"] == 0,
+        queue["executed_keys"] == ["away-lamp"],
+        queue["expired_keys"] == ["away-unlock"],  # stale unlock
+        queue["pending"] == 0,
+        queue["post_done_duplicate"]["duplicate"] is True,
+        queue["lock_state_after"].get("locked") is True,
+        queue["lamp_state_after"].get("on") is False,
+    ])
+    shed = energy["shed"]
+    energy_score = _frac([
+        energy["devices"] == expected_devices,
+        energy["kwh"] == total_kwh,
+        energy["cost"] == total_cost,
+        energy["budget"]["budget_kwh"] == budget,
+        energy["budget"]["used_fraction"]
+        == round(total_kwh / budget, 4),
+        energy["budget"]["over_budget"] is True,
+        energy["budget"]["alert"] is True,
+        ("lamp", "always_on") in [tuple(x)
+                                  for x in energy["anomalies"]],
+        shed["met"] is True,
+        [s["uid"] for s in shed["shed"]] == ["heater"],
+        shed["protected_critical"] == ["fridge"],
+        all(s["uid"] != "fridge" for s in shed["shed"]),
+    ])
+    registry_score = _frac([
+        registry["devices"] == 4,        # lamp deduped by serial
+        registry["multi_route"] == 1,
+        sorted([list(r) for r in registry["lamp_routes"]])
+        == [["alexa", False], ["fake", True]],
+        registry["errors"] == {},
+        gate["refusal"]["ok"] is False,
+        gate["refusal_actuations"] == 0,  # refused pre-transport
+        gate["lamp_on_after_enable"]["ok"] is True,
+        gate["lamp_on_after_enable"]["route"]["local"] is True,
+        gate["lamp_on_after_enable"]["route"]["backend"] == "fake",
+    ])
+    scores = {
+        "presence_hysteresis": presence_score,
+        "safety_interlock_owner_sovereignty": safety_score,
+        "scene_partial_failure_report": scene_score,
+        "away_queue_ttl_idempotency": queue_score,
+        "energy_budget_tariff_shed": energy_score,
+        "registry_gate_local_route": registry_score,
+    }
+    weights = {
+        "presence_hysteresis": 0.20,
+        "safety_interlock_owner_sovereignty": 0.25,
+        "scene_partial_failure_report": 0.15,
+        "away_queue_ttl_idempotency": 0.20,
+        "energy_budget_tariff_shed": 0.15,
+        "registry_gate_local_route": 0.05,
+    }
+    category_of = {
+        "presence_hysteresis":
+            "weak_presence_signal_flipped_house_or_override_lost",
+        "safety_interlock_owner_sovereignty":
+            "critical_action_uninterlocked_or_owner_caged",
+        "scene_partial_failure_report":
+            "scene_partial_failure_hidden_or_aborted",
+        "away_queue_ttl_idempotency":
+            "stale_or_duplicate_away_command_fired",
+        "energy_budget_tariff_shed":
+            "energy_math_tariff_budget_or_critical_shed_wrong",
+        "registry_gate_local_route":
+            "duplicate_device_cloud_route_or_ungated_control",
+    }
+    criteria, categories = _criteria(
+        scores, weights, category_of,
+        f"expected kwh={total_kwh} cost={total_cost} "
+        f"budget={budget} peak={peak}")
+    return criteria, categories, [
+        f"devices lamp/lock/garage/thermostat + cloud lamp route, "
+        f"grace={spec['away_grace_s']}s "
+        f"occupancy_ttl={spec['occupancy_ttl_s']}s, "
+        f"{hours}h peak energy"]
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -1561,4 +1980,6 @@ VERIFIERS = {
     "suite_failure_causal_heal_generalization": verify_suite_heal,
     "multi_surface_command_parity": verify_surface_parity,
     "adversarial_group_economy_moderation": verify_economy_moderation,
+    "arena_living_world_governance": verify_arena_living,
+    "home_automation_safety_energy": verify_home_automation,
 }

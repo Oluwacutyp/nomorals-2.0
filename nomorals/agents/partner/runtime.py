@@ -1009,6 +1009,19 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001
             pass
         context.extras["gateway"] = self.gateway
+        # Wave 28: bind the transport department at the adapter
+        # construction site -- pool + gap services over the adapters
+        # that actually exist. Fake by default (live legs unbound,
+        # no traffic); NM_TRANSPORT_MODE=live binds send_cmd /
+        # api_call / adapter_call from these adapters and a missing
+        # seam refuses by name into transport_health(), never a
+        # silent fake. See _bind_transport_boot.
+        self.transport_boot: Any = None
+        self.transport_pool: Any = None
+        self.gap_services: Any = None
+        self._transport_boot_error: str = ""
+        self._transport_fingerprint: Any = None
+        self._bind_transport_boot()
         # In-text custom-emoji weaving (F4): the telegram bot
         # adapters consult her custom-emoji registry per send;
         # stamp the provider now the gateway is final.
@@ -1182,7 +1195,125 @@ class PartnerRuntime(
         except Exception as e:
             record_failure("runtime.PartnerRuntime.console_snapshot:450", e)
         snap["extras"] = extras
+        # ── transport department (wave 28, no-traffic snapshot) ──
+        try:
+            snap["transport"] = self.transport_health()
+        except Exception as e:
+            record_failure("runtime.PartnerRuntime.console_snapshot:transport", e)
+            snap["transport"] = {"ok": False, "error": str(e)}
         return snap
+
+
+    # ── transport department boot binding (wave 28) ──────────────────
+    def _bind_transport_boot(self) -> Any:
+        """(Re)bind pool + gap services from the gateway's adapters.
+
+        Called at boot (adapter construction site), after gateway
+        start / WA+TG cold-start sync, and on platform hot
+        start/stop; a fingerprint (adapter identities + transport
+        env knobs, never credential values) makes repeat calls
+        no-ops.  Fake by default; live binds the existing adapters'
+        send_cmd/api_call/adapter_call legs.  A live refusal is
+        named in ``_transport_boot_error`` / ``transport_health()``
+        and logged -- the pool is then absent, never silently fake,
+        and the main chat path (which talks through the adapters
+        directly) is not taken down by a department config error.
+        Health + dedupe ledger survive a rebind."""
+        adapters = dict(getattr(getattr(self, "gateway", None),
+                                "adapters", {}) or {})
+        # Secret refs only: raw *_TOKEN values never enter the env
+        # mapping, the fingerprint, or transport config -- the
+        # credential stays inside its adapter.
+        env = {k: v for k, v in os.environ.items()
+               if k.startswith("NM_TRANSPORT")
+               or k in ("NM_WA_BAILEYS_HOST", "NM_WA_BAILEYS_PORT",
+                        "NM_WA_WHATSMEOW_HOST", "NM_WA_WHATSMEOW_PORT",
+                        "NM_TG_BOT_USERNAME",
+                        "NM_DISCORD_APPLICATION_ID")
+               or k.endswith("_REF")}
+        fingerprint = (
+            tuple(sorted((name, id(a)) for name, a in adapters.items())),
+            tuple(sorted(env.items())),
+            bool(getattr(self, "dry_run", False)))
+        if fingerprint == getattr(self, "_transport_fingerprint", None) \
+                and getattr(self, "transport_boot", None) is not None:
+            return self.transport_boot
+        self._transport_fingerprint = fingerprint
+        previous = getattr(self, "transport_boot", None)
+        try:
+            from ...social.chat.transport_seams import (
+                build_boot_transport)
+
+            boot = build_boot_transport(
+                adapters, env=env,
+                settings=getattr(self, "settings", None),
+                dry_run=bool(getattr(self, "dry_run", False)))
+        except Exception as exc:  # noqa: BLE001 - named, not silent
+            self.transport_boot = None
+            self.transport_pool = None
+            self.gap_services = None
+            self._transport_boot_error = f"{type(exc).__name__}: {exc}"
+            record_failure("runtime.PartnerRuntime.transport_boot", exc)
+            _log.error("transport boot refused: %s", exc)
+            try:
+                for _key in ("transport_boot", "transport_pool",
+                             "gap_services"):
+                    self.context.extras.pop(_key, None)
+                self.context.extras["transport_boot_error"] = \
+                    self._transport_boot_error
+            except Exception as e:
+                record_failure(
+                    "runtime.PartnerRuntime.transport_boot:extras", e)
+            return None
+        if previous is not None:
+            try:
+                boot.pool.adopt_state_from(previous.pool)
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime.PartnerRuntime.transport_boot:adopt", exc)
+        self.transport_boot = boot
+        self.transport_pool = boot.pool
+        self.gap_services = boot.gap_services
+        self._transport_boot_error = ""
+        try:
+            self.context.extras["transport_boot"] = boot
+            self.context.extras["transport_pool"] = boot.pool
+            self.context.extras["gap_services"] = boot.gap_services
+            self.context.extras.pop("transport_boot_error", None)
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "runtime.PartnerRuntime.transport_boot:publish", exc)
+        _log.info(
+            "transport boot: mode=%s bound=%s available=%s "
+            "gap_missing=%s", boot.mode,
+            ",".join(boot.bound_routes) or "-",
+            ",".join(boot.available_routes) or "-",
+            ",".join(boot.gap_services.missing_platforms) or "-")
+        return boot
+
+    def transport_health(self) -> dict:
+        """No-traffic transport snapshot (mode, bound/missing
+        routes, per-route health, gap departments).  Rebinds first
+        if the adapter set changed under us (housekeeping hot
+        starts), so the snapshot never describes a stale pool."""
+        boot = self._bind_transport_boot()
+        if boot is None:
+            return {"ok": False,
+                    "error": getattr(self, "_transport_boot_error", "")
+                    or "transport boot not bound"}
+        return boot.health()
+
+    def transport_probe(self) -> dict:
+        """Explicit probe run: fake = ok/no-traffic; live = bridge
+        status / Bot API getMe / adapter health per bound route.
+        Never called implicitly at boot -- probing is traffic on
+        the live legs, so it is an operator/department action."""
+        boot = self._bind_transport_boot()
+        if boot is None:
+            return {"ok": False,
+                    "error": getattr(self, "_transport_boot_error", "")
+                    or "transport boot not bound"}
+        return boot.probe()
 
     def _tuned_autonomy_caps(self) -> tuple[int, int]:
         """Daily proactive-volume caps, scaled by the profile's mission
@@ -3983,6 +4114,33 @@ class PartnerRuntime(
                     except Exception:  # noqa: BLE001
                         _log.warning("command gate reply failed")
                     return
+        # Living-world arena menu replies + bound ix: button taps
+        # (wave 28): public multi-tenant, so this sits outside the
+        # owner-only hooks below and after slash dispatch (a slash
+        # command is never a menu pick; the ix:/arena: stamps parse
+        # as no catalog kind, so they arrive here).  The hook
+        # claims only a bound tap, an arena: payload, or a
+        # number/label resolving against the member's live arena
+        # menu session — ordinary chat flows on untouched.  An
+        # empty-string claim is a duplicate tap/command already
+        # answered on another surface: send nothing, still return.
+        if message.incoming and message.chat.kind in (
+                ChatKind.DM, ChatKind.GROUP):
+            try:
+                _arena_reply = self._arena_menu_hook(message)
+            except Exception:  # noqa: BLE001 - hook never eats chat
+                _log.exception("arena menu hook failed")
+                _arena_reply = None
+            if _arena_reply is not None:
+                self._bump("controls")
+                if _arena_reply:
+                    try:
+                        self._send_control_reply(
+                            message, _arena_reply,
+                            command_kind="arena_home")
+                    except Exception:  # noqa: BLE001
+                        _log.warning("arena menu reply send failed")
+                return
         # WisdomKeeper practice sessions own their chats while live: plain
         # words (pause/resume/stop) steer the run and the reply after a
         # session closes is journaled. Only active sessions and pending
@@ -5115,6 +5273,10 @@ class PartnerRuntime(
             except Exception as e:  # noqa: BLE001 - attach is
                 record_failure(           # never load-bearing
                     "runtime.PartnerRuntime.start:tg_attach", e)
+        # Wave 28: cold-start sync may have hot-added WA/TG
+        # adapters -- rebind the transport department onto the
+        # final adapter set (fingerprint no-op when unchanged).
+        self._bind_transport_boot()
         if self.settings.partner.enabled and not self.dry_run:
             try:
                 from ..autonomy import AutonomyAgent
@@ -6769,6 +6931,33 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "economy claim job not registered: %s", exc)
+                # Arena tick (wave 28): heartbeat + daily backstop
+                # for the living-world arena over every known
+                # tenant (fair-batched, exactly-once per slot,
+                # ledger notify). Without the boot ensure the
+                # __arena_tick__ tool exists but no job ever fires
+                # it. Idempotent; best-effort.
+                try:
+                    from ...arena.binding import (
+                        ensure_arena_tick_jobs_at_boot)
+
+                    ensure_arena_tick_jobs_at_boot(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "arena tick jobs not registered: %s", exc)
+                # Home tick (wave 28): HomeHub heartbeat every 1m
+                # (sun feed, presence transitions, routines) +
+                # energy ingest sweep, through the __home_tick__
+                # tool over the same gated hub chat/CLI drive.
+                # Idempotent; NM_HOME_TICK_CADENCE=off retires it.
+                try:
+                    from ...integrations.home.jobs import (
+                        ensure_home_jobs)
+
+                    ensure_home_jobs(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "home tick job not registered: %s", exc)
                 # Show scheduling: one durable "show schedule tick"
                 # job (every 15m) composing a DRAFT episode for every
                 # show whose schedule is due, from the morning pulse
@@ -14430,7 +14619,22 @@ class PartnerRuntime(
                         from ...core.failure_store import home_dir as _hd
                         from ...social.chat.route_router import (
                             SqliteDedupeLedger)
-                        _state = _hd() / "state"
+                        # Wave 28: the dedupe ledger belongs to THIS
+                        # runtime's home (settings), not the process
+                        # NM_HOME/~/.nomorals. Two runtimes with
+                        # separate homes (bot + userbot, tenants,
+                        # tests) sharing one ledger suppressed each
+                        # other's private-lane deliveries: the first
+                        # runtime's done key read as "already
+                        # delivered" in the second, so its answer
+                        # never sent and only the pointer landed.
+                        _settings = getattr(
+                            self.context, "settings", None)
+                        _home = (getattr(_settings, "home_path", None)
+                                 or getattr(_settings, "home", None))
+                        from pathlib import Path as _Path
+                        _state = (_Path(_home) if _home else _hd()) \
+                            / "state"
                         _state.mkdir(parents=True, exist_ok=True)
                         _ledger = SqliteDedupeLedger(
                             _state / "route_dedupe.db")
@@ -15048,6 +15252,21 @@ class PartnerRuntime(
                         is_owner=_is_owner)
                     if _reply is not None:
                         return _reply
+            # Bound-button stamps (ix:<token>:<action> / arena:<id>)
+            # re-enter here from the numbered-pick fallback and
+            # card taps; they are not catalog kinds, so parse
+            # returned None — route through the arena tap hook
+            # (binding/expiry/exactly-once live there) instead of
+            # letting the tap die as ordinary chat.
+            _stamp = text.strip().lstrip("/")
+            if message is not None and (
+                    _stamp.startswith("ix:")
+                    or _stamp.startswith("arena:")):
+                from dataclasses import replace as _dc_replace2
+                _tap_msg = _dc_replace2(message, text=text.strip())
+                _tap_reply = self._arena_menu_hook(_tap_msg)
+                if _tap_reply is not None:
+                    return _tap_reply
             return ""  # not actually a control command; let normal flow handle it
         kind, arg = command.kind, command.arg
         if kind == "error":
@@ -17514,6 +17733,51 @@ class PartnerRuntime(
         if kind == "features":
             return self._control_features(command.tail or arg)
 
+        # ── living-world arena (wave 28) ─────────────────────────────────────
+        # The 43 catalog primaries + /arena <living-verb>, dispatched
+        # through arena.binding with tenant/member/role/message-id
+        # (exactly-once reply + ledger notify, menu renders bound
+        # ix: buttons at send).  The literal kind set is deliberate:
+        # the registry-coverage extractor reads literal sets, and a
+        # named-constant branch reads as 43 unhandled commands.
+        # handle_arena_command returns None for preserved PvP/content
+        # verbs (and bare/unknown /arena), so those fall through to
+        # the existing arena branches below untouched.
+        if kind in {"arena_home", "arena_checkin", "arena_wallet",
+                    "arena_deposit", "arena_withdraw",
+                    "arena_interest", "arena_launder",
+                    "arena_shield", "arena_work", "arena_jobs",
+                    "arena_rent", "arena_night", "arena_club",
+                    "arena_bottle", "arena_party", "arena_spray",
+                    "arena_hustle", "arena_heist",
+                    "arena_heist_start", "arena_heist_join",
+                    "arena_heist_go", "arena_rob", "arena_snitch",
+                    "arena_markets", "arena_buy", "arena_sell",
+                    "arena_portfolio", "arena_property",
+                    "arena_season", "arena_gov", "arena_citizen",
+                    "arena_offices", "arena_nominate", "arena_vote",
+                    "arena_referendum", "arena_tax",
+                    "arena_passport", "arena_visa",
+                    "arena_monopoly", "arena_monopoly_join",
+                    "arena_monopoly_roll", "arena_monopoly_buy",
+                    "arena_config"} or kind == "arena":
+            from ...arena.binding import handle_arena_command
+            _arena_ctx = self._arena_ctx(
+                message, chat_key, is_owner=is_owner)
+            if not _arena_ctx.member and message is None:
+                # internal probe (tour/heal/CLI): no sender to be a
+                # citizen as — run as the probe identity in its own
+                # DM workspace, never as a group principal
+                from dataclasses import replace as _dc_replace
+                _arena_ctx = _dc_replace(
+                    _arena_ctx, sender_id="owner",
+                    chat_kind="dm", chat_key="")
+            _arena_res = handle_arena_command(
+                kind, command.tail or arg, _arena_ctx,
+                context=self.context)
+            if _arena_res is not None:
+                return self._arena_reply(_arena_res, chat_key)
+
         # ── self-improvement arena ───────────────────────────────────────────
         if kind == "arena":
             return self._control_arena(
@@ -18428,8 +18692,15 @@ class PartnerRuntime(
                 return f"arena: {exc} — try /arena menu"
 
         # Wave 26: stickers/themes/audiosticker/birthdays/richmsg.
-        from ...social.chat.wave26_commands import WAVE26_KINDS
-        if kind in WAVE26_KINDS:
+        # Literal kind set (registry-coverage extractor reads
+        # literals; WAVE26_KINDS is pinned equal to this set by
+        # the wave-26 tests).
+        if kind in {"setsticker", "salvarfig", "liststickers",
+                    "listarfig", "delsticker", "stickreact",
+                    "reactmsg", "theme", "bubblecolor",
+                    "wallpaper", "themecheck", "audiosticker",
+                    "saudio", "birthday", "bday", "birthdays",
+                    "bdays", "richmsg", "card"}:
             from ...social.chat.wave26_commands import (
                 CommandContext, handle_wave26_command)
             _platform = (chat_key or "").partition(":")[0].lower() or "whatsapp"
@@ -18509,6 +18780,237 @@ class PartnerRuntime(
             ledger = OwnerReplyLedger()
             self._owner_reply_ledger_obj = ledger
         return ledger
+
+    # ── wave 28: living-world arena + bound buttons ─────────────
+    def _arena_ctx(self, message: Any, chat_key: str, *,
+                   is_owner: bool = False) -> Any:
+        """ArenaCommandContext from the inbound message.
+
+        Tenant = the room (chat_key) in a group/channel, the
+        sender's DM workspace otherwise (binding derives it);
+        member = platform sender id; role = the sender's role IN
+        THIS ROOM from the platform's own word
+        (``_member_status``), never from system-owner identity —
+        ``_group_admin_ok`` is deliberately not used here because
+        it grants the operator, and tenant sovereignty says the
+        system owner is a member in someone else's group unless
+        the room made them admin.  Meta admin flags are the
+        fallback when the adapter cannot say."""
+        from ...arena.binding import ArenaCommandContext
+
+        chat = getattr(message, "chat", None)
+        platform = str(
+            getattr(chat, "platform", "")
+            or (chat_key or "").partition(":")[0]
+            or "whatsapp").strip().lower()
+        kind_raw = str(getattr(chat, "kind", "") or "").lower()
+        chat_kind = ("group" if "group" in kind_raw else
+                     "channel" if "channel" in kind_raw else "dm")
+        is_group_owner = is_group_admin = is_moderator = False
+        if message is not None and chat_kind in ("group", "channel"):
+            status = ""
+            try:
+                status, _info = self._member_status(message)
+            except Exception:  # noqa: BLE001 - adapter cannot say
+                status = ""
+            status = str(status or "").strip().lower()
+            if status in ("creator", "owner"):
+                is_group_owner = True
+            elif status in ("administrator", "admin"):
+                is_group_admin = True
+            elif status in ("moderator", "mod"):
+                is_moderator = True
+            elif not status:
+                meta = getattr(message, "meta", None) or {}
+                is_group_owner = bool(
+                    getattr(message, "is_group_owner", False)
+                    or meta.get("is_group_owner"))
+                is_group_admin = bool(
+                    getattr(message, "is_admin", False)
+                    or getattr(message, "sender_is_admin", False)
+                    or meta.get("is_admin")
+                    or meta.get("sender_is_admin"))
+                is_moderator = bool(
+                    getattr(message, "is_moderator", False)
+                    or meta.get("is_moderator"))
+        return ArenaCommandContext(
+            platform=platform,
+            chat_id=str(getattr(chat, "chat_id", "") or ""),
+            chat_key=str(chat_key or ""),
+            chat_kind=chat_kind,
+            sender_id=str(getattr(message, "sender_id", "") or ""),
+            sender_name=str(getattr(message, "sender", "") or ""),
+            is_owner=bool(is_owner),
+            is_group_owner=is_group_owner,
+            is_group_admin=is_group_admin,
+            is_moderator=is_moderator,
+            message_id=str(getattr(message, "message_id", "")
+                           or ""))
+
+    def _arena_reply(self, result: Any, chat_key: str) -> Any:
+        """ArenaResult -> the reply the send lane carries.
+
+        Duplicate (redelivered message id): empty reply, and the
+        delivery counter is bumped so handle_control's no-empty
+        guard reads it as the already-answered turn it is instead
+        of posting a false "bug on my end" — send nothing.
+        Menu result: bind the menu member-scoped at send time
+        (``bind_menu``) and carry the bound ``ix:`` wire ids as
+        actionable buttons, so the tap re-enters through
+        ``dispatch_tap`` with tenant/room/member/expiry/
+        exactly-once enforced; the numbered text always rides in
+        the reply, so a button-less route loses nothing.  Binding
+        failure degrades to the numbered text, named in the log,
+        never a dead menu."""
+        if result is None:
+            return None
+        if getattr(result, "duplicate", False):
+            _control_deliveries.set(_control_deliveries.get() + 1)
+            return ""
+        reply = str(getattr(result, "reply", "") or "")
+        menu_spec = getattr(result, "menu", None)
+        if not menu_spec or not reply:
+            return reply
+        try:
+            from ...arena.menus import bind_menu, build_menu
+            from ...social.chat.tgbot_buttons import actionable
+
+            inner = getattr(result, "result", None) or {}
+            menu_id = str(inner.get("menu")
+                          or inner.get("opened_menu") or "home")
+            menu = build_menu(menu_id)
+            bound = bind_menu(
+                menu, tenant=result.tenant,
+                room=str(chat_key or result.tenant),
+                member=result.member,
+                platform=str(chat_key or "").partition(":")[0]
+                or "whatsapp")
+            # Themed labels from the render the engine produced,
+            # in action order; bound wire ids as the tap payload.
+            labels: list[str] = []
+            if isinstance(menu_spec, dict):
+                for row in menu_spec.get("rows") or []:
+                    labels.append(str(row.get("title") or ""))
+                for btn in menu_spec.get("buttons") or []:
+                    labels.append(str(btn.get("title") or ""))
+                for row in menu_spec.get("keyboard") or []:
+                    for btn in row or []:
+                        labels.append(str(btn.get("text") or ""))
+            pairs = []
+            for i, action in enumerate(menu.actions):
+                label = (labels[i] if i < len(labels)
+                         and labels[i] else action.label)
+                pairs.append((label,
+                              "/" + bound.wire_id(action.id)))
+            if not pairs:
+                return reply
+            rows = [pairs[i:i + 2]
+                    for i in range(0, len(pairs), 2)]
+            return actionable(reply, rows)
+        except Exception as exc:  # noqa: BLE001 - numbered fallback
+            _log.warning("arena menu bind failed, numbered "
+                         "fallback: %s", exc)
+            return reply
+
+    def _arena_menu_hook(self, message: ChatMessage) -> Any:
+        """Arena menu reply / bound-button tap from inbound text.
+
+        Claims ONLY: an ``ix:`` bound tap (dispatch_tap owns
+        binding/expiry/exactly-once; the handler routes
+        ``arena:<action>`` into the menu-reply dispatch), an
+        ``arena:<action>`` payload, or a bare number / exact
+        action label while the member has a live arena menu
+        session (handle_arena_menu_text peeks, never consumes a
+        non-resolving text).  Ordinary chat returns None and
+        flows on untouched.  Never raises."""
+        text = (message.text or "").strip()
+        if not text or not str(
+                getattr(message, "sender_id", "") or ""):
+            return None
+        bare = text.lstrip("/")
+        is_tap = bare.startswith("ix:")
+        if bare.isdigit():
+            # The owner's live numbered-button card (register #27)
+            # owns bare numbers in that chat — its pick hook runs
+            # later in the owner lane; an arena session must not
+            # steal the pick.  Non-owners have no pick lane, so
+            # their arena number still claims here.
+            try:
+                if self._is_operator(message) and \
+                        self._button_pick_store().has(
+                            message.chat.key,
+                            owner_key=_pick_owner_key(message)):
+                    return None
+            except Exception:  # noqa: BLE001 - precedence is a bonus
+                pass
+        if not is_tap and not bare.startswith("arena:") \
+                and not bare.isdigit():
+            # exact action id/label only — no arena state read
+            # for ordinary chat
+            try:
+                from ...arena.menus import MENUS
+                labels = {
+                    str(a.label).lower()
+                    for spec in MENUS.values()
+                    for a in spec["actions"]}
+                ids = {a.id for spec in MENUS.values()
+                       for a in spec["actions"]}
+            except Exception:  # noqa: BLE001
+                return None
+            if bare.lower() not in labels and bare not in ids:
+                return None
+        try:
+            ctx = self._arena_ctx(
+                message, message.chat.key,
+                is_owner=self._is_operator(message))
+            if is_tap:
+                from ...social.chat.interactive import (
+                    TapContext, dispatch_tap)
+
+                def _handler(command, args, params, tap_ctx):
+                    # command is arena:<action> from the
+                    # registration, never from tap text
+                    from ...arena.binding import (
+                        handle_arena_menu_text)
+                    return handle_arena_menu_text(
+                        str(command or ""), ctx,
+                        context=self.context)
+
+                tap = dispatch_tap(
+                    text,
+                    TapContext(
+                        tenant=ctx.tenant,
+                        room=message.chat.key,
+                        member=ctx.member,
+                        message_id=ctx.message_id,
+                        platform=ctx.platform),
+                    _handler)
+                if tap.status == "duplicate":
+                    _control_deliveries.set(
+                        _control_deliveries.get() + 1)
+                    return ""
+                if tap.status == "not_a_tap":
+                    return None
+                if not tap.ok or tap.value is None:
+                    # refused (cross-room/member, expired, unknown
+                    # token): honest line, never a silent dead tap
+                    return (f"that button {tap.reason} — "
+                            f"open /arena_home for a fresh menu."
+                            if tap.reason else
+                            "that button didn't go through — "
+                            "open /arena_home for a fresh menu.")
+                return self._arena_reply(tap.value,
+                                         message.chat.key)
+            from ...arena.binding import handle_arena_menu_text
+            result = handle_arena_menu_text(
+                text, ctx, context=self.context)
+            if result is None:
+                return None
+            return self._arena_reply(result, message.chat.key)
+        except Exception as exc:  # noqa: BLE001 - hook never eats chat
+            record_failure(
+                "runtime.PartnerRuntime._arena_menu_hook", exc)
+            return None
 
     def _button_pick_store(self) -> Any:
         """The numbered button-fallback pick store (register #27)."""
@@ -19185,6 +19687,7 @@ class PartnerRuntime(
             # that case as before.
             routed = self._start_whatsapp_surface()
             if routed is not None:
+                self._bind_transport_boot()
                 return routed
         if name == "telegram":
             # The Telegram surface starts through its reconcile:
@@ -19198,8 +19701,11 @@ class PartnerRuntime(
             # that case as before.
             routed = self._start_telegram_surface()
             if routed is not None:
+                self._bind_transport_boot()
                 return routed
-        return self.gateway.start_one(name, self.on_message)
+        result = self.gateway.start_one(name, self.on_message)
+        self._bind_transport_boot()
+        return result
 
     def stop_platform(self, name: str) -> dict[str, Any]:
         name = name.strip().lower()
@@ -19208,7 +19714,9 @@ class PartnerRuntime(
         # honor it, so this stop sticks across beats and restarts
         # instead of lasting only until the pool next looks live.
         self._set_platform_owner_stopped(name, True)
-        return self.gateway.stop_one(name)
+        result = self.gateway.stop_one(name)
+        self._bind_transport_boot()
+        return result
 
     # ── agent modes: one persistent engine for /agent, /proposals, ticks ──
 

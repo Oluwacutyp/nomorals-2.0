@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-27 working tree (counts re-derived by the wave-25 integrator; tool census unchanged)
-- **Test files:** 2,799 (`tests/test_*.py`)
-- **Test functions:** 57,463 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-28 working tree (counts re-derived by the wave-28 integrator; tool census 1178 -> 1180, arena/home ticks)
+- **Test files:** 2,805 (`tests/test_*.py`)
+- **Test functions:** 57,566 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,612,637 non-blank, non-comment lines across 6,747 files (1,744,375 lines in `nomorals/` across 3,906 files)
-- **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
-  with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
-  modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 805 chat commands (358 public) — pinned in
+- **Python in repo:** 2,620,769 non-blank, non-comment lines across 6,759 files (1,750,509 lines in `nomorals/` across 3,912 files)
+- **Tool census:** 1180 tools (measured live 2026-12-23 wave-28
+  integrator, isolated venv): 1180 names, 0 failed
+  modules, 83 needs-brain; 254 `nm` CLI
+  commands / 131 aliases; 848 chat commands (401 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -710,6 +710,33 @@ wave3_adoption owner-memory-in-DM-snapshot, leakage-shaped).
 Details: `docs/WAVE27_SUITE.md`. Resume:
 `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w27/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-28 — wave-27 queue35 root-fixed + campaign slice (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-27 queue 35/35
+addressed at base `56aef927` (26 failed + 9 errors reproduced first;
+14 queue files after fixes: 241 passed, 11 skipped — 9 apkforge_a3
+env skips by name + 2 webnav live-gated — 0 failed). Headlines:
+identity+audience rule pinned both sides (wave3/telegram gate/owner
+priority), parity dedupe ledger per-runtime-home (double_send),
+guard-timeout diagnostic instance-level (dbstal), lane thread names
+restored on farm threads, apkforge provision errors structured +
+named env skip, hermetic fake clamscan (av_wiring), owner-grant
+harness (mask/ws4p4), extract section context (learn_webnav).
+
+Campaign: fresh snapshot (`git archive 56aef927` + suite fixes;
+parallel builders on the main tree) at `~/workspace/suite-runs-w28/`:
+5/112 chunks, 116/2,799 files, executed 2,925, passed 2,280,
+failed 32, errors 0, skipped 613, wall 742 s, exit INCOMPLETE.
+Queue 32 by file: parity13_status_depth 10 (private-lane routing),
+braindispatch4 4, core_config_failures 3, av_archive 3 (hermetic
+scanner class), reachability_ws2 3, statusfix 2, singles 7.
+Details: `docs/WAVE28_SUITE.md`. Resume:
+`scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w28/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

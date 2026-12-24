@@ -10,7 +10,8 @@ from .core import (Mode, Relation, RichMsgError, assert_label_intact, build_cont
                    build_list_message, build_sticker_card,
                    build_live_location, build_location, build_order, build_poll,
                    build_product_card, build_request_payment, build_template_message,
-                   format_amount, guard_payment, wrap_ephemeral, wrap_view_once)
+                   format_amount, guard_payment, to_interactive_spec,
+                   wrap_ephemeral, wrap_view_once)
 from .creative import (ANIMATIONS, LAYOUTS, MOTIFS, PALETTES, TYPOGRAPHY, animated_variant,
                        best_text_on, contrast_ratio, design_card, generative_variant,
                        generative_variants, palette_contrast_report, personalize)

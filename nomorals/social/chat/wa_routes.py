@@ -111,6 +111,11 @@ __all__ = [
     "parity_matrix",
     "route_router_routes",
     "ASSOCIATION_TYPE_STICKER_REACTION",
+    # wave 28 arena command routes
+    "ARENA_WA_COMMANDS", "ARENA_WA_MENU_COMMANDS",
+    "arena_wa_route", "arena_wa_cells",
+    # wave 28 native interactive buttons
+    "interactive_cells", "interactive_render",
 ]
 
 #: WhatsApp ``MessageAssociation.associationType`` value that marks
@@ -1021,7 +1026,7 @@ def content_spec(kind: str, **fields: Any) -> dict[str, Any]:
     Pure dict describing the content a Baileys bridge would build;
     the bridge (or FakeTransport) executes it. Supported kinds:
     text, sticker, reaction, sticker_reaction, poll, edit, pin,
-    view_once, list, buttons, disappearing.
+    view_once, list, buttons, interactive, disappearing.
     """
     if kind == "text":
         spec: dict[str, Any] = {"text": str(fields.get("text", ""))}
@@ -1091,6 +1096,11 @@ def content_spec(kind: str, **fields: Any) -> dict[str, Any]:
                 for i, b in enumerate(buttons)],
             "headerType": 1,
         }}
+    if kind == "interactive":
+        # Typed native-flow spec (wave 28): fields["spec"] is an
+        # interactive.InteractiveSpec or BoundInteractive.
+        from .interactive import render_baileys
+        return render_baileys(fields["spec"])["content"]
     if kind == "disappearing":
         return {"disappearingMessagesInChat": int(
             fields.get("expiration_seconds", 0))}
@@ -1413,3 +1423,193 @@ def route_router_routes(*, cloud_provisioned: bool = False,
                 if k in ("dm", "group", "channel")),
             notes=route.notes))
     return tuple(routes)
+
+
+# ── living-world arena command routes (wave 28) ─────────────────
+#
+# The 43 arena primaries on WhatsApp: every one is a text
+# command in + text reply out (any programmable route); the
+# menu-opening kinds additionally render buttons/list where
+# the route supports lists_buttons, with the numbered text
+# always riding as the body — a route with no interactive
+# rendering loses nothing, the member replies with a number
+# and arena.binding.handle_arena_menu_text dispatches the same
+# leaf a tap would.  Cloud API is DM-only and unprovisioned, so
+# group arena traffic never picks it; the official client is a
+# capability reference, never a send route.
+
+#: The 43 primaries (pinned against arena catalog + control
+#: ARENA_COMMANDS by tests; literal here so this module stays
+#: import-light).
+ARENA_WA_COMMANDS: tuple[str, ...] = (
+    "arena_home", "arena_checkin", "arena_wallet",
+    "arena_deposit", "arena_withdraw", "arena_interest",
+    "arena_launder", "arena_shield", "arena_work",
+    "arena_jobs", "arena_rent", "arena_night", "arena_club",
+    "arena_bottle", "arena_party", "arena_spray",
+    "arena_hustle", "arena_heist", "arena_heist_start",
+    "arena_heist_join", "arena_heist_go", "arena_rob",
+    "arena_snitch", "arena_markets", "arena_buy",
+    "arena_sell", "arena_portfolio", "arena_property",
+    "arena_season", "arena_gov", "arena_citizen",
+    "arena_offices", "arena_nominate", "arena_vote",
+    "arena_referendum", "arena_tax", "arena_passport",
+    "arena_visa", "arena_monopoly", "arena_monopoly_join",
+    "arena_monopoly_roll", "arena_monopoly_buy",
+    "arena_config",
+)
+
+#: Kinds whose reply opens a button/list menu.
+ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
+    "arena_home", "arena_night", "arena_heist", "arena_gov",
+})
+
+
+def arena_wa_route(command: str, *, chat_kind: str = "group",
+                   health: Mapping[str, Any] | None = None,
+                   prefer: Iterable[str] = ()) -> dict[str, Any]:
+    """Best WA route + render shape for one arena command.
+
+    Menu kinds rank by the ``lists_buttons`` matrix (partial on
+    both bridges = buttons/list attempted, numbered text as
+    body); text kinds rank programmable routes serving the
+    chat kind, whatsmeow first (default engine).  Returns the
+    pick, ranked candidates, per-route rejections and the
+    fallback — never a silent no-route."""
+    kind = str(command or "").strip().lower().lstrip("/")
+    if kind not in ARENA_WA_COMMANDS:
+        raise KeyError(f"unknown arena command {command!r}")
+    menu = kind in ARENA_WA_MENU_COMMANDS
+    if menu:
+        ranked = rank_routes("lists_buttons",
+                             chat_kind=chat_kind,
+                             health=health, prefer=prefer)
+        explained = explain_pick("lists_buttons",
+                                 chat_kind=chat_kind,
+                                 health=health, prefer=prefer)
+        candidates = [r.route.id for r in ranked]
+        support = ranked[0].support.value if ranked else "none"
+        rejected = explained["rejected"]
+    else:
+        candidates = []
+        rejected = {}
+        for route in WA_ROUTES:
+            if not route.programmable:
+                rejected[route.id] = \
+                    "official client surface (not programmable)"
+            elif not route.available:
+                rejected[route.id] = \
+                    f"not provisioned ({route.notes})"
+            elif chat_kind and chat_kind not in route.chat_kinds:
+                rejected[route.id] = (
+                    f"cannot serve {chat_kind} chats "
+                    f"(serves {sorted(route.chat_kinds)})")
+            elif _health_of(health, route.id) is RouteHealth.DOWN:
+                rejected[route.id] = "route down/cooldown"
+            else:
+                candidates.append(route.id)
+        preference = tuple(prefer)
+        candidates.sort(key=lambda rid: (
+            preference.index(rid) if rid in preference
+            else len(preference) + 1,
+            _HEALTH_RANK[_health_of(health, rid)],
+            route_by_id(rid).base_latency_ms, rid))
+        support = "supported" if candidates else "none"
+    return {
+        "command": kind, "chat_kind": chat_kind,
+        "route": candidates[0] if candidates else None,
+        "candidates": candidates, "rejected": rejected,
+        "support": support,
+        "render": ("buttons_or_list+numbered" if menu
+                   else "text"),
+        "fallback": "numbered text menu; reply with a number "
+                    "(handle_arena_menu_text dispatches the "
+                    "same leaf a tap would)",
+    }
+
+
+def arena_wa_cells() -> tuple[dict[str, Any], ...]:
+    """43 commands x WA routes as parity-shaped cells: text
+    kinds work on every programmable route serving groups;
+    menu kinds degrade to numbered where interactive rendering
+    is partial; cloud is DM-only/unprovisioned and the official
+    client is not programmable — named, remedied, never silent."""
+    cells = []
+    for kind in ARENA_WA_COMMANDS:
+        menu = kind in ARENA_WA_MENU_COMMANDS
+        for route in WA_ROUTES:
+            if not route.programmable:
+                verdict, reason = (
+                    "platform-limited",
+                    "official client renders but Devon cannot "
+                    "drive it")
+                remedy = "send via wa-whatsmeow/wa-baileys"
+            elif not route.available:
+                verdict, reason = (
+                    "platform-limited",
+                    "Cloud API not provisioned; DM-only with "
+                    "24h window when it is")
+                remedy = ("group arena runs on the bridges; "
+                          "cloud joins DM tenants when "
+                          "provisioned")
+            elif menu:
+                cell = cell_for("lists_buttons", route.id)
+                verdict = _VERDICT_BY_SUPPORT[cell.support]
+                reason = f"menu render: {cell.evidence}"
+                remedy = cell.remedy
+            else:
+                verdict, reason, remedy = (
+                    "works",
+                    "text command in, text reply out on this "
+                    "route", "")
+            cells.append({
+                "command": kind, "surface": route.id,
+                "verdict": verdict, "reason": reason,
+                "remedy": remedy, "probed": False})
+    return tuple(cells)
+
+
+# ── native interactive buttons (wave 28) ──────────────────────
+#
+# The fine-grained kind x route matrix lives in
+# ``.interactive`` (quick_reply / cta_url / cta_call / cta_copy /
+# list / single_select / multi_select / date_time / address /
+# payment).  This layer exports it in parity shape and names the
+# render each WA route gets, so the lists_buttons feature above
+# stops being one coarse cell: quick-reply/list are partial on
+# both bridges (implemented, personal-render flaky), CTA and
+# native-flow kinds are unverified there (spec only, bridge
+# `interactive` verb owed), Cloud supports button/list/cta_url
+# officially and cannot author the rest, and every route keeps
+# the numbered-text fallback.  No cell claims live proof.
+
+def interactive_cells() -> tuple[dict[str, Any], ...]:
+    """Interactive kind x route cells, parity-shaped
+    (command=kind, surface=route).  Unverified maps to missing
+    (proof owed, remedy named); unsupported is platform-limited
+    with the fallback as remedy."""
+    from .interactive import INTERACTIVE_CELLS
+    verdict = {"supported": "works", "partial": "degraded",
+               "unverified": "missing",
+               "unsupported": "platform-limited"}
+    cells = []
+    for (kind, route), (support, evidence, fallback) in \
+            sorted(INTERACTIVE_CELLS.items(),
+                   key=lambda kv: (kv[0][0].value, kv[0][1])):
+        cells.append({
+            "command": f"interactive.{kind.value}",
+            "surface": route, "verdict": verdict[support],
+            "support": support, "reason": evidence,
+            "remedy": fallback, "probed": False})
+    return tuple(cells)
+
+
+def interactive_render(spec_or_bound: Any, route_id: str, *,
+                       allow_unverified: bool = False) -> dict[str, Any]:
+    """Route-checked render for a WA route id: native spec when
+    the cells allow it, numbered fallback (named) otherwise.
+    ``wa-official`` never renders — it is not programmable."""
+    from .interactive import choose_render
+    route_by_id(route_id)  # KeyError on unknown route, by design
+    return choose_render(spec_or_bound, route_id,
+                         allow_unverified=allow_unverified)

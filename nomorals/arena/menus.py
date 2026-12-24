@@ -1,6 +1,6 @@
 """Interactive button-menu model for WhatsApp + Telegram.
 
-Wave 26 (builder F).  The competitor's surface is button menus;
+Wave 26 (builder F), native buttons wave 28.  The competitor's surface is button menus;
 Devon's is declared actions rendered per platform from ONE model:
 
 * WhatsApp: reply buttons (max 3) or a list message (max 10 rows);
@@ -25,6 +25,7 @@ __all__ = [
     "MenuAction", "Menu", "MENUS", "COMMAND_INTENTS",
     "build_menu", "render_whatsapp", "render_telegram",
     "render_numbered", "parse_reply", "declared_commands",
+    "menu_interactive_spec", "bind_menu",
 ]
 
 WA_BUTTON_MAX = 3
@@ -305,29 +306,86 @@ def render_numbered(menu: Menu) -> str:
     return "\n".join(lines)
 
 
-def render_whatsapp(menu: Menu) -> dict[str, Any]:
-    """WhatsApp shape: <=3 reply buttons, else a list message.
-    The numbered text always rides along as the fallback body."""
+def menu_interactive_spec(menu: Menu):
+    """The menu as a native interactive spec (wave 28): <=3
+    actions = NativeFlow quick_reply buttons, wider = a
+    single_select list — the Septorch-style tappable surface.
+    Each action routes to ``arena:<action_id>`` so the existing
+    menu-reply dispatch owns the leaf; binding (tenant/room/
+    member/expiry) happens in :func:`bind_menu` at send time."""
+    from ..social.chat import interactive as ix
+    body = (menu.title or "Menu") + (f"\n{menu.body}" if menu.body else "")
+    if len(menu.actions) <= WA_BUTTON_MAX:
+        return ix.quick_reply_message(body, [
+            ix.Action(id=a.id, label=a.label,
+                      command=f"arena:{a.id}",
+                      description=a.hint)
+            for a in menu.actions])
+    return ix.single_select_message(body, [{
+        "title": menu.title[:24],
+        "rows": [ix.Action(id=a.id, label=a.label,
+                           command=f"arena:{a.id}",
+                           description=a.hint,
+                           kind=ix.ButtonKind.SINGLE_SELECT)
+                 for a in menu.actions[:WA_LIST_MAX]],
+    }], button_text="Open menu")
+
+
+def bind_menu(menu: Menu, *, tenant: str, room: str, member: str,
+              platform: str = "whatsapp", registry=None,
+              ttl_s: float = 1800.0, now: float | None = None):
+    """Register the menu's interactive spec bound to this
+    tenant/room/member (member-scoped: another member's tap is
+    refused, taps cannot cross rooms, expiry matches the arena
+    menu session).  Returns the BoundInteractive whose wire ids
+    the renders carry."""
+    from ..social.chat import interactive as ix
+    reg = registry if registry is not None else ix.REGISTRY
+    return reg.register(menu_interactive_spec(menu), tenant=tenant,
+                        room=room, member=member, scope="member",
+                        platform=platform, ttl_s=ttl_s, now=now)
+
+
+def render_whatsapp(menu: Menu, bound=None) -> dict[str, Any]:
+    """WhatsApp shape: <=3 quick-reply buttons, else a
+    single-select list.  Legacy ``buttons``/``rows`` keys stay for
+    existing consumers; ``interactive`` is the native spec render
+    (bound wire ids when ``bound`` is given), ``bridge_buttons``
+    is the [[label, command]] row form both live bridges accept
+    today, and the numbered text always rides as fallback."""
+    from ..social.chat import interactive as ix
     text = render_numbered(menu)
+    target = bound if bound is not None else menu_interactive_spec(menu)
+    native = ix.choose_render(target, "wa-whatsmeow",
+                              allow_unverified=True)
+    bridge = ix.bridge_buttons(target)
     if len(menu.actions) <= WA_BUTTON_MAX:
         return {"kind": "buttons", "text": text,
                 "buttons": [{"id": f"arena:{a.id}",
                              "title": a.label[:20]}
-                            for a in menu.actions]}
+                            for a in menu.actions],
+                "interactive": native, "bridge_buttons": bridge,
+                "bound": bound is not None}
     return {"kind": "list", "text": text,
             "button_text": "Open menu",
             "rows": [{"id": f"arena:{a.id}", "title": a.label[:24],
                       "description": a.hint[:72]}
-                     for a in menu.actions[:WA_LIST_MAX]]}
+                     for a in menu.actions[:WA_LIST_MAX]],
+            "interactive": native, "bridge_buttons": bridge,
+            "bound": bound is not None}
 
 
-def render_telegram(menu: Menu) -> dict[str, Any]:
+def render_telegram(menu: Menu, bound=None) -> dict[str, Any]:
     """Telegram inline keyboard, 2 per row, callback budget checked
-    (an over-budget button is omitted, never truncated)."""
+    (an over-budget button is omitted, never truncated).  With a
+    bound menu the callback_data is the bound wire id
+    (``ix:<token>:<action>``), so TG taps get the same
+    tenant/member/expiry/exactly-once binding as WhatsApp."""
     rows: list[list[dict[str, str]]] = []
     row: list[dict[str, str]] = []
     for action in menu.actions:
-        data = f"arena:{action.id}"
+        data = bound.wire_id(action.id) if bound is not None \
+            else f"arena:{action.id}"
         if len(data.encode()) > TG_CALLBACK_MAX:
             continue
         row.append({"text": action.label, "callback_data": data})
@@ -336,15 +394,22 @@ def render_telegram(menu: Menu) -> dict[str, Any]:
     if row:
         rows.append(row)
     return {"kind": "inline_keyboard", "text": render_numbered(menu),
-            "keyboard": rows}
+            "keyboard": rows, "bound": bound is not None}
 
 
 def parse_reply(text: Any, menu: Menu) -> str | None:
     """Resolve a member reply to an action id: a button payload
     (``arena:checkin``), a bare number against the live menu, or an
     exact action id/label.  None = not a menu reply."""
-    raw = str(text or "").strip()
+    raw = str(text or "").strip().lstrip("/")
     if not raw:
+        return None
+    if raw.startswith("ix:"):
+        # bound wire id: the registry owns resolution/binding;
+        # the action tail still names the menu action
+        parts = raw.split(":")
+        if len(parts) == 3 and parts[2] in menu.action_ids():
+            return parts[2]
         return None
     if raw.startswith("arena:"):
         action_id = raw.split(":", 1)[1].strip()

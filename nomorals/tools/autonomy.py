@@ -73,6 +73,11 @@ nervous system through plain language:
   (§9.8): back up every group whose backup cadence is due.
   Same closure pattern. Routine job (silent at the scheduler);
   each run journals to its group's audit log.
+* ``__arena_tick__`` — scheduler-internal living-world arena
+  tick (wave 28): known-tenant enumeration, fair batching with
+  persisted rotation, exactly-once slot ledger, ledger-delivered
+  notify (``arena.binding.run_arena_tick_tool``). Same closure
+  pattern. Routine and silent when nothing happened.
 * ``__group_roster_diff_tick__`` — scheduler-internal roster-diff
   tick (§9.1): diff every claimed group whose roster cadence is
   due against its live member list. Same closure pattern; the
@@ -1187,6 +1192,60 @@ def register(registry: Any) -> None:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False,
                     "error": f"economy claim tick failed: {exc}"}
+
+    @registry.register(
+        "__arena_tick__",
+        description="Run one living-world arena tick: advance "
+        "every known tenant's world (NPCs/factions/news, "
+        "events, seasons, elections, raids) exactly once per "
+        "15m slot through the per-tenant tick ledger, fair-"
+        "batched across tenants with persisted rotation, "
+        "notify delivered through the shared notification "
+        "ledger. Heartbeat every 15m + daily backstop cron "
+        "(arena.scheduling.ensure_arena_tick_jobs, ensured at "
+        "boot); duplicate firings advance nothing twice. "
+        "Scheduler-internal. Routine and silent when nothing "
+        "happened. Args: action tick|backstop, tenant "
+        "(optional single-tenant firing).",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _arena_tick_tool(action: str = "tick",
+                         tenant: str = "") -> dict[str, Any]:
+        from ..agents.notifier import resolve_gateway
+        from ..arena.binding import run_arena_tick_tool
+
+        try:
+            return run_arena_tick_tool(
+                _context, action=action or "tick",
+                tenant=tenant or "",
+                gateway=resolve_gateway(_context))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"arena tick failed: {exc}"}
+
+    @registry.register(
+        "__home_tick__",
+        description="Run one HomeHub heartbeat: refresh the sun "
+        "feed on date change, apply presence-silence transitions, "
+        "fire time/sun/presence routines for the current minute, "
+        "and sweep energy meters into the ledger (reads only). "
+        "Scheduler-internal; every 1m by default "
+        "(integrations.home.jobs.ensure_home_jobs, ensured at "
+        "boot; NM_HOME_TICK_CADENCE, 0/off retires it). Routine "
+        "and silent. Args: action tick|routines|energy.",
+        capability=Capability.NET_OUT,
+        result_protocol="dict_ok",
+    )
+    def _home_tick_tool(action: str = "tick") -> dict[str, Any]:
+        from ..integrations.home.jobs import run_home_tick_tool
+
+        try:
+            return run_home_tick_tool(_context,
+                                      action=action or "tick")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"home tick failed: {exc}"}
 
     @registry.register(
         "__draft_post__",

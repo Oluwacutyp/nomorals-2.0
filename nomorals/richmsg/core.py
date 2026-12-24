@@ -355,3 +355,54 @@ def assert_label_intact(spec: dict) -> None:
             raise RichMsgError("in-card creative/test label was stripped; refusing")
         if guard.get("watermark") != label:
             raise RichMsgError("watermark mismatch; refusing")
+
+
+def to_interactive_spec(spec: dict):
+    """Convert a richmsg interactive/list spec to the typed native
+    button layer (social/chat/interactive.py, wave 28) so studio
+    cards get bound taps, route renders and numbered fallback.
+    Button kinds map reply->quick_reply, url->cta_url,
+    phone->cta_call; ids become the routing command."""
+    from ..social.chat import interactive as ix
+    kind, fields = spec.get("kind"), spec.get("fields") or {}
+    if kind == "interactive":
+        body = (fields.get("body") or {}).get("text", "")
+        header = (fields.get("header") or {}).get("text", "")
+        footer = (fields.get("footer") or {}).get("text", "")
+        actions = []
+        for b in fields.get("buttons") or []:
+            bkind = {"reply": ix.ButtonKind.QUICK_REPLY,
+                     "url": ix.ButtonKind.CTA_URL,
+                     "phone": ix.ButtonKind.CTA_CALL}.get(
+                         b.get("kind", "reply"))
+            if bkind is None:
+                raise RichMsgError(
+                    f"no interactive mapping for button kind "
+                    f"{b.get('kind')!r}")
+            actions.append(ix.Action(
+                id=str(b["id"]), label=str(b["text"]), kind=bkind,
+                command=str(b["id"]) if bkind is
+                ix.ButtonKind.QUICK_REPLY else "",
+                url=b.get("url") or "", phone=b.get("phone") or ""))
+        if all(a.kind is ix.ButtonKind.QUICK_REPLY for a in actions) \
+                and len(actions) <= 3:
+            return ix.quick_reply_message(body, actions,
+                                          header=header, footer=footer)
+        return ix.cta_message(body, actions, header=header,
+                              footer=footer)
+    if kind == "list":
+        return ix.list_message(
+            fields.get("description") or fields.get("title", ""),
+            [{"title": s.get("title", ""),
+              "rows": [ix.Action(id=str(r["id"]),
+                                 label=str(r["title"]),
+                                 command=str(r["id"]),
+                                 description=str(
+                                     r.get("description", "")),
+                                 kind=ix.ButtonKind.LIST)
+                       for r in s.get("rows") or []]}
+             for s in fields.get("sections") or []],
+            title=fields.get("title", ""),
+            button_text=fields.get("buttonText", "Choose"),
+            footer=fields.get("footerText", ""))
+    raise RichMsgError(f"no interactive conversion for kind {kind!r}")

@@ -325,6 +325,15 @@ class ApkForge:
             report = provision(root=self.root, force=force)
         except ToolchainError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - structured dict out
+            # Wave 28: provisioning downloads tools; a network/SSRF
+            # refusal (github.com resolving to a private address in
+            # a proxied cell) escaped as a raw NoMoralsError instead
+            # of this facade's {"error": ...} contract, so callers
+            # (and test setup) saw an exception, not an honest
+            # not-provisioned answer. The refusal still refuses —
+            # it is reported, never bypassed.
+            return {"error": f"{type(exc).__name__}: {exc}"}
         return {"provisioned_now": report["installed"],
                 "already_present": report["present"],
                 "smoke_apktool_build": report["smoke"],
@@ -339,6 +348,8 @@ class ApkForge:
             report = provision_srcbuild(root=self.root, force=force)
         except ToolchainError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - structured dict out
+            return {"error": f"{type(exc).__name__}: {exc}"}
         return {"provisioned_now": report["installed"],
                 "already_present": report["present"],
                 "smoke_apktool_build": report["smoke"],

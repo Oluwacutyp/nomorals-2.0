@@ -160,7 +160,10 @@ class ApkForgeA2(unittest.TestCase):
             extras={})
         cls.forge = ApkForge(cls.ctx, base_dir=str(cls.root))
         cls.provision = cls.forge.toolchain_provision()
-        assert not cls.provision.get("error"), cls.provision
+        if cls.provision.get("error"):
+            raise unittest.SkipTest(
+                "apktool toolchain not provisionable in this env: "
+                + str(cls.provision["error"])[:300])
         cls._variant_seq = 0
 
     @classmethod

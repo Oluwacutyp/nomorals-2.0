@@ -12,7 +12,14 @@ already wires, now reachable from the brain, the ``nm`` CLI and chat:
 * ``subscribe`` listens to a WeMo device's state changes (GENA
   SUBSCRIBE/NOTIFY, renewed every 30s) — listening, never actuating;
 * no device, no backend, no network → a named error, never an empty
-  list or fake success.
+  list or fake success;
+* Wave 28: the composed :class:`HomeHub` is wired in — ``devices`` /
+  ``rooms`` / ``scenes`` / ``routines`` / ``presence`` / ``energy`` /
+  ``safety`` / ``away`` / ``control`` / ``sun`` / ``hub`` dispatch
+  through ``integrations.home.surface`` (shared with chat + CLI),
+  with owner sovereignty and confirm tokens for risky non-owner
+  control.  Legacy discover also syncs the hub registry from the
+  backends' known devices (no second scan).
 
 Usage from agent:
     smarthome(action="discover")
@@ -32,12 +39,19 @@ from ..core.paths import nm_home
 from ..core.policy import Capability
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
-__all__ = ["register", "init_smarthome", "smarthome", "smarthome_sync"]
+__all__ = ["register", "init_smarthome", "init_home_hub", "smarthome",
+           "smarthome_sync"]
 
 _log = get_logger(__name__)
 
 _integration: Any | None = None
+_hub: Any | None = None
 _lazy_context: Any = None
+
+#: Hub command actions (Wave 28), dispatched via HomeSurface.
+HUB_ACTIONS = ("devices", "rooms", "scenes", "routines", "presence",
+               "energy", "safety", "away", "control", "sun", "hub",
+               "tick")
 
 
 class _NoCredentials:
@@ -52,11 +66,56 @@ class _NoSessions:
     """Session manager stand-in; the home integration never uses it."""
 
 
-def init_smarthome(integration: Any | None) -> None:
-    """Inject the integration (tests, or a pre-built one)."""
-    global _integration
+def init_smarthome(integration: Any | None,
+                   hub: Any | None = None) -> None:
+    """Inject the integration (tests, or a pre-built one), and
+    optionally a pre-built HomeHub.  Clearing the integration clears
+    the hub too, so test teardown never leaks a stale home."""
+    global _integration, _hub
     _integration = integration
+    _hub = hub
     _log.info("smarthome tool initialized")
+
+
+def init_home_hub(hub: Any | None) -> None:
+    """Inject a HomeHub directly (tests with fake backends)."""
+    global _hub
+    _hub = hub
+
+
+def _sync_hub_known(hub: Any, integration: Any) -> None:
+    """Ingest backends' already-known devices into the hub registry
+    without a rescan — legacy discover/list keep the hub current."""
+    for backend in getattr(integration, "_native_backends",
+                           lambda: [])():
+        known = backend.known_devices()
+        if known:
+            hub.registry.ingest(known)
+
+
+def _get_hub() -> Any:
+    """The composed HomeHub over the integration's native backends,
+    sharing the owner's control gate.  Built once, lazily; sun feed
+    comes from NM_HOME_LATITUDE/LONGITUDE when the owner set them."""
+    global _hub
+    if _hub is not None:
+        return _hub
+    integration = _get_integration()
+    hub = getattr(integration, "home_hub", None)
+    if hub is None:
+        from ..integrations.home.hub import HomeHub
+        backends = {}
+        for backend in getattr(integration, "_native_backends",
+                               lambda: [])():
+            backends[backend.name] = backend
+        gate = None
+        gate_fn = getattr(integration, "_gate", None)
+        if gate_fn is not None:
+            gate = gate_fn()
+        hub = HomeHub(backends, gate=gate)
+        _sync_hub_known(hub, integration)
+    _hub = hub
+    return hub
 
 
 def _build_integration() -> Any:
@@ -134,7 +193,12 @@ async def smarthome(action: str, **kwargs: Any) -> dict[str, Any]:
     Args:
         action: discover, list, status, on, off, toggle, brightness,
             enable, disable, gate, subscribe, unsubscribe,
-            subscriptions, events, health
+            subscriptions, events, health, plus hub actions devices,
+            rooms, scenes, routines, presence, energy, safety, away,
+            control, sun, hub, tick (see integrations.home.surface;
+            ``op`` selects the sub-verb, ``role``/``principal_name``
+            the principal — owner by default and never confirm-gated,
+            ``confirm_token`` completes a member's risky control)
         device_id: device id or friendly name (status/on/off/toggle/
             brightness/enable/disable/subscribe)
         value: brightness percent 0-100 (brightness)
@@ -142,11 +206,32 @@ async def smarthome(action: str, **kwargs: Any) -> dict[str, Any]:
         timeout_s: subscription TTL seconds (subscribe)
     """
     try:
+        if action in HUB_ACTIONS:
+            from ..integrations.home.surface import HomeSurface
+            hub = _get_hub()
+            surface_action = ("status" if action == "hub"
+                              else "routines" if action == "tick"
+                              else action)
+            if action == "tick":
+                kwargs.setdefault("op", "tick")
+            return await asyncio.to_thread(
+                HomeSurface(hub).handle, surface_action, **kwargs)
+
         integration = _get_integration()
 
         if action == "discover":
             devices = await integration.list_devices()
-            return {"ok": True, "devices": [d.to_dict() for d in devices]}
+            hub_info: dict[str, Any] = {}
+            try:
+                hub = _get_hub()
+                _sync_hub_known(hub, integration)
+                hub_info = {"hub_devices": len(hub.registry.all()),
+                            "rooms": hub.registry.rooms()}
+            except Exception as exc:  # noqa: BLE001 — named, not fatal
+                hub_info = {"hub_sync_error": str(exc)}
+            return {"ok": True,
+                    "devices": [d.to_dict() for d in devices],
+                    **hub_info}
 
         if action == "list":
             status = await asyncio.to_thread(integration.home_status)
@@ -238,7 +323,8 @@ async def smarthome(action: str, **kwargs: Any) -> dict[str, Any]:
                 "error": f"unknown action {action!r} (discover, list, "
                          f"status, on, off, toggle, brightness, enable, "
                          f"disable, gate, subscribe, unsubscribe, "
-                         f"subscriptions, events, health)"}
+                         f"subscriptions, events, health, "
+                         f"{', '.join(HUB_ACTIONS)})"}
     except NoMoralsError as exc:
         return {"ok": False, "error": str(exc),
                 "code": getattr(exc, "code", "")}
@@ -273,11 +359,13 @@ def register(registry: Any) -> None:
         name="smarthome",
         fn=smarthome_sync,
         description=(
-            "Smart home devices — WeMo (UPnP/SOAP + SSDP, wemo.rs port) "
-            "and Z-Wave: discover devices, read state, control (gated "
-            "per device by the owner), subscribe to state changes. "
-            "Discovery and reads are open; control stays off until the "
-            "owner enables it per device."),
+            "Smart home — WeMo/Z-Wave backends plus the composed "
+            "HomeHub: discover, devices/rooms registry, scenes, "
+            "routines (time/sun/presence), presence, energy ledger + "
+            "polling, safety interlocks, away queue, sun times. "
+            "Reads open; control gated per device by the owner; "
+            "owner never confirm-gated, members confirm risky "
+            "actions with a single-use token."),
         capability=Capability.NET_OUT,
         parameters={
             "action": {
@@ -285,9 +373,33 @@ def register(registry: Any) -> None:
                 "enum": ["discover", "list", "status", "on", "off",
                          "toggle", "brightness", "enable", "disable",
                          "gate", "subscribe", "unsubscribe",
-                         "subscriptions", "events", "health"],
+                         "subscriptions", "events", "health",
+                         *HUB_ACTIONS],
                 "description": "Action to perform",
             },
+            "op": {
+                "type": "string",
+                "description": "Hub sub-verb (devices discover, "
+                               "scenes run/capture, energy poll, "
+                               "away offline, control unlock, ...)",
+            },
+            "name": {"type": "string",
+                     "description": "Scene/routine/person name"},
+            "room": {"type": "string", "description": "Room name"},
+            "role": {
+                "type": "string",
+                "enum": ["owner", "member", "guest", "tenant",
+                         "automation"],
+                "description": "Principal role (default owner; "
+                               "owner is never confirm-gated)",
+            },
+            "principal_name": {"type": "string"},
+            "confirm_token": {
+                "type": "string",
+                "description": "Single-use token from a "
+                               "needs_confirmation control result",
+            },
+            "dry_run": {"type": "boolean"},
             "device_id": {
                 "type": "string",
                 "description": "Device id or friendly name (status/on/"

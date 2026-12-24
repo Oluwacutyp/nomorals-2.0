@@ -99,6 +99,7 @@ __all__ = [
     "remedy_status",
     "gap_report",
     # wave 20: remedies wired into dispatch/send
+    "ARENA_KINDS", "ARENA_MENU_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -358,6 +359,18 @@ VISUAL_KINDS: frozenset[str] = frozenset({
 CATALOG_KINDS: frozenset[str] = frozenset(
     {"help", "list", "menu", "commands"})
 
+#: Living-world arena primaries (wave 28), from the control
+#: registry — one source of truth, pinned against the arena
+#: catalog by tests.  Menu-opening kinds render buttons/list
+#: where the surface has them and numbered text everywhere;
+#: the numbered reply dispatches the same leaf a tap would
+#: (arena.binding.handle_arena_menu_text), so no surface is
+#: silent and none is faked as button-native.
+ARENA_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_COMMANDS", ()))
+ARENA_MENU_KINDS: frozenset[str] = frozenset({
+    "arena_home", "arena_night", "arena_heist", "arena_gov"})
+
 
 @dataclass(frozen=True)
 class CommandSpec:
@@ -384,6 +397,10 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("visual")
     if kind in CATALOG_KINDS:
         tags.add("catalog")
+    if kind in ARENA_KINDS:
+        tags.add("arena")
+    if kind in ARENA_MENU_KINDS:
+        tags.add("arena_menu")
     if kind in _control.GAME_COMMANDS:
         tags.add("game")
     if kind in getattr(_control, "CONFIRMABLE_COMMANDS", ()):  # quit/forget
@@ -595,6 +612,15 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
                 "only summarize it aloud",
                 "speak a summary and send the artifact to the host "
                 "chat as media — never describe-and-drop")
+        if "arena" in tags:
+            return cell(
+                Verdict.DEGRADED,
+                "arena menus/boards are skimmable button "
+                "surfaces; a spoken turn loses the board state",
+                "speak the short form (clock, wallet, top "
+                "actions) and send the numbered menu card to "
+                "the host chat — replying with a number there "
+                "dispatches the same leaf")
         if "catalog" in tags or "game" in tags:
             return cell(
                 Verdict.DEGRADED,
@@ -664,6 +690,31 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "room sees at most a pointer",
             "private-lane delivery with pointer fallback; if the "
             "private route is down, say so in the room")
+
+    # Arena menus: buttons/list where native, numbered text
+    # everywhere else — the pick reply is running code
+    # (handle_arena_menu_text), not a promise.
+    if "arena_menu" in tags and not surface.has("buttons"):
+        return cell(
+            Verdict.DEGRADED,
+            "no native buttons on this surface; the arena menu "
+            "rides as numbered text",
+            "reply with the number (or the action label); it "
+            "dispatches the same leaf command a tap would, "
+            "exactly once per message id")
+    if "arena_menu" in tags and sid in ("whatsapp-group",
+                                        "whatsapp-dm"):
+        return cell(
+            Verdict.DEGRADED,
+            "WhatsApp interactive rendering is partial on "
+            "personal-account routes (first-3 buttons + list/"
+            "text overflow; wa_routes lists_buttons matrix); "
+            "wave 28 arena menus render native quick-reply/"
+            "single-select specs with tenant/member-bound, "
+            "exactly-once taps (social/chat/interactive.py)",
+            "list-message form where the route supports it, "
+            "numbered text body always — every action "
+            "reachable by tap or number")
 
     # Interactive shapes on button-less / chunked surfaces.
     interactive = bool(tags & {"catalog", "game", "confirmable"})
@@ -884,6 +935,11 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("help", "telegram-personal", Verdict.WORKS),
     ("help", "telegram-public", Verdict.WORKS),
     ("help", "whatsapp-group", Verdict.DEGRADED),  # at least degraded
+    # wave 28: living-world arena reaches the public surfaces
+    ("arena_checkin", "telegram-public", Verdict.WORKS),
+    ("arena_home", "whatsapp-self", Verdict.WORKS),
+    ("arena_home", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_wallet", "whatsapp-group", Verdict.WORKS),
 )
 
 

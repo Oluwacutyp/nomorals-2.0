@@ -5190,8 +5190,13 @@ class ToolRegistry:
         # result_protocol="raw" opts a tool out explicitly.
         if spec.result_protocol != "raw" and isinstance(result, dict) and "ok" in result:
             if result.get("ok") is False:
+                # Wave 28: carry the domain refusal reason — tools
+                # that speak {"ok": False, "reason": ...} (niche
+                # adopt/dismiss) lost it to the generic line.
                 return Err(ToolError(
-                    str(result.get("error") or "the tool reported failure"),
+                    str(result.get("error") or result.get("reason")
+                        or result.get("text")
+                        or "the tool reported failure"),
                     retryable=bool(result.get("retryable", False))))
         return Ok(_maybe_truncate(result, spec.max_result_chars))
 

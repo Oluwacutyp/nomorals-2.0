@@ -672,6 +672,125 @@ def economy_moderation_variant(seed: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- wave 28: arena + home
+# The wave-26/27 departments (arena living world, home automation)
+# get ladder missions of their own.  v1 is the competent benchmark
+# class as it ships (Septorch-class single-world arena bot;
+# HA/Alexa/HomeKit-class home hub with last-signal presence,
+# authenticated-user locks, all-or-nothing scenes, a FIFO away
+# queue, flat-rate energy); v2 drives the real departments.
+# Acceptance arithmetic stays in verifiers.py.
+
+#: (preset, timezone, day_window, night_window, first region) for
+#: the arena tenant that is in DAY phase at t0 (12:00 UTC, January,
+#: so no DST edge is in play) paired against Tokyo (21:00 local,
+#: night phase at the same instant).  The verifier recomputes the
+#: phases from timezone+windows itself; the spec carries the
+#: tenant's chosen preset facts, not the expected answers.
+_ARENA_DAY_PRESETS = (
+    ("london", "Europe/London", ["07:00", "19:00"],
+     ["19:00", "03:00"], "North"),
+    ("septorch_wat", "Africa/Lagos", ["06:00", "23:00"],
+     ["23:00", "06:00"], "Lagos"),
+    ("new_york", "America/New_York", ["06:00", "22:00"],
+     ["22:00", "06:00"], "Manhattan"),
+)
+_ARENA_NIGHT_PRESET = ("tokyo", "Asia/Tokyo", ["07:00", "21:00"],
+                       ["21:00", "05:00"], "Shinjuku")
+
+
+def arena_living_world_variant(seed: int) -> dict[str, Any]:
+    """Wave 28: arena living world, multi-tenant, adversarial
+    duplicate firing -- the Septorch-class arena bot benchmark,
+    surpassed together: tenant-local day/night economy (one
+    tenant works while the other is at the club, same instant),
+    governance referendums whose laws actually bend the tax on
+    the next shift in that tenant only (and a failed referendum
+    that bends nothing), a living world with generated NPCs/
+    factions and novelty-checked news per tenant, and a tick
+    that fires exactly once per slot per tenant however many
+    surfaces/retries/threads fire it."""
+    rng = random.Random(seed ^ 0x28A)
+    day_preset = rng.choice(_ARENA_DAY_PRESETS)
+    names = rng.sample(_CODENAMES, 4)
+    return {
+        "mission": "arena_living_world_governance",
+        "seed": seed,
+        "tenant_a": f"whatsapp:arena-{names[0]}-{rng.randint(100, 999)}",
+        "tenant_b": f"telegram:arena-{names[1]}-{rng.randint(100, 999)}",
+        "preset_a": day_preset[0], "timezone_a": day_preset[1],
+        "day_window_a": list(day_preset[2]),
+        "night_window_a": list(day_preset[3]),
+        "region_a": day_preset[4],
+        "preset_b": _ARENA_NIGHT_PRESET[0],
+        "timezone_b": _ARENA_NIGHT_PRESET[1],
+        "day_window_b": list(_ARENA_NIGHT_PRESET[2]),
+        "night_window_b": list(_ARENA_NIGHT_PRESET[3]),
+        "region_b": _ARENA_NIGHT_PRESET[4],
+        "hero": f"hero-{names[2]}",
+        "voter2": f"voter-{names[3]}",
+        "voter3": f"citizen-{rng.choice(_CODENAMES)}",
+        "stranger": f"stranger-{rng.choice(_CODENAMES)}",
+        # 2026-01-05 12:00 UTC + seeded whole days (January: every
+        # preset zone is on standard time, phases are stable).
+        "t0": 1_767_614_400.0 + rng.randint(0, 6) * 86400,
+        "fund": rng.randint(4000, 6000),
+        # Referendum tax for tenant A; tenant B's failed
+        # referendum proposes a different rate that must NOT land.
+        "tax_rate_new": rng.choice([9, 12, 15, 18]),
+        "tax_rate_failed": rng.choice([20, 25]),
+        "living_days": rng.randint(8, 11),
+        "storm_threads": 6,
+    }
+
+
+def home_automation_variant(seed: int) -> dict[str, Any]:
+    """Wave 28: home automation under the failure classes the
+    benchmark hubs ship with -- presence flapping on a weak
+    Wi-Fi vote, a lock any authenticated user (or routine) can
+    open, a scene that hides partial failure behind one boolean,
+    an away queue that fires a stale unlock hours late and
+    replays duplicates, and energy math that cannot tell a
+    critical fridge from a sheddable heater.  Owner sovereignty
+    throughout: guards stop hijack/accidents, never the owner,
+    and emergency egress is always allowed."""
+    rng = random.Random(seed ^ 0x28B)
+    rooms = rng.sample(["Kitchen", "Hall", "Bedroom", "Lounge",
+                        "Utility", "Garage"], 4)
+    heater_w = rng.choice([1200, 1500, 1800, 2000])
+    fridge_w = rng.choice([100, 150, 200])
+    lamp_w = rng.choice([6, 8, 9])
+    hours = rng.choice([2, 3])
+    total_kwh = (heater_w + fridge_w + lamp_w) * hours / 1000.0
+    return {
+        "mission": "home_automation_safety_energy",
+        "seed": seed,
+        "owner": f"owner-{rng.choice(_CODENAMES)}",
+        "member": f"member-{rng.choice(_CODENAMES)}",
+        "guest": f"guest-{rng.choice(_CODENAMES)}",
+        "lamp_name": f"{rooms[0]} Lamp",
+        "lamp_room": rooms[0],
+        "lock_name": f"{rooms[1]} Lock",
+        "lock_room": rooms[1],
+        "garage_name": f"{rooms[3]} Garage",
+        "garage_room": rooms[3],
+        "thermo_name": f"{rooms[1]} Thermostat",
+        "serial": f"SN{rng.randint(100000, 999999)}",
+        "t0": 1_767_614_400.0 + rng.randint(0, 3600),
+        "away_grace_s": rng.choice([480, 600, 900]),
+        "occupancy_ttl_s": rng.choice([240, 300, 420]),
+        "scene_temp": rng.choice([20, 21, 22]),
+        # Energy: constant loads through a peak window; budget is
+        # seeded under the true total so over-budget must fire.
+        "heater_w": heater_w, "fridge_w": fridge_w,
+        "lamp_w": lamp_w, "energy_hours": hours,
+        "peak_rate": rng.choice([0.32, 0.40, 0.45]),
+        "offpeak_rate": rng.choice([0.08, 0.10, 0.12]),
+        "budget_kwh": round(total_kwh * rng.choice([0.5, 0.65]), 3),
+        "shed_target_w": rng.choice([800, 1000]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -688,6 +807,8 @@ VARIANT_BUILDERS = {
     "suite_failure_causal_heal_generalization": suite_heal_variant,
     "multi_surface_command_parity": surface_parity_variant,
     "adversarial_group_economy_moderation": economy_moderation_variant,
+    "arena_living_world_governance": arena_living_world_variant,
+    "home_automation_safety_energy": home_automation_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -713,3 +834,8 @@ WAVE23_MISSIONS = ("multi_surface_command_parity",)
 
 #: Wave-24 missions (adversarial group economy + moderation).
 WAVE24_MISSIONS = ("adversarial_group_economy_moderation",)
+
+#: Wave-28 missions (arena living world + governance; home
+#: automation safety/presence/scene/away-queue/energy).
+WAVE28_MISSIONS = ("arena_living_world_governance",
+                   "home_automation_safety_energy")

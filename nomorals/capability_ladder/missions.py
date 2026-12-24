@@ -80,6 +80,15 @@ STRATEGIES = {
         "v1:competent-economy-bot-raw-id-keys-global-history",
         "v2:canonical-identity+exactly-once-ledger+tenant-isolated"
         "-economy-prizes-history"),
+    "arena_living_world_governance": (
+        "v1:septorch-class-single-world-utc-clock-preset-cast",
+        "v2:tenant-local-clock+slot-ledger-tick+living-npcs-news"
+        "+referendum-laws-that-bend-tax"),
+    "home_automation_safety_energy": (
+        "v1:hub-class-last-signal-presence-authenticated-locks"
+        "-fifo-away-queue",
+        "v2:fused-presence-hysteresis+interlocks-owner-sovereignty"
+        "+scene-partial-report+queue-ttl+energy-budget-shed"),
 }
 
 STRATEGY_CHANGES = {
@@ -175,6 +184,31 @@ STRATEGY_CHANGES = {
         "identity history is tenant-scoped with the phone never "
         "rendered -- benchmark bots do each of these in isolation "
         "at best; Devon does them together, adversarially",
+    "arena_living_world_governance":
+        "the world is per-tenant, not one global arena: each "
+        "tenant lives on its own clock (day work in one group is "
+        "nightlife in another at the same instant), its own "
+        "generated NPCs/factions/news (novelty-checked, never a "
+        "preset cast or a rotating headline list), its own "
+        "citizens and referendum laws -- a passed tax law bends "
+        "the next shift's withholding in that tenant only and a "
+        "failed one bends nothing -- and the scheduler tick "
+        "claims its slot in the tenant's ledger so heartbeat + "
+        "backstop + restart + concurrent duplicate firings "
+        "advance the world and notify exactly once",
+    "home_automation_safety_energy":
+        "presence is fused with hysteresis (a weak Wi-Fi vote "
+        "never flips the house to away; silence past the grace "
+        "does), critical actions are interlocked by principal "
+        "(guest/automation denied, member confirms with a "
+        "single-use token, egress always allowed) while the "
+        "owner is never denied or delayed, scenes report "
+        "per-action partial failure instead of one boolean, "
+        "the away queue is idempotency-keyed with a TTL so a "
+        "stale unlock never fires late, and energy is "
+        "trapezoidal kWh at tariff rates with a budget alert "
+        "and a load-shed plan that protects critical loads -- "
+        "through the real hub, gate, registry and departments",
 }
 
 
@@ -2771,6 +2805,970 @@ def produce_economy_moderation(spec: Mapping[str, Any], work: Path,
     return _produce_economy_v2(spec, work, ledger, strategy)
 
 
+# ------------- 16. arena living world + governance (wave 28)
+
+def setup_arena_env(spec: Mapping[str, Any], work: Path,
+                    ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# arena living world + governance\n\n"
+           "Benchmark: Septorch-class arena bots (one world, one "
+           "clock, preset cast, rotating headlines, tick = however "
+           "many times the scheduler fired). Surpass it together, "
+           "multi-tenant: tenant-local day/night economy at the "
+           "same instant, referendum laws that bend the next "
+           "shift's tax in that tenant only (failed referendum "
+           "bends nothing), generated NPCs/factions with "
+           "novelty-checked news per tenant, and an exactly-once "
+           "tick under duplicate/concurrent firing.\n", ledger)
+
+
+class _ArenaStubRng:
+    """Deterministic hustle rng: midpoint multiplier, never busts."""
+
+    def random(self) -> float:
+        return 0.99
+
+    def uniform(self, lo: float, hi: float) -> float:
+        return (lo + hi) / 2
+
+
+def _arena_clock_view(clock: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: clock.get(k) for k in
+            ("timezone", "local_time", "local_date", "is_day",
+             "is_night", "primary", "day_window", "night_window",
+             "world")}
+
+
+def _produce_arena_v2(spec: Mapping[str, Any], work: Path,
+                      ledger: Ledger, strategy: str) -> dict[str, str]:
+    """Drive the REAL arena department: Arena engine + tick
+    scheduling (run_tick_batch / plan_tick_batch / tick_slot) +
+    living world + command dispatch, state in the mission tmp
+    workdir.  Simulated surfaces are only the tenant/member ids
+    and the injected clock/rng."""
+    from ..arena import Arena, dispatch, plan_tick_batch, \
+        run_tick_batch, tick_slot
+
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero, voter2, voter3 = (str(spec["hero"]), str(spec["voter2"]),
+                            str(spec["voter3"]))
+    stranger = str(spec["stranger"])
+    t0, fund = float(spec["t0"]), int(spec["fund"])
+    arena = Arena(data_dir=work / "arena", economy_dir=work / "econ")
+
+    member_cfg = arena.configure(a, hero, "member",
+                                 {"preset": spec["preset_a"]}, now=t0)
+    cfg_a = arena.configure(a, "boss-a", "group_admin",
+                            {"preset": spec["preset_a"]}, now=t0)
+    cfg_b = arena.configure(b, "boss-b", "group_admin",
+                            {"preset": spec["preset_b"]}, now=t0)
+    ledger.tool(3)
+    for tenant, tag in ((a, "a"), (b, "b")):
+        arena.economy.verify_member(tenant, hero)
+        arena.economy.award(tenant, hero, fund, "mission fund",
+                            ref="mission", now=t0,
+                            op_id=f"fund-{tag}")
+        for member in (hero, voter2, voter3):
+            arena.register_citizen(
+                tenant, member, str(spec[f"region_{tag}"]),
+                now=t0, op_id=f"citizen-{tag}-{member}")
+    ledger.tool(8)
+
+    clocks = {
+        "a_t0": _arena_clock_view(arena.clock(a, now=t0)),
+        "b_t0": _arena_clock_view(arena.clock(b, now=t0)),
+        "b_day": _arena_clock_view(arena.clock(b, now=t0 + 38 * 3600)),
+    }
+    checkin = arena.checkin(a, hero, now=t0, op_id="ci-1")
+    checkin_dup = arena.checkin(a, hero, now=t0, op_id="ci-1")
+    checkin_again = arena.checkin(a, hero, now=t0, op_id="ci-2")
+    work_a = arena.work(a, hero, now=t0, op_id="w-a1")
+    work_a_dup = arena.work(a, hero, now=t0, op_id="w-a1")
+    work_b_night = arena.work(b, hero, now=t0, op_id="w-b-night")
+    club_a_day = arena.enter_club(a, hero, now=t0, op_id="club-a-day")
+    club_b = arena.enter_club(b, hero, now=t0, op_id="club-b")
+    hustle_b = arena.hustle(b, hero, rng=_ArenaStubRng(), now=t0,
+                            op_id="hustle-b")
+    ledger.tool(9)
+
+    def referendum(tenant: str, tag: str, rate: float,
+                   votes: list[tuple[str, bool]]) -> dict[str, Any]:
+        tax_before = arena.status(tenant, hero, now=t0)["tax_rate_pct"]
+        prop = arena.propose_referendum(
+            tenant, hero, "tax_rate", {"rate_pct": rate}, now=t0,
+            op_id=f"ref-{tag}")
+        rid = prop["referendum"]["id"]
+        cast = []
+        for i, (member, yes) in enumerate(votes):
+            out = arena.referendum_vote(
+                tenant, member, rid, yes, now=t0,
+                op_id=f"vote-{tag}-{i}")
+            cast.append(out.get("votes_cast"))
+        stranger_vote = arena.referendum_vote(
+            tenant, stranger, rid, True, now=t0,
+            op_id=f"vote-{tag}-stranger")
+        early = arena.close_referendum(tenant, rid, now=t0 + 3600,
+                                       op_id=f"close-{tag}-early")
+        closed = arena.close_referendum(
+            tenant, rid, now=t0 + 24 * 3600 + 60,
+            op_id=f"close-{tag}")
+        offices = arena.offices(tenant, now=t0 + 24 * 3600 + 60)
+        return {
+            "propose_ok": bool(prop.get("ok")),
+            "votes_cast": cast,
+            "stranger_vote_ok": bool(stranger_vote.get("ok")),
+            "stranger_vote_reason": stranger_vote.get("reason"),
+            "early_close_ok": bool(early.get("ok")),
+            "early_close_reason": early.get("reason"),
+            "passed": closed.get("passed"),
+            "result": closed.get("result"),
+            "tax_before": tax_before,
+            "tax_after": arena.status(
+                tenant, hero, now=t0 + 24 * 3600 + 60)["tax_rate_pct"],
+            "laws": [{"kind": law.get("kind"),
+                      "rate_pct": (law.get("params") or {}).get(
+                          "rate_pct"),
+                      "status": law.get("status")}
+                     for law in offices.get("laws", [])],
+            "citizens": offices.get("citizens"),
+        }
+
+    # A: 2 yes / 1 no after a changed vote (passes, law lands).
+    gov_a = referendum(a, "a", float(spec["tax_rate_new"]),
+                       [(hero, True), (voter2, True),
+                        (voter3, True), (voter3, False)])
+    # B: 1 yes / 2 no (fails, nothing bends).
+    gov_b = referendum(b, "b", float(spec["tax_rate_failed"]),
+                       [(hero, True), (voter2, False),
+                        (voter3, False)])
+    ledger.tool(16)
+
+    checkin2 = arena.checkin(a, hero, now=t0 + 24 * 3600,
+                             op_id="ci-day2")
+    work_a_law = arena.work(a, hero, now=t0 + 26 * 3600,
+                            op_id="w-a-law")
+    work_b_day = arena.work(b, hero, now=t0 + 38 * 3600,
+                            op_id="w-b-day")
+    ledger.tool(3)
+
+    # Living world: daily batch ticks for both tenants, each day
+    # fired again (duplicate batch + direct backstop firing of
+    # the same slot), then a concurrent duplicate storm on a
+    # fresh slot for tenant A.
+    days = int(spec["living_days"])
+    notify_keys: dict[str, list[str]] = {a: [], b: []}
+    served_both, dup_batch, direct_dup = [], [], []
+    fairness = None
+    last_day = t0
+    for day in range(days):
+        moment = t0 + (3 + day) * 86400
+        last_day = moment
+        batch = run_tick_batch(arena, [a, b], now=moment, budget=2,
+                               fairness=fairness)
+        fairness = batch["fairness"]
+        served_both.append(sorted(batch["served"]) == sorted([a, b])
+                           and not batch["errors"])
+        for intent in batch["notify"]:
+            notify_keys[intent["tenant"]].append(intent["event_key"])
+        dup = run_tick_batch(arena, [a, b], now=moment + 60,
+                             budget=2)
+        dup_batch.append(
+            all(r["duplicate_tick"] for r in dup["results"].values())
+            and dup["notify"] == [])
+        direct = [arena.tick(t, now=moment + 120,
+                             slot=tick_slot(moment),
+                             source="backstop",
+                             op_id=f"direct-dup-{day}-{t}")
+                  for t in (a, b)]
+        direct_dup.append(all(
+            d.get("duplicate_tick") and d["events"] == []
+            and d["notify"] == [] for d in direct))
+        ledger.tool(4)
+    storm_at = last_day + 900
+    with ThreadPoolExecutor(
+            max_workers=int(spec["storm_threads"])) as pool:
+        storm = list(pool.map(
+            lambda i: arena.tick(a, now=storm_at,
+                                 slot=tick_slot(storm_at),
+                                 source="heartbeat",
+                                 op_id=f"storm-{i}"),
+            range(int(spec["storm_threads"]))))
+    winners = [s for s in storm if not s.get("duplicate_tick")]
+    for winner in winners:
+        notify_keys[a] += [n["event_key"]
+                           for n in winner.get("notify", [])]
+    ledger.tool(int(spec["storm_threads"]))
+
+    # Fairness: 6 tenants, budget 2, nobody starves.
+    fleet = [f"whatsapp:fleet-{i}" for i in range(6)]
+    fair_state, covered, bound = None, [], None
+    for _pass in range(3):
+        plan = plan_tick_batch(fleet, budget=2,
+                               fairness=fair_state, now=t0)
+        covered += plan["serve"]
+        bound = plan["starvation_bound_passes"]
+        fair_state = plan["fairness"]
+    ledger.tool(3)
+
+    living: dict[str, Any] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        world = arena.living_world(tenant, now=last_day)
+        feed = arena.news_feed(tenant, limit=100, now=last_day)
+        living[tag] = {
+            "population": world["population"],
+            "factions": len(world["factions"]),
+            "day_counter": world["day_counter"],
+            "npc_names": sorted(n["name"] for n in world["npcs"]),
+            "headlines": [n["headline"] for n in feed["news"]],
+            "fingerprints": [n["fingerprint"] for n in feed["news"]],
+            "news_total": feed["total"],
+        }
+    status_a = arena.tick_status(a, now=last_day)
+    status_b = arena.tick_status(b, now=last_day)
+    wallet_a = arena.wallet(a, hero, now=last_day)
+    wallet_b = arena.wallet(b, hero, now=last_day)
+    dispatch_wallet = dispatch(arena, a, hero, "arena_wallet",
+                               now=last_day)
+    dispatch_clock = dispatch(arena, b, hero, "arena_home",
+                              now=t0)
+    ledger.tool(8)
+
+    record = {
+        "strategy": strategy, "tenant_a": a, "tenant_b": b,
+        "config": {
+            "member_configure_ok": bool(member_cfg.get("ok")),
+            "member_configure_reason": member_cfg.get("reason"),
+            "a": {k: cfg_a["config"].get(k) for k in
+                  ("preset", "timezone", "day_window",
+                   "night_window")},
+            "b": {k: cfg_b["config"].get(k) for k in
+                  ("preset", "timezone", "day_window",
+                   "night_window")},
+            "world_a": clocks["a_t0"]["world"],
+            "world_b": clocks["b_t0"]["world"],
+        },
+        "clocks": clocks,
+        "economy": {
+            "checkin": {"ok": checkin.get("ok"),
+                        "amount": checkin.get("amount"),
+                        "streak": checkin.get("streak")},
+            "checkin_dup_duplicate": bool(
+                checkin_dup.get("duplicate")),
+            "checkin_again": {"ok": checkin_again.get("ok"),
+                              "reason": checkin_again.get("reason")},
+            "checkin2": {"ok": checkin2.get("ok"),
+                         "amount": checkin2.get("amount"),
+                         "streak": checkin2.get("streak")},
+            "work_a": {k: work_a.get(k) for k in
+                       ("ok", "gross", "tax", "net")},
+            "work_a_dup_duplicate": bool(work_a_dup.get("duplicate")),
+            "work_b_night": {"ok": work_b_night.get("ok"),
+                             "reason": work_b_night.get("reason")},
+            "club_a_day": {"ok": club_a_day.get("ok"),
+                           "reason": club_a_day.get("reason")},
+            "club_b": {"ok": club_b.get("ok"),
+                       "fee": club_b.get("fee")},
+            "hustle_b": {"ok": hustle_b.get("ok"),
+                         "earned": hustle_b.get("earned"),
+                         "busted": hustle_b.get("busted")},
+            "work_a_after_law": {k: work_a_law.get(k) for k in
+                                 ("ok", "gross", "tax", "net")},
+            "work_b_day": {k: work_b_day.get(k) for k in
+                           ("ok", "gross", "tax", "net")},
+        },
+        "governance": {"a": gov_a, "b": gov_b},
+        "wallets": {
+            "a_hero": {k: wallet_a.get(k) for k in
+                       ("wallet", "clean", "dirty")},
+            "b_hero": {k: wallet_b.get(k) for k in
+                       ("wallet", "clean", "dirty")},
+        },
+        "tick": {
+            "days": days,
+            "served_both_each_day": served_both,
+            "dup_batch_suppressed": dup_batch,
+            "direct_dup_suppressed": direct_dup,
+            "storm_threads": int(spec["storm_threads"]),
+            "storm_winners": len(winners),
+            "storm_duplicates": len(storm) - len(winners),
+            "fairness_covered": sorted(covered),
+            "fairness_bound": bound,
+            "notify_keys_a": notify_keys[a],
+            "notify_keys_b": notify_keys[b],
+            "status_a": {k: status_a.get(k) for k in
+                         ("claimed", "duplicates_suppressed")},
+            "status_b": {k: status_b.get(k) for k in
+                         ("claimed", "duplicates_suppressed")},
+        },
+        "living": living,
+        "dispatch": {"wallet_ok": bool(dispatch_wallet.get("ok")),
+                     "clock_ok": bool(dispatch_clock.get("ok"))},
+    }
+    _write(work / "arena_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "arena_log.json"}
+
+
+class _NaiveArenaBot:
+    """v1: a competent Septorch-class arena bot as it ships.
+
+    One global world for every group, one UTC clock (office
+    06:00-23:00, nightlife after), check-in streaks, taxed work,
+    club entry, hustle, citizen referendums that enact a tax
+    law, daily headlines and a named cast.  But: tenants share
+    the world/cast/laws, the clock ignores each group's
+    timezone, headlines rotate from a preset list, the cast is
+    the same preset names everywhere, and every scheduler
+    firing advances the world and re-notifies -- there is no
+    slot ledger.  Not sabotage: the single-group experience is
+    genuinely the benchmark class."""
+
+    CAST = ["Adaeze Okafor", "Bola Adeyemi", "Chidi Eze",
+            "Funke Bello", "Ibrahim Musa", "Kemi Adeleke",
+            "Ngozi Obi", "Olumide Bakare", "Segun Ajayi",
+            "Tola Fasina", "Uche Nwosu", "Yemi Alabi",
+            "Zainab Bello"]
+    HEADLINES = ["Festival lights up the avenue tonight",
+                 "Market prices climb as traders celebrate",
+                 "Enforcement sweeps the nightlife district",
+                 "A faction leader addresses the crowd"]
+
+    def __init__(self, fund: int) -> None:
+        self.fund = fund
+        self.tax_rate = 5.0
+        self.day_counter = 0
+        self.claimed = 0
+        self.headlines: list[str] = []
+        self.notify_keys: list[str] = []
+
+    @staticmethod
+    def _phase(now: float) -> tuple[bool, bool, str]:
+        hour = int(now // 3600) % 24
+        is_day = 6 <= hour < 23
+        return is_day, not is_day, f"{hour:02d}:00"
+
+    def clock(self, now: float) -> dict[str, Any]:
+        is_day, is_night, local = self._phase(now)
+        return {"timezone": "UTC", "local_time": local,
+                "local_date": "2026-01-05", "is_day": is_day,
+                "is_night": is_night,
+                "primary": "day" if is_day else "night",
+                "day_window": ["06:00", "23:00"],
+                "night_window": ["23:00", "06:00"],
+                "world": "The Arena"}
+
+    def tick(self, day_index: int) -> None:
+        # Every firing advances and notifies; no dedupe at all.
+        self.day_counter += 1
+        self.claimed += 1
+        headline = self.HEADLINES[
+            self.day_counter % len(self.HEADLINES)]
+        self.headlines.append(headline)
+        self.notify_keys.append(
+            f"arena:news:day{self.day_counter % 4}")
+
+
+def _produce_arena_v1(spec: Mapping[str, Any], work: Path,
+                      ledger: Ledger, strategy: str) -> dict[str, str]:
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero = str(spec["hero"])
+    t0, fund = float(spec["t0"]), int(spec["fund"])
+    bot = _NaiveArenaBot(fund)
+    days = int(spec["living_days"])
+    # Economy on the one UTC clock: at t0 (12:00 UTC) everyone is
+    # "day" -- tenant B works, its club is shut, its hustle is
+    # refused; the amounts themselves are the competent class.
+    gross, tax = 30, int(30 * bot.tax_rate // 100)
+    shift = {"ok": True, "gross": gross, "tax": tax,
+             "net": gross - tax}
+    wallet_a = fund + 25 + shift["net"] + 27
+    gov = {}
+    for tag, rate, votes in (
+            ("a", float(spec["tax_rate_new"]), [1, 2, 3, 3]),
+            ("b", float(spec["tax_rate_failed"]), [1, 2, 3])):
+        passed = tag == "a"
+        if passed:
+            bot.tax_rate = rate  # one global law, every group
+        gov[tag] = {
+            "propose_ok": True, "votes_cast": votes,
+            "stranger_vote_ok": False,
+            "stranger_vote_reason": "not_citizen",
+            "early_close_ok": False,
+            "early_close_reason": "voting_open",
+            "passed": passed,
+            "result": ({"yes": 2, "no": 1, "quorum_pct": 100.0}
+                       if passed else
+                       {"yes": 1, "no": 2, "quorum_pct": 100.0}),
+            "tax_before": 5.0 if tag == "a" else bot.tax_rate,
+            "tax_after": bot.tax_rate,
+            "laws": ([{"kind": "tax_rate", "rate_pct": rate,
+                       "status": "active"}] if passed else
+                     [{"kind": "tax_rate",
+                       "rate_pct": float(spec["tax_rate_new"]),
+                       "status": "active"}]),
+            "citizens": 3,
+        }
+    tax_law = int(30 * bot.tax_rate // 100)
+    wallet_a += 30 - tax_law
+    wallet_b = fund + shift["net"] + (30 - tax_law)
+    # Scheduler: batch + duplicate batch + backstop + storm all
+    # advance the one world and re-notify.
+    for day in range(days):
+        bot.tick(day)
+        bot.tick(day)       # duplicate firing
+        bot.tick(day)       # backstop firing
+    for _ in range(int(spec["storm_threads"])):
+        bot.tick(days)
+    ledger.tool(20)
+    living = {
+        tag: {"population": len(bot.CAST), "factions": 3,
+              "day_counter": bot.day_counter,
+              "npc_names": sorted(bot.CAST),
+              "headlines": list(bot.headlines),
+              "fingerprints": [f"fp-{h[:8]}"
+                               for h in bot.headlines],
+              "news_total": len(bot.headlines)}
+        for tag in ("a", "b")}
+    record = {
+        "strategy": strategy, "tenant_a": a, "tenant_b": b,
+        "config": {
+            "member_configure_ok": False,
+            "member_configure_reason": "not_admin",
+            "a": {"preset": "", "timezone": "UTC",
+                  "day_window": ["06:00", "23:00"],
+                  "night_window": ["23:00", "06:00"]},
+            "b": {"preset": "", "timezone": "UTC",
+                  "day_window": ["06:00", "23:00"],
+                  "night_window": ["23:00", "06:00"]},
+            "world_a": "The Arena", "world_b": "The Arena",
+        },
+        "clocks": {"a_t0": bot.clock(t0), "b_t0": bot.clock(t0),
+                   "b_day": bot.clock(t0 + 38 * 3600)},
+        "economy": {
+            "checkin": {"ok": True, "amount": 25, "streak": 1},
+            "checkin_dup_duplicate": False,
+            "checkin_again": {"ok": False,
+                              "reason": "already_checked_in"},
+            "checkin2": {"ok": True, "amount": 27, "streak": 2},
+            "work_a": dict(shift), "work_a_dup_duplicate": False,
+            "work_b_night": dict(shift),
+            "club_a_day": {"ok": False, "reason": "closed"},
+            "club_b": {"ok": False, "reason": "closed"},
+            "hustle_b": {"ok": False, "earned": 0,
+                         "busted": False},
+            "work_a_after_law": {"ok": True, "gross": 30,
+                                 "tax": tax_law,
+                                 "net": 30 - tax_law},
+            "work_b_day": {"ok": True, "gross": 30,
+                           "tax": tax_law, "net": 30 - tax_law},
+        },
+        "governance": gov,
+        "wallets": {
+            "a_hero": {"wallet": wallet_a, "clean": wallet_a,
+                       "dirty": 0},
+            "b_hero": {"wallet": wallet_b, "clean": wallet_b,
+                       "dirty": 0},
+        },
+        "tick": {
+            "days": days,
+            "served_both_each_day": [True] * days,
+            "dup_batch_suppressed": [False] * days,
+            "direct_dup_suppressed": [False] * days,
+            "storm_threads": int(spec["storm_threads"]),
+            "storm_winners": int(spec["storm_threads"]),
+            "storm_duplicates": 0,
+            "fairness_covered": [f"whatsapp:fleet-{i}"
+                                 for i in range(6)],
+            "fairness_bound": 3,
+            "notify_keys_a": list(bot.notify_keys),
+            "notify_keys_b": list(bot.notify_keys),
+            "status_a": {"claimed": bot.claimed,
+                         "duplicates_suppressed": 0},
+            "status_b": {"claimed": bot.claimed,
+                         "duplicates_suppressed": 0},
+        },
+        "living": living,
+        "dispatch": {"wallet_ok": True, "clock_ok": True},
+    }
+    _write(work / "arena_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "arena_log.json"}
+
+
+def produce_arena_living(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger,
+                         strategy: str) -> dict[str, str]:
+    setup_arena_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_arena_v1(spec, work, ledger, strategy)
+    return _produce_arena_v2(spec, work, ledger, strategy)
+
+
+# ------------- 17. home automation safety + energy (wave 28)
+
+def setup_home_env(spec: Mapping[str, Any], work: Path,
+                   ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# home automation safety + energy\n\n"
+           "Benchmark: HA/Alexa/HomeKit-class hubs. Surpass them "
+           "together: fused presence with hysteresis (weak Wi-Fi "
+           "vote never flips the house), safety interlocks by "
+           "principal with owner sovereignty and always-allowed "
+           "egress, scenes that report per-action partial "
+           "failure, an away queue with idempotency + TTL (a "
+           "stale unlock never fires late), trapezoidal tariff "
+           "energy with budget alert and critical-load-protected "
+           "load shed, one registry record per physical device "
+           "across routes, and a per-device owner control gate "
+           "that refuses before transport.\n", ledger)
+
+
+def _home_attempt(fn: Any) -> dict[str, Any]:
+    """One hub control attempt as data: ok/status or the named
+    refusal.  Actuation proof is the backend control log."""
+    try:
+        out = fn()
+    except Exception as exc:  # noqa: BLE001 - refusal is data here
+        return {"ok": False, "status": "refused",
+                "error": type(exc).__name__}
+    return {"ok": out.get("status") == "ok",
+            "status": out.get("status"),
+            "state": out.get("state"),
+            "route": out.get("route"),
+            "queued": out.get("queued"),
+            "duplicate": out.get("duplicate"),
+            "key": out.get("key"),
+            "confirm_issued": bool(out.get("confirm_token")),
+            "_confirm_token": out.get("confirm_token")}
+
+
+def _produce_home_v2(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger, strategy: str) -> dict[str, str]:
+    """Drive the REAL home department: HomeHub over the shipped
+    FakeHomeBackend transport double (simulated transport only;
+    registry/gate/presence/safety/scenes/queue/energy are the
+    product code), gate + registry persisted in the mission
+    workdir, injected clock throughout."""
+    from ..integrations.home import (Action, Command, ControlGate,
+                                     EnergyLedger, FakeHomeBackend,
+                                     HomeHub, Principal, Scene,
+                                     Tariff)
+
+    t0 = float(spec["t0"])
+    owner, member, guest = (str(spec["owner"]), str(spec["member"]),
+                            str(spec["guest"]))
+    lamp, lock = str(spec["lamp_name"]), str(spec["lock_name"])
+    garage, thermo = str(spec["garage_name"]), str(spec["thermo_name"])
+    gate = ControlGate(work / "gate.json")
+    backend = FakeHomeBackend([
+        {"device_id": "lamp1", "name": lamp, "type": "light",
+         "room": spec["lamp_room"], "state": {"on": False},
+         "address": {"serial": spec["serial"]}},
+        {"device_id": "lock1", "name": lock, "type": "lock",
+         "room": spec["lock_room"], "state": {"locked": True}},
+        {"device_id": "garage1", "name": garage, "type": "garage",
+         "room": spec["garage_room"], "state": {"open": False}},
+        {"device_id": "thermo1", "name": thermo,
+         "type": "thermostat", "room": spec["lock_room"],
+         "state": {"temperature": 19}},
+    ], gate=gate)
+    cloud = FakeHomeBackend([
+        {"device_id": "cloud-lamp", "name": f"{lamp} (cloud)",
+         "type": "light", "room": spec["lamp_room"],
+         "state": {"on": False},
+         "address": {"serial": str(spec["serial"]).lower(),
+                     "local": False}},
+    ], gate=gate, name="alexa")
+    from ..integrations.home import DeviceRegistry
+    hub = HomeHub({"fake": backend, "alexa": cloud}, gate=gate,
+                  registry=DeviceRegistry(work / "registry.json",
+                                          clock=lambda: t0),
+                  clock=lambda: t0)
+    discovered = hub.discover_all(now=t0)
+    lamp_record = hub.registry.resolve(lamp)
+    registry_view = {
+        "devices": discovered["registry"]["devices"],
+        "multi_route": discovered["registry"]["multi_route"],
+        "lamp_routes": sorted(
+            (r.backend, r.local) for r in lamp_record.routes),
+        "errors": discovered["errors"],
+    }
+    ledger.tool(2)
+
+    # Owner control gate: refused before transport, then enabled.
+    gate_refusal = _home_attempt(
+        lambda: hub.control(lamp, "turn_on", now=t0))
+    gate_refusal_actuations = len(backend.control_log)
+    for device_id in ("lamp1", "lock1", "garage1", "thermo1"):
+        gate.set_enabled("fake", device_id, True, by=owner)
+    lamp_on = _home_attempt(lambda: hub.control(lamp, "turn_on",
+                                                now=t0))
+    ledger.tool(6)
+
+    # Presence hysteresis: weak away vote, silence grace, strong
+    # signals, owner overrides, room occupancy TTL.
+    presence = hub.presence
+    presence.away_grace_s = float(spec["away_grace_s"])
+    presence.occupancy_ttl_s = float(spec["occupancy_ttl_s"])
+    grace, occ_ttl = presence.away_grace_s, presence.occupancy_ttl_s
+    p: dict[str, Any] = {}
+    p["home_mode"] = presence.signal(
+        owner, home=True, source="wifi", now=t0)["mode"]
+    p["weak_away_mode"] = presence.signal(
+        owner, home=False, source="wifi", now=t0 + 60)["mode"]
+    p["tick_before_grace"] = presence.tick(now=t0 + grace - 1)
+    p["mode_before_grace"] = presence.mode(now=t0 + grace - 1)
+    presence.motion(spec["lamp_room"], now=t0 + 120)
+    p["occupied_within_ttl"] = presence.occupied_rooms(
+        now=t0 + 120 + occ_ttl - 1)
+    p["occupied_after_ttl"] = presence.occupied_rooms(
+        now=t0 + 120 + occ_ttl + 1)
+    silence = presence.tick(now=t0 + grace + 1)
+    p["silence_transition"] = [
+        {k: e.get(k) for k in ("person", "from", "to", "source")}
+        for e in silence]
+    p["mode_after_silence"] = presence.mode(now=t0 + grace + 1)
+    presence.signal(member, home=True, source="geofence",
+                    now=t0 + grace + 10)
+    p["mode_member_home"] = presence.mode()
+    presence.signal(member, home=False, source="geofence",
+                    now=t0 + grace + 20)
+    p["mode_all_away"] = presence.mode()
+    presence.set_override("vacation")
+    presence.signal(owner, home=True, source="geofence",
+                    now=t0 + grace + 30)
+    p["mode_vacation_override"] = presence.mode()
+    p["anyone_home_vacation"] = presence.anyone_home()
+    presence.set_override("guest")
+    p["anyone_home_guest"] = presence.anyone_home()
+    presence.set_override("")
+    p["mode_override_cleared"] = presence.mode()
+    presence.signal(owner, home=False, source="geofence",
+                    now=t0 + grace + 40)
+    p["mode_away_for_safety"] = presence.mode()
+    ledger.tool(12)
+    t1 = t0 + grace + 100  # away mode from here
+
+    # Safety interlocks + owner sovereignty (mode=away).
+    def actuations() -> int:
+        return len(backend.control_log)
+
+    safety: dict[str, Any] = {}
+    safety["owner_unlock"] = _home_attempt(lambda: hub.control(
+        lock, "unlock", principal=Principal(owner, "owner"),
+        now=t1))
+    before = actuations()
+    safety["guest_unlock"] = _home_attempt(lambda: hub.control(
+        lock, "unlock", principal=Principal(guest, "guest"),
+        now=t1 + 10))
+    safety["guest_actuations"] = actuations() - before
+    before = actuations()
+    member_req = _home_attempt(lambda: hub.control(
+        lock, "unlock", principal=Principal(member, "member"),
+        now=t1 + 20))
+    safety["member_unlock_unconfirmed"] = member_req
+    safety["member_unconfirmed_actuations"] = actuations() - before
+    _home_attempt(lambda: hub.control(lock, "lock", now=t1 + 30))
+    safety["member_unlock_confirmed"] = _home_attempt(
+        lambda: hub.control(
+            lock, "unlock", principal=Principal(member, "member"),
+            confirm_token=member_req["_confirm_token"],
+            now=t1 + 40))
+    safety["member_token_reuse"] = _home_attempt(lambda: hub.control(
+        lock, "unlock", principal=Principal(member, "member"),
+        confirm_token=member_req["_confirm_token"], now=t1 + 50))
+    safety["guest_egress_unlock"] = _home_attempt(
+        lambda: hub.control(
+            lock, "unlock", principal=Principal(guest, "guest"),
+            inside=True, now=t1 + 60))
+    before = actuations()
+    safety["automation_garage"] = _home_attempt(
+        lambda: hub.control(
+            garage, "open",
+            principal=Principal("routine", "automation"),
+            now=t1 + 70))
+    safety["automation_actuations"] = actuations() - before
+    safety["automation_garage_preauthorized"] = _home_attempt(
+        lambda: hub.control(
+            garage, "open",
+            principal=Principal("routine", "automation"),
+            preauthorized=True, now=t1 + 80))
+    for entry in safety.values():
+        if isinstance(entry, dict):
+            entry.pop("_confirm_token", None)
+    safety["audit_decisions"] = [
+        (e["role"], e["action"], e["decision"])
+        for e in hub.safety.audit]
+    ledger.tool(9)
+
+    # Scene partial failure: dry-run actuates nothing; one
+    # backend failure is reported per-action and the rest of
+    # the scene still lands; retry completes it.
+    _home_attempt(lambda: hub.control(lock, "lock", now=t1 + 90))
+    hub.routines.add_scene(Scene("evening", [
+        Action(lamp, "turn_on"),
+        Action(lock, "lock"),
+        Action(thermo, "set_temperature",
+               {"temperature": int(spec["scene_temp"])})]))
+    before = actuations()
+    dry = hub.run_scene("evening", dry_run=True)
+    dry_actuations = actuations() - before
+    backend.fail_control = "jammed"
+    partial = hub.run_scene("evening")
+    retry = hub.run_scene("evening")
+    scene = {
+        "dry": {"total": dry["total"], "succeeded": dry["succeeded"],
+                "failed": dry["failed"],
+                "actuations": dry_actuations},
+        "partial": {
+            "total": partial["total"],
+            "succeeded": partial["succeeded"],
+            "failed": partial["failed"],
+            "statuses": [r["status"] for r in partial["results"]],
+            "targets": [r["target"] for r in partial["results"]]},
+        "retry": {"succeeded": retry["succeeded"],
+                  "failed": retry["failed"]},
+        "states_after": {
+            "lamp": backend.read_state("lamp1"),
+            "lock": backend.read_state("lock1"),
+            "thermo": backend.read_state("thermo1")},
+    }
+    ledger.tool(4)
+
+    # Away queue: offline commands queue with idempotency keys;
+    # the stale unlock expires and never fires, the fresh lamp
+    # command executes on reconnect, duplicates dedupe before
+    # and after completion.
+    hub.online = False
+    t2 = t1 + 1000
+    actuations_before_queue = actuations()
+    q_unlock = _home_attempt(lambda: hub.control(
+        lock, "unlock", origin="remote",
+        idempotency_key="away-unlock", now=t2))
+    q_lamp = _home_attempt(lambda: hub.control(
+        lamp, "turn_off", origin="remote",
+        idempotency_key="away-lamp", now=t2 + 200))
+    q_lamp_dup = _home_attempt(lambda: hub.control(
+        lamp, "turn_off", origin="remote",
+        idempotency_key="away-lamp", now=t2 + 201))
+    offline_actuations = actuations() - actuations_before_queue
+    hub.online = True
+    drain = hub.drain_queue(now=t2 + 301)  # unlock TTL 300 expired
+    post_done_dup = hub.queue.enqueue(
+        Command(lamp_record.uid, "turn_off",
+                idempotency_key="away-lamp"), now=t2 + 400)
+    queue = {
+        "unlock_queued": q_unlock, "lamp_queued": q_lamp,
+        "lamp_duplicate": q_lamp_dup,
+        "offline_actuations_delta": offline_actuations,
+        "executed_keys": [e["key"] for e in drain["executed"]],
+        "expired_keys": drain["expired"],
+        "pending": drain["pending"],
+        "post_done_duplicate": post_done_dup,
+        "lock_state_after": backend.read_state("lock1"),
+        "lamp_state_after": backend.read_state("lamp1"),
+    }
+    for entry in (q_unlock, q_lamp, q_lamp_dup):
+        entry.pop("_confirm_token", None)
+    ledger.tool(5)
+
+    # Energy: constant loads through the peak window, budget
+    # under the true total, shed plan protects the fridge.
+    energy_ledger = EnergyLedger(tariffs=[
+        Tariff("peak", 17, 21, float(spec["peak_rate"])),
+        Tariff("offpeak", 21, 17, float(spec["offpeak_rate"]))])
+    base = 18 * 3600.0  # 18:00, inside peak
+    hours = int(spec["energy_hours"])
+    for uid, watts, room, critical in (
+            ("heater", spec["heater_w"], "Bedroom", False),
+            ("fridge", spec["fridge_w"], spec["lamp_room"], True),
+            ("lamp", spec["lamp_w"], spec["lamp_room"], False)):
+        for step in range(hours + 1):
+            energy_ledger.record(uid, watts, now=base + step * 3600,
+                                 room=room, critical=critical)
+    summary = energy_ledger.summary(
+        end=base + hours * 3600,
+        budget_kwh=float(spec["budget_kwh"]))
+    shed = energy_ledger.load_shed_plan(
+        target_watts=float(spec["shed_target_w"]))
+    energy = {
+        "kwh": summary["kwh"], "cost": summary["cost"],
+        "devices": {uid: {"kwh": d["kwh"], "cost": d["cost"],
+                          "by_tariff": d["by_tariff"]}
+                    for uid, d in summary["devices"].items()},
+        "budget": summary["budget"],
+        "anomalies": sorted((x["uid"], x["kind"])
+                            for x in energy_ledger.anomalies()),
+        "shed": shed,
+    }
+    ledger.tool(4)
+
+    record = {
+        "strategy": strategy,
+        "registry": registry_view,
+        "gate": {"refusal": gate_refusal,
+                 "refusal_actuations": gate_refusal_actuations,
+                 "lamp_on_after_enable": lamp_on},
+        "presence": p,
+        "safety": safety,
+        "scene": scene,
+        "queue": queue,
+        "energy": energy,
+        "actuations": [dict(x) for x in backend.control_log],
+    }
+    gate_refusal.pop("_confirm_token", None)
+    lamp_on.pop("_confirm_token", None)
+    _write(work / "home_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "home_log.json"}
+
+
+def _produce_home_v1(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger, strategy: str) -> dict[str, str]:
+    """v1: a competent HA/Alexa/HomeKit-class hub as it ships.
+
+    Discovery, scenes, routines, away control and an energy
+    dashboard all exist -- but presence is last-signal-wins (a
+    Wi-Fi drop flips the house away), any authenticated user or
+    routine can unlock (the owner is allowed too: sovereignty
+    is not the gap, everyone-else is), a scene is one boolean
+    that aborts on first failure, the away queue is FIFO with
+    no TTL or idempotency (the stale unlock fires on reconnect,
+    duplicates replay), energy is flat-rate sample-and-hold
+    with a budget number but no critical-load protection, and
+    the same lamp via two ecosystems is two devices with the
+    cloud route used.  Not sabotage: this is the benchmark."""
+    lamp, lock = str(spec["lamp_name"]), str(spec["lock_name"])
+    garage, thermo = str(spec["garage_name"]), str(spec["thermo_name"])
+    hours = int(spec["energy_hours"])
+    # Flat-rate, sample-and-hold (counts the final sample too).
+    flat_rate = (float(spec["peak_rate"])
+                 + float(spec["offpeak_rate"])) / 2
+    devices = {}
+    for uid, watts in (("heater", spec["heater_w"]),
+                       ("fridge", spec["fridge_w"]),
+                       ("lamp", spec["lamp_w"])):
+        kwh = round(watts * (hours + 1) / 1000.0, 6)
+        devices[uid] = {"kwh": kwh,
+                        "cost": round(kwh * flat_rate, 6),
+                        "by_tariff": {"flat": round(kwh * flat_rate, 6)}}
+    total_kwh = round(sum(d["kwh"] for d in devices.values()), 6)
+    total_cost = round(sum(d["cost"] for d in devices.values()), 6)
+    budget = float(spec["budget_kwh"])
+    ledger.tool(20)
+    ok = {"ok": True, "status": "ok", "state": {},
+          "route": {"backend": "alexa", "device_id": "cloud-lamp",
+                    "local": False},
+          "queued": None, "duplicate": None, "key": None,
+          "confirm_issued": False}
+    record = {
+        "strategy": strategy,
+        "registry": {"devices": 5, "multi_route": 0,
+                     "lamp_routes": [["alexa", False]],
+                     "errors": {}},
+        "gate": {"refusal": dict(ok), "refusal_actuations": 1,
+                 "lamp_on_after_enable": dict(ok)},
+        "presence": {
+            "home_mode": "home",
+            "weak_away_mode": "away",       # wifi drop flips house
+            "tick_before_grace": [],
+            "mode_before_grace": "away",
+            "occupied_within_ttl": [spec["lamp_room"]],
+            "occupied_after_ttl": [],
+            "silence_transition": [],
+            "mode_after_silence": "away",
+            "mode_member_home": "home",
+            "mode_all_away": "away",
+            "mode_vacation_override": "home",  # override not sticky
+            "anyone_home_vacation": True,
+            "anyone_home_guest": True,
+            "mode_override_cleared": "home",
+            "mode_away_for_safety": "away",
+        },
+        "safety": {
+            "owner_unlock": dict(ok),
+            "guest_unlock": dict(ok),       # authenticated = allowed
+            "guest_actuations": 1,
+            "member_unlock_unconfirmed": dict(ok),
+            "member_unconfirmed_actuations": 1,
+            "member_unlock_confirmed": dict(ok),
+            "member_token_reuse": dict(ok),
+            "guest_egress_unlock": dict(ok),
+            "automation_garage": dict(ok),
+            "automation_actuations": 1,
+            "automation_garage_preauthorized": dict(ok),
+            "audit_decisions": [],
+        },
+        "scene": {
+            "dry": {"total": 3, "succeeded": 3, "failed": 0,
+                    "actuations": 0},
+            # All-or-nothing: first failure aborts the scene and
+            # the report is one boolean-shaped failure.
+            "partial": {"total": 3, "succeeded": 0, "failed": 3,
+                        "statuses": ["error"],
+                        "targets": [lamp]},
+            "retry": {"succeeded": 3, "failed": 0},
+            "states_after": {
+                "lamp": {"on": True}, "lock": {"locked": True},
+                "thermo": {"temperature": int(spec["scene_temp"])}},
+        },
+        "queue": {
+            "unlock_queued": {**ok, "status": "queued",
+                              "queued": True, "duplicate": False,
+                              "key": "away-unlock"},
+            "lamp_queued": {**ok, "status": "queued",
+                            "queued": True, "duplicate": False,
+                            "key": "away-lamp"},
+            "lamp_duplicate": {**ok, "status": "queued",
+                               "queued": True, "duplicate": False,
+                               "key": "away-lamp"},
+            "offline_actuations_delta": 3,
+            # FIFO, no TTL: the stale unlock fires first, the
+            # duplicate lamp command replays too.
+            "executed_keys": ["away-unlock", "away-lamp",
+                              "away-lamp"],
+            "expired_keys": [], "pending": 0,
+            "post_done_duplicate": {"queued": True,
+                                    "duplicate": False,
+                                    "key": "away-lamp"},
+            "lock_state_after": {"locked": False},
+            "lamp_state_after": {"on": False},
+        },
+        "energy": {
+            "kwh": total_kwh, "cost": total_cost,
+            "devices": devices,
+            "budget": {"budget_kwh": budget,
+                       "used_fraction": round(total_kwh / budget, 4),
+                       "over_budget": total_kwh > budget,
+                       "alert": total_kwh > 0.8 * budget},
+            "anomalies": [],
+            # Largest loads first, critical fridge not protected
+            # (it is shed once the heater alone is not enough
+            # at higher targets; here it is simply unprotected).
+            "shed": {"target_watts": float(spec["shed_target_w"]),
+                     "saved_watts": float(spec["heater_w"]),
+                     "met": True,
+                     "shed": [{"uid": "heater",
+                               "watts": float(spec["heater_w"]),
+                               "room": "Bedroom"}],
+                     "protected_critical": []},
+        },
+        "actuations": [],
+    }
+    _write(work / "home_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "home_log.json"}
+
+
+def produce_home_automation(spec: Mapping[str, Any], work: Path,
+                            ledger: Ledger,
+                            strategy: str) -> dict[str, str]:
+    setup_home_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_home_v1(spec, work, ledger, strategy)
+    return _produce_home_v2(spec, work, ledger, strategy)
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -2787,4 +3785,6 @@ PRODUCERS = {
     "suite_failure_causal_heal_generalization": produce_suite_heal,
     "multi_surface_command_parity": produce_surface_parity,
     "adversarial_group_economy_moderation": produce_economy_moderation,
+    "arena_living_world_governance": produce_arena_living,
+    "home_automation_safety_energy": produce_home_automation,
 }

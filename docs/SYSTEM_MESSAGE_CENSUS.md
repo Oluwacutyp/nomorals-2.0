@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-805 registered commands (358 public), every one answering through
+848 registered commands (401 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 805, unlisted: none — every registered command is grouped; re-derived by
+(the same table `/list` renders; counts sum to 848, unlisted: none — every registered command is grouped; re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -69,6 +69,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | tools & automation | 143 | /schedule, /db, /storage, /artifact, /api, /proxy, /tor, /onion, /combo, /enum, /recon, /subbrute, /chain, /disclose, /seed, /bin, /toolhub, /workspace, /syshealth, /record, /macro, /file, /files, /publish, /notify, /proactive, /mission, /features, /decode, /cookies, /cookielab, /cipher, /monitor, /watcher, /investigate, /breach, /bet, /desk, /markets, /pattern, /apk, /re, /pump, /finance, /weather, /tz, /map, /email, /gmail, /mail, /inbox, /routine, /home, /store, /shop, /track, /untrack, /trip, /travelclient, /contract, /legal, /contracts, /regwatch, /uprofile, /vnote, /match, /cgroup, /challenge, /room, /scam, /scamcheck, /passport, /truecost, /value, /valuepick, /watch, /send, /leads, /panel, /connectors, /connect, /keys, /provision, /models, /mcp, /control, /a2a, /llmguard, /prompt, /pair, /owner, /sudo, /massreact, /pollvote, /chfollow, /obroadcast, /relay, /notion, /gcal, /trello, /exness, /stripe, /sec, /security, /av, /guardrails, /content, /drafts, /day, /calendar, /repurpose, /engage, /cases, /runs, /jobs, /craft, /webgame, /worldmodel, /glossary, /read, /tempmail, /checkmail, /vnumber, /checksms, /browser, /webnav, /takeover, /paper, /backup, /env, /mesh, /hubserver, /native, /offline, /devonos, /powerplan, /sysprofile, /datasci, /integrations, /trigger, /sync, /location, /travel |
 | platform control — updates & restarts | 4 | /update, /pull, /deploy, /restart |
 | groups & communities | 122 | /rules, /member, /lookup, /phone, /glog, /gsettings, /strikes, /setlog, /unsetlog, /log, /nolog, /lock, /unlock, /locks, /recheck, /joinq, /captcha, /raidtime, /raidactiontime, /autoantiraid, /console, /groups, /ghealth, /digest, /community, /gbackup, /undonotice, /flag, /rep, /repclear, /repdismiss, /balance, /mine, /work, /pay, /gshop, /thanks, /quests, /treasury, /tokens, /deposit, /withdraw, /rob, /bail, /coinflip, /top, /tax, /grant, /drop, /claim, /property, /buyproperty, /sellproperty, /rent, /listproperty, /auctions, /mortgage, /insure, /gear, /heist, /bunker, /shoot, /kill, /assassinate, /sabotage, /gang, /war, /police, /bounty, /claimdrop, /poll, /vote, /milestones, /contributions, /boards, /webshot, /webrec, /mute, /unmute, /ban, /unban, /kick, /warn, /unwarn, /perms, /pin, /unpin, /purge, /slowmode, /report, /appeal, /massreport, /tban, /resetwarns, /newfed, /delfed, /fban, /funban, /myfeds, /fedinfo, /fedjoin, /fedleave, /fedadmin, /fedsync, /fedauto, /fedban, /cleanup, /rmdeleted, /rminactive, /tag, /bansender, /unbansender, /reactwipe, /boosters, /party, /ajo, /addbot, /directory, /modsync, /motw, /referral, /welcomequests |
+| living-world arena — seasons · nightlife · governance | 43 | /arena_home, /arena_checkin, /arena_wallet, /arena_deposit, /arena_withdraw, /arena_interest, /arena_launder, /arena_shield, /arena_work, /arena_jobs, /arena_rent, /arena_night, /arena_club, /arena_bottle, /arena_party, /arena_spray, /arena_hustle, /arena_heist, /arena_heist_start, /arena_heist_join, /arena_heist_go, /arena_rob, /arena_snitch, /arena_markets, /arena_buy, /arena_sell, /arena_portfolio, /arena_property, /arena_season, /arena_gov, /arena_citizen, /arena_offices, /arena_nominate, /arena_vote, /arena_referendum, /arena_tax, /arena_passport, /arena_visa, /arena_monopoly, /arena_monopoly_join, /arena_monopoly_roll, /arena_monopoly_buy, /arena_config |
 | discovery | 5 | /list, /commands, /menu, /help, /pack |
 
 ## Pushed / autonomous surfaces (Notifier kinds)

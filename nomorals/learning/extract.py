@@ -146,7 +146,15 @@ def _extract_from_text(text: str, src: Source, add: Any) -> None:
         # never extracted as their own candidates).
         sm = _STEP_RE.match(stripped) or _BULLET_RE.match(stripped)
         if sm:
-            _add(sm.group(1), sm.group(1))
+            # Wave 28: a step's meaning lives in its section — carry
+            # the heading as description context. Bare steps ("Look
+            # for the Messages label…") lost the site/flow they
+            # belong to, so downstream implement hooks could not map
+            # them and honestly refused techniques the source fully
+            # states. The name stays the step itself.
+            desc = (f"{current_heading}\n{sm.group(1)}"
+                    if current_heading else sm.group(1))
+            _add(sm.group(1), desc)
     _flush()
     # A page with no headings at all still yields its steps and
     # bullets via the step/bullet branch above.

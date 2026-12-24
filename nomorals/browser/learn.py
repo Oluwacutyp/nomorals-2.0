@@ -1152,9 +1152,16 @@ def verify_webnav_skill(skill: dict[str, Any]) -> dict[str, Any]:
 def implement_webnav_technique(technique: dict[str, Any]
                                ) -> dict[str, Any]:
     technique = technique or {}
+    # Wave 28: source titles are context too — a step extracted from
+    # "Threads DM send" belongs to that flow even when the step text
+    # alone never names the site.
+    _src_titles = " ".join(
+        str(s.get("title") or "") for s in
+        (technique.get("sources") or []) if isinstance(s, dict))
     text = " ".join([
         str(technique.get("name") or ""),
         str(technique.get("description") or ""),
+        _src_titles,
     ]).lower()
     # Word matching for the short disambiguators: substring
     # matching lies here ("threads" contains "read").

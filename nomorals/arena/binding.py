@@ -1,0 +1,716 @@
+"""Boot-path binding: the living-world arena on the real surfaces.
+
+Wave 28 (builder A).  Wave 27 built everything arena-side and
+named the two integrator bindings left: (1) bind the
+``__arena_tick__`` scheduler tool to ``run_tick_batch`` over the
+known tenants with persisted fairness + ledger-delivered notify,
+and call ``ensure_arena_tick_jobs`` at boot; (2) route the 43
+catalog primaries through control/WA/parity dispatching
+``commands.dispatch`` with tenant/member/role/message-id, menu
+replies included, reply + notify exactly once, existing
+``/arena`` PvP/content verbs preserved.  This module IS those
+bindings, arena-owned so the partner-runtime builder needs
+exactly two call sites (see docs/WAVE28_ARENA.md):
+
+* boot: ``ensure_arena_tick_jobs_at_boot(context)`` beside the
+  other ``ensure_*_jobs(self._scheduler)`` calls;
+* dispatch: ``handle_arena_command(kind, tail, ctx)`` for the
+  43 primaries + ``/arena <living-verb>``, returning ``None``
+  for preserved PvP/content verbs so the existing handler runs
+  untouched, plus ``handle_arena_menu_text(text, ctx)`` for
+  button payloads / bare-number menu replies.
+
+The scheduler tool itself is registered in
+``nomorals/tools/autonomy.py`` (the scheduler dispatch table,
+beside ``__economy_claim_tick__``) and calls
+:func:`run_arena_tick_tool` here.
+
+Laws:
+
+* **Multi-tenant, public-first.** Tenant = the room
+  (``platform:chat_id``) or the sender's DM workspace; member =
+  the platform sender id (canonicalised by the engine); role =
+  the caller's role IN THAT ROOM (group owner/admin/moderator/
+  member).  The system owner is not a tenant principal: owner
+  identity alone never grants arena config in someone else's
+  group (engine law, preserved here).
+* **Exactly once, end to end.** The platform message id becomes
+  the dispatch op_id (scoped tenant+member+command): a
+  redelivered/cross-surface copy replays the engine receipt,
+  returns ``duplicate=True`` with an EMPTY reply and NO notify —
+  the first surface already answered.  Notify intents deliver
+  through the shared notification ledger with tenant-scoped
+  claims (wave-28 engine fix); a duplicate firing suppresses
+  in the ledger, never re-sends.
+* **Preserved verbs.** ``/arena challenge|raid|accept`` (PvP)
+  and the content-arena verbs (``status|run|topics|stream|
+  export|approve|deny|promote|ship|apply|reject|scores|sample|
+  schedule|topic|builds|stats|interval``) are NOT living-world
+  verbs: classification returns ``None`` and the existing
+  handler owns them, byte for byte.  Living verbs are exactly
+  the 43 catalog verbs (plus ``menu``/``clock`` read aliases
+  wave 26 declared); no verb is claimed by both.
+* **Fair tick.** Known tenants come from the arena's own state
+  directory (tenant-stamped files, stem-decode fallback);
+  fairness state persists beside arena state (atomic write,
+  cross-process lock) so the starvation bound survives
+  restarts; one tenant's failure never blocks the batch; the
+  tick is background-only — interactive commands never queue
+  behind it (separate lanes, engine file lock per tenant).
+* **Honest delivery.** Group intents go to the tenant room;
+  member intents go to that member's DM on the tenant's
+  platform, never leaked into the room.  An underivable
+  destination is a named failure in the ledger (failover/retry
+  stays possible), never a silent drop and never a group leak.
+  No gateway/ledger resolved = intents returned as
+  ``notify_pending`` for the caller, labelled, not faked sent.
+
+Fake transports only in tests; no network in this module.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from .commands import (catalog_entries, dispatch,
+                       dispatch_menu_reply, resolve_command)
+from .engine import Arena
+from .scheduling import (ARENA_TICK_TOOL, DEFAULT_INTERVAL_S,
+                         ensure_arena_tick_jobs, run_tick_batch)
+
+__all__ = [
+    "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
+    "ArenaCommandContext", "ArenaResult",
+    "classify_arena_verb", "is_arena_kind",
+    "handle_arena_command", "handle_arena_menu_text",
+    "resolve_arena", "deliver_arena_notifications",
+    "notify_destination",
+    "load_fairness", "save_fairness", "fairness_path",
+    "run_arena_tick_tool", "ensure_arena_tick_jobs_at_boot",
+    "DEFAULT_TICK_BUDGET",
+]
+
+#: The 43 catalog primaries, in catalog order.  Pinned against
+#: ``commands.catalog_entries()`` at import: a new intent that
+#: is not routed here (or a routed kind with no intent) fails
+#: loudly at boot, not silently in a group.
+ARENA_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in catalog_entries())
+ARENA_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in catalog_entries())
+assert len(ARENA_KINDS) == 43, ARENA_KINDS
+
+#: ``/arena <verb>`` forms the living world owns beyond the 43
+#: verbs: wave 26 declared ``menu``/``clock`` in the catalog
+#: section; ``home`` is the menu verb proper.
+_EXTRA_LIVING_VERBS = {"menu": "arena_home",
+                       "clock": "arena_clock"}
+
+#: Verbs owned by the pre-existing ``/arena`` handlers — PvP
+#: (runtime_games._control_arena) and the content/self-
+#: improvement arena.  Classification returns None for these;
+#: the existing handler runs untouched.
+PRESERVED_ARENA_VERBS: frozenset[str] = frozenset({
+    # PvP / raid boss
+    "challenge", "raid", "accept",
+    # content / self-improvement arena
+    "status", "run", "topics", "stream", "export", "approve",
+    "deny", "promote", "ship", "apply", "reject", "scores",
+    "sample", "schedule", "topic", "builds", "stats",
+    "interval",
+})
+assert not (set(ARENA_VERBS) & PRESERVED_ARENA_VERBS), \
+    "living verb collides with a preserved /arena verb"
+
+#: Tenants served per heartbeat firing by default.  Bounded so a
+#: fleet of groups can never monopolise the background lane;
+#: fairness rotation serves everyone within ceil(N/budget)
+#: firings (15m heartbeat).  ``NM_ARENA_TICK_BUDGET=0`` = all.
+DEFAULT_TICK_BUDGET = 128
+
+
+def is_arena_kind(kind: str) -> bool:
+    return str(kind or "").strip().lower() in ARENA_KINDS
+
+
+def classify_arena_verb(verb: str) -> str | None:
+    """``/arena <verb>`` -> living-world primary kind, or None
+    when the verb belongs to the preserved PvP/content handler
+    (or to nobody — the existing handler's unknown-verb path,
+    a topic run, stays exactly as it was)."""
+    token = str(verb or "").strip().lower().split("@")[0]
+    if not token or token in PRESERVED_ARENA_VERBS:
+        return None
+    if token in _EXTRA_LIVING_VERBS:
+        return _EXTRA_LIVING_VERBS[token]
+    entry = resolve_command(token)
+    if entry is not None and entry["verb"] == token:
+        return entry["name"]
+    return None
+
+
+# ── command context / result ────────────────────────────────────
+
+@dataclass(frozen=True)
+class ArenaCommandContext:
+    """Who is asking, where — built by the dispatcher from the
+    inbound message (same shape discipline as wave26's
+    CommandContext).  Everything tenant/authority-shaped
+    derives from this; handlers never guess an identity."""
+
+    platform: str = "whatsapp"
+    chat_id: str = ""
+    chat_key: str = ""          # platform:chat_id, when known
+    chat_kind: str = "dm"       # dm | group | channel
+    sender_id: str = ""
+    sender_name: str = ""
+    is_owner: bool = False      # system owner (NOT a tenant role)
+    is_group_owner: bool = False
+    is_group_admin: bool = False
+    is_moderator: bool = False
+    tenant_id: str = ""         # explicit override wins
+    message_id: str = ""        # platform message id (op_id)
+    surface: str = ""           # parity surface id, when known
+
+    @property
+    def tenant(self) -> str:
+        if self.tenant_id:
+            return self.tenant_id
+        if self.chat_key:
+            return self.chat_key
+        platform = (self.platform or "chat").strip().lower()
+        if self.chat_kind in ("group", "channel") and self.chat_id:
+            return f"{platform}:{self.chat_id}"
+        return f"{platform}:user:{self.sender_id or self.chat_id}"
+
+    @property
+    def member(self) -> str:
+        return str(self.sender_id or "").strip()
+
+    @property
+    def role(self) -> str:
+        """The caller's role IN THIS TENANT.  System-owner
+        identity deliberately does not appear: in a stranger's
+        group the owner is a member unless the room made them
+        admin (tenant sovereignty).  In their own DM workspace
+        the sender owns the tenant."""
+        if self.is_group_owner:
+            return "group_owner"
+        if self.is_group_admin:
+            return "group_admin"
+        if self.is_moderator:
+            return "moderator"
+        if self.chat_kind not in ("group", "channel"):
+            return "group_owner"
+        return "member"
+
+
+@dataclass
+class ArenaResult:
+    """One dispatched arena command, ready for the surface.
+
+    ``reply`` is the text to send (empty ONLY when
+    ``duplicate`` — another surface already answered this
+    message id).  ``menu`` carries the platform render spec
+    (WhatsApp buttons/list or Telegram keyboard) when the
+    command opened a menu; the numbered text is always in
+    ``reply`` so a button-less route loses nothing.
+    ``notify_delivered`` / ``notify_pending`` account for every
+    notify intent: delivered through the ledger, suppressed as
+    duplicate, failed with a reason, or pending for the caller
+    when no transport resolved — never silently dropped."""
+
+    ok: bool
+    command: str | None
+    reply: str
+    tenant: str
+    member: str
+    role: str
+    duplicate: bool = False
+    result: dict[str, Any] = field(default_factory=dict)
+    menu: dict[str, Any] | None = None
+    wa_route: dict[str, Any] | None = None
+    notify_delivered: list[dict[str, Any]] = field(
+        default_factory=list)
+    notify_pending: list[dict[str, Any]] = field(
+        default_factory=list)
+
+
+# ── arena / ledger / transport resolution ───────────────────────
+
+_ARENA_CACHE: dict[tuple[str, str], Arena] = {}
+_ARENA_CACHE_LOCK = threading.Lock()
+
+
+def resolve_arena(context: Any = None, *,
+                  arena: Arena | None = None) -> Arena:
+    """The living-world Arena for this process/context.
+
+    Explicit ``arena=`` (tests) > ``context.extras[
+    "living_arena"]`` (integrator-bound; NOT ``extras["arena"]``
+    — that name belongs to the content arena) > env
+    ``NM_ARENA_DATA_DIR``/``NM_ARENA_ECONOMY_DIR`` > the engine
+    defaults (the same store wave 26's ``/arena`` branch used).
+    Cached per store so every surface shares one lock domain."""
+    if arena is not None:
+        return arena
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict) \
+            and extras.get("living_arena") is not None:
+        return extras["living_arena"]
+    data_dir = os.environ.get("NM_ARENA_DATA_DIR") or ""
+    economy_dir = os.environ.get("NM_ARENA_ECONOMY_DIR") or ""
+    key = (data_dir, economy_dir)
+    with _ARENA_CACHE_LOCK:
+        cached = _ARENA_CACHE.get(key)
+        if cached is None:
+            cached = Arena(
+                data_dir=data_dir or None,
+                economy_dir=economy_dir or None)
+            _ARENA_CACHE[key] = cached
+        return cached
+
+
+def _resolve_ledger(context: Any, explicit: Any = None) -> Any:
+    if explicit is not None:
+        return explicit
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict) \
+            and extras.get("notification_ledger") is not None:
+        return extras["notification_ledger"]
+    db = getattr(context, "db", None)
+    if db is not None:
+        from ..social.chat.notification_ledger import (
+            notification_ledger_for)
+        return notification_ledger_for(db)
+    return None
+
+
+def _resolve_gateway(context: Any, explicit: Any = None) -> Any:
+    if explicit is not None:
+        return explicit
+    gateway = getattr(context, "gateway", None)
+    if gateway is not None:
+        return gateway
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict):
+        return extras.get("gateway")
+    return None
+
+
+def notify_destination(tenant: str, member: str
+                       ) -> tuple[str, str] | None:
+    """(platform, chat_key) a notify intent goes to, or None
+    when it cannot be derived honestly.
+
+    ``member == "group"`` -> the tenant room itself.  A real
+    member -> their DM on the tenant's platform (WhatsApp
+    digits/LID, Telegram numeric id).  Anything else returns
+    None: the caller records a named delivery failure instead
+    of leaking personal text into the room or guessing."""
+    platform, _, chat = str(tenant or "").partition(":")
+    platform = platform.strip().lower()
+    member = str(member or "").strip()
+    if not platform or not chat:
+        return None
+    if member in ("", "group"):
+        return platform, f"{platform}:{chat}"
+    if platform == "whatsapp":
+        if member.startswith("lid:"):
+            digits = member[4:]
+            return ("whatsapp", f"whatsapp:{digits}@lid") \
+                if digits.isdigit() else None
+        digits = "".join(c for c in member if c.isdigit())
+        if digits and len(digits) >= 7:
+            return "whatsapp", f"whatsapp:{digits}@s.whatsapp.net"
+        return None
+    if platform.startswith("telegram"):
+        if member.lstrip("-").isdigit():
+            return platform, f"{platform}:{member}"
+        return None
+    # other platforms: the member id IS the DM chat id shape
+    # (discord user id, local name); the gateway refuses
+    # honestly if the route cannot serve it
+    return platform, f"{platform}:{member}"
+
+
+def deliver_arena_notifications(
+        intents: Iterable[dict[str, Any]], *,
+        context: Any = None, ledger: Any = None,
+        gateway: Any = None, transport: Callable | None = None,
+        surface: str = "arena",
+        now: float | None = None) -> dict[str, Any]:
+    """Deliver notify intents exactly once through the shared
+    ledger.  ``transport(tenant, member, text, intent)`` is the
+    fake/real seam; without one, the resolved gateway sends
+    (system-notification stamped, so the gateway's own outbound
+    guard composes).  No ledger or no transport = intents come
+    back ``pending`` — labelled, never faked delivered."""
+    rows = [dict(i) for i in (intents or [])]
+    if not rows:
+        return {"delivered": [], "pending": []}
+    ledger = _resolve_ledger(context, ledger)
+    if transport is None:
+        gw = _resolve_gateway(context, gateway)
+        if gw is not None:
+            def transport(tenant, member, text, intent, _gw=gw):
+                dest = notify_destination(tenant, member)
+                if dest is None:
+                    raise ValueError(
+                        f"no derivable destination for member "
+                        f"{member!r} in tenant {tenant!r}")
+                platform, chat_key = dest
+                result = _gw.send(
+                    platform, chat_key, text,
+                    system_notification=True,
+                    notification_event_id=str(
+                        intent.get("event_key") or ""),
+                    notification_class="arena")
+                if result is not None and \
+                        getattr(result, "ok", True) is False:
+                    raise RuntimeError(
+                        str(getattr(result, "error", "")
+                            or "gateway send failed"))
+                return str(getattr(result, "message_id", "")
+                           or "")
+    if ledger is None or transport is None:
+        return {"delivered": [], "pending": rows,
+                "reason": "no_ledger" if ledger is None
+                else "no_transport"}
+
+    def _transport(person: str, text: str,
+                   intent: dict[str, Any]) -> str:
+        return str(transport(
+            str(intent.get("tenant") or ""),
+            str(intent.get("member") or "group"),
+            text, intent) or "")
+
+    delivered = Arena.deliver_notifications(
+        rows, ledger, _transport, surface=surface, now=now)
+    return {"delivered": delivered, "pending": []}
+
+
+# ── command dispatch ────────────────────────────────────────────
+
+def _op_id(ctx: ArenaCommandContext, command: str) -> str:
+    """Scoped exactly-once op_id from the platform message id.
+    No message id = no op_id: a legitimately repeated command
+    is never false-deduped."""
+    if not ctx.message_id:
+        return ""
+    material = (f"{ctx.tenant}|{ctx.member}|{command}|"
+                f"{ctx.message_id}")
+    digest = hashlib.sha256(material.encode()).hexdigest()[:24]
+    return f"arena-cmd:{digest}"
+
+
+def _menu_render(out: dict[str, Any], ctx: ArenaCommandContext
+                 ) -> tuple[dict[str, Any] | None,
+                            dict[str, Any] | None]:
+    """(menu spec, WA route pick) for a menu-opening result."""
+    result = out.get("result") or {}
+    platform = (ctx.platform or "").strip().lower()
+    if platform == "whatsapp" and result.get("whatsapp"):
+        route = None
+        try:
+            from ..social.chat.wa_routes import arena_wa_route
+            route = arena_wa_route(
+                out.get("command") or "arena_home",
+                chat_kind=ctx.chat_kind)
+        except Exception:  # noqa: BLE001 - render never sinks
+            route = None
+        return dict(result["whatsapp"]), route
+    if platform.startswith("telegram") \
+            and result.get("telegram"):
+        return dict(result["telegram"]), None
+    return None, None
+
+
+def _finish(out: dict[str, Any], ctx: ArenaCommandContext, *,
+            context: Any, ledger: Any, gateway: Any,
+            transport: Callable | None,
+            now: float | None) -> ArenaResult:
+    result = out.get("result") or {}
+    duplicate = bool(result.get("duplicate")
+                     or out.get("duplicate"))
+    menu, wa_route = (None, None) if duplicate else \
+        _menu_render(out, ctx)
+    notify = [] if duplicate else [
+        {**intent, "tenant": ctx.tenant}
+        for intent in (out.get("notify") or [])]
+    delivery = deliver_arena_notifications(
+        notify, context=context, ledger=ledger,
+        gateway=gateway, transport=transport,
+        surface=ctx.surface or "arena", now=now)
+    return ArenaResult(
+        ok=bool(out.get("ok")), command=out.get("command"),
+        # exactly-once reply: a duplicate message id was
+        # already answered by the first surface — stand down
+        reply="" if duplicate else str(out.get("reply") or ""),
+        tenant=ctx.tenant, member=ctx.member, role=ctx.role,
+        duplicate=duplicate, result=result, menu=menu,
+        wa_route=wa_route,
+        notify_delivered=delivery["delivered"],
+        notify_pending=delivery["pending"])
+
+
+def handle_arena_command(
+        kind: str, tail: str, ctx: ArenaCommandContext, *,
+        context: Any = None, arena: Arena | None = None,
+        ledger: Any = None, gateway: Any = None,
+        transport: Callable | None = None,
+        now: float | None = None,
+        rng: Any = None) -> ArenaResult | None:
+    """Dispatch one arena command.  ``None`` = not ours.
+
+    Accepts the 43 primaries (``arena_checkin`` …) and the
+    ``arena`` kind with a living verb tail (``/arena checkin``,
+    ``/arena menu``).  ``/arena`` with a preserved PvP/content
+    verb — or an unknown verb, which the content handler treats
+    as a topic — returns None so the existing handler runs
+    untouched.  Everything else dispatches through
+    ``commands.dispatch`` with tenant/member/role/message-id."""
+    token = str(kind or "").strip().lower().lstrip("/")
+    token = token.split("@")[0]
+    args: list[str] = []
+    if token == "arena":
+        parts = str(tail or "").strip().split()
+        if not parts:
+            # bare /arena is the content arena's status page —
+            # preserved, not claimed by the living world
+            return None
+        else:
+            command = classify_arena_verb(parts[0])
+            if command is None:
+                return None
+            args = parts[1:]
+    elif token in ARENA_KINDS:
+        command = token
+        args = str(tail or "").strip().split()
+    else:
+        return None
+    if not ctx.member:
+        return ArenaResult(
+            ok=False, command=command,
+            reply="arena needs a sender — run it from your "
+                  "account in the chat.",
+            tenant=ctx.tenant, member="", role=ctx.role)
+    engine = resolve_arena(context, arena=arena)
+    if command == "arena_clock":
+        clock = engine.clock(ctx.tenant, now=now)
+        return ArenaResult(
+            ok=bool(clock.get("ok")), command=command,
+            reply=(f"🕰 {clock.get('world', 'arena')} — "
+                   f"{clock.get('weekday', '')} "
+                   f"{clock.get('local_time', '')} "
+                   f"{clock.get('timezone', '')} · "
+                   f"{'/'.join(clock.get('phases') or []) or 'closed'}"),
+            tenant=ctx.tenant, member=ctx.member, role=ctx.role,
+            result=clock)
+    out = dispatch(engine, ctx.tenant, ctx.member, command,
+                   args, role=ctx.role, now=now,
+                   op_id=_op_id(ctx, command), rng=rng)
+    return _finish(out, ctx, context=context, ledger=ledger,
+                   gateway=gateway, transport=transport, now=now)
+
+
+def handle_arena_menu_text(
+        text: str, ctx: ArenaCommandContext, *,
+        context: Any = None, arena: Arena | None = None,
+        ledger: Any = None, gateway: Any = None,
+        transport: Callable | None = None,
+        now: float | None = None,
+        rng: Any = None) -> ArenaResult | None:
+    """Button payload / bare number / label menu reply.
+    ``None`` = not an arena menu reply (no live session, or the
+    text does not resolve against it) — ordinary chat and other
+    systems' picks are never eaten.  A claimed reply dispatches
+    the leaf command for real, exactly once per message id."""
+    raw = str(text or "").strip()
+    if not raw or not ctx.member:
+        return None
+    engine = resolve_arena(context, arena=arena)
+    session = engine.menu_session(ctx.tenant, ctx.member,
+                                  now=now)
+    if not session.get("live"):
+        return None
+    from .menus import build_menu, parse_reply
+    menu = build_menu(str(session.get("menu") or "home"))
+    if parse_reply(raw, menu) is None:
+        return None
+    out = dispatch_menu_reply(
+        engine, ctx.tenant, ctx.member, raw, role=ctx.role,
+        now=now, op_id=_op_id(ctx, "menu_reply"), rng=rng)
+    return _finish(out, ctx, context=context, ledger=ledger,
+                   gateway=gateway, transport=transport, now=now)
+
+
+# ── tick: fairness persistence + tool body + boot ───────────────
+
+def fairness_path(arena: Arena) -> Path:
+    return Path(arena.data_dir) / "_tick_fairness.json"
+
+
+_FAIRNESS_LOCK = threading.Lock()
+
+
+def load_fairness(arena: Arena) -> dict[str, Any]:
+    """Persisted fairness state; corrupt/missing = fresh (the
+    starvation bound restarts from never-served, it does not
+    wedge the tick)."""
+    try:
+        data = json.loads(
+            fairness_path(arena).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"served_at": {}}
+    served = data.get("served_at") if isinstance(data, dict) \
+        else None
+    if not isinstance(served, dict):
+        return {"served_at": {}}
+    return {"served_at": {
+        str(k): float(v) for k, v in served.items()
+        if isinstance(v, (int, float))}}
+
+
+def save_fairness(arena: Arena, fairness: dict[str, Any]) -> None:
+    """Atomic, cross-process-locked fairness persistence beside
+    arena state (same store, same backup unit)."""
+    path = fairness_path(arena)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _FAIRNESS_LOCK:
+        lock_path = path.with_suffix(".lock")
+        with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+            try:
+                import fcntl
+                fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            except Exception:  # noqa: BLE001 - Windows/no fcntl
+                fcntl = None  # type: ignore[assignment]
+            try:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(fairness),
+                               encoding="utf-8")
+                os.replace(tmp, path)
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_fh, fcntl.LOCK_UN)
+
+
+def _tick_budget(explicit: int | None) -> int | None:
+    if explicit is not None:
+        return None if explicit <= 0 else int(explicit)
+    raw = (os.environ.get("NM_ARENA_TICK_BUDGET") or "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            return None if value <= 0 else value
+        except ValueError:
+            pass
+    return DEFAULT_TICK_BUDGET
+
+
+def run_arena_tick_tool(
+        context: Any = None, *, action: str = "tick",
+        tenant: str = "", budget: int | None = None,
+        now: float | None = None, arena: Arena | None = None,
+        ledger: Any = None, gateway: Any = None,
+        transport: Callable | None = None,
+        generator: Callable | None = None,
+        living_generator: Callable | None = None,
+        ensure_jobs: bool = True) -> dict[str, Any]:
+    """The ``__arena_tick__`` scheduler tool body.
+
+    Enumerates known tenants from arena state, runs one fair
+    ``run_tick_batch`` (heartbeat/backstop/per-tenant action all
+    ride the same slot ledger, so overlapping firings advance
+    each world once), persists fairness, delivers notify
+    through the ledger, and self-heals job registration when a
+    scheduler is resolvable (a firing proves the heartbeat
+    exists; ensuring also installs the backstop).  Never raises:
+    a scheduler job that throws is a job that stops being
+    trusted — failures come back as named fields."""
+    moment = float(now if now is not None else time.time())
+    try:
+        engine = resolve_arena(context, arena=arena)
+        known = engine.known_tenants()
+        tenants = [tenant] if tenant else known["tenants"]
+        fairness = load_fairness(engine)
+        batch = run_tick_batch(
+            engine, tenants, now=moment,
+            budget=_tick_budget(budget), fairness=fairness,
+            interval_s=DEFAULT_INTERVAL_S,
+            generator=generator,
+            living_generator=living_generator,
+            source=str(action or "tick"))
+        save_fairness(engine, batch["fairness"])
+        delivery = deliver_arena_notifications(
+            batch["notify"], context=context, ledger=ledger,
+            gateway=gateway, transport=transport,
+            surface="arena-tick", now=moment)
+        jobs = None
+        if ensure_jobs:
+            scheduler = _resolve_scheduler(context)
+            if scheduler is not None:
+                jobs = ensure_arena_tick_jobs(scheduler)
+        return {
+            "ok": bool(batch["ok"]), "tool": ARENA_TICK_TOOL,
+            "action": str(action or "tick"), "at": moment,
+            "slot": batch["slot"],
+            "tenants_known": len(known["tenants"]),
+            "tenants_skipped": known["skipped"],
+            "served": batch["served"],
+            "deferred": batch["deferred"],
+            "results": batch["results"],
+            "errors": batch["errors"],
+            "starvation_bound_passes":
+                batch["starvation_bound_passes"],
+            "notify_delivered": delivery["delivered"],
+            "notify_pending": delivery["pending"],
+            "jobs": jobs,
+        }
+    except Exception as exc:  # noqa: BLE001 - job never throws
+        return {"ok": False, "tool": ARENA_TICK_TOOL,
+                "action": str(action or "tick"), "at": moment,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
+def _resolve_scheduler(context: Any) -> Any:
+    if context is None:
+        return None
+    scheduler = getattr(context, "scheduler", None)
+    if scheduler is not None and hasattr(scheduler, "list_jobs"):
+        return scheduler
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict):
+        return extras.get("scheduler")
+    # a bare scheduler passed as the context (boot call sites
+    # that hold self._scheduler, not the context)
+    if hasattr(context, "list_jobs"):
+        return context
+    return None
+
+
+def ensure_arena_tick_jobs_at_boot(
+        context_or_scheduler: Any, *,
+        dry_run_first: bool = True) -> dict[str, Any]:
+    """Boot registration: dry-run validate, then idempotent
+    ensure (owner disable/edits and run history survive).
+    Call beside the other ``ensure_*_jobs`` boot calls with
+    either the context or the scheduler itself.  No scheduler
+    resolved = named ``ok: False``, never a boot crash."""
+    scheduler = _resolve_scheduler(context_or_scheduler)
+    if scheduler is None:
+        return {"ok": False, "reason": "no_scheduler",
+                "tool": ARENA_TICK_TOOL}
+    try:
+        if dry_run_first:
+            ensure_arena_tick_jobs(None, dry_run=True)
+        return ensure_arena_tick_jobs(scheduler)
+    except Exception as exc:  # noqa: BLE001 - boot never sinks
+        return {"ok": False, "tool": ARENA_TICK_TOOL,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}

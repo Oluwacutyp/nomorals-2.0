@@ -34,6 +34,9 @@ class FakeHomeBackend(HomeBackend):
         self.control_log: list[dict[str, Any]] = []
         self.fail_discovery = False
         self.fail_control = ""
+        #: Next N read_state calls raise (energy-poll failure oracle).
+        self.fail_reads = 0
+        self.read_log: list[str] = []
 
     def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(
@@ -57,8 +60,19 @@ class FakeHomeBackend(HomeBackend):
                 available=spec.get("available", True)))
         return self._register(devices)
 
+    def set_state(self, device_id: str, **state: Any) -> None:
+        """Mutate a device's live state (meter watts drift, a lock
+        flips) so polling/presence tests see change over time."""
+        self._resolve(device_id)
+        self._specs[device_id].setdefault("state", {}).update(state)
+
     def read_state(self, device_id: str) -> dict[str, Any]:
         self._resolve(device_id)
+        self.read_log.append(device_id)
+        if self.fail_reads > 0:
+            self.fail_reads -= 1
+            raise NetworkError(f"backend {self.name}: read failed",
+                               details={"backend": self.name})
         return dict(self._specs[device_id].get("state", {}))
 
     def _control(self, device: HomeDevice, action: str,

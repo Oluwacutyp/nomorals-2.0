@@ -552,11 +552,17 @@ def _insert_before_stamp(text: str, line: str) -> str:
     peacethefirst" twice).  Insert before the stamp when one closes
     the text, else append plainly.
     """
-    from ..social.chat.typography import DEFAULT_STAMP_TEXT, STAMP_HTML, STAMP_HTML_LEGACY
+    from ..social.chat.typography import (
+        DEFAULT_STAMP_TEXT, STAMP_HTML, STAMP_HTML_LEGACY,
+        STAMP_TEXT_STYLED)
 
     body = str(text or "")
     tail = body.rstrip()
+    # Wave 28: the styled face forms too — a Doc footer carries
+    # STAMP_TEXT_STYLED, which this list missed, so the policy line
+    # landed after the stamp and delivery stamped a second time.
     for form in (STAMP_HTML, STAMP_HTML_LEGACY,
+                 f"_{STAMP_TEXT_STYLED}_", STAMP_TEXT_STYLED,
                  f"_{DEFAULT_STAMP_TEXT}_",
                  DEFAULT_STAMP_TEXT):
         if tail == form or tail.endswith("\n" + form):
