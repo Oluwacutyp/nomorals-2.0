@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-45 working tree
-- **Test files:** 2,878 (`tests/test_*.py`)
-- **Test functions:** 58,663 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-46 working tree
+- **Test files:** 2,884 (`tests/test_*.py`)
+- **Test functions:** 58,778 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,714,488 non-blank, non-comment lines across 6,915 files (1,821,019 lines in `nomorals/` across 3,994 files)
+- **Python in repo :** 2,721,481 non-blank, non-comment lines across 6,925 files (1,825,893 lines in `nomorals/` across 3,998 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -908,3 +908,33 @@ skips, publicface probe pinned, commandbuttons deterministic
 timer. Details: `docs/WAVE45_SUITE.md`. Until a campaign lands
 complete executed == collected with zero failures/errors:
 **not green, not claimed green.**
+
+## Wave-46 — campaign resume + queue 14 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `baafb432`
+(wave 45). Snapshot refreshed from HEAD (was stale wave-44
+code), frozen-plan campaign (`~/workspace/suite-runs-w38/
+campaign`) resumed `--shards 6 --parallel 2 --chunk-files 15
+--chunk-timeout 600 --deadline-seconds 600 --resume`:
+**49/156 chunks, 713/2,279 files, executed 14,767, passed
+14,405, failed 224, errors 15, skipped 123, wall 708 s**,
+exit 2 INCOMPLETE (was 45/156, 13,535 executed, 210 failed).
+shard1-chunk022 passed (316); shard0-chunk018 bisected but
+closed `not-run` at the deadline (braindispatch census
+cold-cache still the named slow root). 599 post-plan test
+files belong to the next campaign.
+
+Queue 14/14 addressed: Telegram injected session is the
+authoritative leg (keep-alive never bypasses a fake/custom
+transport; connection lock lazy-builds for revived adapters),
+rob take clamped to the 10-25% law vs misbehaving rng,
+skill-evolution schedule failures ledger-recorded, wave-33
+platform pins flipped to 169/8 with wiring-vs-catalog
+agreement, decorative-heading NFKC content pins, persona
+digest re-pinned after verified sanctioned moves, bundle
+11-page + URL-button primary-style pins, coremind
+deterministic event-blocked dispatch proof, userbot
+exactly-once-aware second send. Details:
+`docs/WAVE46_SUITE.md`. Until a campaign lands complete
+executed == collected with zero failures/errors: **not
+green, not claimed green.**

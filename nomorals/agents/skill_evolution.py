@@ -1070,6 +1070,8 @@ def ensure_improvement_schedule(context: Any) -> list[dict[str, Any]]:
                         "status": job.get("status"),
                         "job_id": job.get("id")})
         except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "skill_evolution.ensure_schedule_query", exc)
             out.append({"name": name, "error": str(exc)[:200]})
     return out
 

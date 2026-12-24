@@ -662,6 +662,22 @@ def run_department_ticks(arena: Any, tenant: str, *,
                           + extra}
         return result
     run("departure", departure)
+    # saga (wave 46): generated seasonal story arc — genesis,
+    # chapter unlock/close, finale, pending-payout retry, NPC
+    # warmth decay, inside the arena's receipt-idempotent _run
+    # under <base_op>:saga.  Reward legs ride the canonical
+    # binding with deterministic saga op ids (see wave46_saga),
+    # so a duplicate tick replays the receipt and a crash/retry
+    # dedupes in the ledger — nothing advances or mints twice.
+    def saga_tick() -> dict[str, Any]:
+        from .wave46_saga import advance_saga
+
+        def fn(state, cfg, moment, _base_op):
+            return advance_saga(
+                state, tenant, cfg, moment,
+                credit=departments.binding.credit_earn)
+        return arena._run(tenant, f"{base_op}:saga", now, fn)
+    run("saga", saga_tick)
 
     return {"events": events, "notify": notify,
             "errors": errors, "hooks": hooks}

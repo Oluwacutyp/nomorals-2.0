@@ -406,8 +406,10 @@ def test_catalog_counts_after_wave33():
     c = counts()
     assert c["total"] == 181
     # before: partial 86, gap 11 -> last 11 lifted to partial;
-    # wave35 promoted top 10 partial -> implemented (82/87)
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    # wave35 promoted top 10 partial -> implemented (82/87);
+    # waves 42/43/45 promotions landed at 169/8 (wave-45
+    # platform doc; wave40-45 pins already carry it)
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     for platform in ("whatsapp", "telegram", "discord"):
@@ -447,10 +449,12 @@ def test_gap_wiring_covers_wave33_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert set(REMAINING_FEATURES) <= set(wiring)
     assert len(GAP_WIRING) == 105  # +8 wave-39 unverified rows  # +10 wave-36 +10 wave-37 +10 wave-38  # +10 wave-35 implemented  # 24 + 21 wave-32 + 11 wave-33
+    rows = {r.id: r for r in CATALOG}
     for fid in REMAINING_FEATURES:
-        assert wiring[fid].status == (
-            "implemented" if fid == "dc.voice_stage"
-            else "partial"), fid  # w42 promotion
+        # Wiring status follows the catalog: dc.voice_stage
+        # promoted w42, wa.avatar (+ siblings) w45; the rest
+        # of the wave-33 rows stay partial in both places.
+        assert wiring[fid].status == rows[fid].status.value, fid
         assert wiring[fid].live_owed
     assert wiring["dc.voice_stage"].methods[0] == \
         "POST /stage-instances"

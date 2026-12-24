@@ -414,8 +414,12 @@ class UserbotButtonsLiveTests(unittest.TestCase):
         # Authored wins: no derived strip stapled underneath.
         self.assertNotIn("/finance signal BTC", wire["body"])
         # Undeclared: derivation still earns the full strip.
+        # (Price differs: an identical unsolicited output_kind
+        # push is exactly-once suppressed by the gateway —
+        # wave-17 notification ledger — and rightly never
+        # reaches the adapter a second time.)
         out = gateway.send(
-            "telegram", chat, "BTC is now 91,000.50",
+            "telegram", chat, "BTC is now 91,001.25",
             output_kind="finance",
             output_meta={"symbol": "BTC"})
         self.assertTrue(out.ok)

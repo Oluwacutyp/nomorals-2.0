@@ -33,6 +33,17 @@ from .motion import AnimationSpec, Keyframe, ease, preset, ticker_frames
 from .typography import (FONTS, apply_font, coverage, display_width,
                          font_names, plain, readability, style_text,
                          wrap_display)
+from .wave46_design import (ARENA_EVENTS, PURPOSES,
+                            AnimatedCardSpec, ArenaDelightEngine,
+                            DelightMoment, EvolvedIdentity,
+                            FakeDesignTransport, PreviewPacket,
+                            TypographyPairing, animated_card_spec,
+                            arena_event_names, best_pairing,
+                            continuity, critique_design,
+                            delight_moment, evolve_identity,
+                            evolution_timeline, pair_typography,
+                            particle_spec, preview_all_themes,
+                            preview_packet, season_phase, type_scale)
 
 __all__ = [
     "DesignUXDepartment", "DECLARED_ACTIONS", "parse_command",
@@ -59,4 +70,13 @@ __all__ = [
     "Audit", "Finding", "audit_text", "audit_identity", "audit_card",
     "accessible_text",
     "ARCHETYPES", "benchmark_report", "score_identity_card", "surpasses",
+    # Wave 46 design deeper
+    "ARENA_EVENTS", "PURPOSES", "arena_event_names",
+    "EvolvedIdentity", "season_phase", "evolve_identity",
+    "evolution_timeline", "continuity",
+    "TypographyPairing", "pair_typography", "best_pairing", "type_scale",
+    "AnimatedCardSpec", "animated_card_spec", "particle_spec",
+    "DelightMoment", "delight_moment", "ArenaDelightEngine",
+    "PreviewPacket", "preview_packet", "preview_all_themes",
+    "critique_design", "FakeDesignTransport",
 ]

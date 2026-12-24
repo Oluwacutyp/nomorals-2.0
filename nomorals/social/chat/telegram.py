@@ -7178,6 +7178,12 @@ class TelegramBotAdapter(ChatAdapter):
         self.media_max_mb = media_max_mb
         self.poll_timeout = poll_timeout
         self._session = session
+        # An injected session is the authoritative transport
+        # leg (fake in tests, custom in production): short
+        # posts must ride it, never bypass it for a raw
+        # keep-alive socket. Keep-alive is only for the
+        # default HttpClient session built by _sess().
+        self._session_injected = session is not None
         self._offset = 0
         #: Monotonic wall time of the last successful getUpdates poll.
         #: Activity signal for liveness (hang-fix 2026-12-13): a poll
@@ -7379,6 +7385,14 @@ class TelegramBotAdapter(ChatAdapter):
         degrades, never fails the call."""
         if method == "getUpdates":
             return self._api_post_httpclient(url, params, method=method)
+        injected = getattr(
+            self, "_session_injected",
+            getattr(self, "_session", None) is not None)
+        if injected:
+            # Injected leg is authoritative (see __init__):
+            # bypassing it would send real traffic around a
+            # fake/custom transport.
+            return self._api_post_httpclient(url, params, method=method)
         try:
             return self._api_post_keepalive(url, params)
         except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
@@ -7414,7 +7428,7 @@ class TelegramBotAdapter(ChatAdapter):
         concurrent requests without interleaving them."""
         body = json.dumps(params).encode("utf-8")
         parsed = urllib.parse.urlparse(url)
-        with self._api_conn_lock:
+        with self._api_lock():
             for attempt in range(2):
                 conn = self._api_conn_for(parsed.netloc)
                 try:
@@ -7462,9 +7476,28 @@ class TelegramBotAdapter(ChatAdapter):
             with contextlib.suppress(Exception):
                 conn.close()
 
+    # Class-level guard for lazy lock creation below: adapters
+    # revived without __init__ (unpickle, __new__ rigs) must
+    # still get exactly one connection lock, race-free.
+    _api_lock_guard = threading.Lock()
+
+    def _api_lock(self) -> threading.Lock:
+        """The persistent-connection lock, built on first use
+        when __init__ never ran (revived/__new__ adapters)."""
+        lock = getattr(self, "_api_conn_lock", None)
+        if lock is None:
+            with type(self)._api_lock_guard:
+                lock = getattr(self, "_api_conn_lock", None)
+                if lock is None:
+                    lock = threading.Lock()
+                    self._api_conn_lock = lock
+                    if not hasattr(self, "_api_conn"):
+                        self._api_conn = None
+        return lock
+
     def _drop_api_conn(self) -> None:
         """Close and forget the persistent connection."""
-        with self._api_conn_lock:
+        with self._api_lock():
             self._drop_api_conn_locked()
 
     def get_chat(self, ref: Any) -> dict[str, Any] | None:

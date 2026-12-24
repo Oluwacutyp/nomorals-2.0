@@ -64,7 +64,10 @@ class _Rng:
         return self.roll
 
     def uniform(self, a: float, b: float) -> float:
-        return 1.0
+        # The neutral middle of the asked range (1.0 for the
+        # 0.85-1.15 power roll, 0.175 for the rob take) — a
+        # flat 1.0 drained whole wallets on rob.
+        return (a + b) / 2.0
 
     def randint(self, a: int, b: int) -> int:
         return a
@@ -1022,6 +1025,15 @@ def _text(out) -> str:
     return str(getattr(out, "text", out))
 
 
+def _plain(out) -> str:
+    """Heading-proof text: cards render display headings in
+    decorative unicode (ℕ𝕀𝔾ℍ𝕋 𝕆𝕎𝕃𝕊); NFKC folds them back
+    to plain letters so content pins assert meaning, not
+    typography."""
+    import unicodedata
+    return unicodedata.normalize("NFKC", _text(out)).casefold()
+
+
 def test_runtime_conflict_commands_render(tmp_path):
     rt, surface = _rig(tmp_path)
     _mode(surface, KEY, "warfare")
@@ -1031,9 +1043,9 @@ def test_runtime_conflict_commands_render(tmp_path):
     out = rt._control_gsettings("conflict warfare", admin)
     assert "warfare" in _text(out)
     out = rt._control_gang("create street Night Owls", _msg())
-    assert "Night Owls" in _text(out), out
+    assert "night owls" in _plain(out), out
     out = rt._control_gang("", _msg())
-    assert "Night Owls" in _text(out)
+    assert "night owls" in _plain(out)
     out = rt._control_gshop("", _msg())
     assert "Arsenal" in _text(out), out
     # AA-50: the conflict gear handler carries its own name
@@ -1232,7 +1244,7 @@ def test_runtime_feed_posts_drop_and_claim_settles(tmp_path):
     state = surface.conflict._load_state(KEY)
     drop_id = next(iter(state["drops"]))
     out = rt._control_claimdrop(drop_id, _msg())
-    assert "Drop claimed" in _text(out), out
+    assert "drop claimed" in _plain(out), out
     state = surface.conflict._load_state(KEY)
     assert state["drops"][drop_id]["claims"] == ["55"]
 
@@ -1300,11 +1312,13 @@ def test_runtime_capture_lets_the_power_gang_grant(tmp_path):
 # persona.py's forget accounting so failed forgets stop reporting
 # as forgotten; AA-76 made check_contradiction's crashed recall
 # leave a trace — log + failure ledger — instead of reading as
-# "no contradiction". Digest re-pinned after each; the guard
+# "no contradiction"; memory-governance + dead-things revival
+# (71bdbb6d/5fbfcce6) moved it again sanctioned — digest
+# re-pinned wave 46 after verifying those commits. The guard
 # stands against any FURTHER unsanctioned move.)
 
 def test_persona_guardrail_untouched():
     path = Path(__file__).resolve().parents[1] \
         / "nomorals" / "memory" / "persona.py"
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    assert digest.startswith("ba839924"), digest
+    assert digest.startswith("31ebeaf4"), digest

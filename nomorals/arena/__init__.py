@@ -95,6 +95,13 @@ from .departments import (DEPARTMENT_INTENTS, LIFE_INTENTS,
                           life_catalog_entries,
                           resolve_department_command,
                           resolve_departments)
+from .wave46_saga import (SAGA_COMMAND_INTENTS, advance_saga,
+                          choose_stance, declared_saga_commands,
+                          dispatch_saga, generate_saga,
+                          npc_greeting, npc_memory_view,
+                          reputation_view, resolve_saga_policy,
+                          saga_department_brief, saga_menu_payloads,
+                          saga_view, title_for)
 from .tick_hooks import (ArenaDepartments, EconomyBinding,
                          claim_and_pay,
                          build_departments, career_slice,
@@ -158,4 +165,11 @@ __all__ = [
     # wave 41: world snapshot persistence
     "SnapshotStore", "SnapshotCorrupt", "snapshot_world",
     "regenerate_packet",
+    # wave 46: saga — generated seasonal story arc, NPC memory,
+    # reputation/titles (tick hook "saga" in tick_hooks)
+    "SAGA_COMMAND_INTENTS", "declared_saga_commands",
+    "resolve_saga_policy", "generate_saga", "advance_saga",
+    "choose_stance", "saga_view", "reputation_view", "title_for",
+    "npc_greeting", "npc_memory_view", "saga_department_brief",
+    "saga_menu_payloads", "dispatch_saga",
 ]

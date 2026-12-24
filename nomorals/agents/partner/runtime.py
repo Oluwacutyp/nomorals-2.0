@@ -21,6 +21,7 @@ from ...core.logging_setup import get_logger
 from ...core.lanes import work_kind
 from ...core.turn_extras import begin_turn as _begin_turn_extras
 from ...core.turn_extras import end_turn as _end_turn_extras
+from ..wise_selfheal_boot import WiseBootRuntimeMixin
 from ...llm.brain import brain_for
 from ...partner.chat_modes import feature_disabled_reply as _chat_modes_disabled_reply
 from ...partner.chat_modes import feature_for_command as _chat_modes_feature_for
@@ -592,6 +593,7 @@ class PartnerRuntime(
     RuntimeWorkflowMixin,
     RuntimePlanMixin,
     RuntimeGrillMixin,
+    WiseBootRuntimeMixin,
 ):
     """Runs the partner across all configured platforms, at the same time."""
 
@@ -2889,6 +2891,18 @@ class PartnerRuntime(
                 return
         except Exception:  # noqa: BLE001 - intake never breaks chat
             _log.exception("secret intake consume failed")
+        # Wave 46 device lane: the owner's "take control" and,
+        # once armed, device sentences (play/browse/stop) are
+        # claimed here — natural language, no command catalogue.
+        # Conservative claim (agents.wise_selfheal_boot.claim_intent):
+        # unarmed generic verbs fall through to their existing
+        # surfaces untouched. Failure-isolated like every beat.
+        try:
+            if self._wise_boot_turn(message):
+                return
+        except Exception as e:  # noqa: BLE001 - intake never dies
+            record_failure(
+                "runtime.PartnerRuntime._process_inner:wise_boot", e)
         # Smart notification triage (audit gap R1-3): every message
         # that flows on to an answer is scored — closeness from
         # the relationship tracker, durable log for the morning
@@ -7201,6 +7215,15 @@ class PartnerRuntime(
             self._start_metrics_exporter()
         except Exception as exc:  # noqa: BLE001 - exporter is optional
             _log.warning("metrics exporter not started: %s", exc)
+        # Wave 46 boot wiring: wise self-heal tick/probes +
+        # device takeover NL lane (fake legs labelled, owner
+        # stop, never silent). Failure-isolated like every
+        # boot surface above; NM_WISE_BOOT=0 is the owner off.
+        try:
+            self._start_wise_boot()
+        except Exception as exc:  # noqa: BLE001 - boot lives
+            record_failure(
+                "runtime.PartnerRuntime.start:wise_boot", exc)
         return started
 
     def _recover_interrupted_update(
@@ -8226,6 +8249,12 @@ class PartnerRuntime(
 
     def stop(self) -> None:
         self._stopped.set()
+        # Wave 46: owner-stop the device lane, halt the
+        # self-heal tick, persist learned state.
+        try:
+            self._stop_wise_boot()
+        except Exception as e:
+            record_failure("runtime.PartnerRuntime.stop:wise_boot", e)
         self._stop_idle_ticker()
         try:
             self._stop_pump_watchdog()

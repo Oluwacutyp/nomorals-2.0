@@ -79,9 +79,11 @@ def test_bundle_writer_materialises_pages(tmp_path):
     names = sorted(str(p.relative_to(out)) for p in written)
     assert "index.html" in names
     assert "rules/index.html" in names
-    # index + rules index + 2 rules pages + economy index + 2
-    # economy pages + standings index + 2 standings pages
-    assert len(names) == 10
+    # index + groups index + rules index + 2 rules pages +
+    # economy index + 2 economy pages + standings index + 2
+    # standings pages
+    assert len(names) == 11
+    assert "groups/index.html" in names
     assert "economy/index.html" in names
     assert "standings/index.html" in names
     index_html = (out / "index.html").read_text(encoding="utf-8")
@@ -467,7 +469,10 @@ def test_bot_adapter_renders_url_buttons():
     markup = json.loads(raw_markup) if isinstance(raw_markup, str) \
         else raw_markup
     button = markup["inline_keyboard"][0][0]
-    assert button == {"text": "📜 Rules page", "url": url}
+    # URL buttons carry the primary style (Bot API button
+    # styling); the URL itself never becomes callback_data.
+    assert button == {"text": "📜 Rules page", "url": url,
+                      "style": "primary"}
     # a callback payload still signs + stays callback_data
     adapter.send(chat, "📜 rules", buttons=[[("Back", "nav:back")]])
     raw_markup = captured["reply_markup"]

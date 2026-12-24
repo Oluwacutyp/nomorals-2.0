@@ -204,21 +204,44 @@ class TimeoutBudgetsTest(unittest.TestCase):
 
 class MissionDispatchTest(unittest.TestCase):
     def test_mission_run_does_not_block_chat_thread(self):
+        # Deterministic, not wall-clock: the mission blocks on
+        # an event only this test releases, so handle()
+        # returning at all while the mission is still blocked
+        # proves dispatch is off the chat thread — campaign
+        # load cannot flake it (the old dt<2.0 bound did).
+        import threading
         mind = CoreMind(FakeContext(router=None), runtime=None)
+        started = threading.Event()
+        release = threading.Event()
 
         class SlowDirectives:
             def run(self, did):
-                time.sleep(5.0)
+                started.set()
+                release.wait(timeout=30)
                 return {"ok": True, "id": "abc12345", "result": "done"}
 
         mind._directives = lambda: SlowDirectives()
-        t0 = time.perf_counter()
-        reply = mind.handle("run my mission", message=owner_dm(),
-                            chat_key="x:console")
-        dt = time.perf_counter() - t0
-        self.assertLess(dt, 2.0,
-                        f"mission run blocked the chat thread {dt:.1f}s")
-        self.assertIn("running the mission", reply or "")
+        box: dict = {}
+
+        def _handle():
+            box["reply"] = mind.handle(
+                "run my mission", message=owner_dm(),
+                chat_key="x:console")
+
+        worker = threading.Thread(target=_handle, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(timeout=30),
+                            "mission never started")
+            worker.join(timeout=30)
+            self.assertFalse(
+                worker.is_alive(),
+                "mission run blocked the chat thread")
+            self.assertFalse(release.is_set())
+        finally:
+            release.set()
+            worker.join(timeout=30)
+        self.assertIn("running the mission", box.get("reply") or "")
 
 
 # ── plan_error ──────────────────────────────────────────────────────────────

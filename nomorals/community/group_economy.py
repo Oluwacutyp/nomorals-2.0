@@ -1887,7 +1887,13 @@ class GroupEconomy:
             if wallet <= 0:
                 return {"ok": False, "reason": "empty"}
             if rng.random() < 0.45:
-                amount = max(1, int(wallet * rng.uniform(0.10, 0.25)))
+                # The 10-25% take is law, not a request to the
+                # rng: clamp the fraction so a misbehaving rng
+                # (uniform returning outside its range) can
+                # never drain the whole wallet.
+                frac = min(0.25, max(0.10, float(
+                    rng.uniform(0.10, 0.25))))
+                amount = max(1, int(wallet * frac))
                 rob_max = self.limit(group_id, "rob_max")
                 if rob_max is not None:
                     amount = min(int(rob_max), amount)
