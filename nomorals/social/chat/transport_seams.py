@@ -2002,6 +2002,19 @@ GAP_WIRING = tuple(
     if w.feature_id in _W43_IMPLEMENTED else w
     for w in GAP_WIRING)
 
+# Wave-45: wiring status follows the catalog promotions
+# (platform_gaps/wave45_partial.py).  The eight owner-client /
+# account-surface rows stay partial in both places.
+_W45_IMPLEMENTED = frozenset({
+    "wa.sticker_annotations", "wa.channel_stats",
+    "wa.channel_monetization", "wa.usernames", "wa.avatar",
+    "tg.live_stories", "tg.direct_messages_channel",
+    "tg.fact_check", "dc.message_effects", "dc.clyde_ai"})
+GAP_WIRING = tuple(
+    _dc_replace(w, status="implemented")
+    if w.feature_id in _W45_IMPLEMENTED else w
+    for w in GAP_WIRING)
+
 
 @dataclass
 class GapServices:

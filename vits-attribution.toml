@@ -23,6 +23,11 @@
 # byte-identical to upstream (transforms.py, moji/lstm.py,
 # moji/attlayer.py) gained upstream_sha256 + note entries.
 #
+# Wave 45 (suite campaign shard1-chunk016): moji/model_def.py,
+# train.py and bertfe.py were edited in wave 21 without
+# re-measuring sha256 here; values re-measured on the wave-44
+# tree (upstream_sha256 unchanged — provenance intact).
+#
 [[assets]]
 repo = "storytold/vits-finetuning"
 upstream_path = 'commons.py'
@@ -159,7 +164,7 @@ upstream_path = 'moji/model_def.py'
 path = 'nomorals/voice/vits/moji/model_def.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = '1cd1db85bea8a0e13fbfb15ea6ba8c0cf1d8630bf6966f6bc5758e8fe6e57bfc'
+sha256 = 'a1c243af111f7e54773c3aa4265150cda07f050ba7babf98905bf2992a4f0189'
 upstream_sha256 = '6051548068fc32d14089d33b0926e15d658f7273e809b0769545b66e8d62d057'
 note = 'package-relative imports'
 
@@ -249,7 +254,7 @@ upstream_path = 'train.py'
 path = 'nomorals/voice/vits/train.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = '8360f1d584163d87a67a44b1c2070451a6d194264f5024e8a21be5f676aca8ed'
+sha256 = '5895b6adeef6eee7c22b8e44844ef48c70a5fb6baf93c5be4c0872f9fb0f2f13'
 upstream_sha256 = '75a36f19641cf97ff70cf8ccb8faa55bbf4ce3dbce26e604b70683d5ee8fa4fa'
 note = 'unified single/multi-speaker trainer; CPU allowed; DDP kept for CUDA'
 
@@ -259,7 +264,7 @@ upstream_path = 'train_ms.py'
 path = 'nomorals/voice/vits/train.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = '8360f1d584163d87a67a44b1c2070451a6d194264f5024e8a21be5f676aca8ed'
+sha256 = '5895b6adeef6eee7c22b8e44844ef48c70a5fb6baf93c5be4c0872f9fb0f2f13'
 upstream_sha256 = 'a002caaecb3497c32e048d2dbe8057952197b4a1248d6de4d36e2c88bc76e38e'
 note = 'same file: multi-speaker path fixed (upstream call signature broken)'
 
@@ -309,7 +314,7 @@ upstream_path = 'bertfe.py'
 path = 'nomorals/voice/vits/bertfe.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = 'b98dde72f3d78ddf44fb795ef7078c86a49b1124d361de5d1d4e0798a5455e2a'
+sha256 = '690cadf8bd71a6e17f245805d055d96f26c32391cceb6495511623a42767175c'
 upstream_sha256 = 'b9e82fd6320ac2eb523379175da4d216bb6f5b648d1b9e3890ca8e91fb931058'
 note = 'transformers import lazy; honest error when unloadable'
 

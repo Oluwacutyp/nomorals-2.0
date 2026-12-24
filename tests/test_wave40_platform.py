@@ -22,7 +22,7 @@ PROMOTED = (
 
 def test_counts_and_promoted_rows():
     c = counts()
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     rows = {f.id: f for f in catalog()}

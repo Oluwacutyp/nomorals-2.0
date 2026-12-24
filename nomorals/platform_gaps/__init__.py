@@ -68,6 +68,14 @@ Fragment injected legs, conversion + valuation ledgers) and
 promote under the wave-40/43 law; guidance/recognition rows
 stay partial by name.
 
+Wave 45 adds ``wave45_partial``: ten of the last eighteen
+partials complete their missing code leg (annotation/persona
+render, channel-stats snapshots + insights leg, verified
+payment-evidence intake, username claim leg, live-story leg,
+monoforum intake/routing, reviewed Devon fact-check labels,
+message-effect leg, Devon AI mention lifecycle) and promote;
+the eight owner-client/account-surface rows stay partial.
+
 Nothing here is live-proofed.
 """
 from .common import Call, FakeTransport, GapError, GapTransport, redact
@@ -164,5 +172,13 @@ from .wave44_partial import (WAVE44_FEATURES,
                              parse_status_music,
                              parse_sticker_pack_message,
                              parse_view_once_message)
+from .wave45_partial import (WAVE45_FEATURES,
+                             WAVE45_STILL_PARTIAL,
+                             DiscordWave45Service,
+                             TelegramWave45Service,
+                             WhatsAppWave45Service,
+                             build_wave45_services,
+                             parse_channel_insights,
+                             parse_monoforum_update)
 
 __all__ = [n for n in dir() if not n.startswith("_")]

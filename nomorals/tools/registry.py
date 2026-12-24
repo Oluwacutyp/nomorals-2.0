@@ -2961,7 +2961,11 @@ def _format_params(schema: dict[str, Any]) -> str:
             parts.append(name)
         else:
             default = repr(spec["default"])
-            if ", " in default:
+            if ", " in default or "(" in default or ")" in default:
+                # hijack_guard's tuple-repr defaults ("('write',)")
+                # carry parens: rendered inline they close the
+                # listing's own "(...):" grammar early and mint a
+                # phantom ')"' parameter. Same bare-render law.
                 # Separator inside the value: render bare so the listing
                 # stays a clean comma-separated list of real params.
                 parts.append(name)

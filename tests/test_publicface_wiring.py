@@ -150,7 +150,14 @@ def _page_id(host, title="JAMB Physics 101"):
     raise AssertionError("draft page missing from list:\n" + listed)
 
 
-def test_publicface_approve_clean_publishes(tmp_path):
+def test_publicface_approve_clean_publishes(tmp_path, monkeypatch):
+    # Reachability is environment state (a live `nm serve`), not
+    # the publish gate: pin the probe reachable so "live at" is
+    # asserted deterministically; the NOT-reachable honesty path
+    # is pinned in tests/test_games_slice5.py.
+    monkeypatch.setattr(
+        "nomorals.tools.publicface._probe_public_page",
+        lambda context, slug: (True, "127.0.0.1:8765"))
     host = _reach_host(tmp_path)
     _draft_page(host)
     page_id = _page_id(host)

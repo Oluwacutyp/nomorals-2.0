@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-44 working tree
-- **Test files:** 2,873 (`tests/test_*.py`)
-- **Test functions:** 58,560 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-45 working tree
+- **Test files:** 2,878 (`tests/test_*.py`)
+- **Test functions:** 58,663 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,707,914 non-blank, non-comment lines across 6,906 files (1,816,189 lines in `nomorals/` across 3,990 files)
+- **Python in repo :** 2,714,488 non-blank, non-comment lines across 6,915 files (1,821,019 lines in `nomorals/` across 3,994 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -881,4 +881,30 @@ Resume: `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w37/files-todo.txt --shards 6 --parallel 3
 --chunk-files 15 --chunk-timeout 600 --resume`. Until a campaign
 lands complete executed == collected with zero failures/errors:
+**not green, not claimed green.**
+
+## Wave-45 — campaign resume + queue 9 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `07b10bf8`
+(wave 44). Frozen-plan campaign (`~/workspace/suite-runs-w38/
+campaign`, snapshot refreshed from HEAD) resumed
+`--shards 6 --parallel 2 --chunk-files 15 --chunk-timeout 600
+--deadline-seconds 600 --resume`: **45/156 chunks, 655/2,279
+files, executed 13,535, passed 13,197, failed 210, errors 15,
+skipped 113, wall 613 s**, exit 2 INCOMPLETE (was 41/156,
+12,522 executed, 204 failed). `shard1-chunk015` passed inside
+the campaign (285 passed, 1 skipped) — the wave-44 unbounded
+callable-unwrap OOM fix proven at campaign scale.
+`shard0-chunk018` timed out with 341 passed / 0 failed;
+`tests/test_braindispatch_census.py` ate 504 s (cold
+derivation cache under isolated NM_HOME) and bisects on next
+resume. 594 post-plan test files belong to the next campaign.
+
+Queue 9/9 addressed: listing-grammar paren defaults render
+bare, Kaggle corrupt-summary fallback named, vits attribution
+hashes re-measured, cryptography named skip, evening-pulse
+live payload/timezone pins, finetrainers clone-absent honest
+skips, publicface probe pinned, commandbuttons deterministic
+timer. Details: `docs/WAVE45_SUITE.md`. Until a campaign lands
+complete executed == collected with zero failures/errors:
 **not green, not claimed green.**

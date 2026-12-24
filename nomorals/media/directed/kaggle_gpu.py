@@ -106,7 +106,9 @@ def _cached(key: str) -> dict[str, Any] | None:
                 motion_backend = str(data.get("motion_backend",
                                               motion_backend))
             except ValueError:
-                pass
+                # Corrupt cache summary: keep the default backend
+                # name; the clip itself is ffprobe-verified above.
+                motion_backend = "wan-kaggle"
         motion = CACHE_ROOT / key / "motion.mp4"
         return {"ok": True, "path": str(clip),
                 "i2v_path": str(motion) if motion.is_file() else "",

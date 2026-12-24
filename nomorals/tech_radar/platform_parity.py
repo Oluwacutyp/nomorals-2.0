@@ -1603,6 +1603,79 @@ _ROWS = [
     if row.id in _PROMOTED_W44 else row
     for row in _ROWS]
 
+# Wave-45 promotions: ten of the eighteen remaining partials
+# whose missing leg was code Devon can supply honestly
+# (nomorals/platform_gaps/wave45_partial.py over fake transports:
+# render/payment-verifier/insights/username/live-story/effect/LLM
+# injected legs, snapshot + evidence-replay + intake dedupe
+# ledgers, owner-reviewed Devon labels).  Live proof stays owed,
+# named in every remedy.  The eight owner-client/account-surface
+# rows (wa.chat_lock, wa.passkeys, wa.encrypted_backup,
+# tg.passport, tg.two_step, tg.newer_platform_bets,
+# dc.quests_orbs, dc.family_center) stay partial by name.
+_PROMOTED_W45: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    fid: (evidence, remedy, probe, (module,))
+    for fid, evidence, remedy, probe, module in (
+        ('wa.sticker_annotations',
+         'nomorals/platform_gaps/wave45_partial.py:render_and_send_annotated (plan -> injected render leg -> annotated send, native_annotation=False)',
+         'wave45 code-complete Devon-rendered equivalent; live-proof owed: render leg + live annotated send on both bridges, native annotation metadata never claimed',
+         r"render_and_send_annotated",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('wa.channel_stats',
+         'nomorals/platform_gaps/wave45_partial.py:channel_stats_report/parse_channel_insights (bridge counts + snapshot trend + injected insights leg, absent fields named)',
+         'wave45 code-complete; live-proof owed: counts on both bridges + native insights leg against a real channel admin surface',
+         r"channel_stats_report|parse_channel_insights",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('wa.channel_monetization',
+         'nomorals/platform_gaps/wave45_partial.py:intake_payment_evidence (verified evidence intake, replay dedupe -> grant/entitlement/revoke, native_subscription=False)',
+         'wave45 code-complete Devon gating; live-proof owed: payment verifier against a real provider receipt + entitlement in a live channel, native subscription route watch',
+         r"intake_payment_evidence",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('wa.usernames',
+         'nomorals/platform_gaps/wave45_partial.py:check_username/claim_username_bound/resolve_username (injected leg, owner-confirmed, verify-after-claim, LID-only mapping)',
+         'wave45 code-complete; live-proof owed: availability/claim on the real rollout route + LID-only round-trip, phone never reverse-mapped',
+         r"claim_username_bound|check_username",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('wa.avatar',
+         'nomorals/platform_gaps/wave45_partial.py:render_persona_stickers/send_avatar_sticker/record_avatar_message (render leg -> persona card -> send, intake dedupe, native_avatar=False)',
+         'wave45 code-complete Devon persona equivalent; live-proof owed: persona sticker send on both bridges + live avatar/Meta-AI intake shape, Meta avatar never claimed',
+         r"render_persona_stickers",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('tg.live_stories',
+         'nomorals/platform_gaps/wave45_partial.py:start_live_story_bound/stop_live_story/record_live_story (injected MTProto live-story leg, announce, intake dedupe)',
+         'wave45 code-complete; live-proof owed: MTProto live-story start/stop + intake shape with the real leg, Devon session stays the labelled fallback',
+         r"start_live_story_bound|stop_live_story",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('tg.direct_messages_channel',
+         'nomorals/platform_gaps/wave45_partial.py:ingest_direct_message/reply_direct_message/direct_message_report (monoforum intake dedupe -> triage -> routed reply)',
+         'wave45 code-complete; live-proof owed: live monoforum intake + reply routing on a real direct-messages channel',
+         r"ingest_direct_message|parse_monoforum_update",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('tg.fact_check',
+         'nomorals/platform_gaps/wave45_partial.py:record_fact_check/propose_devon_label/approve_and_send_label (native intake + owner-reviewed Devon label, native apply refuses)',
+         'wave45 code-complete Devon label lifecycle; live-proof owed: live channel-post native label intake + reviewed Devon label in a live chat, never auto-applied',
+         r"propose_devon_label|approve_and_send_label",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('dc.message_effects',
+         'nomorals/platform_gaps/wave45_partial.py:send_message_effect/record_message_effect (injected native-effect leg echo-verified, labelled reaction fallback, intake dedupe)',
+         'wave45 code-complete; live-proof owed: native effect send + intake in a live guild with the real leg',
+         r"send_message_effect",
+         'nomorals/platform_gaps/wave45_partial.py'),
+        ('dc.clyde_ai',
+         'nomorals/platform_gaps/wave45_partial.py:answer_ai_mention/record_clyde_message (mention -> injected LLM -> Devon-labelled reply, deduped, never as Clyde)',
+         'wave45 code-complete Devon AI surface; live-proof owed: live Clyde intake recognition + Devon reply in a live guild, native Clyde never claimed',
+         r"answer_ai_mention",
+         'nomorals/platform_gaps/wave45_partial.py'),
+    )}
+_ROWS = [
+    replace(row, status=ParityStatus.IMPLEMENTED,
+            evidence=_PROMOTED_W45[row.id][0],
+            remedy=_PROMOTED_W45[row.id][1],
+            probe=_PROMOTED_W45[row.id][2],
+            probe_files=_PROMOTED_W45[row.id][3])
+    if row.id in _PROMOTED_W45 else row
+    for row in _ROWS]
+
 
 # Parked future routes (wave 44): radar notes only.  A parked
 # route is NOT a catalog row, NOT a build commitment, and no

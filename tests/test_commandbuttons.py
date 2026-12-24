@@ -474,19 +474,25 @@ class FunnelProgressTests(unittest.TestCase):
 
     def test_fast_command_posts_no_progress(self):
         adapter = _FakeAdapter()
-        rt = self._slow_rt(adapter, delay=0.5,
+        # Delay far beyond any command runtime: under campaign
+        # load a 0.5s delay legitimately fires mid-command (the
+        # command IS slow then), so wall-clock premises flake.
+        # Deterministic form: capture the armed timer, send, then
+        # fire it late by hand — the zombie guard must post
+        # nothing (the 2026-12-03 live defect).
+        rt = self._slow_rt(adapter, delay=30.0,
                            platform="telegram-personal")
         key = "telegram-personal:1"
         msg = self._owner_msg(key)
         reply = rt.handle_control("/workspace", key, message=msg)
+        state = rt._command_progress_turns().get(key)
+        self.assertIsNotNone(state, "progress turn was not armed")
+        timer = state["timer"]
         rt._send_control_reply(msg, reply)
         self.assertFalse(any("⏳" in s for s in rt.gateway.sent))
         self.assertEqual(adapter.edits, [])  # fresh send, no edit
-        # The timer must be disarmed by the send: wait past it
-        # and confirm no zombie ⏳ posts after the answer (the
-        # 2026-12-03 live defect — this test used to return
-        # before the timer fired, so the zombie shipped uncaught).
-        time.sleep(0.9)
+        self.assertEqual(rt._command_progress_turns(), {})
+        timer.function()  # late fire after the answer: no zombie
         self.assertFalse(any("⏳" in s for s in rt.gateway.sent))
         self.assertEqual(rt._command_progress_turns(), {})
 

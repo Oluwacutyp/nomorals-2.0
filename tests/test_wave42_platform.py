@@ -28,12 +28,12 @@ PROMOTED = (
 
 def test_counts_promoted_and_wiring_agree():
     c = counts()
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
-    assert c["by_platform"]["discord"]["implemented"] == 38
-    assert c["by_platform"]["telegram"]["implemented"] == 63
-    assert c["by_platform"]["whatsapp"]["implemented"] == 58
+    assert c["by_platform"]["discord"]["implemented"] == 40
+    assert c["by_platform"]["telegram"]["implemented"] == 66
+    assert c["by_platform"]["whatsapp"]["implemented"] == 63
     rows = {f.id: f for f in catalog()}
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert len(GAP_WIRING) == 105

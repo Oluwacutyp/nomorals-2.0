@@ -653,10 +653,22 @@ def test_parity_toml(tmp_path):
 
 
 def test_attribution():
+    from nomorals.training.conditioning.attribution import (
+        DEFAULT_CLONE_ROOT, load_attribution)
     result = verify_attribution()
     assert result["failed"] == [], result["failed"]
-    assert result["skipped"] == [], result["skipped"]
-    assert result["verified"] == 39
+    if DEFAULT_CLONE_ROOT.is_dir():
+        assert result["skipped"] == [], result["skipped"]
+        assert result["verified"] == 39
+    else:
+        # Isolated HOME (suite campaign): the upstream clone is
+        # absent, so every upstream entry honestly skips by name
+        # and only the devon entries verify — never a fake pass.
+        data = load_attribution()
+        assert len(result["skipped"]) == len(data["upstream"])
+        assert all("missing upstream file" in s["reason"]
+                   for s in result["skipped"])
+        assert result["verified"] == len(data.get("devon", []))
 
 
 def test_tool_count_still_matches_census():

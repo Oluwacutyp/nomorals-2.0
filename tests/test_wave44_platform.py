@@ -25,22 +25,21 @@ CHAT = "123@s.whatsapp.net"
 
 def test_counts_promoted_and_parked_route():
     c = counts()
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
-    assert c["by_platform"]["discord"]["implemented"] == 38
-    assert c["by_platform"]["telegram"]["implemented"] == 63
-    assert c["by_platform"]["whatsapp"]["implemented"] == 58
+    assert c["by_platform"]["discord"]["implemented"] == 40
+    assert c["by_platform"]["telegram"]["implemented"] == 66
+    assert c["by_platform"]["whatsapp"]["implemented"] == 63
     rows = {f.id: f for f in catalog()}
     assert len(WAVE44_FEATURES) == 12
     for fid in WAVE44_FEATURES:
         assert rows[fid].status.value == "implemented", fid
         assert "live-proof owed" in rows[fid].remedy, fid
     # guidance / recognition / owner-client rows stay partial
-    for fid in ("wa.passkeys", "wa.avatar", "wa.chat_lock",
+    for fid in ("wa.passkeys", "wa.chat_lock",
                 "wa.encrypted_backup", "tg.passport",
-                "tg.two_step", "tg.live_stories",
-                "dc.family_center", "dc.clyde_ai"):
+                "tg.two_step", "dc.family_center"):
         assert rows[fid].status.value == "partial", fid
     assert verify_evidence(Path(__file__).parent.parent) == []
     # Telegram Serverless: parked future route only, no build

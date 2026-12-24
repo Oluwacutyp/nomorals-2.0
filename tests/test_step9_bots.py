@@ -5,6 +5,7 @@ Each test pins the module's headline invariant, not incidental detail.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import random
 import tempfile
@@ -283,6 +284,9 @@ class TestBaileysGuard(unittest.TestCase):
         det.note("all clear now")
         self.assertFalse(det.may_send())  # latched: never talks past a warning
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("cryptography") is not None,
+        "optional dependency 'cryptography' not installed (chat extra)")
     def test_encrypted_backup_roundtrip(self):
         from nomorals.social.chat.baileys_guard import (
             backup_session_encrypted, restore_session_encrypted)
