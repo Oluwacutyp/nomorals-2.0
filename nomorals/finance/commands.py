@@ -805,6 +805,8 @@ _TRADE_USAGE = ("usage:\n"
                 "  /trade stats   (win rate, profit factor, expectancy…)\n"
                 "  /trade heat    (portfolio heat vs 6%)\n"
                 "  /trade kelly   (Kelly sizing from your journal)\n"
+                "  /trade policy  (desk risk policy — read-only)\n"
+                "  /trade policy set <field> <value>  (change one policy field — persisted + journaled)\n"
                 "  ── live gates (every live order needs ALL of them) ──\n"
                 "  mode live + the unlock phrase + live enabled in config\n"
                 "  (NM_TRADING_ALLOW_LIVE=1) + --confirm on the order.\n"
@@ -1230,6 +1232,22 @@ def control_trade(tail: str, context: Any) -> str:
             return (f"Kelly: {k['kelly_pct']:.1f}% full / "
                     f"{k['quarter_kelly_pct']:.1f}% quarter-Kelly. "
                     f"{k['note']}")
+        if verb == "policy":
+            # Read-only show, or `policy set <field> <value>` to
+            # change one field (owner-only dispatch; persisted to
+            # the desk state file and journaled by the desk;
+            # live_unlocked is refused there — use the unlock).
+            if len(parts) >= 4 and parts[1].lower() == "set":
+                changed = desk.set_policy_field(
+                    parts[2], parts[3], actor="chat")
+                return (f"risk policy updated: {changed['field']} "
+                        f"{changed['old']} → {changed['new']} "
+                        f"(persisted to desk state, journaled)")
+            if len(parts) >= 2:
+                return ("usage: /trade policy  — or  "
+                        "/trade policy set <field> <value>\n"
+                        + desk.render_policy())
+            return desk.render_policy()
         if verb == "size" and len(parts) >= 4:
             instrument = parts[1].upper()
             entry, stop = float(parts[2]), float(parts[3])

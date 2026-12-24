@@ -451,12 +451,10 @@ EXCLUDED_HARDCODED: tuple[tuple[str, str, str], ...] = (
     ("nomorals/agents/arena_researcher/loop.py", "MAX_HOURS",
      "NM_AGENTS_ARENA_RESEARCHER_MAX_HOURS"),
     # thresholds / tuning params, not bounds (slice-21 NOVEL precedent)
-    ("nomorals/agents/execution.py", "FRICTION_LIMIT",
-     "NM_AGENTS_EXECUTION_FRICTION_LIMIT"),
-    ("nomorals/agents/execution.py", "MAX_DRAWDOWN_PCT",
-     "NM_AGENTS_EXECUTION_MAX_DRAWDOWN_PCT"),
-    ("nomorals/agents/judgment.py", "MAX_TARGET_R",
-     "NM_AGENTS_JUDGMENT_MAX_TARGET_R"),
+    # Golden Swing focus 3 converted the trading thresholds
+    # (execution FRICTION_LIMIT / MAX_DRAWDOWN_PCT, judgment
+    # MAX_TARGET_R) into registered caps — 0 disables the
+    # gate / unclips the payoff — so they are no longer here.
     ("nomorals/agents/mission.py", "_EV_BASE_MIN",
      "NM_AGENTS_MISSION_EV_BASE_MIN"),
     ("nomorals/agents/pumpdesk/learn.py", "MAX_WEIGHT_STEP",

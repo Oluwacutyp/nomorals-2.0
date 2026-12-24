@@ -174,6 +174,9 @@ Thresholds/ratios/floors — 0 flips a classification or zeroes a
 target: `execution.FRICTION_LIMIT` (0.10),
 `execution.MAX_DRAWDOWN_PCT` (15.0), `judgment.MAX_TARGET_R`
 (3.0), `mission._EV_BASE_MIN` (0.45),
+(Golden Swing focus 3 later converted the three trading
+thresholds above into registered caps — 0 disables the gate
+/ unclips the payoff — so they are no longer excluded.)
 `partner/reply_guard._DELIBERATION_MEDIUM_MIN` (3),
 `pumpdesk/attention.COMMENT_FLOOD_MIN` (50),
 `pumpdesk/learn.MAX_THRESHOLD_STEP` (0.02) /

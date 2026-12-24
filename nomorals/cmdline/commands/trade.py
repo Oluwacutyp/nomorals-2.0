@@ -137,9 +137,48 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
             _emit(args, out, out.get("rendered") or str(out))
             return 0
         if action == "risk":
+            raction = args.risk_action
+            if raction in ("policy", "set"):
+                # Desk risk policy (persisted state), not TA math:
+                # policy reads it, set changes one field (owner-only,
+                # persisted + journaled by the desk; live_unlocked
+                # is refused there — use the unlock phrase).
+                from ...finance.trading_desk import TradingDesk
+                if raction == "policy":
+                    out = trading_tool.exness_action(
+                        context, "exness_risk")
+                    if not out.get("ok"):
+                        _emit(args, out,
+                              f"trade risk policy failed: "
+                              f"{out.get('error')}")
+                        return 1
+                    desk_policy = out.get("policy") or {}
+                    lines = ["risk policy (Exness desk, persisted):"]
+                    for field, rule in TradingDesk.policy_fields().items():
+                        lines.append(
+                            f"  {field} = {desk_policy.get(field)}"
+                            f"  ({rule})")
+                    lines.append(
+                        "  live_unlocked = "
+                        f"{desk_policy.get('live_unlocked')}  "
+                        "(set via unlock only)")
+                    _emit(args, {**out, "policy_text": "\n".join(lines)},
+                          "\n".join(lines))
+                    return 0
+                out = trading_tool.exness_action(
+                    context, "exness_risk_set",
+                    field=args.field, value=args.value, actor="cli")
+                if not out.get("ok"):
+                    _emit(args, out,
+                          f"trade risk set failed: {out.get('error')}")
+                    return 1
+                _emit(args, out,
+                      f"risk policy updated: {out['field']} "
+                      f"{out['old']} → {out['new']} "
+                      f"(persisted to desk state, journaled)")
+                return 0
             from ...tools import ta as ta_tools
 
-            raction = args.risk_action
             kw: dict[str, Any] = {}
             for name in ("equity", "entry", "atr", "profile", "side",
                          "symbol", "positions", "win_rate", "payoff",

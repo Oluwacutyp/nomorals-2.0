@@ -54,6 +54,7 @@ from typing import Any
 
 from ..agents.financial_expert import FinancialExpert
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..storage.kv import KVStore
@@ -69,7 +70,17 @@ LiveTradingDisabled = bridge.LiveTradingDisabled
 
 # Paper P&L is marked in the quote currency of the symbol; fees in bps.
 _PAPER_FEE_BPS = 5.0
-_ERROR_BUDGET = 3  # consecutive engine errors before auto-kill
+#: Consecutive live-engine errors before the auto-kill trips.
+#: Registered cap; 0 = never auto-kill on errors (the kill
+#: switch stays available by hand via ``nm trade kill``).
+_ERROR_BUDGET = register_cap(
+    "NM_TOOLS_TRADING_ERROR_BUDGET",
+    3,
+    area="tools",
+    what="most consecutive live-engine errors before the auto-kill "
+         "trips (0 = never auto-kill on errors)",
+    protective=True,
+)
 
 
 class _DeskRefusal(Exception):
@@ -395,10 +406,11 @@ def _check_live_gates(context: Any) -> None:
                    f"daily loss {loss:.2%} >= limit {max_loss:.2%}")
         raise LiveTradingDisabled(
             f"daily loss limit hit ({loss:.2%}); kill switch engaged")
-    if _error_count(context.db) >= _ERROR_BUDGET:
-        _auto_kill(context, "3 consecutive engine errors")
+    if _ERROR_BUDGET and _error_count(context.db) >= _ERROR_BUDGET:
+        _auto_kill(context, f"{_ERROR_BUDGET} consecutive engine errors")
         raise LiveTradingDisabled(
-            "3 consecutive engine errors; kill switch engaged")
+            f"{_ERROR_BUDGET} consecutive engine errors; kill switch "
+            "engaged")
 
 
 # ── paper sessions ──────────────────────────────────────────────────────
@@ -1000,8 +1012,9 @@ def live_order(context: Any, symbol: str, side: str, size: float,
         raise
     except Exception as exc:  # noqa: BLE001 - engine/exchange failure
         n = _bump_errors(context.db)
-        _log.error("live order failed (%d/%d): %s", n, _ERROR_BUDGET, exc)
-        if n >= _ERROR_BUDGET:
+        budget = str(_ERROR_BUDGET) if _ERROR_BUDGET else "unlimited"
+        _log.error("live order failed (%d/%s): %s", n, budget, exc)
+        if _ERROR_BUDGET and n >= _ERROR_BUDGET:
             _auto_kill(context, f"{n} consecutive engine errors")
         raise bridge.SentinelError(f"live order failed: {exc}") from exc
 
@@ -1222,6 +1235,19 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
             return {**acct, "ok": True, "mode": mode,
                     "policy": desk.policy.to_dict(),
                     "daily_pnl": desk.daily_pnl()}
+        if action == "exness_risk_set":
+            # Owner-only by construction: the exness surface runs
+            # as the owner (CLI / owner chat). The change is
+            # persisted to the desk state file and journaled by
+            # the desk itself; live_unlocked is refused there.
+            field = str(kw.get("field") or "").strip()
+            if not field or kw.get("value") is None:
+                raise bridge.SentinelError(
+                    "exness_risk_set needs field and value")
+            return {"ok": True, "mode": mode,
+                    **desk.set_policy_field(
+                        field, kw.get("value"),
+                        actor=str(kw.get("actor") or "cli"))}
     except Exception as exc:  # noqa: BLE001 - desk/connector errors are results
         return _fmt_desk_error(exc)
     raise bridge.SentinelError(f"unknown exness action {action!r}")

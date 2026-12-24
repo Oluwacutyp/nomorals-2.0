@@ -530,7 +530,10 @@ class TradingDesk:
             eq = self.equity()
         except DeskError:
             eq = 0.0
-        if eq > 0 and day_pnl <= -eq * p.max_daily_loss_pct / 100:
+        # 0 = kill off (a stored 0 used to trip this on any flat or
+        # losing day: day_pnl <= 0 is almost always true).
+        if p.max_daily_loss_pct > 0 and eq > 0 \
+                and day_pnl <= -eq * p.max_daily_loss_pct / 100:
             self._journal("kill", reason="daily loss limit",
                           day_pnl=day_pnl)
             raise DeskError(
@@ -542,7 +545,8 @@ class TradingDesk:
             eq = self.equity()
         except DeskError:
             eq = 0.0
-        if eq > 0 and week_pnl <= -eq * p.max_weekly_loss_pct / 100:
+        if p.max_weekly_loss_pct > 0 and eq > 0 \
+                and week_pnl <= -eq * p.max_weekly_loss_pct / 100:
             self._journal("kill", reason="weekly loss limit",
                           week_pnl=week_pnl)
             raise DeskError(
@@ -972,6 +976,143 @@ class TradingDesk:
                 "expires_in_hours": grant["expires_in_hours"],
                 "store": grant["store"],
                 "deprecated_phrase": grant["deprecated_phrase"]}
+
+    # ── risk-policy surface (owner-facing: CLI + chat) ──────────
+    # field → (kind, rule). ``live_unlocked`` is deliberately
+    # ABSENT: the live unlock goes through ``unlock_live`` and its
+    # exact phrase only — a policy edit must never be a back door
+    # into live money. ``0`` means unlimited/off wherever the gate
+    # reads it that way (position count, loss kills, min RR,
+    # consecutive-loss halt); the daily/weekly loss kills read 0
+    # as off too (see ``_check_risk`` — before this, a stored 0
+    # tripped the kill on any flat or losing day).
+    _POLICY_FIELDS: dict[str, tuple[str, str]] = {
+        "max_risk_pct_per_trade": ("pct", "0 < v <= 100"),
+        "max_open_positions": ("int0", "v >= 0, 0 = no gate"),
+        "max_daily_loss_pct": ("pct0", "0 <= v <= 100, 0 = kill off"),
+        "max_weekly_loss_pct": ("pct0", "0 <= v <= 100, 0 = kill off"),
+        "require_stop_loss": ("bool", "true|false"),
+        "allowed_instruments": ("instruments", "comma list, empty = any"),
+        "min_rr": ("ratio0", "v >= 0, 0 = unenforced"),
+        "adapt_on_streaks": ("bool", "true|false"),
+        "streak_win_bonus_pct": ("pct0", "0 <= v <= 100"),
+        "streak_win_n": ("int1", "v >= 1"),
+        "streak_loss_cut_pct": ("pct0", "0 <= v <= 100"),
+        "streak_loss_n": ("int1", "v >= 1"),
+        "streak_risk_floor_pct": ("pct0", "0 <= v <= 100, <= cap"),
+        "streak_risk_cap_pct": ("pct0", "0 <= v <= 100, >= floor"),
+        "consec_loss_halt_n": ("int0", "v >= 0, 0 = never halt"),
+    }
+
+    @classmethod
+    def policy_fields(cls) -> dict[str, str]:
+        """Settable policy fields with their rules (live_unlocked excluded)."""
+        return {k: v[1] for k, v in cls._POLICY_FIELDS.items()}
+
+    def set_policy_field(self, field: str, value: Any, *,
+                         actor: str = "owner") -> dict[str, Any]:
+        """Change one :class:`RiskPolicy` field, persist + journal it.
+
+        Owner-only surface (the CLI runs as the owner; the chat
+        verb rides the owner-only ``/trade`` dispatch). Raises
+        :exc:`DeskError` on an unknown field, a refused field
+        (``live_unlocked``), or a value outside the field's rule.
+        Defaults are never touched by this method — it only changes
+        the one field asked for.
+        """
+        field = (field or "").strip()
+        spec = self._POLICY_FIELDS.get(field)
+        if field == "live_unlocked" or spec is None:
+            raise DeskError(
+                f"unknown or refused policy field {field!r} — settable: "
+                f"{', '.join(self._POLICY_FIELDS)}")
+        kind, _rule = spec
+        new = self._coerce_policy_value(field, kind, value)
+        old = getattr(self.policy, field)
+        if field == "streak_risk_floor_pct" \
+                and new > self.policy.streak_risk_cap_pct:
+            raise DeskError(
+                f"streak_risk_floor_pct {new} exceeds the cap "
+                f"{self.policy.streak_risk_cap_pct}")
+        if field == "streak_risk_cap_pct" \
+                and new < self.policy.streak_risk_floor_pct:
+            raise DeskError(
+                f"streak_risk_cap_pct {new} is below the floor "
+                f"{self.policy.streak_risk_floor_pct}")
+        setattr(self.policy, field, new)
+        self._save_state()
+        self._journal("policy_change", field=field, old=old, new=new,
+                      actor=actor)
+        _log.warning("trading desk policy change (%s): %s %r -> %r",
+                     actor, field, old, new)
+        return {"ok": True, "field": field, "old": old, "new": new,
+                "policy": self.policy.to_dict()}
+
+    @staticmethod
+    def _coerce_policy_value(field: str, kind: str,
+                             value: Any) -> Any:
+        """Coerce + range-check one policy value, or raise DeskError."""
+        if kind == "bool":
+            if isinstance(value, bool):
+                return value
+            text = str(value or "").strip().lower()
+            if text in ("true", "1", "yes", "on"):
+                return True
+            if text in ("false", "0", "no", "off"):
+                return False
+            raise DeskError(
+                f"{field} must be true|false, got {value!r}")
+        if kind == "instruments":
+            if isinstance(value, (list, tuple)):
+                items = [str(v).strip().upper() for v in value if str(v).strip()]
+            else:
+                items = [s.strip().upper()
+                         for s in str(value or "").split(",") if s.strip()]
+            return tuple(items)
+        try:
+            num = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise DeskError(
+                f"{field} must be a number, got {value!r}") from None
+        if kind in ("int0", "int1"):
+            if num != int(num):
+                raise DeskError(
+                    f"{field} must be a whole number, got {value!r}")
+            num = int(num)
+            if kind == "int1" and num < 1:
+                raise DeskError(f"{field} must be >= 1, got {num}")
+            if kind == "int0" and num < 0:
+                raise DeskError(f"{field} must be >= 0, got {num}")
+            return num
+        if kind == "pct" and not 0 < num <= 100:
+            raise DeskError(
+                f"{field} must be in (0, 100], got {num}")
+        if kind == "pct0" and not 0 <= num <= 100:
+            raise DeskError(
+                f"{field} must be in [0, 100], got {num}")
+        if kind == "ratio0" and num < 0:
+            raise DeskError(f"{field} must be >= 0, got {num}")
+        return num
+
+    def render_policy(self) -> str:
+        """One line per policy field, with the 0-means-off reading."""
+        p = self.policy
+        notes = {
+            "max_open_positions": "0 = no gate",
+            "max_daily_loss_pct": "0 = kill off",
+            "max_weekly_loss_pct": "0 = kill off",
+            "min_rr": "0 = unenforced",
+            "consec_loss_halt_n": "0 = never halt",
+        }
+        lines = ["risk policy:"]
+        for field in self._POLICY_FIELDS:
+            val = getattr(p, field)
+            note = notes.get(field, "")
+            lines.append(f"  {field} = {val}"
+                         + (f"  ({note})" if note else ""))
+        lines.append("  live_unlocked = "
+                     f"{p.live_unlocked}  (set via unlock only)")
+        return "\n".join(lines)
 
     def live_open(self, instrument: str, side: str, volume: float, *,
                   stop_loss: float | None = None,

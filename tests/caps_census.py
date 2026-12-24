@@ -28,16 +28,30 @@ queue's census item, held for the integrator then; no cap was
 removed or re-defaulted, ``unavailable`` still empty. If a parallel
 wave-27 lane adds caps, the integrator re-pins once more from the
 live measurement — the accounting rule does not change.
+
+Re-pinned Golden Swing focus 3 (2026-12-24, base 8eb91c2f),
+measured live the same way: 1021 -> 1027 caps, unlimited 266
+unchanged, protective 284 -> 288. The +6, by area: agents 137 ->
+141 (NM_AGENTS_EXECUTION_FRICTION_LIMIT 0.10 and
+NM_AGENTS_EXECUTION_MAX_DRAWDOWN_PCT 15.0, both protective;
+NM_AGENTS_JUDGMENT_MAX_TARGET_R 3.0 and
+NM_AGENTS_JUDGMENT_MIN_TARGET_R 0.25, both non-protective),
+finance 15 -> 16 (NM_FINANCE_FEED_MAX_WORKERS 32, protective),
+tools 44 -> 45 (NM_TOOLS_TRADING_ERROR_BUDGET 3, protective).
+All six keep their old numbers as defaults (0 is each one's
+unlimited/disabled opt-in, not its default), hence unlimited is
+unchanged. No cap was removed or re-defaulted, ``unavailable``
+still empty.
 """
 
 from __future__ import annotations
 
-CAPS_TOTAL = 1021
+CAPS_TOTAL = 1027
 CAPS_UNLIMITED = 266
-CAPS_PROTECTIVE = 284
+CAPS_PROTECTIVE = 288
 
 EXPECTED_AREAS = {
-    "accounts": 3, "adaptive": 2, "agents": 137, "anime": 2,
+    "accounts": 3, "adaptive": 2, "agents": 141, "anime": 2,
     "api": 5, "archive": 2, "archives": 2, "arena": 7,
     "audio": 10, "autonomy": 1, "books": 33, "browser": 30,
     "characters": 5, "chat-jobs": 1, "cmdline": 2, "codews": 10,
@@ -45,7 +59,7 @@ EXPECTED_AREAS = {
     "computer": 1, "connectors": 16, "console": 1, "context": 13,
     "core": 42, "craftlibs": 32, "decisions": 1, "decoder": 2,
     "documents": 11, "execbox": 1, "failure": 1, "family": 2,
-    "finance": 15, "focus": 1, "games": 36, "goals": 2,
+    "finance": 16, "focus": 1, "games": 36, "goals": 2,
     "heal": 1, "health": 9, "household": 2, "hub": 4,
     "identity": 1, "immune": 5, "impossible": 2, "learn": 2,
     "legal": 4, "life": 1, "llm": 4, "maps": 11,
@@ -57,7 +71,7 @@ EXPECTED_AREAS = {
     "resource": 1, "retrieval": 2, "scam": 3, "scheduler": 8,
     "search": 7, "security": 16, "shows": 5, "skill": 9,
     "social": 63, "specialist": 1, "storage": 11, "stream": 2,
-    "studio": 15, "sync": 14, "ta": 2, "tools": 44,
+    "studio": 15, "sync": 14, "ta": 2, "tools": 45,
     "train": 6, "training": 2, "travel": 7, "triage": 1,
     "trigger": 26, "tui": 2, "vision": 1, "visuals": 16,
     "voice": 16, "webgames": 1, "wiki": 2, "wisdom": 1,

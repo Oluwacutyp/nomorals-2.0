@@ -671,12 +671,10 @@ EXCLUDED_HARDCODED: tuple[tuple[str, str, str], ...] = (
      "NM_SOCIAL_PERSONAL_SAVED_MAX_AGE_DAYS"),
     # thresholds / ratios / floors: 0 flips a classification, breaks
     # the math, or zeroes a target — it never lifts a bound.
-    ("nomorals/agents/execution.py", "FRICTION_LIMIT",
-     "NM_AGENTS_EXECUTION_FRICTION_LIMIT"),
-    ("nomorals/agents/execution.py", "MAX_DRAWDOWN_PCT",
-     "NM_AGENTS_EXECUTION_MAX_DRAWDOWN_PCT"),
-    ("nomorals/agents/judgment.py", "MAX_TARGET_R",
-     "NM_AGENTS_JUDGMENT_MAX_TARGET_R"),
+    # Golden Swing focus 3 converted the trading thresholds
+    # (execution FRICTION_LIMIT / MAX_DRAWDOWN_PCT, judgment
+    # MAX_TARGET_R) into registered caps — 0 disables the
+    # gate / unclips the payoff — so they are no longer here.
     ("nomorals/agents/mission.py", "_EV_BASE_MIN",
      "NM_AGENTS_MISSION_EV_BASE_MIN"),
     ("nomorals/agents/partner/reply_guard.py", "_DELIBERATION_MEDIUM_MIN",

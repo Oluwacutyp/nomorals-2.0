@@ -132,8 +132,37 @@ _log = logging.getLogger(__name__)
 
 # ── doctrine constants (the invariant numbers) ───────────────────────
 
-FRICTION_LIMIT = 0.10          # spread / stop distance
-MAX_DRAWDOWN_PCT = 15.0        # sole account halt
+#: Most spread / stop-distance the engine tolerates before
+#: refusing a setup. Registered cap; 0 = no friction gate.
+FRICTION_LIMIT = register_cap(
+    "NM_AGENTS_EXECUTION_FRICTION_LIMIT",
+    0.10,
+    area="agents",
+    what="most spread/stop-distance tolerated before a setup is "
+         "refused (0 = no friction gate)",
+    protective=True,
+)
+#: Sole account halt: most peak-to-current equity drawdown (%)
+#: before new setups halt. Registered cap; 0 = no drawdown halt.
+#:
+#: NOT the same number as ``settings.trading.max_drawdown_pct``
+#: (20.0, ``core/config.py``) — and deliberately so. That one is a
+#: BACKTEST quality bar: ``agents/financial_expert.py`` fails a
+#: backtest whose max drawdown exceeds it; it never gates an order.
+#: This one is the LIVE account halt in ``execute_setup`` below:
+#: the only drawdown number that can refuse real money. Two
+#: different jobs, two different knobs, both configurable; neither
+#: was merged into the other because merging them would let a
+#: reporting threshold halt live trading (or a halt threshold pass
+#: a bad backtest).
+MAX_DRAWDOWN_PCT = register_cap(
+    "NM_AGENTS_EXECUTION_MAX_DRAWDOWN_PCT",
+    15.0,
+    area="agents",
+    what="most peak-to-current equity drawdown (%) before new "
+         "setups halt (0 = no drawdown halt)",
+    protective=True,
+)
 #: Most system positions open at once. Registered cap (slice 27);
 #: 0 = no position-count gate (the desk gate in
 #: ``finance.trading_desk`` reads 0 the same way).
@@ -242,9 +271,10 @@ def system_policy() -> RiskPolicy:
 
     The doctrine invariants live in this module, above the desk;
     the desk's own daily/weekly loss kills and streak adaptation
-    are configured off here so the 15% drawdown halt is the sole
-    account halt on system trades (the manual desk keeps its mined
-    policy — separate instance, separate state file). The desk's
+    are configured off here so the configured drawdown halt
+    (``MAX_DRAWDOWN_PCT``, default 15%) is the sole account halt
+    on system trades (the manual desk keeps its mined policy —
+    separate instance, separate state file). The desk's
     structural gates stay: stop-loss required, position count,
     kill-switch file.
     """
@@ -619,7 +649,8 @@ class ExecutionEngine:
         market = str(setup.get("market") or "forex")
         quote = self._quote(symbol, market)
         spread = _spread_from_quote(quote)
-        if spread is not None and spread / stop_distance > FRICTION_LIMIT:
+        if FRICTION_LIMIT and spread is not None \
+                and spread / stop_distance > FRICTION_LIMIT:
             return self._refuse(
                 setup, "friction_gate",
                 f"friction gate: spread {spread:.2f} / stop "
@@ -637,7 +668,8 @@ class ExecutionEngine:
                 f"account equity unverifiable ({exc}) — failing "
                 f"closed", judgment_rec=judgment_rec)
         peak = self._observe_equity(equity)
-        if peak > 0 and (peak - equity) / peak * 100.0 >= MAX_DRAWDOWN_PCT:
+        if MAX_DRAWDOWN_PCT and peak > 0 \
+                and (peak - equity) / peak * 100.0 >= MAX_DRAWDOWN_PCT:
             return self._refuse(
                 setup, "drawdown_halt",
                 f"drawdown {(peak - equity) / peak * 100.0:.1f}% "

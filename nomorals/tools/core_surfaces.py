@@ -185,9 +185,11 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.tools.repo_index",
     "nomorals.tools.sandbox_code",
     "nomorals.tools.secret_scan",
+    "nomorals.tools.trading",
     "nomorals.tools.trace_view",
     # Slice 26: maps (6) + community (4) + core (6) + media (12)
     # + music (2) + shows (1) + games (6) + memory (3) + llm (3).
+    "nomorals.finance.feed_validation",
     "nomorals.maps.coords",
     "nomorals.maps.gazetteer",
     "nomorals.maps.geojson",
@@ -250,6 +252,7 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.agents.db_agent",
     "nomorals.agents.devon",
     "nomorals.agents.execution",
+    "nomorals.agents.judgment",
     "nomorals.agents.monitor",
     "nomorals.agents.morning_pulse",
     "nomorals.agents.notifier",

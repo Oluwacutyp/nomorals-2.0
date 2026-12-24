@@ -144,6 +144,10 @@ and the definition asserted still live):
 - **Thresholds / tuning params, not bounds:** `FRICTION_LIMIT`,
   `MAX_DRAWDOWN_PCT`, `MAX_TARGET_R` (judgment — first-target
   payoff cap), `_EV_BASE_MIN`, `MAX_WEIGHT_STEP` /
+  (Golden Swing focus 3 later converted the three trading
+  thresholds above into registered caps — see
+  `tests/test_goldenswing_caps.py` — so they are no longer
+  excluded; the rest of this list still is.)
   `MAX_THRESHOLD_STEP`, `COMMENT_FLOOD_MIN`,
   `_DELIBERATION_MEDIUM_MIN`, `MAX_CONSECUTIVE_FAILURES`,
   `TOP_PICK_MIN` / `HIGH_ENERGY_MIN` / `QUICK_HIT_MIN`,

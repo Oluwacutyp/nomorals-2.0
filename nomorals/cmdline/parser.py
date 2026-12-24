@@ -8272,6 +8272,8 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm trade doctor\n"
                      "nm trade indicators BTC/USDT [--timeframe 1h] [--meta]\n"
                      "nm trade risk size --equity 10000 --entry 2650 --atr 18\n"
+                     "nm trade risk policy\n"
+                     "nm trade risk set max_daily_loss_pct 5\n"
                      "nm trade lessons check XAUUSD [1h]\n"
                      "nm trade meta status|fit|approve BTC/USDT\n"
                      "nm trade evidence list|weighted|monitor\n"
@@ -8361,7 +8363,7 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_ind.add_argument("--names", default="", help="comma-separated indicator filter")
     t_ind.add_argument("--meta", action="store_true", help="approve the latest vote with the persisted meta gate")
     t_ind.add_argument("--json", action="store_true", help="Output as JSON")
-    t_risk = trade_sub.add_parser("risk", help="risk math, no market data, no money moved: size | stops | heat | kelly | allow")
+    t_risk = trade_sub.add_parser("risk", help="risk math, no market data, no money moved: size | stops | heat | kelly | allow | policy | set (desk policy, owner-only)")
     t_risk_sub = t_risk.add_subparsers(dest="risk_action", required=True)
     t_r = t_risk_sub.add_parser("size", help="shares + stop ladder from equity/entry/ATR/profile")
     t_r.add_argument("--equity", type=float, default=10000.0)
@@ -8392,6 +8394,12 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_r.add_argument("--exposure", type=float, default=0.0, dest="current_exposure")
     t_r.add_argument("--correlation", type=float, default=0.0)
     t_r.add_argument("--profile", default="default")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("policy", help="show the Exness desk risk policy (persisted state, read-only)")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("set", help="change one desk risk-policy field (owner-only; persisted to desk state + journaled; live_unlocked is refused — use unlock)")
+    t_r.add_argument("field", help="e.g. max_daily_loss_pct (0 = kill off), max_open_positions (0 = no gate)")
+    t_r.add_argument("value", help="new value, e.g. 5, 0, true, XAUUSD,BTC/USDT")
     t_r.add_argument("--json", action="store_true", help="Output as JSON")
     t_lessons = trade_sub.add_parser("lessons", help="hard lessons from real backtests: check | list | record")
     t_lessons_sub = t_lessons.add_subparsers(dest="lessons_action", required=True)

@@ -85,6 +85,7 @@ import os
 import threading
 import time
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.limits import is_unlimited, register_cap
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -716,6 +717,23 @@ class SymbolState:
         return asdict(self)
 
 
+#: Most feed workers ``SignalFeedEngine.start`` runs in parallel.
+#: Registered cap; 0 = one worker per wanted symbol (unbounded).
+#: Unbounded is safe here, not just allowed: the symbol list is
+#: owner-controlled (a handful in practice), each fetch is IO-bound
+#: against its own provider, and workers share nothing but the
+#: per-symbol outcomes dict — a slow symbol can never queue the
+#: others, and there is no shared buffer to exhaust.
+FEED_START_MAX_WORKERS = register_cap(
+    "NM_FINANCE_FEED_MAX_WORKERS",
+    32,
+    area="finance",
+    what="most feed workers started in parallel by the signal-feed "
+         "engine (0 = one worker per symbol)",
+    protective=True,
+)
+
+
 class SignalFeedEngine:
     """Signal engine feed gate: starts degraded, heals per symbol.
 
@@ -966,8 +984,10 @@ class SignalFeedEngine:
 
         fetched: dict[str, tuple[Any, str]] = {}
         if wanted:
+            workers = (len(wanted) if is_unlimited(FEED_START_MAX_WORKERS)
+                       else min(len(wanted), FEED_START_MAX_WORKERS))
             with ThreadPoolExecutor(
-                    max_workers=min(len(wanted), 32), work_kind="io") as pool:
+                    max_workers=workers, work_kind="io") as pool:
                 for sym, frame, error in pool.map(fetch, wanted):
                     fetched[sym] = (frame, error)
         outcomes = []

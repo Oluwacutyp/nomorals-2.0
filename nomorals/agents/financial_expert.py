@@ -438,6 +438,19 @@ class FinancialExpert:
 
     # ── internals ─────────────────────────────────────────────────────
     def _bar(self) -> dict[str, float]:
+        """The backtest quality bar (pass/fail on a backtest report).
+
+        NOTE — this ``max_drawdown_pct`` (default 20%) is NOT the
+        live account halt. It only grades a backtest: a strategy
+        whose max drawdown exceeds it FAILS the bar. The number
+        that can refuse a real order is the execution engine's
+        ``MAX_DRAWDOWN_PCT`` (default 15%,
+        ``agents/execution.py``, env
+        ``NM_AGENTS_EXECUTION_MAX_DRAWDOWN_PCT``) — the sole
+        account halt. Two different jobs, two different knobs;
+        see the comment on ``MAX_DRAWDOWN_PCT``. This one is env-
+        configurable as ``NM_TRADING_MAX_DRAWDOWN_PCT``.
+        """
         trading = getattr(self.settings, "trading", None)
         get = (lambda name, default: getattr(trading, name, default)
                if trading is not None else default)

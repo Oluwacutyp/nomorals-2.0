@@ -1629,7 +1629,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "insights": (0, None),    # /insights [days] — native money analytics
     "subscriptions": (0, None),  # /subscriptions [list|upcoming [days]|used <merchant> [YYYY-MM-DD]|cancel <merchant>] — subscription auditor (gap 9): detected from the real Ledger, unused flags from recorded usage, draft cancel text only
     "recurring": (0, None),   # /recurring [list|upcoming|sync] — subscription intelligence: detected from the real Ledger, upcoming bills, bill-alert sync (audit gap R1-1)
-    "trade": (0, None),       # /trade stats|positions|heat|kelly|size|open|close|mode — trading desk surface (audit gap R1-1); mode is the persistent demo|live state, demo by default, live behind the unlock phrase + live_enabled + --confirm per order
+    "trade": (0, None),       # /trade stats|positions|heat|kelly|size|open|close|mode|policy — trading desk surface (audit gap R1-1); mode is the persistent demo|live state, demo by default, live behind the unlock phrase + live_enabled + --confirm per order; policy reads/sets the desk risk policy (persisted + journaled)
     "import": (0, None),      # /import <csv path> — bank-statement CSV import into the ledger (audit gap R1-1)
     "predict": (0, 3),       # /predict <stake> <over|under> <1-99> — prediction pit (progression-unlocked)
     "menu": (0, 2),          # alias of /list ([group] [page] ride the same grammar)
@@ -8773,7 +8773,7 @@ LIST_ONELINERS: dict[str, str] = {
     "insights": "native money analytics: /insights [days]",
     "subscriptions": "subscription auditor: /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]",
     "recurring": "subscription intelligence: /recurring [list | upcoming | sync]",
-    "trade": "trading desk: /trade stats | positions | heat | kelly | size | open | close | mode live|demo — demo (paper sim) by default, live behind the unlock phrase + live_enabled + --confirm",
+    "trade": "trading desk: /trade stats | positions | heat | kelly | size | open | close | mode live|demo | policy — demo (paper sim) by default, live behind the unlock phrase + live_enabled + --confirm; policy reads/sets the desk risk policy",
     "import": "import a bank-statement CSV: /import <csv path>",
     "caption": "burn AI subtitles into a video: /caption [style] (attach or path)",
     "checkpoint": "snapshot the coding workdir: /checkpoint [label]",

@@ -49,6 +49,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.limits import register_cap
 from ..finance import trading_journal
 from . import forecast as forecast_mod
 from . import market_read
@@ -79,8 +80,27 @@ GROUP_WEIGHTS: dict[str, float] = {
     "htf_structure": 1.5, "forecast_ensemble": 1.5,
     "setup_premise": 1.25, "geometry": 1.25,
     "committee": 1.0, "session": 0.5}
-MAX_TARGET_R = 3.0    # continuation payoff cap (first target)
-MIN_TARGET_R = 0.25   # ... and floor (inside the noise = no payoff)
+#: Most payoff (R) a judgment credits to the first target.
+#: Registered cap; 0 = uncapped — the raw target/stop ratio
+#: stands as the continuation payoff.
+MAX_TARGET_R = register_cap(
+    "NM_AGENTS_JUDGMENT_MAX_TARGET_R",
+    3.0,
+    area="agents",
+    what="most payoff (R) credited to a setup's first target "
+         "(0 = uncapped)",
+    protective=False,
+)
+#: Least payoff (R) a judgment credits to the first target
+#: (inside the noise = no payoff). Registered cap; 0 = no floor.
+MIN_TARGET_R = register_cap(
+    "NM_AGENTS_JUDGMENT_MIN_TARGET_R",
+    0.25,
+    area="agents",
+    what="least payoff (R) credited to a setup's first target "
+         "(0 = no floor)",
+    protective=False,
+)
 EXPANSION_BONUS_R = 0.5
 EXHAUSTION_COST_R = 0.35
 
@@ -92,6 +112,11 @@ class JudgmentConfig:
     min_expected_r: float = 0.05
     min_confidence: float = 0.15
     chop_cost_r: float = 0.10  # friction/time cost of a chop exit
+    # Payoff clamp for the first target — env-configurable via the
+    # module caps above (0 = uncapped / no floor); a caller may also
+    # pass its own per-call values here.
+    max_target_r: float = MAX_TARGET_R
+    min_target_r: float = MIN_TARGET_R
 
 
 # ── market-state estimation ──────────────────────────────────────────
@@ -383,7 +408,13 @@ def evaluate_setup(read: dict[str, Any], setup: dict[str, Any], *,
                       "— there is no trade to judge")
         return out
     target_r_raw = abs(float(targets[0]) - float(entry)) / stop_dist
-    target_r = max(MIN_TARGET_R, min(MAX_TARGET_R, target_r_raw))
+    # Payoff clamp from the config (env caps above by default):
+    # 0 = uncapped / no floor, per the 0-means-unlimited rule.
+    target_r = target_r_raw
+    if cfg.max_target_r and target_r > cfg.max_target_r:
+        target_r = cfg.max_target_r
+    if cfg.min_target_r and target_r < cfg.min_target_r:
+        target_r = cfg.min_target_r
 
     groups: dict[str, dict[str, Any]] = {
         "htf_structure": _htf_structure(state, direction),
@@ -422,9 +453,12 @@ def evaluate_setup(read: dict[str, Any], setup: dict[str, Any], *,
         "chop": PRIORS["chop"] * math.exp(
             CHOP_RESPONSE * chop_aff)}
     total = sum(weights.values())
+    expansion_r = target_r + EXPANSION_BONUS_R
+    if cfg.max_target_r:
+        expansion_r = min(expansion_r,
+                          cfg.max_target_r + EXPANSION_BONUS_R)
     payoffs = {"continuation": target_r,
-               "expansion": min(target_r + EXPANSION_BONUS_R,
-                                MAX_TARGET_R + EXPANSION_BONUS_R),
+               "expansion": expansion_r,
                "reversal": -1.0, "exhaustion": -EXHAUSTION_COST_R,
                "chop": -cfg.chop_cost_r}
     scenarios = [{"name": name, "p": round(weights[name] / total, 4),
