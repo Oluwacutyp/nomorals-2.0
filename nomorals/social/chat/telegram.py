@@ -50,6 +50,7 @@ from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, 
 from .platform_limits import for_platform
 from .failures import record_failure
 from .live_edit import LiveEditQueue
+from .notification_ledger import redact_phones
 
 
 def _is_entity_parse_error(exc: BaseException) -> bool:
@@ -8133,14 +8134,16 @@ class TelegramBotAdapter(ChatAdapter):
                 "id": str(_replied_chat.get("id") or ""),
                 "title": str(_replied_chat.get("title") or "")}
             if replied.get("text"):
-                meta["reply_to_text"] = str(replied["text"])[:200]
+                meta["reply_to_text"] = redact_phones(
+                    str(replied["text"]))[:200]
         elif _replied_from.get("id"):
             meta["reply_to_sender"] = {
                 "id": str(_replied_from.get("id") or ""),
                 "username": str(_replied_from.get("username") or ""),
                 "name": str(_replied_from.get("first_name") or "")}
             if replied.get("text"):
-                meta["reply_to_text"] = str(replied["text"])[:200]
+                meta["reply_to_text"] = redact_phones(
+                    str(replied["text"]))[:200]
         # Defense envelope (brief §1.3): the group surface's
         # sensors read structure, not text alone.
         meta["envelope"] = _bot_message_envelope(msg, text)

@@ -273,17 +273,29 @@ def _reset_bridge(rig):
     yield
 
 
-def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
+SELF_CHAT = f"{OWNER}@s.whatsapp.net"
+
+
+def _op(rig, text, *, platform="whatsapp", chat_id=SELF_CHAT,
         kind=ChatKind.DM, title="", sender_id=None, mid=""):
+    # The composed chain runs from the owner's SELF-CHAT — his
+    # own surface, where personal replies answer in place. (It
+    # used to default to a contact DM: there the private-lane
+    # remedy correctly keeps the personal answer out of the
+    # contact's room, so the in-room text pins could never
+    # hold — that lane is pinned separately below.)
     if sender_id is None:
         sender_id = OWNER
     chat = ChatRef(platform=platform, chat_id=chat_id,
                    kind=kind, title=title, peer=chat_id)
+    meta = {"owner_command": True}
+    if chat_id == SELF_CHAT:
+        meta["self_chat"] = True
     msg = ChatMessage(
         chat=chat, incoming=True, text=text, sender="Owner",
         sender_id=sender_id,
         message_id=mid or f"op-{next(_MSG_SEQ)}",
-        ts=MIDDAY_TS, meta={"owner_command": True})
+        ts=MIDDAY_TS, meta=meta)
     return rig["runtime"].handle_control(
         text, chat.key, message=msg)
 
@@ -601,6 +613,20 @@ def test_status_family_honors_the_owner_stop(rig):
     finally:
         rig["sup"].registry.set_owner_stopped(
             "whatsapp", False)
+
+
+def test_statusaud_in_a_contact_dm_answers_private(rig):
+    # The other side of the self-chat pin: the same owner
+    # command typed in a CONTACT's DM still runs (identity
+    # authorizes everywhere), but the personal answer must
+    # not land in front of the contact — the room gets the
+    # private-lane pointer (or the honest refusal line),
+    # never the audience list.
+    out = _op(rig, "/statusaud", chat_id=PN_POSTER)
+    assert "private lane" in out
+    assert "Ada Lovelace" not in out
+    assert "shared only with" not in out
+    assert rig["bridge"].cmds("status_audience")
 
 
 def test_statusaud_on_telegram_answers_platform_truth(rig):

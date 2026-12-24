@@ -382,7 +382,8 @@ class PeopleCommitmentsFocusTests(unittest.TestCase):
     def test_commitments_round_trip(self):
         self.assertIn("nothing open", self._run("/commitments list"))
         added = self._run("/commitments add call Ada back by Friday")
-        self.assertIn("recorded", added)
+        # styled heading ("COMMITMENTS — Recorded"): fold case
+        self.assertIn("recorded", added.lower())
         self.assertIn("call Ada back", self._run("/commitments list"))
         # extract the id from the list output
         listed = self._run("/commitments list")
@@ -468,16 +469,23 @@ class BackupTests(unittest.TestCase):
         from nomorals.backup.manifest import build_manifest, write_manifest
 
         backup_dir = self.runtime.context.settings.backup_dir
-        gen = backup_dir / "gen-1"
-        manifest = build_manifest(backup_id="gen-1", protected=[], plan=None)
+        # Coordinator generations are named backup-<stamp>
+        # everywhere (coordinator/department/health all filter
+        # that prefix); a gen-1 dir is not a generation.
+        gen = backup_dir / "backup-gen1"
+        manifest = build_manifest(backup_id="backup-gen1",
+                                  protected=[], plan=None)
         write_manifest(gen, manifest)
         status = self._run("/backup status")
         self.assertIn("1 generation(s)", status)
-        self.assertIn("gen-1", status)
+        self.assertIn("backup-gen1", status)
         self.assertIn("integrity=ok", status)
 
     def test_verify(self):
-        reply = self._run("/backup verify")
+        # verify is a long verb: a live chat turn backgrounds
+        # it behind an ack; --sync is the synchronous form
+        # whose reply carries the verdict itself.
+        reply = self._run("/backup verify --sync")
         self.assertIn("integrity=ok", reply)
         self.assertIn("no backup generations", reply)
         self.assertIn("usage:", self._run("/backup frobnicate"))

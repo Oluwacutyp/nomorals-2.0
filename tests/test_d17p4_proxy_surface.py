@@ -54,11 +54,11 @@ def _status(home: Path) -> str:
     return _runtime(home)._control_proxy("status")
 
 
-def _activate(home: Path) -> None:
+def _activate(home: Path) -> dict:
     proxies = home / "proxies"
     proxies.mkdir(parents=True, exist_ok=True)
     registry = SourceRegistry(proxies / "sources.json")
-    proxy_sources.activate_sources(registry)
+    return proxy_sources.activate_sources(registry)
 
 
 # ── (a) activation states ────────────────────────────────────────────────────
@@ -86,11 +86,21 @@ def test_failed_attempt_reads_differently_from_never(tmp_path):
 def test_current_state_after_activation(tmp_path):
     clear_failures()
     home = tmp_path / "home"
-    _activate(home)
+    result = _activate(home)
     out = _status(home)
-    assert "🧬 catalogue activation: epoch 1 · registry holds " \
-           "116 sources" in out
-    assert "+15 added · 14 already present · 3 excluded" in out
+    # Rendered counts derive from the durable activation
+    # record, not a catalogue census pin: the catalogue
+    # grows, the render must track the record exactly.
+    record = proxy_sources.read_activation_record(
+        home / "proxies" / "sources.json")
+    assert record and record["epoch"] == 1
+    last = record["last_run"]
+    assert (f"🧬 catalogue activation: epoch 1 · registry holds "
+            f"{last['registry_after']} sources") in out
+    assert (f"+{len(last['added'])} added · "
+            f"{last['already_present']} already present · "
+            f"{len(last['excluded_unverified'])} excluded") in out
+    assert len(result["added"]) == len(last["added"])
     assert "not yet activated" not in out
     assert "activation attempt failed" not in out
 

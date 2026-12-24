@@ -53,6 +53,16 @@ registrar + tick, shaped like the group-rhythm clock:
   one failover for the next pass.  No ledger resolved = the
   per-group stamps alone dedupe (single-surface truth, named
   in the truth matrix — never silently claimed as more);
+- fanout policy (wave 29, docs/WAVE29_SPARKS.md): own-account
+  surfaces (WhatsApp/userbot) never bulk-DM members by default
+  — members who never started the public bot queue pending in
+  the shared ledger and the group gets the ONE aggregate plus
+  a Start-bot deep-link button; pending cards deliver on bot
+  start.  Bot surfaces try ephemeral in-group delivery first,
+  then DM, then pending (a can't-initiate refusal is never
+  marked failed — failover is how the userbot got copies).
+  Cap/opt-out/audit on every fanout; tick election + long
+  claim leases stop saturation retries duplicating a pass;
 - silent hours hold the whole pass for that group (nothing is
   claimed or nudged into the quiet; the next pass after the
   window does the work — held, never dropped);
@@ -64,6 +74,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import re
 import time
 from typing import Any
@@ -96,14 +107,34 @@ def _event_id(key: str, *parts: Any) -> str:
         str(part) for part in parts)
 
 
-_PHONE_RUN = re.compile(r"\+?\d[\d\s\-]{6,}\d")
+_PHONE_RUN = re.compile(r"\+?\d[\d\s\-.()]{6,}\d")
 
 
 def _safe_label(label: Any) -> str:
     """A label is decoration: a phone-shaped label becomes
-    'member' — raw numbers never ride a DM card or summary."""
+    'member' — raw numbers never ride a DM card or summary.
+    Wave 29: paren/dot formats and JID/LID shapes count too
+    (the old run regex missed ``+234 (802) …`` / ``0802.222…``,
+    which is how a number rode a quoted sparks card)."""
     text = str(label or "member")
-    return "member" if _PHONE_RUN.search(text) else text
+    digits = sum(ch.isdigit() for ch in text)
+    if "@" in text or digits >= 7:
+        return "member"
+    return text
+
+
+_ledger_by_path: dict[str, Any] = {}
+
+
+def _ledger_at_path(path: str) -> Any:
+    ledger = _ledger_by_path.get(path)
+    if ledger is None:
+        from ..social.chat.notification_ledger import (
+            NotificationLedger)
+
+        ledger = NotificationLedger(path)
+        _ledger_by_path[path] = ledger
+    return ledger
 
 
 def _resolve_ledger(explicit: Any, surface: Any,
@@ -112,10 +143,18 @@ def _resolve_ledger(explicit: Any, surface: Any,
 
     Order: explicit argument > surface.notification_ledger
     (integrator-bound) > context.db (the notifier's own
-    resolution, so economy events dedupe against every other
-    producer).  A bare surface with no context resolves None:
-    isolated/unit passes keep stamp-only dedupe and never
-    pollute a process-shared ledger."""
+    resolution) > ``NM_NOTIFICATION_LEDGER_PATH`` > a ledger
+    file beside the group store.
+
+    Wave 29 root cause: the old order ended at context.db, so a
+    surface-only pass (or a process whose context carried no db)
+    resolved NO ledger and deduped on per-group-entry stamps
+    alone — bot + personal + userbot entries for one room each
+    sent their own DM + summary copies in the same minute.
+    The store-sibling file is shared by every process reading
+    that store; deployments splitting surfaces across homes
+    point ``NM_NOTIFICATION_LEDGER_PATH`` at one shared file.
+    Only a surface with no store path at all resolves None."""
     if explicit is not None:
         return explicit
     bound = getattr(surface, "notification_ledger", None)
@@ -129,6 +168,19 @@ def _resolve_ledger(explicit: Any, surface: Any,
                 notification_ledger_for)
 
             return notification_ledger_for(db)
+    env_path = os.environ.get(
+        "NM_NOTIFICATION_LEDGER_PATH", "").strip()
+    if env_path:
+        with contextlib.suppress(Exception):
+            return _ledger_at_path(env_path)
+    store_path = getattr(getattr(surface, "store", None),
+                         "path", None)
+    if store_path:
+        with contextlib.suppress(Exception):
+            sibling = os.path.join(
+                os.path.dirname(os.path.abspath(str(store_path))),
+                "notification_ledger.db")
+            return _ledger_at_path(sibling)
     return None
 
 
@@ -184,14 +236,17 @@ def _render_person_card(surface: Any, key: str,
     card.note(
         "tap a button, or copy a command: " + cmd("/daily")
         + " · " + cmd("/mine") + " · " + cmd("/quests"))
-    return surface._card_render(key, card)
+    from ..social.chat.notification_ledger import redact_phones
+
+    return redact_phones(surface._card_render(key, card))
 
 
 def _render_summary_card(surface: Any, key: str, *,
                          ready_members: int,
                          auto_count: int, auto_sparks: int,
                          cap_blocked: int,
-                         faucets: list[str]) -> str:
+                         faucets: list[str],
+                         pending_members: int = 0) -> str:
     """The whole group-facing surface of a pass: counts and
     claim commands.  No names, no ids, no per-person lines —
     whoever taps a button claims their own sparks."""
@@ -219,8 +274,18 @@ def _render_summary_card(surface: Any, key: str, *,
     if shown:
         lines.append("Claim yours: " + " · ".join(shown)
                      + " — your details are in your DMs.")
+    if pending_members:
+        # Wave 29: members who never started the bot are NOT
+        # bulk-DM'd from the userbot; their card is queued and
+        # the Start button below is the door.
+        lines.append(
+            "📩 Personal cards are queued for "
+            f"{pending_members} member(s) — tap Start bot "
+            "below and yours lands in your DMs.")
     card.block_lines(lines)
-    return surface._card_render(key, card)
+    from ..social.chat.notification_ledger import redact_phones
+
+    return redact_phones(surface._card_render(key, card))
 
 
 def run_economy_claim_tick_once(
@@ -268,6 +333,8 @@ def run_economy_claim_tick_once(
         "ok": True, "groups": 0, "auto_claimed": 0,
         "auto_sparks": 0, "nudged_groups": 0,
         "dm_nudged": 0, "dm_failed": 0, "dm_suppressed": 0,
+        "dm_pending": 0, "dm_ephemeral": 0, "dm_capped": 0,
+        "dm_opted_out": 0, "tick_suppressed": 0,
         "summary_suppressed": 0, "ready_members": 0,
         "cap_blocked": 0, "held": 0,
         "skipped": 0, "failed": []}
@@ -301,12 +368,34 @@ def run_economy_claim_tick_once(
             # window does the work — held, never dropped.
             summary["held"] += 1
             continue
+        # Tick election (wave 29): ONE tick per group at a time,
+        # across surfaces/processes sharing the ledger.  Thread
+        # saturation (payload bound reached, immune sampler
+        # deferred) abandons a slow tick's worker and the retry
+        # fires while it still sends — without election both
+        # passes read empty stamps and both fan out.  The claim
+        # is a lease mutex, released when the pass ends; the
+        # per-event claims carry the exactly-once verdicts.
+        election = None
+        if ledger is not None:
+            election = ledger.claim(
+                person=f"economy-tick:{_group_scope(key)}",
+                event_key="id:tick-election",
+                notification_class="economy", surface=platform,
+                chat_key=key, lease_seconds=900.0, now=now)
+            if not election.claimed:
+                summary["tick_suppressed"] += 1
+                continue
         try:
             _tick_group(surface, key, platform, now, today,
-                        send, summary, ChatRef, ledger=ledger)
+                        send, summary, ChatRef, ledger=ledger,
+                        adapters=adapters_by_platform)
         except Exception as exc:  # noqa: BLE001 - one bad group
             summary["failed"].append({"group": key,
                                       "error": str(exc)})
+        finally:
+            if election is not None and ledger is not None:
+                ledger.release_claim(election)
     try:
         from .department import record_community_outcome
 
@@ -328,7 +417,8 @@ def run_economy_claim_tick_once(
 def _tick_group(surface: Any, key: str, platform: str,
                 now: float, today: str, send: Any,
                 summary: dict[str, Any], chat_ref: Any,
-                ledger: Any = None) -> None:
+                ledger: Any = None,
+                adapters: Any = None) -> None:
     from ..community.group_economy import QUESTS
     from ..social.chat.typography import cmd
 
@@ -625,19 +715,35 @@ def _tick_group(surface: Any, key: str, platform: str,
         return
 
     def _deliver(chat: Any, text: str,
-                 button_rows: list) -> bool:
+                 button_rows: list) -> tuple[bool, str]:
         mode = ("HTML" if platform.startswith("telegram")
                 and "<" in text else "")
         try:
-            result = send(platform, chat, text,
-                          buttons=button_rows, parse_mode=mode)
-        except Exception:  # noqa: BLE001 - one bad DM
-            return False
-        return result if isinstance(result, bool) else bool(
-            getattr(result, "ok", False))
+            try:
+                # Wave 29: mark the send as our system
+                # notification so the gateway outbound guard
+                # fingerprints it and inbound echoes are
+                # recognised.  The old bare send carried no
+                # marker at all.
+                result = send(
+                    platform, chat, text, buttons=button_rows,
+                    parse_mode=mode, system_notification=True,
+                    notification_class="sparks")
+            except TypeError:
+                result = send(platform, chat, text,
+                              buttons=button_rows,
+                              parse_mode=mode)
+        except Exception as exc:  # noqa: BLE001 - one bad DM
+            return False, str(exc)
+        if isinstance(result, bool):
+            return result, "" if result else "send failed"
+        ok = bool(getattr(result, "ok", False))
+        return ok, str(getattr(result, "error", "") or "")
 
     delivered_stamps: dict[str, Any] = {}
     dm_delivered = 0
+    dm_attempts = 0
+    pending_members = 0
 
     def _nudge_event(stamp_key: str) -> str:
         """Canonical event id for one nudge/cap stamp: the stamp
@@ -667,7 +773,10 @@ def _tick_group(surface: Any, key: str, platform: str,
             notification_class=("mining" if ":mining:" in event_id
                                 else "sparks"),
             surface=platform, chat_key=str(person["dm_id"]),
-            now=now)
+            # Long lease: a bulk pass queued in gateway lanes
+            # must not be taken over as "dead" at 120s and
+            # delivered twice (thread-saturation duplicate).
+            lease_seconds=900.0, now=now)
 
     if want_dm:
         for out in people_out:
@@ -713,17 +822,130 @@ def _tick_group(surface: Any, key: str, platform: str,
                 continue  # every event already delivered once
             text = _render_person_card(
                 surface, key, auto_keep, nudge_keep)
-            chat = chat_ref(
-                platform=platform, chat_id=person["dm_id"],
-                kind="dm", peer=person["dm_id"])
-            if _deliver(chat, text,
-                        _dedupe_buttons(buttons_keep)):
+            button_rows = _dedupe_buttons(buttons_keep)
+            event_keys = [
+                c.event_key for c in claims if c is not None]
+            from ..social.chat.notification_ledger import (
+                is_bot_surface, is_own_account_surface)
+
+            def _queue_pending(reason: str) -> bool:
+                """Queue the personal card for start-the-bot
+                delivery; stamps commit (the queue IS the
+                delivery vehicle) and event claims release so
+                the bot-start delivery can claim them then.
+                Never a userbot fallback."""
+                nonlocal pending_members
+                if ledger is None:
+                    return False
+                pid = ledger.queue_pending(
+                    person_key=person["person_key"],
+                    dm_id=str(person["dm_id"]),
+                    group_scope=_group_scope(key),
+                    event_keys=event_keys, text=text,
+                    buttons=button_rows, now=now)
+                if not pid:
+                    return False
+                summary["dm_pending"] += 1
+                pending_members += 1
+                delivered_stamps.update(out["pending"])
+                for claim in claims:
+                    ledger.release_claim(claim)
+                surface._audit(
+                    key, "economy_dm_pending",
+                    person=person["person_key"], reason=reason,
+                    surface=platform)
+                return True
+
+            def _delivered(basis: str) -> None:
+                nonlocal dm_delivered
                 dm_delivered += 1
                 summary["dm_nudged"] += 1
                 delivered_stamps.update(out["pending"])
                 for claim in claims:
                     ledger.mark_delivered(
-                        claim, surface=platform, now=now)
+                        claim, surface=basis, now=now)
+
+            # Opt-out is absolute: no personal card on any
+            # surface, no pending queue.  Group aggregate only.
+            opt_out = {str(v) for v in
+                       cfg.get("dm_opt_out_ids") or []}
+            member = person.get("member") or {}
+            if (opt_out & {str(person["dm_id"]),
+                           str(person["person_key"]),
+                           *[str(i) for i in person["ids"]]}) \
+                    or member.get("dm_opt_out") \
+                    or member.get("sparks_dm_opt_out"):
+                summary["dm_opted_out"] += 1
+                delivered_stamps.update(out["pending"])
+                for claim in claims:
+                    ledger.mark_delivered(
+                        claim, surface="opt-out", now=now)
+                continue
+            # Bulk cap: bounded work per pass; the rest queue
+            # pending instead of occupying a payload thread
+            # until abandonment + retry duplicates them.
+            if dm_attempts >= int(cfg.get("dm_max_per_pass")
+                                  or 30):
+                summary["dm_capped"] += 1
+                if not _queue_pending("dm-cap"):
+                    for claim in claims:
+                        ledger.release_claim(claim)
+                continue
+            # Own-account surface (WhatsApp / userbot): NEVER
+            # bulk-DM by default.  Members who never started
+            # the public bot queue pending; the group aggregate
+            # + Start button is the door.  Explicit per-group
+            # opt-in is the only way back, under the cap+audit.
+            if is_own_account_surface(platform) \
+                    and not cfg.get("allow_userbot_dm"):
+                if not _queue_pending("userbot-no-opt-in"):
+                    for claim in claims:
+                        ledger.release_claim(claim)
+                continue
+            dm_attempts += 1
+            # Legit private route for unstarted members on a
+            # bot surface: ephemeral in-group delivery (admin
+            # bot may reach any non-bot member privately inside
+            # the group; no start, no userbot, no MTProto
+            # initiation bypass — see WAVE29_SPARKS.md).
+            adapter = (adapters or {}).get(platform) \
+                if isinstance(adapters, dict) else None
+            ephemeral = getattr(adapter, "send_ephemeral", None)
+            if cfg.get("ephemeral_dm") \
+                    and is_bot_surface(platform) \
+                    and callable(ephemeral):
+                try:
+                    eres = ephemeral(
+                        chat_ref.parse(key, kind="group"),
+                        str(person["dm_id"]), text)
+                except Exception:  # noqa: BLE001
+                    eres = None
+                eok = eres if isinstance(eres, bool) else bool(
+                    isinstance(eres, dict) and eres.get("ok"))
+                if eok:
+                    summary["dm_ephemeral"] += 1
+                    _delivered(f"{platform}-ephemeral")
+                    continue
+                # Not admin / not delivered: fall through to DM
+                # (started members), then pending.  Ephemeral
+                # delivery is best-effort by API design, so a
+                # refusal is not a failure verdict.
+            chat = chat_ref(
+                platform=platform, chat_id=person["dm_id"],
+                kind="dm", peer=person["dm_id"])
+            ok, error = _deliver(chat, text, button_rows)
+            if ok:
+                _delivered(platform)
+            elif any(marker in error.lower() for marker in (
+                    "can't initiate", "cant initiate",
+                    "chat not found", "bot was blocked",
+                    "peer_id_invalid", "user is deactivated")):
+                # Never started / blocked: queue pending, do
+                # NOT mark failed — a failover mark is exactly
+                # how the userbot surface got the copy.
+                if not _queue_pending("bot-not-started"):
+                    for claim in claims:
+                        ledger.release_claim(claim)
             else:
                 summary["dm_failed"] += 1
                 # Real failure: mark each event failed, opening
@@ -756,12 +978,24 @@ def _tick_group(surface: Any, key: str, platform: str,
                 group_buttons.append(("⛏️ Mine", "mine"))
             if "quest" in ready_faucets:
                 group_buttons.append(("🏅 Quests", "quests"))
+            bot_username = _public_bot_username(cfg, adapters)
+            if pending_members and bot_username:
+                # Deep-link Start button: tapping it starts the
+                # public bot, which delivers the queued card.
+                group_buttons.append((
+                    "📩 Start bot",
+                    f"https://t.me/{bot_username}?start=sparks"))
             text = _render_summary_card(
                 surface, key, ready_members=ready_members,
                 auto_count=auto_count if announce_auto else 0,
                 auto_sparks=auto_sparks if announce_auto else 0,
                 cap_blocked=cap_count,
-                faucets=sorted(ready_faucets))
+                faucets=sorted(ready_faucets),
+                pending_members=pending_members)
+            if pending_members and bot_username \
+                    and platform.startswith("whatsapp"):
+                text += (f"\nStart the bot: https://t.me/"
+                         f"{bot_username}?start=sparks")
             # The ONE aggregate summary, claimed in the shared
             # ledger under the group scope: bot/userbot/public
             # views of this room post it once between them.
@@ -782,6 +1016,10 @@ def _tick_group(surface: Any, key: str, platform: str,
                         digest),
                     notification_class="economy",
                     surface=platform, now=now)
+                # (claim_group_summary lease is the ledger
+                # default; summary identity includes its
+                # cooldown bucket, so a takeover re-post is
+                # the same event, suppressed once delivered.)
                 if not summary_claim.claimed:
                     summary["summary_suppressed"] += 1
                     if not want_dm:
@@ -791,7 +1029,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                             delivered_stamps.update(
                                 out["pending"])
             if summary_claim is None or summary_claim.claimed:
-                summary_sent = _deliver(
+                summary_sent, _serr = _deliver(
                     chat_ref.parse(key, kind="group"), text,
                     _dedupe_buttons(group_buttons))
                 if summary_claim is not None:
@@ -820,7 +1058,7 @@ def _tick_group(surface: Any, key: str, platform: str,
         stamps = {k: v for k, v in stamps.items()
                   if float(v or 0) >= cutoff}
         extras["economy_claim_stamps"] = stamps
-    if dm_delivered or summary_sent:
+    if dm_delivered or summary_sent or pending_members:
         summary["nudged_groups"] += 1
         surface._audit(
             key, "economy_claim_card", auto=auto_count,
@@ -828,4 +1066,48 @@ def _tick_group(surface: Any, key: str, platform: str,
                        for o in people_out),
             ready=ready_members, dm=dm_delivered,
             summary=summary_sent)
+        # Fanout audit (wave 29): every bulk personal-card
+        # pass names its trigger, surface and basis, so a
+        # userbot texting every member can never again be
+        # invisible in the record.
+        from ..social.chat.notification_ledger import (
+            is_own_account_surface)
+
+        surface._audit(
+            key, "economy_dm_fanout", trigger="economy_tick",
+            surface=platform,
+            basis=("userbot-opt-in"
+                   if is_own_account_surface(platform)
+                   and cfg.get("allow_userbot_dm")
+                   else "bot-or-pending"),
+            dm=dm_delivered, pending=pending_members,
+            capped=summary["dm_capped"],
+            cap=int(cfg.get("dm_max_per_pass") or 30))
     surface.store.save()
+
+
+def _public_bot_username(cfg: dict[str, Any],
+                         adapters: Any) -> str:
+    """Public bot username for Start deep links: group config >
+    env > a live bot adapter's own username.  Never invented."""
+    name = str(cfg.get("public_bot_username") or "").strip()
+    if name:
+        return name.lstrip("@")
+    for env_key in ("NM_PUBLIC_BOT_USERNAME",
+                    "NM_TG_BOT_USERNAME"):
+        name = os.environ.get(env_key, "").strip()
+        if name:
+            return name.lstrip("@")
+    if isinstance(adapters, dict):
+        for plat in ("telegram-bot", "telegram-public",
+                     "telegram-personal"):
+            adapter = adapters.get(plat)
+            for attr in ("_bot_username", "bot_username"):
+                name = str(getattr(adapter, attr, "") or "")
+                if name.strip():
+                    return name.strip().lstrip("@")
+    return ""
+
+
+
+from ..social.chat.notification_ledger import deliver_pending_sparks  # noqa: E402,F401  (re-export; canonical home is L4 ledger)

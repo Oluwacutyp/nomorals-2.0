@@ -33,10 +33,13 @@ from unittest import mock
 
 from nomorals.media.resolver import ResolvedAudio
 
-# The delivered line since the version-buttons pass: the song line plus
-# the typed-fallback hint (tap below, or type).
-_SONG_LINE = ("🎵 Song\n🎛 Versions: Reverb · Nightcore · Slowed "
-              "· Sped up — tap below, or type /play Song reverb")
+# The delivered caption is the music-card text art (owner
+# correction: design art in the message text) carrying the
+# song identity + the typed-fallback hint. Pins fold the
+# styled unicode (NFKC) instead of asserting plain bytes.
+_SONG_FOLDED = ("DEVON MUSIC ENGINE", "♪ Song ♫",
+                "Versions: Reverb · Nightcore · Slowed "
+                "· Sped up — tap below, or type /play Song reverb")
 
 
 # ── fakes at the established seams ────────────────────────────────────
@@ -348,5 +351,9 @@ def test_send_in_chat_state_three_valued_no_proof_claim(tmp_path):
     # line — no verification claim anywhere in it
     text, sent = rt._play_send_in_chat_result(engine, item, chat)
     assert sent is True
-    assert text == _SONG_LINE
-    assert "verif" not in text.lower()
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", text)
+    for line in _SONG_FOLDED:
+        assert line in folded
+    assert "verif" not in folded.lower()

@@ -229,14 +229,27 @@ def test_job_fire_runs_sweep_then_evaluation(tmp_path, monkeypatch):
     fake = FakeInstrument("fake_web", [_row("Gold Trading Masterclass")])
     registry = _registry(ctx, monkeypatch, store, [fake])
 
-    first = registry.call("video_explore", action="sweep")
+    # The job payload fires under the scheduler's grant; a
+    # bare system call is denied (net.out) — pin both sides,
+    # then drive the sweep with the minimal grant.
+    from nomorals.core.policy import Capability, CapabilitySet
+
+    bare = registry.call("video_explore", action="sweep")
+    assert not bare.ok and "net.out" in str(bare.error)
+    grant = CapabilitySet.of(Capability.NET_OUT)
+
+    def _sweep():
+        return registry.call("video_explore", action="sweep",
+                             actor="owner", capabilities=grant)
+
+    first = _sweep()
     assert first.ok, first.error
     assert first.value["sweep"]["trigger"] == "scheduled"
     assert store.observations()
     kinds = {c["kind"] for c in current_claims(store)}
     assert "trend" not in kinds  # one sweep can never be a trend
 
-    second = registry.call("video_explore", action="sweep")
+    second = _sweep()
     assert second.ok, second.error
     assert second.value["evaluation"]["claims_current"] >= 1
     trends = [c for c in current_claims(store) if c["kind"] == "trend"]
@@ -244,7 +257,7 @@ def test_job_fire_runs_sweep_then_evaluation(tmp_path, monkeypatch):
 
     # The cap is real through the same door: the day's two
     # scheduled sweeps are spent.
-    third = registry.call("video_explore", action="sweep")
+    third = _sweep()
     assert third.ok, third.error
     assert third.value["deferred"] == "daily_cap"
     assert len(store.sweeps()) == 2

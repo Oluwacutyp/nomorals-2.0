@@ -179,7 +179,7 @@ class ControlReplySanitizerTests(unittest.TestCase):
         text, mode = gw.sent[0]
         self.assertEqual(mode, "HTML")
         self.assertNotIn("<name>", text)
-        self.assertIn("&lt;name>", text)
+        self.assertIn("&lt;name&gt;", text)
         self.assertIn("<b>bold</b>", text)
         self.assertIn(STAMP_HTML, text)
         self.assertTrue(_only_allowed_tags(text), text)

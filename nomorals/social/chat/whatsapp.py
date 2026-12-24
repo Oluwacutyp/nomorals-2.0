@@ -602,7 +602,11 @@ def _wa_stamp_quoted(msg: ChatMessage, obj: dict[str, Any]) -> None:
         msg.meta["replied_media_local"] = quoted
     quoted_text = str(obj.get("quoted_text") or "")
     if quoted_text:
-        msg.meta["quoted_text"] = quoted_text
+        # Wave 29: a quoted sparks card carried raw numbers
+        # into brain context and Devon echoed them in-group.
+        from .notification_ledger import redact_phones
+
+        msg.meta["quoted_text"] = redact_phones(quoted_text)
 
 
 def _wa_stamp_location(msg: ChatMessage, obj: dict[str, Any]) -> None:

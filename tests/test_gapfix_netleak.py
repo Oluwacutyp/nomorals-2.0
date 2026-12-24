@@ -34,10 +34,16 @@ class _CapFake:
     def __init__(self):
         self.context = None
         self.caps: dict[str, object] = {}
+        self.protocols: dict[str, object] = {}
 
-    def register(self, name, description="", capability=None, parameters=None):
+    def register(self, name, description="", capability=None,
+                 parameters=None, **kw):
+        # The register surface grew result_protocol (dict_ok
+        # vs raw verdicts); the double records it like the
+        # real registry instead of refusing the kwarg.
         def deco(fn):
             self.caps[name] = capability
+            self.protocols[name] = kw.get("result_protocol")
             return fn
 
         return deco
@@ -55,6 +61,9 @@ def test_net_leak_check_carries_net_out_capability():
     fake = _CapFake()
     security_mod.register(fake)
     assert fake.caps["net_leak_check"] == Capability.NET_OUT
+    # sibling registration in the same module: audit_verify's
+    # ok is domain data, registered raw — not dict_ok.
+    assert fake.protocols["audit_verify"] == "raw"
 
 
 def test_net_leak_check_reports_leak_with_address_named(monkeypatch):

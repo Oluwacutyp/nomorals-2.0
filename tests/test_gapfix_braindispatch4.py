@@ -341,7 +341,7 @@ def _stub_brain(test: unittest.TestCase, brain) -> None:
 
 class MotivationDigestTests(unittest.TestCase):
     def test_synthesize_uses_the_loop_when_the_runtime_is_bound(self):
-        ctx = _mot_ctx(self, router=_router("test"))
+        ctx = _mot_ctx(self, router=_router("groq"))
         loop = _FakeLoopBrain(WORDS_150)
         ctx.extras["partner_runtime"] = SimpleNamespace(brain=loop)
         text = mot._synthesize(ctx, _item(), "morning")
@@ -446,7 +446,7 @@ class PulseScriptTests(unittest.TestCase):
 
     def test_loop_writes_the_script_when_the_runtime_is_bound(self):
         dialogue = "Devon: Good morning.\nPulse: Gold is up today."
-        ctx, loop = self._loop_ctx(dialogue, _router("test"))
+        ctx, loop = self._loop_ctx(dialogue, _router("groq"))
         script = _write_script(ctx, "briefing text",
                                [{"title": "Gold jumps"}])
         self.assertEqual(script, dialogue)
@@ -522,7 +522,7 @@ class PulseScriptTests(unittest.TestCase):
     def test_run_pulse_marks_a_brain_written_script_not_degraded(self):
         dialogue = "Devon: Good morning.\nPulse: Gold is up today."
         loop = _FakeLoopBrain(dialogue)
-        ctx = self._flag_ctx(router=_router("test"), loop=loop)
+        ctx = self._flag_ctx(router=_router("groq"), loop=loop)
         res = self._stubbed_run(ctx)
         self.assertTrue(res.get("ok"))
         self.assertIs(res.get("script_degraded"), False)

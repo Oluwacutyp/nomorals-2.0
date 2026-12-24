@@ -282,7 +282,7 @@ def test_pair_verdict_names_receipts_off_once_known(tmp_path):
                                 "receipt_mode": "read-self"})
     rt, svc, rec = _runtime(tmp_path, adapter)
     _observe(svc["personal"])
-    verdict = rt._pair_toggle_live(rec)["status_viewing"]
+    verdict = rt._pair_toggle_live(rec, svc=svc)["status_viewing"]
     assert "can't register" in verdict
     assert "read receipts are OFF" in verdict
     assert "Settings → Privacy → Read receipts" in verdict
@@ -293,8 +293,10 @@ def test_pair_verdict_live_when_receipts_read(tmp_path):
                                 "receipt_mode": "read"})
     rt, svc, rec = _runtime(tmp_path, adapter)
     _observe(svc["personal"])
-    assert rt._pair_toggle_live(rec)["status_viewing"] \
-        == "✓ live"
+    # svc carries the journal evidence leg: the landed view
+    # earns the checkmark, with its timestamp named.
+    verdict = rt._pair_toggle_live(rec, svc=svc)["status_viewing"]
+    assert verdict.startswith("✓ live · last view landed "), verdict
 
 
 # ── 4. toggle_live_verdicts, pure ───────────────────────────
@@ -321,12 +323,21 @@ def test_verdict_read_self_names_the_setting():
 
 def test_verdict_read_and_unknown_and_unset_stay_live():
     # "read" is a working view; "unknown" never cries wolf; no
-    # kwarg at all (the web rung, older callers) is unchanged.
+    # receipt kwarg at all is unchanged — WITH journal
+    # evidence behind the toggle. The checkmark is earned:
+    # no evidence in reach reads unproven, never "✓ live"
+    # borrowed from set-state + connection.
+    evidence = {"status_viewing": POST_TS}
+    for kw in ({"status_receipt_mode": "read"},
+               {"status_receipt_mode": "unknown"}, {}):
+        verdict = _verdicts(activity=evidence, **kw)[
+            "status_viewing"]
+        assert verdict.startswith("✓ live · last view landed "), verdict
     assert _verdicts(status_receipt_mode="read")[
-        "status_viewing"] == "✓ live"
-    assert _verdicts(status_receipt_mode="unknown")[
-        "status_viewing"] == "✓ live"
-    assert _verdicts()["status_viewing"] == "✓ live"
+        "status_viewing"] == \
+        "on · unproven — no journal evidence in reach"
+    assert _verdicts(activity={})["status_viewing"].startswith(
+        "on · ")
 
 
 # ── 5. the organ alone: trace + ineffective discipline ──────

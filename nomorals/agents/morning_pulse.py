@@ -547,6 +547,11 @@ def run_pulse(context: Any) -> dict[str, Any]:
 
     # ── 3. script (two-host conversational) ──────────────────────────
     script = _write_script(context, briefing_text, news_items)
+    # Judge degraded NOW, against the briefing the script was
+    # written from: the model-down note appended below mutates
+    # briefing_text, so comparing at result time read False in
+    # exactly the degraded case the flag exists to name.
+    script_degraded = script == _script_template_body(briefing_text)
     stages.append("script")
 
     # ── 4. voice ─────────────────────────────────────────────────────
@@ -638,8 +643,7 @@ def run_pulse(context: Any) -> dict[str, Any]:
                 "delivered_audio": audio_ok, "elapsed_s": elapsed,
                 # The script the brain didn't write is the template,
                 # byte for byte — the flag names that, it never gates.
-                "script_degraded":
-                    script == _script_template_body(briefing_text),
+                "script_degraded": script_degraded,
                 "stories_delivered": len(story_keys),
                 "stories_pending": len(news_items) - len(story_keys),
                 "stories_left_out": news_pick["not_shown"],

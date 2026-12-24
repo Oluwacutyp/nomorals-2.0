@@ -52,6 +52,7 @@ database exists (CLI contexts still dedupe within the process).
 from __future__ import annotations
 
 import hashlib
+import json
 import html
 import os
 import re
@@ -75,6 +76,9 @@ __all__ = [
     "surface_preference",
     "rank_surfaces",
     "is_group_chat_id",
+    "is_own_account_surface",
+    "is_bot_surface",
+    "redact_phones",
     "is_own_system_notification",
     "mark_system_notification",
     "notification_ledger_for",
@@ -159,6 +163,28 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
     PRIMARY KEY (person_key, event_key)
 )
 """
+#: Pending personal notifications (wave 29): a member who never
+#: started the public bot cannot be DM'd by it, and the userbot
+#: must never bulk-DM as fallback.  The personal card queues here
+#: (same shared DB, so any surface/process sees it) and delivers
+#: when the user starts the bot — matched by dm_id (the id the
+#: bot start arrives from) or by an unguessable deep-link token.
+_PENDING_TABLE = "notification_pending"
+_PENDING_DDL = f"""
+CREATE TABLE IF NOT EXISTS {_PENDING_TABLE} (
+    pending_id TEXT PRIMARY KEY,
+    person_key TEXT NOT NULL DEFAULT '',
+    dm_id TEXT NOT NULL DEFAULT '',
+    group_scope TEXT NOT NULL DEFAULT '',
+    event_keys TEXT NOT NULL DEFAULT '[]',
+    text TEXT NOT NULL DEFAULT '',
+    buttons TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL NOT NULL DEFAULT 0,
+    expires_at REAL NOT NULL DEFAULT 0,
+    delivered_at REAL NOT NULL DEFAULT 0
+)
+"""
 _INDEX_DDL = (
     f"CREATE INDEX IF NOT EXISTS idx_{_TABLE}_fingerprint "
     f"ON {_TABLE} (fingerprint, updated_at)"
@@ -173,9 +199,56 @@ _WS = re.compile(r"\s+")
 # The typography stamp (plain + sans-bold face) and banner decoration are
 # presentation, not identity: the same event with/without them is one event.
 _STAMP_LINE = re.compile(
-    r"(?:powered by peacethefirst|𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁)\s*$",
+    r"(?:powered by peacethefirst|𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁)"
+    # Wave 29: rendered cards close the stamp with markup
+    # (``_𝗣𝗼𝘄…_`` WhatsApp, ``<i>𝗣𝗼𝘄…</i>`` Telegram) — the
+    # old ``\s*$`` anchor never matched a real card, so Devon's
+    # own sparks card read as conversation and she answered it.
+    r"[\s_*`~]*(?:</?[a-z]+>)?[\s_*`~]*$",
     re.I,
 )
+
+# Phone/JID shapes that must never ride a quote, a card label or
+# a fingerprint: international runs with spaces/dashes/dots/parens,
+# WhatsApp JIDs/LIDs, and bare long digit runs.
+_PHONE_RE = re.compile(
+    r"(?:\+?\d[\d\s\-.()]{6,}\d"
+    r"(?:@[a-z.]+)?|\d{7,}@(?:s\.whatsapp\.net|lid|g\.us))")
+
+
+def redact_phones(text: Any) -> str:
+    """Replace phone/JID-shaped runs with ``[number hidden]``.
+
+    Quoted sparks cards carried the member's raw number into the
+    group (quote header / label / brain context) and Devon echoed
+    it.  Redaction at quote-stamp, card-render and system-send
+    boundaries means the number never enters those surfaces at
+    all.  Short numbers (amounts, streaks, counts) are untouched:
+    a run needs 8+ digit-ish characters."""
+    def _sub(m: re.Match) -> str:
+        digits = sum(ch.isdigit() for ch in m.group(0))
+        return "[number hidden]" if digits >= 8 else m.group(0)
+    return _PHONE_RE.sub(_sub, str(text or ""))
+
+
+def is_own_account_surface(platform: Any) -> bool:
+    """True when a surface speaks AS the owner's own account
+    (WhatsApp paired account, Telegram userbot): bulk-DMing group
+    members from it reads as the owner personally texting every
+    member — the wave-29 live bug.  Such surfaces never fan out
+    DMs without explicit per-group opt-in."""
+    p = str(platform or "").strip().lower()
+    return p in ("whatsapp", "wa", "telegram", "telegram-userbot",
+                 "userbot") or p.endswith("userbot")
+
+
+def is_bot_surface(platform: Any) -> bool:
+    """True for bot-account surfaces (public/personal Telegram
+    bots, Discord bot): the only surfaces allowed to DM members
+    by default, and even then only members who started the bot
+    (or via ephemeral in-group delivery — see economy_jobs)."""
+    p = str(platform or "").strip().lower()
+    return "bot" in p or p in ("discord", "slack")
 
 
 def normalize_notification_text(text: Any) -> str:
@@ -184,6 +257,7 @@ def normalize_notification_text(text: Any) -> str:
     re-send of a notification normalizes to the original — that is the
     double-send shape this must collapse."""
     body = html.unescape(str(text or ""))
+    body = redact_phones(body)
     body = _HTML_TAG.sub(" ", body)
     body = _QUOTE_PREFIX.sub("", body)
     body = _MD_MARKS.sub("", body)
@@ -418,6 +492,7 @@ class NotificationLedger:
                 return
             self._execute(_DDL)
             self._execute(_INDEX_DDL)
+            self._execute(_PENDING_DDL)
             self._ready = True
 
     def _execute(self, sql: str, params: tuple = ()) -> int:
@@ -737,6 +812,136 @@ class NotificationLedger:
             _log.debug("notification ledger fingerprint lookup failed: %s", exc)
             return None
 
+    def release_claim(self, claim: ClaimResult) -> bool:
+        """Release a claim without delivery/failure verdict — the
+        tick-election mutex shape: the holder finished (its own
+        per-event claims carry the exactly-once verdicts), so the
+        election row goes away and a later tick may elect again.
+        Token-checked; a taken-over claim cannot release the
+        winner's row."""
+        if not claim.token:
+            return False
+        try:
+            self._ensure()
+            return bool(self._execute(
+                f"DELETE FROM {_TABLE} WHERE person_key=? "
+                "AND event_key=? AND claim_token=? AND state=?",
+                (claim.person_key, claim.event_key, claim.token,
+                 STATE_CLAIMED)))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger release failed: %s", exc)
+            return False
+
+    # -- pending personal queue (start-the-bot delivery) --
+    def queue_pending(
+        self, *, person_key: str, dm_id: str, group_scope: str,
+        event_keys: Iterable[str], text: str,
+        buttons: Any = None, ttl_seconds: float = 7 * 86400.0,
+        now: float | None = None,
+    ) -> str:
+        """Queue one personal card for start-the-bot delivery.
+        Idempotent per (person, event set): re-queueing the same
+        events returns the existing pending id, never a second
+        copy.  Returns the pending id (deep-link token) or ''."""
+        moment = self._clock() if now is None else float(now)
+        events = sorted(str(e) for e in event_keys if str(e))
+        digest = hashlib.sha256(
+            f"{person_key}|{group_scope}|"
+            f"{'|'.join(events) or content_fingerprint(text)}"
+            .encode()).hexdigest()[:24]
+        pending_id = f"sparks_{digest}"
+        try:
+            self._ensure()
+            self._execute(
+                f"INSERT INTO {_PENDING_TABLE} (pending_id, "
+                "person_key, dm_id, group_scope, event_keys, text, "
+                "buttons, state, created_at, expires_at) "
+                "VALUES (?,?,?,?,?,?,?,'pending',?,?) "
+                "ON CONFLICT(pending_id) DO UPDATE SET "
+                "text=excluded.text, buttons=excluded.buttons, "
+                "dm_id=excluded.dm_id, "
+                "expires_at=excluded.expires_at "
+                "WHERE state='pending'",
+                (pending_id, str(person_key), str(dm_id),
+                 str(group_scope), json.dumps(events),
+                 redact_phones(text),
+                 json.dumps(buttons or []), moment,
+                 moment + float(ttl_seconds)))
+            return pending_id
+        except Exception as exc:  # noqa: BLE001 - queue is best-effort
+            _log.warning("notification pending queue failed: %s", exc)
+            return ""
+
+    def pending_for(
+        self, *, dm_id: str = "", token: str = "",
+        now: float | None = None, limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Live pending cards for a bot-start: matched by the
+        sender's dm_id and/or the deep-link token.  Expired rows
+        are retired, never delivered stale."""
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            self._execute(
+                f"UPDATE {_PENDING_TABLE} SET state='expired' "
+                "WHERE state='pending' AND expires_at > 0 "
+                "AND expires_at < ?", (moment,))
+            clauses, params = [], []
+            if str(dm_id or "").strip():
+                clauses.append("dm_id = ?")
+                params.append(str(dm_id).strip())
+            if str(token or "").strip():
+                clauses.append("pending_id = ?")
+                params.append(str(token).strip())
+            if not clauses:
+                return []
+            sql = (f"SELECT * FROM {_PENDING_TABLE} "
+                   "WHERE state='pending' AND ("
+                   + " OR ".join(clauses)
+                   + ") ORDER BY created_at LIMIT ?")
+            params.append(int(limit))
+            if self._conn is not None:
+                with self._lock:
+                    rows = self._conn.execute(
+                        sql, tuple(params)).fetchall()
+                return [dict(r) for r in rows]
+            rows = self._db.query(sql, tuple(params)) \
+                if hasattr(self._db, "query") else []
+            return [dict(r) for r in (rows or [])]
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification pending lookup failed: %s", exc)
+            return []
+
+    def mark_pending_delivered(
+        self, pending_id: str, *, now: float | None = None,
+    ) -> bool:
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            return bool(self._execute(
+                f"UPDATE {_PENDING_TABLE} SET state='delivered', "
+                "delivered_at=? WHERE pending_id=? "
+                "AND state='pending'",
+                (moment, str(pending_id))))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification pending mark failed: %s", exc)
+            return False
+
+    def pending_count(self, *, now: float | None = None) -> int:
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            sql = (f"SELECT COUNT(*) AS n FROM {_PENDING_TABLE} "
+                   "WHERE state='pending' AND expires_at >= ?")
+            if self._conn is not None:
+                with self._lock:
+                    row = self._conn.execute(sql, (moment,)).fetchone()
+                return int(dict(row)["n"]) if row else 0
+            row = self._db.query_one(sql, (moment,))
+            return int(dict(row)["n"]) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
     def prune(self, *, now: float | None = None) -> int:
         """Drop rows past retention (fingerprint rows past expiry,
         event-id rows past :data:`RETENTION_SECONDS`)."""
@@ -947,7 +1152,15 @@ _ECONOMY_TEMPLATE = re.compile(
     r"|\bbalance[:\s]+[\d,]+\s*sparks?\b"
     r"|\bdaily claim\b[^\n]{0,80}\bstreak\b"
     r"|\bmorning pulse\b|\bdaily pulse\b"
-    r"|\bhashrate\b[^\n]{0,40}\bclaim\b)",
+    r"|\bhashrate\b[^\n]{0,40}\bclaim\b"
+    # Wave 29: the actual sparks card matched NONE of the above
+    # ("sparks ready to claim", "daily unclaimed", "mining ready
+    # (+50)") — that is why Devon answered her own card.
+    r"|\bsparks waiting\b|\bsparks ready to claim\b"
+    r"|\bdaily unclaimed\b|\bmining ready\b"
+    r"|\bready to claim\b[^\n]{0,80}/(?:daily|mine|quests)"
+    r"|\bclaim yours:[^\n]{0,80}/(?:daily|mine|quests)"
+    r"|\bauto-claimed\b[^\n]{0,80}\bsparks?\b)",
     re.I)
 
 
@@ -1012,7 +1225,20 @@ def is_own_system_notification(
             return True
         if meta.get("system") is True and meta.get("notification"):
             return True
-        if not text.strip():
+        # Quoted own notification (wave 29): an own/bot-account
+        # message whose QUOTE is our system card is the echo loop
+        # itself (Devon replying to her sparks card, phone in the
+        # quote header) — never a turn.  A human quoting the card
+        # with their own question stays conversation: this needs
+        # own/bot/self provenance, checked below via from_own, so
+        # only stash the quoted text here.
+        _quoted = ""
+        for _qk in ("quoted_text", "reply_to_text", "reply_text"):
+            _qv = meta.get(_qk)
+            if isinstance(_qv, str) and _qv.strip():
+                _quoted = _qv
+                break
+        if not text.strip() and not _quoted:
             return False
         sender_is_bot = bool(meta.get("sender_is_bot"))
         # own_sender_ids / own_usernames name OUR accounts (the bots),
@@ -1055,6 +1281,92 @@ def is_own_system_notification(
             return True
         if from_own and _STAMP_LINE.search(text.strip()):
             return True
+        if from_own and _quoted and (
+                _ECONOMY_TEMPLATE.search(_quoted)
+                or _STAMP_LINE.search(_quoted.strip())
+                or _SYSTEM_FORMAT.search(_quoted)):
+            return True
         return False
     except Exception:  # noqa: BLE001 - predicate never eats intake on error
         return False
+
+
+def deliver_pending_sparks(
+        ledger: Any, *, dm_id: str = "", token: str = "",
+        send: Any = None, platform: str = "telegram-bot",
+        now: float | None = None) -> dict[str, Any]:
+    """Deliver queued personal cards when a member starts the
+    bot (wave 29).  Matched by the sender's dm_id and/or the
+    deep-link token; each card claims its events in the ledger
+    before sending (exactly-once against a tick racing the
+    start), and only a delivered card leaves the queue."""
+    now = now if now is not None else time.time()
+    out = {"delivered": 0, "pending": 0, "suppressed": 0}
+    if ledger is None or send is None:
+        return out
+    rows = ledger.pending_for(dm_id=dm_id, token=token, now=now)
+    out["pending"] = len(rows)
+    from .base import ChatRef
+    import json as _json
+
+    for row in rows:
+        try:
+            events = _json.loads(row.get("event_keys") or "[]")
+        except Exception:  # noqa: BLE001
+            events = []
+        claims = []
+        suppressed = False
+        for event_key in events:
+            claim = ledger.claim(
+                person=(f"economy:{row.get('group_scope')}:"
+                        f"{row.get('person_key')}"),
+                event_key=str(event_key),
+                notification_class="sparks", surface=platform,
+                chat_key=str(dm_id or row.get("dm_id") or ""),
+                lease_seconds=900.0, now=now)
+            if not claim.claimed:
+                suppressed = True
+            else:
+                claims.append(claim)
+        if suppressed and not claims:
+            # Already delivered elsewhere: retire the queue row.
+            ledger.mark_pending_delivered(
+                row["pending_id"], now=now)
+            out["suppressed"] += 1
+            continue
+        try:
+            buttons = [[tuple(b) for b in row_b]
+                       for row_b in _json.loads(
+                           row.get("buttons") or "[]")]
+        except Exception:  # noqa: BLE001
+            buttons = []
+        chat = ChatRef(platform=platform,
+                       chat_id=str(dm_id or row.get("dm_id")),
+                       kind="dm",
+                       peer=str(dm_id or row.get("dm_id")))
+        try:
+            try:
+                result = send(
+                    platform, chat, str(row.get("text") or ""),
+                    buttons=buttons, parse_mode="",
+                    system_notification=True,
+                    notification_class="sparks")
+            except TypeError:
+                result = send(platform, chat,
+                              str(row.get("text") or ""),
+                              buttons=buttons, parse_mode="")
+        except Exception:  # noqa: BLE001
+            result = False
+        ok = result if isinstance(result, bool) else bool(
+            getattr(result, "ok", False))
+        if ok:
+            for claim in claims:
+                ledger.mark_delivered(
+                    claim, surface=platform, now=now)
+            ledger.mark_pending_delivered(
+                row["pending_id"], now=now)
+            out["delivered"] += 1
+        else:
+            for claim in claims:
+                ledger.release_claim(claim)
+    return out

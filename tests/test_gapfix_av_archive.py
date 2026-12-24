@@ -80,24 +80,53 @@ def _tar_bytes(members: list[tuple[str, bytes]]) -> bytes:
 
 class _AvEnvCase(unittest.TestCase):
     """Base: the process-wide antivirus cache is restored after each
-    test so a faked engine never leaks into a later test file."""
+    test so a faked engine never leaks into a later test file.
+
+    Hermetic engine (wave 28 av_wiring shape, wave 29 here):
+    clean/infected verdicts only a real scanner can honestly
+    give — the builtin EICAR-only rung returns ``unknown`` on
+    a no-match by design, so a box without clamscan failed
+    every clean pin. A fake ``clamscan`` on PATH (EICAR
+    content -> FOUND/exit 1, anything else OK/exit 0, the
+    real clamscan contract) + NM_AV=clamav makes verdicts
+    deterministic on every box; unknown/none paths stay
+    pinned explicitly in their own tests."""
 
     def setUp(self):
         self._env = mock.patch.dict(os.environ, {}, clear=False)
         self._env.start()
-        os.environ.pop("NM_AV", None)
         os.environ.pop("NM_AV_QUARANTINE", None)
+        self._fake_bin = tempfile.TemporaryDirectory(
+            prefix="nm-fake-clamscan-")
+        fake = Path(self._fake_bin.name) / "clamscan"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "path = sys.argv[-1]\n"
+            "data = open(path, 'rb').read()\n"
+            "marker = b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE'\n"
+            "if marker in data:\n"
+            "    print(f'{path}: EICAR-Test-File FOUND')\n"
+            "    sys.exit(1)\n"
+            "print(f'{path}: OK')\n",
+            encoding="utf-8")
+        fake.chmod(0o755)
+        os.environ["PATH"] = (self._fake_bin.name + os.pathsep
+                              + os.environ.get("PATH", ""))
+        os.environ["NM_AV"] = "clamav"
         from nomorals.core.antivirus import detect_antivirus
 
-        detect_antivirus(refresh=True)
+        info = detect_antivirus(refresh=True)
+        assert info.primary == "clamav", info
 
     def tearDown(self):
         os.environ.pop("NM_AV", None)
         os.environ.pop("NM_AV_QUARANTINE", None)
         from nomorals.core.antivirus import detect_antivirus
 
-        detect_antivirus(refresh=True)
         self._env.stop()
+        detect_antivirus(refresh=True)
+        self._fake_bin.cleanup()
 
 
 class _SucceedCase(_AvEnvCase):
@@ -151,7 +180,7 @@ class MemberScanTests(_SucceedCase):
             self.assertEqual(out.av["verdict"], "clean")
             self.assertEqual(out.archive["extracted"], 2)
             self.assertEqual(out.archive["av"]["verdict"], "clean")
-            self.assertEqual(out.archive["av"]["engine"], "builtin")
+            self.assertEqual(out.archive["av"]["engine"], "clamav")
             dest = Path(out.archive["dest"])
             self.assertTrue((dest / "hello.txt").exists())
             self.assertTrue((dest / "notes" / "readme.txt").exists())

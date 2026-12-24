@@ -260,6 +260,29 @@ ECONOMY_CLAIM_DEFAULTS: dict[str, Any] = {
     # (auto-claim announcements ride regardless); 0 = every
     # pass that has something new.  DMs are never held by it.
     "summary_cooldown_s": 6 * 3600,
+    # Wave 29 fanout policy: an own-account surface (WhatsApp
+    # paired account / Telegram userbot) NEVER bulk-DMs members
+    # by default — that reads as the owner personally texting
+    # everyone (members who never started the public bot were
+    # the trigger).  Personal cards queue pending and deliver
+    # when the member starts the bot; the group gets the ONE
+    # aggregate + a Start-bot deep-link button.  Explicit
+    # per-group opt-in re-enables userbot DMs under the cap.
+    "allow_userbot_dm": False,
+    # Bot-surface personal delivery: ephemeral in-group first
+    # (admin bot may reach any member privately in-group, no
+    # start needed), DM for started members, pending queue
+    # otherwise.  "off" disables the ephemeral rung.
+    "ephemeral_dm": True,
+    # Bulk-DM guardrails on ANY surface: at most this many
+    # personal cards per pass (rest queue pending, next pass
+    # continues — bounded payload work, no thread-saturation
+    # abandon/retry duplicate), and an audit row per fanout.
+    "dm_max_per_pass": 30,
+    "dm_opt_out_ids": [],
+    # Public bot username for the Start deep-link button
+    # (empty = resolve from adapter/env at tick time).
+    "public_bot_username": "",
 }
 
 #: Identity prefixes that are ledger machinery, never people:
@@ -11211,6 +11234,28 @@ class GroupSurface:
             excluded = [excluded]
         out["exclude_ids"] = [str(v).strip() for v in excluded
                               if str(v).strip()]
+        # Wave 29 fanout policy normalization (fail-closed:
+        # anything but an explicit true keeps userbot DM off).
+        out["allow_userbot_dm"] = bool(
+            out.get("allow_userbot_dm") is True
+            or str(out.get("allow_userbot_dm")).lower()
+            in ("1", "true", "yes", "on"))
+        out["ephemeral_dm"] = not (
+            out.get("ephemeral_dm") is False
+            or str(out.get("ephemeral_dm")).lower()
+            in ("0", "false", "no", "off"))
+        try:
+            cap = int(out.get("dm_max_per_pass") or 0)
+        except (TypeError, ValueError):
+            cap = 30
+        out["dm_max_per_pass"] = cap if cap > 0 else 30
+        opt_out = out.get("dm_opt_out_ids") or []
+        if isinstance(opt_out, str):
+            opt_out = [opt_out]
+        out["dm_opt_out_ids"] = [str(v).strip() for v in opt_out
+                                  if str(v).strip()]
+        out["public_bot_username"] = str(
+            out.get("public_bot_username") or "").strip().lstrip("@")
         return out
 
     def economy_claimants(self, key: str) -> list[dict[str, Any]]:

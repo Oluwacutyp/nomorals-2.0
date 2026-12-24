@@ -104,3 +104,5 @@ MagicMock/
 # output, never source. README.md is the tracked pointer.
 /dj_mixes/*
 !/dj_mixes/README.md
+
+!nomorals/arena/vaults.py

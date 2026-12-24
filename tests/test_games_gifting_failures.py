@@ -200,9 +200,10 @@ def test_set_status_failure_is_traced_reported_and_warns():
     q3.fail_sql = ("UPDATE game_gifts SET status",)
     with _LogCap() as cap3:
         reply = harness._control_gift("confirm", player=player)
-    assert "🎁 sent 100 coins to Bob!" in reply
-    assert "do NOT /gift confirm again" in reply
-    assert "would send twice" in reply
+    reply_text = reply.text if hasattr(reply, "text") else reply
+    assert "🎁 sent 🪙 100 to Bob! (400 left)" in reply_text
+    assert "do NOT /gift confirm again" in reply_text
+    assert "would send twice" in reply_text
     assert harness._engine.store.balances["tg:2"] == 100  # value moved
     assert harness.notified  # recipient still notified (value moved)
     assert any("set_status failed" in m for m in cap3.messages)
@@ -214,8 +215,9 @@ def test_set_status_failure_is_traced_reported_and_warns():
     harness4, player4 = _harness(q4)
     harness4._engine.store.balances["tg:1"] = 500
     reply4 = harness4._control_gift("confirm", player=player4)
-    assert "🎁 sent 100 coins to Bob!" in reply4
-    assert "do NOT" not in reply4
+    reply4_text = reply4.text if hasattr(reply4, "text") else reply4
+    assert "🎁 sent 🪙 100 to Bob! (400 left)" in reply4_text
+    assert "do NOT" not in reply4_text
     assert _status_of(q4, g4.id) == "done"
 
     # --- cancel: true status at store level + honest handler reply
@@ -225,8 +227,9 @@ def test_set_status_failure_is_traced_reported_and_warns():
     assert dropped is not None and dropped.status == "pending"
     harness5, player5 = _harness(q5)
     reply5 = harness5._control_gift("cancel", player=player5)
-    assert "still pending" in reply5
-    assert "nothing moved" not in reply5
+    reply5_text = reply5.text if hasattr(reply5, "text") else reply5
+    assert "still pending" in reply5_text
+    assert "nothing moved" not in reply5_text
     # Healthy cancel control: old reply, gift stamped cancelled.
     q6, store6, gift6 = _store_with_gift()
     ok_drop = store6.cancel("tg:1")
@@ -237,7 +240,9 @@ def test_set_status_failure_is_traced_reported_and_warns():
     GiftStore(q6).create("tg:1", "Ada", "tg:2", "Bob", "coins", "5",
                          amount=5)
     reply6 = harness6._control_gift("cancel", player=player6)
-    assert reply6.startswith("cancelled:") and "nothing moved." in reply6
+    reply6_text = reply6.text if hasattr(reply6, "text") else reply6
+    assert reply6_text.startswith("cancelled:") \
+        and "nothing moved." in reply6_text
 
 
 def test_execute_gift_item_and_gear_branches_warn_on_failed_record(

@@ -14650,7 +14650,31 @@ class PartnerRuntime(
                 _plat = str(getattr(message.chat, "platform", "") or "").lower()
                 _kind = str(getattr(message.chat, "kind", "") or "").lower()
                 if "whatsapp" in _plat or _plat == "wa":
-                    _surf = "whatsapp-group" if "group" in _kind else "whatsapp-dm"
+                    # The self-chat is the owner's own surface
+                    # (whatsapp-self, audience=owner): personal
+                    # replies answer in place there. Mapping it
+                    # to whatsapp-dm (mixed audience) private-
+                    # laned every personal reply out of the
+                    # owner's self-chat — pointer or refusal
+                    # where the answer belonged. The adapter
+                    # stamps meta self_chat; the chat-id ==
+                    # sender-id JID form is the same fact for
+                    # callers that build the message directly.
+                    _meta = getattr(message, "meta", None)
+                    if not isinstance(_meta, dict):
+                        _meta = {}
+                    _chat_id = str(getattr(
+                        message.chat, "chat_id", "") or "")
+                    _sender = str(getattr(
+                        message, "sender_id", "") or "")
+                    _self = (
+                        _meta.get("self_chat") is True
+                        or (_chat_id and _sender and _chat_id in (
+                            _sender,
+                            f"{_sender}@s.whatsapp.net")))
+                    _surf = ("whatsapp-group" if "group" in _kind
+                             else "whatsapp-self" if _self
+                             else "whatsapp-dm")
                 elif "discord" in _plat:
                     _surf = "discord"
                 elif "telegram" in _plat or _plat.startswith("tg"):

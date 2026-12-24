@@ -145,7 +145,7 @@ class _RaisingThread:
         self.join_calls = 0
 
     def is_alive(self):
-        return True
+        return True  # join exploded: still alive, by construction
 
     def join(self, timeout=None):
         self.join_calls += 1
@@ -155,12 +155,14 @@ class _RaisingThread:
 class _GoodThread:
     def __init__(self):
         self.join_calls = 0
+        self._alive = True
 
     def is_alive(self):
-        return True
+        return self._alive
 
     def join(self, timeout=None):
         self.join_calls += 1
+        self._alive = False  # a real thread is dead after join
 
 
 def test_1877_watcher_stop_join_failure_swallowed():
@@ -170,7 +172,12 @@ def test_1877_watcher_stop_join_failure_swallowed():
     w._thread = rt
     w.stop()  # documented "Never raises" — must not propagate
     assert rt.join_calls == 1  # the join was attempted
-    assert w._thread is None and w._stop.is_set()
+    assert w._stop.is_set()
+    # Generation-scoped stop: a thread still alive after the
+    # join keeps its ref, so start() cannot revive it by
+    # clearing its event nor twin it with a second watcher.
+    assert w._thread is rt
+    assert w.start() is w and w._thread is rt
     w2 = cfg.ConfigWatcher(loader=lambda: cfg.Settings(), paths=[])
     gt = _GoodThread()
     w2._thread = gt
@@ -212,8 +219,10 @@ def _watcher_with_recorders(tmp_path):
     poll_calls, wf_calls = [], []
     w = cfg.ConfigWatcher(loader=lambda: cfg.Settings(),
                           paths=[str(target)])
-    w._run_poll = lambda: poll_calls.append(1)
-    w._run_watchfiles = lambda watch: wf_calls.append(watch)
+    # The runners take the generation's stop event now.
+    w._run_poll = lambda stop=None: poll_calls.append(stop)
+    w._run_watchfiles = lambda watch, stop=None: wf_calls.append(
+        (watch, stop))
     return w, poll_calls, wf_calls
 
 
@@ -233,7 +242,7 @@ def test_1892_run_without_watchfiles_degrades_to_polling(tmp_path):
         w._run()
     finally:
         _restore_watchfiles(saved)
-    assert poll_calls == [1]  # polling degrade ran
+    assert poll_calls == [w._stop]  # polling degrade ran, own stop
     assert wf_calls == []  # watchfiles runner never entered
     # control: a present watchfiles module takes that branch
     fake = types.ModuleType("watchfiles")
@@ -244,7 +253,7 @@ def test_1892_run_without_watchfiles_degrades_to_polling(tmp_path):
         w2._run()
     finally:
         _restore_watchfiles(saved)
-    assert wf2 == [fake.watch] and poll2 == []
+    assert wf2 == [(fake.watch, w2._stop)] and poll2 == []
     assert _snap() == before
 
 
@@ -263,26 +272,26 @@ def test_1898_run_watchfiles_failure_degrades_to_polling(tmp_path):
     fake.watch = dying_watch
     w = cfg.ConfigWatcher(loader=lambda: cfg.Settings(),
                           paths=[str(target)])
-    w._run_poll = lambda: poll_calls.append(1)
+    w._run_poll = lambda stop=None: poll_calls.append(stop)
     sys.modules["watchfiles"] = fake
     try:
         w._run()  # real _run_watchfiles iterates the dying watch
     finally:
         _restore_watchfiles(saved)
     assert len(watch_calls) == 1  # the watch was attempted
-    assert poll_calls == [1]  # polling degrade ran
+    assert poll_calls == [w._stop]  # polling degrade ran, own stop
     # control: a healthy empty watch returns cleanly, no polling
     fake2 = types.ModuleType("watchfiles")
     fake2.watch = lambda *a, **k: iter(())
     w2 = cfg.ConfigWatcher(loader=lambda: cfg.Settings(),
                            paths=[str(target)])
-    w2._run_poll = lambda: poll_calls.append(1)
+    w2._run_poll = lambda stop=None: poll_calls.append(stop)
     sys.modules["watchfiles"] = fake2
     try:
         w2._run()
     finally:
         _restore_watchfiles(saved)
-    assert poll_calls == [1]  # unchanged by the control run
+    assert poll_calls == [w._stop]  # unchanged by the control run
     assert _snap() == before
 
 

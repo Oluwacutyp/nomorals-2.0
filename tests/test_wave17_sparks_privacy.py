@@ -48,6 +48,14 @@ def _screenshot_surface(tmp_path):
     claim = dict(surface.store.settings(G)["system_claim"])
     claim["designated"] = True
     surface.update_settings(G, system_claim=claim)
+    # Wave 29: WhatsApp is an own-account surface — bulk DM
+    # requires explicit per-group opt-in.  This fixture opts in
+    # to keep pinning the wave-17 privacy shape; the default
+    # (no opt-in -> pending + aggregate) is pinned in
+    # test_wave29_sparks_regression.py.
+    cfg = dict(surface.economy_claim_cfg(G))
+    cfg["allow_userbot_dm"] = True
+    surface.update_settings(G, economy_claims=cfg)
     members = {
         # Devon herself + bots + machinery + gone: never claim
         "2348000000001@s.whatsapp.net":

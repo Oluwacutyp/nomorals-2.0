@@ -432,10 +432,14 @@ def _default_sender(context: Any) -> Any:
             return None
 
         def _send(platform: str, chat: Any, text: str, *,
-                  buttons: Any = None, parse_mode: str = "") -> Any:
+                  buttons: Any = None, parse_mode: str = "",
+                  **kw: Any) -> Any:
+            # Wave 29: system_notification/notification_class
+            # must reach the gateway or its outbound exactly-once
+            # guard never sees economy cards.
             return gateway.send(platform, chat, str(text),
                                 buttons=buttons,
-                                parse_mode=parse_mode)
+                                parse_mode=parse_mode, **kw)
 
         return _send
     except Exception:  # noqa: BLE001 - no gateway: no sends

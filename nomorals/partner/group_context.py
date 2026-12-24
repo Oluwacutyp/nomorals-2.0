@@ -118,7 +118,14 @@ def build_group_context(
         lines.append("Recent conversation (oldest first):")
         lines.extend(transcript)
     if reply_to_text.strip():
-        who = str(reply_to_sender or "").strip() or "someone"
+        # Wave 29: quoted numbers never enter the prompt, so
+        # Devon cannot echo a member's phone into the group.
+        from ..social.chat.notification_ledger import (
+            redact_phones)
+
+        reply_to_text = redact_phones(reply_to_text)
+        who = redact_phones(
+            str(reply_to_sender or "").strip()) or "someone"
         if who == "__owner__":
             who = "Peace"
         lines.append(f"The message you are answering is {sender} "

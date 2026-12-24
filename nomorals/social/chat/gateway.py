@@ -58,9 +58,11 @@ from .chunking import (
 )
 from .failures import record_failure
 from .notification_ledger import (
+    is_bot_surface,
     is_own_system_notification,
     mark_system_notification,
     notification_ledger_for,
+    redact_phones,
 )
 from .outbox import OUTBOX_TOPIC_PREFIX, Outbox
 from .platform_limits import for_platform
@@ -1271,6 +1273,33 @@ class ChatGateway:
         # the identity/session seams above: the method records its
         # own failures and never raises into the feed.
         self._register_inbound_artifacts(message)
+        # Start-the-bot pending delivery (wave 29): a member who
+        # never started the public bot had their personal sparks
+        # card queued instead of bulk-DM'd from the userbot.
+        # Their /start (deep-link payload ``sparks`` or a pending
+        # token) delivers it now, exactly once, before the menu
+        # turn dispatches.  Best-effort: never breaks intake.
+        try:
+            _text = str(message.text or "").strip()
+            if (message.incoming and _text.startswith("/start")
+                    and str(getattr(message.chat, "kind", ""))
+                    == "dm"
+                    and is_bot_surface(message.chat.platform)):
+                _payload = _text[len("/start"):].strip()
+                _token = (_payload if _payload.startswith(
+                    "sparks_") else "")
+                from .notification_ledger import deliver_pending_sparks
+
+                deliver_pending_sparks(
+                    getattr(self, "notification_ledger", None),
+                    dm_id=str(message.sender_id or
+                              message.chat.chat_id or ""),
+                    token=_token,
+                    send=lambda plat, chat, txt, **kw:
+                        self.send(plat, chat, txt, **kw),
+                    platform=str(message.chat.platform))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("gateway.pending_sparks_start", exc)
         handler = self._inbound
         if handler is not None:
             _log.info("gateway: dispatching inbound %s to the brain", message.chat.key)
@@ -2610,12 +2639,25 @@ class ChatGateway:
             or (output_kind is not None and not origin_command
                 and not fresh))
         if _is_notification_send and text.strip():
+            # Phone redaction at the system-send boundary: a
+            # quoted/labelled number never rides a system card
+            # into a group or DM (wave 29 quoted-sparks leak).
+            text = redact_phones(text)
             _ledger = getattr(self, "notification_ledger", None)
             if _ledger is not None:
+                # Canonical scope: WA phone JID and bare digits
+                # are one destination; telegram-family surfaces
+                # share the chat id already.
+                _scope = str(chat.chat_id or chat.key)
+                _scope = _scope.split("@", 1)[0]
                 _notif_claim = _ledger.claim_outbound(
-                    scope=str(chat.chat_id or chat.key),
+                    scope=_scope,
                     text=text, surface=str(chat.platform or ""),
-                    chat_key=chat.key)
+                    chat_key=chat.key,
+                    window_seconds=(
+                        900.0 if notification_class in (
+                            "sparks", "economy", "mining")
+                        else 180.0))
                 if not _notif_claim.claimed:
                     self._bump("outbound_duplicates_suppressed")
                     _log.info(

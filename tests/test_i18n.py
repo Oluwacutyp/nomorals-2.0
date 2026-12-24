@@ -260,6 +260,10 @@ def test_surface_join_two_locales(cgroup):
 
 def test_surface_membership_flow_localized(cgroup):
     gmod, gid = cgroup
+    # A gate question must exist for an answer to record —
+    # without one the handler honestly refuses (it used to
+    # claim "recorded" for answers it threw away).
+    gmod.control_cgroup(f"gate {gid} ¿Por qué?", sender="Ada")
     gmod.control_cgroup(f"join {gid}", sender="Bob")
     gmod.control_cgroup(f"lang {gid} es", sender="Ada")
     # The incumbent handler splits the tail into 3 segments
