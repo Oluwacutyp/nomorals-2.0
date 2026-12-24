@@ -1408,6 +1408,18 @@ class TradingSettings:
     min_sharpe: float = 1.0
     max_drawdown_pct: float = 20.0
     min_profit_factor: float = 1.3
+    # Focus 5 — the pipeline execution stage, and the manual-only
+    # mode (both built; the stage is on by default in paper/demo,
+    # and live mode stays manual-only without the autonomous-live
+    # opt-in — see agents/trade_pipeline). These live HERE, on the
+    # trading section, because pipeline_config reads
+    # settings.trading.pipeline_* — the older pipeline_* fields
+    # sit (unread) on DataSciSettings below, a pre-existing
+    # placement quirk this focus does not move.
+    pipeline_execute: bool = True
+    pipeline_autonomous_live: bool = False
+    pipeline_max_new_per_tick: int | None = None
+    pipeline_daily_autonomous_budget: int = 0
 
 
 @dataclass
@@ -1430,8 +1442,10 @@ class DataSciSettings:
     followed_symbols: list = field(default_factory=list)
     # Trading system Pass 6 (agents/trade_pipeline): the standing
     # pipeline's cadence + scope. The tick is the shadow chain plus
-    # the execution-desk management poll on the configured rung —
-    # it places no orders; judgment stays shadow-first.
+    # the execution stage (Pass 4's execution pass over the setups
+    # judgment marked ACT — the same gates as a manual execute)
+    # and the execution-desk management poll on the configured
+    # rung. Judgment stays shadow-first: only ACT setups execute.
     pipeline_symbols: list = field(default_factory=lambda: ["XAUUSD"])
     pipeline_market: str = "forex"
     pipeline_mode: str = "paper"
@@ -2451,6 +2465,19 @@ _ENV_MAP: dict[str, str] = {
     "NM_TRADING_ALLOW_LIVE": "trading.live_enabled",
     "NM_TRADING_MODE": "trading.mode",
     "NM_TRADING_MODE_SOURCE": "trading.mode_source",
+     # Focus 5 — the pipeline execution stage (agents/trade_pipeline):
+     # the master switch (default on in paper/demo), the
+     # autonomous-live opt-in (default off; a separate opt-in from
+     # the live unlock), the per-tick cap on new positions (unset =
+     # unlimited, 0 = the stage opens nothing that tick), and the
+     # daily autonomous-open budget (0 = unlimited).
+     "NM_TRADING_PIPELINE_EXECUTE": "trading.pipeline_execute",
+     "NM_TRADING_PIPELINE_AUTONOMOUS_LIVE":
+         "trading.pipeline_autonomous_live",
+     "NM_TRADING_PIPELINE_MAX_NEW_PER_TICK":
+         "trading.pipeline_max_new_per_tick",
+     "NM_TRADING_PIPELINE_DAILY_AUTONOMOUS_BUDGET":
+         "trading.pipeline_daily_autonomous_budget",
     # Data-science workspace limits (0 = unlimited, the default):
     # NM_DATASCI_QUERY_ROWS bounds bare query/sql/aggregate rows
     # returned to a surface; NM_DATASCI_TOP_N bounds chart /

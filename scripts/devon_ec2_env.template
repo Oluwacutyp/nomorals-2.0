@@ -232,6 +232,14 @@
 # NM_TRADING_MODE_SOURCE=file
 # Config key read by Devon code.
 # NM_TRADING_ALLOW_LIVE=
+# NM_TRADING_PIPELINE_EXECUTE=
+# Config key read by Devon code. Master switch for the pipeline execution stage (Focus 5): true (default) = the tick executes ACT setups in paper/demo modes; false = manual-only, the tick never opens.
+# NM_TRADING_PIPELINE_AUTONOMOUS_LIVE=
+# Config key read by Devon code. Autonomous-live opt-in (Focus 5): false (default) = live mode never executes autonomously. A separate opt-in from the live unlock — unlocking live never implies this.
+# NM_TRADING_PIPELINE_MAX_NEW_PER_TICK=
+# Config key read by Devon code. Most NEW autonomous positions per tick (Focus 5): unset = unlimited; 0 = the stage opens nothing that tick.
+# NM_TRADING_PIPELINE_DAILY_AUTONOMOUS_BUDGET=
+# Config key read by Devon code. Most autonomous opens per UTC day (Focus 5): 0 = unlimited (default).
 # Config key read by Devon code.
 # NM_VOICE_STT_MODEL=
 

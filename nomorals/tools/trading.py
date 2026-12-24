@@ -1254,12 +1254,22 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
 
 
 # ── the trading system: demo execution + management (Pass 4) ─────────
-def _system_engine(context: Any, mode: str) -> Any:
+def _system_engine(context: Any, mode: str, *,
+                   allow_live: bool = False) -> Any:
     """The execution engine over the system desk (see module docstring).
 
     mode: paper (simulator rung) | demo (Exness live-mode desk on a
-    verified demo account) | mt5 (the bridge rung — reports
-    unavailable where no terminal exists).
+    verified demo account) | live (Exness live-mode desk on the live
+    account — real money, only with ``allow_live``) | mt5 (the bridge
+    rung — reports unavailable where no terminal exists).
+
+    ``allow_live`` arms the engine's real-money path (default off):
+    set ONLY by the pipeline tick, and only when the owner has
+    explicitly opted autonomous-live in. The manual ``execute``
+    path never sets it — a non-demo account is refused there
+    whatever the mode. Even armed, every live gate still applies
+    per order (``live_enabled`` + ``live_unlocked`` in the engine,
+    then the desk's own gates).
     """
     from ..agents.execution import ExecutionEngine, build_system_desk
 
@@ -1271,10 +1281,11 @@ def _system_engine(context: Any, mode: str) -> Any:
     from ..connectors.exness import ExnessConnector
     vault = _desk_vault(context)
     connector = ExnessConnector(vault=vault)
-    desk = build_system_desk(connector, "live" if mode == "demo"
+    desk = build_system_desk(connector, "live" if mode in ("demo", "live")
                              else "paper", settings=settings,
                              db=getattr(context, "db", None))
-    return ExecutionEngine(desk, settings=settings)
+    return ExecutionEngine(desk, settings=settings,
+                           allow_live=allow_live)
 
 
 def system_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
@@ -1316,7 +1327,8 @@ def system_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
 # ── the trading pipeline: brain control + autonomy (Pass 6) ──────────
 def pipeline_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
     """pipeline_status | pipeline_start | pipeline_stop |
-    pipeline_tick | pipeline_audit — the Pass 6 control surface.
+    pipeline_autonomous_live | pipeline_tick | pipeline_audit — the
+    Pass 6 control surface.
 
     The orchestration lives in agents/trade_pipeline (journal-folded
     control state, slot-idempotent ticks); this layer only builds
@@ -1342,11 +1354,23 @@ def pipeline_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
             action.removeprefix("pipeline_"), actor="brain",
             reason=str(kw.get("reason") or ""), settings=settings)
         return out
+    if action == "pipeline_autonomous_live":
+        out = pipeline.set_autonomous_live(
+            str(kw.get("state") or ""), phrase=str(kw.get("confirm") or ""),
+            actor="brain", reason=str(kw.get("reason") or ""),
+            settings=settings)
+        return out
     if action == "pipeline_tick":
         engine = None
         build_error = ""
+        # Live mode arms the engine's real-money path only with the
+        # autonomous-live opt-in (a separate opt-in from the live
+        # unlock); every other mode builds the engine demo-only.
+        allow_live = cfg.mode == "live" and \
+            pipeline.autonomous_live_enabled(settings=settings)
         try:
-            engine = _system_engine(context, cfg.mode)
+            engine = _system_engine(context, cfg.mode,
+                                    allow_live=allow_live)
         except Exception as exc:  # noqa: BLE001 - stage reports it
             build_error = f"{type(exc).__name__}: {exc}"
         probe = None
@@ -1484,12 +1508,20 @@ def register(registry: Any) -> None:
             "targets, generic profit-lock + partial tiers); "
             "pipeline_status inspects the standing Pass 6 pipeline "
             "(control state, HALT, cadence jobs, last tick, last "
-            "audit verdicts, last training); pipeline_start / "
-            "pipeline_stop stand it up / down (start is refused "
-            "while the HALT kill switch is engaged; the tick honors "
-            "the stopped state); pipeline_tick runs ONE tick now "
+            "audit verdicts, last training, execution stage state); "
+            "pipeline_start / pipeline_stop stand it up / down (start "
+            "is refused while the HALT kill switch is engaged; the "
+            "tick honors the stopped state); pipeline_autonomous_live "
+            "opts autonomous-live trading in/out (state=enable needs "
+            "confirm='I understand autonomous live trading' — a "
+            "separate opt-in from the live unlock; state=disable "
+            "needs no phrase); pipeline_tick runs ONE tick now "
             "(read → setups → forecast → judgment shadow → "
-            "management poll — places no orders); pipeline_audit "
+            "execution stage → management poll — the execution stage "
+            "opens ACT setups on the same gates as a manual execute: "
+            "on in paper/demo modes, manual-only by design when "
+            "pipeline_execute=false, and off in live mode unless "
+            "autonomous-live is opted in); pipeline_audit "
             "runs ONE audit cycle (retrain trained forecast "
             "estimators, Pass 5 self-audit, forecast rung "
             "comparison); the pipeline also runs itself on the "
@@ -1535,7 +1567,7 @@ def register(registry: Any) -> None:
             "action=..."),
         capability=Capability.NET_OUT,
         parameters={
-            "action": "str — read|scan|setups|forecast|judge|judgments|audit|execute|positions|manage|pipeline|pipeline_status|pipeline_start|pipeline_stop|pipeline_tick|pipeline_audit|analyze|backtest|signal|compare|strategies|"
+            "action": "str — read|scan|setups|forecast|judge|judgments|audit|execute|positions|manage|pipeline|pipeline_status|pipeline_start|pipeline_stop|pipeline_tick|pipeline_audit|pipeline_autonomous_live|analyze|backtest|signal|compare|strategies|"
                       "paper_start|paper_status|paper_stop|doctor|"
                       "live_unlock|live_status|live_order|live_audit|kill|goldenswing_watch|goldenswing_status|"
                       "exness_snapshot|exness_positions|exness_size|"
@@ -1554,8 +1586,9 @@ def register(registry: Any) -> None:
             "side": "str — buy|sell (live_order, exness_open)",
             "size": "float — order size in units (live_order; omit with risk_pct)",
             "exchange": "str — exchange id (live_order)",
-            "confirm": "str — 'I understand the risks' (live_unlock; legacy 'I understand' still accepted, deprecated)",
-            "reason": "str — why (pipeline_start|pipeline_stop)",
+            "confirm": "str — 'I understand the risks' (live_unlock; legacy 'I understand' still accepted, deprecated) | 'I understand autonomous live trading' (pipeline_autonomous_live enable)",
+            "reason": "str — why (pipeline_start|pipeline_stop|pipeline_autonomous_live)",
+            "state": "str — enable|disable (pipeline_autonomous_live)",
             "mode": "str — paper|live (exness_*, default paper)",
             "instrument": "str — e.g. XAUUSD (exness_*)",
             "volume": "float — lots (exness_open)",
@@ -1656,7 +1689,7 @@ def register(registry: Any) -> None:
                                  mode=str(kwargs.get("mode") or "paper"))
         if action in ("pipeline", "pipeline_status", "pipeline_start",
                       "pipeline_stop", "pipeline_tick",
-                      "pipeline_audit"):
+                      "pipeline_audit", "pipeline_autonomous_live"):
             return pipeline_action(
                 context,
                 "pipeline_status" if action == "pipeline" else action,

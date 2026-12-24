@@ -11,10 +11,21 @@ The chain this pass builds, end to end:
         -> every intent, refusal, fill, management action and
            close journaled to the Pass 1 trading journal.
 
-DEMO ONLY. There is no real-money routing in this pass: the live
-desk path is entered only after the account is verified DEMO from
-the connector's own account details, and a verification failure
-fails closed. The paper rung never touches a broker at all.
+DEMO ONLY — except for one explicit, default-off path. There is
+no real-money routing in this pass: the live desk path is entered
+only after the account is verified DEMO from the connector's own
+account details, and a verification failure fails closed. The
+paper rung never touches a broker at all. The single exception is
+the pipeline's autonomous-live execution (``allow_live=True`` on
+the engine, set only by the Pass 6 tick when the owner has
+explicitly opted autonomous-live in — a separate opt-in from the
+live unlock, see ``agents/trade_pipeline``): a NON-demo account
+then still needs every live gate — ``live_enabled`` in config AND
+``live_unlocked`` (the desk policy flag, or the unified live
+store once it lands) — before the desk's own live gates
+(mode/unlock/risk/confirmation) run. ``allow_live`` defaults to
+False, the manual ``nm trade execute`` path never sets it, and
+the demo verification above is unchanged whenever it is False.
 
 THE ENGINE (consolidation verdict, from the Pass 4 scoping): three
 paper-broker paths existed — the desk's paper engine, the Sentinel
@@ -113,6 +124,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -191,7 +203,8 @@ SCALP_TIERS: tuple[tuple[int, float], ...] = ((0, 0.50), (1, 0.25))
 REFUSAL_CATEGORIES: tuple[str, ...] = (
     "rung_unavailable", "judgment_missing", "judgment_error",
     "judgment_abstain", "kill_switch", "invalid_geometry",
-    "pre_order_check", "account_not_demo", "friction_gate",
+    "pre_order_check", "account_not_demo", "live_not_authorized",
+    "friction_gate",
     "risk_unverifiable", "drawdown_halt", "max_positions",
     "loss_streak_halt", "contract_unknown", "desk_gate")
 
@@ -297,7 +310,7 @@ def build_system_desk(connector: Any, mode: str, *,
     _ledger, budgets_path = finance_paths(settings)
     state = Path(budgets_path).parent / "trading_desk_system.json"
     return TradingDesk(connector, policy=system_policy(), mode=mode,
-                       state_path=state, db=db)
+                       state_path=state, settings=settings, db=db)
 
 
 # ── small helpers ────────────────────────────────────────────────────
@@ -346,7 +359,8 @@ class ExecutionEngine:
                  sizing: SizingConfig | None = None,
                  now: Any = None,
                  quote_fn: Any = None, bars_fn: Any = None,
-                 mt5_adapter: Any = None) -> None:
+                 mt5_adapter: Any = None,
+                 allow_live: bool = False) -> None:
         self.desk = desk
         self.mt5_adapter = mt5_adapter
         self.settings = settings
@@ -355,6 +369,15 @@ class ExecutionEngine:
         self._now = now or time.time
         self._quote_fn = quote_fn
         self._bars_fn = bars_fn
+        #: Real-money routing. False (the default) keeps the engine
+        #: demo-only: a non-demo account is refused outright. True
+        #: is set ONLY by the Pass 6 pipeline tick, and only when
+        #: the owner has explicitly opted autonomous-live in — the
+        #: live gates (``live_enabled`` + ``live_unlocked``) are
+        #: then still enforced per order in :meth:`_demo_check`,
+        #: and the desk's own live gates run after them. The manual
+        #: ``execute`` path never sets this.
+        self.allow_live = bool(allow_live)
 
     # ── plumbing ──
 
@@ -493,14 +516,16 @@ class ExecutionEngine:
     def _refuse(self, setup: dict[str, Any], category: str,
                 reason: str, *,
                 judgment_rec: dict[str, Any] | None = None,
-                extra: dict[str, Any] | None = None) -> dict[str, Any]:
+                extra: dict[str, Any] | None = None,
+                autonomous: bool = False) -> dict[str, Any]:
         fields: dict[str, Any] = {
             "setup_id": setup.get("setup_id"),
             "symbol": setup.get("symbol"),
             "playbook": setup.get("playbook"),
             "route": setup.get("route"),
             "reason_category": category, "reason": reason,
-            "rung": self.rung}
+            "rung": self.rung,
+            "autonomous": bool(autonomous)}
         if judgment_rec is not None:
             fields["judgment"] = {
                 "decision": judgment_rec.get("decision"),
@@ -515,21 +540,64 @@ class ExecutionEngine:
 
     # ── execution ──
 
-    def _demo_check(self) -> tuple[bool, str]:
-        """Structural demo verification for the desk's rung."""
+    def _demo_check(self) -> tuple[bool, str, str]:
+        """Structural demo verification for the desk's rung.
+
+        Returns ``(ok, detail, category)`` — the category is the
+        refusal category to journal when ``ok`` is False
+        (``account_not_demo`` for the demo-only refusal,
+        ``live_not_authorized`` when the autonomous-live path is
+        armed but a live gate is missing). Paper is always fine; a
+        demo account is always fine. A NON-demo account is refused
+        unless ``allow_live`` is set — and then only when every
+        live gate holds: ``live_enabled`` in config AND
+        ``live_unlocked`` (the desk policy flag, or the unified
+        live store where the desk carries one). A verification
+        failure fails closed either way.
+        """
         if self.desk.mode == "paper":
             return True, ("paper simulator rung — fills are simulated "
-                          "against real candles; no account is touched")
+                          "against real candles; no account is touched"), ""
         try:
             demo = bool(self.desk._is_demo_account())
         except Exception as exc:  # noqa: BLE001 - fail closed
             return False, (f"demo verification failed ({exc}) — "
-                           f"failing closed")
+                           f"failing closed"), "account_not_demo"
         if demo:
-            return True, "account verified DEMO from its own details"
-        return False, ("account is NOT a demo account — this system "
-                       "executes on demo only, and no real-money "
-                       "routing exists in it")
+            return True, "account verified DEMO from its own details", ""
+        if not self.allow_live:
+            return False, ("account is NOT a demo account — this system "
+                           "executes on demo only, and no real-money "
+                           "routing exists in it"), "account_not_demo"
+        trading = getattr(self.settings, "trading", None)
+        live_enabled = bool(getattr(trading, "live_enabled", False))
+        unlocked = bool(getattr(getattr(self.desk, "policy", None),
+                                "live_unlocked", False))
+        store = getattr(self.desk, "unlock_store", None)
+        if store is not None:
+            try:
+                # unlock_store is a method on the desk (Focus 2), not
+                # the store itself — call it to get the shared store.
+                # A grant made through either live surface (desk or
+                # CCXT) authorises this desk too; the policy flag alone
+                # would miss a CCXT-side grant.
+                live_store = store() if callable(store) else store
+                unlocked = unlocked or bool(live_store.is_live())
+            except Exception:  # noqa: BLE001 - the policy flag decides
+                pass
+        if not live_enabled:
+            detail = ("live account with autonomous-live opted in, "
+                      "but live trading is not enabled in config "
+                      "(NM_TRADING_ALLOW_LIVE) — refusing")
+            return False, detail, "live_not_authorized"
+        if not unlocked:
+            detail = ("live account with autonomous-live opted in, "
+                      "but live is not unlocked — run unlock_live("
+                      '"I understand the risks") first')
+            return False, detail, "live_not_authorized"
+        return True, ("live account authorized for autonomous "
+                      "execution: live_enabled + live_unlocked "
+                      "(autonomous-live opt-in on)"), ""
 
     def build_idea(self, setup: dict[str, Any],
                    judgment_rec: dict[str, Any], entry: float,
@@ -564,38 +632,48 @@ class ExecutionEngine:
 
     def execute_setup(self, setup: dict[str, Any],
                       judgment_rec: dict[str, Any] | None, *,
-                      read: dict[str, Any] | None = None
+                      read: dict[str, Any] | None = None,
+                      autonomous: bool = False
                       ) -> dict[str, Any]:
         """Execute one triggered setup under one judgment verdict.
 
         Returns ``{"ok": True, "position": {...}}`` or a refusal
         dict (``ok`` False, ``reason_category`` from the invariant
-        vocabulary). Every outcome is journaled.
+        vocabulary). Every outcome is journaled. ``autonomous``
+        marks a pipeline-driven execution (the Pass 6 tick): the
+        marker lands on the order intent, the opened position, and
+        every refusal, so an audit can tell autonomous orders apart
+        from manual ones. It changes no gate — the same chain runs
+        either way.
         """
+        # Every refusal this setup meets is journaled with the
+        # autonomous marker, so an audit can tell an autonomous
+        # refusal apart from a manual one.
+        refuse = partial(self._refuse, autonomous=autonomous)
         # Rung availability first: an MT5 attempt is a refusal,
         # never a fake fill.
         if self.desk is None:
             status = self.mt5_adapter.status() \
                 if self.mt5_adapter is not None else {}
-            return self._refuse(
+            return refuse(
                 setup, "rung_unavailable",
                 "MT5 bridge rung is unavailable on this machine: "
                 + str(status.get("reason") or "no terminal"),
                 judgment_rec=judgment_rec)
         # Judgment gate — fail closed on absence and on error.
         if judgment_rec is None:
-            return self._refuse(
+            return refuse(
                 setup, "judgment_missing",
                 "no judgment record for this setup — execution "
                 "requires a Pass 3 verdict, so it fails closed")
         if judgment_rec.get("decision") == "error":
-            return self._refuse(
+            return refuse(
                 setup, "judgment_error",
                 "judgment evaluation failed ("
                 + str(judgment_rec.get("why") or "unknown error")
                 + ") — failing closed", judgment_rec=judgment_rec)
         if judgment_rec.get("decision") != "act":
-            return self._refuse(
+            return refuse(
                 setup, "judgment_abstain",
                 "judgment abstained ("
                 + str(judgment_rec.get("reason_category") or "?")
@@ -604,7 +682,7 @@ class ExecutionEngine:
         # Kill switch — the desk's HALT file, checked above all
         # order work (the desk re-checks it in its own gates too).
         if self.desk.kill_switch_engaged():
-            return self._refuse(
+            return refuse(
                 setup, "kill_switch",
                 "kill switch engaged (HALT file present) — "
                 "remove it to resume", judgment_rec=judgment_rec)
@@ -617,7 +695,7 @@ class ExecutionEngine:
         targets = plan.get("targets") or []
         if direction not in (1, -1) or entry is None or stop is None \
                 or not targets:
-            return self._refuse(
+            return refuse(
                 setup, "invalid_geometry",
                 "setup plan lacks direction, entry, invalidation or "
                 "targets — there is no order to place",
@@ -625,7 +703,7 @@ class ExecutionEngine:
         entry, stop = float(entry), float(stop)
         stop_distance = abs(entry - stop)
         if stop_distance <= 0:
-            return self._refuse(
+            return refuse(
                 setup, "invalid_geometry",
                 "stop distance is zero — no definable risk",
                 judgment_rec=judgment_rec)
@@ -634,15 +712,16 @@ class ExecutionEngine:
         idea = self.build_idea(setup, judgment_rec, entry, stop)
         verdict = executor_check(idea)
         if not verdict.get("ok"):
-            return self._refuse(
+            return refuse(
                 setup, "pre_order_check",
                 f"executor_check refused: {verdict.get('reason')}",
                 judgment_rec=judgment_rec)
-        # Demo-only, structurally.
-        demo_ok, demo_detail = self._demo_check()
+        # Demo-only, structurally — or the autonomous-live path
+        # when the engine was armed for it (see _demo_check).
+        demo_ok, demo_detail, demo_category = self._demo_check()
         if not demo_ok:
-            return self._refuse(setup, "account_not_demo", demo_detail,
-                                judgment_rec=judgment_rec)
+            return refuse(setup, demo_category, demo_detail,
+                          judgment_rec=judgment_rec)
         # Friction gate on the freshest quote. An unmeasurable
         # spread is recorded on the intent, not invented.
         symbol = str(setup.get("symbol") or "")
@@ -651,7 +730,7 @@ class ExecutionEngine:
         spread = _spread_from_quote(quote)
         if FRICTION_LIMIT and spread is not None \
                 and spread / stop_distance > FRICTION_LIMIT:
-            return self._refuse(
+            return refuse(
                 setup, "friction_gate",
                 f"friction gate: spread {spread:.2f} / stop "
                 f"{stop_distance:.2f} = {spread / stop_distance:.3f} "
@@ -663,14 +742,14 @@ class ExecutionEngine:
         try:
             equity = float(self.desk.equity())
         except Exception as exc:  # noqa: BLE001 - fail closed
-            return self._refuse(
+            return refuse(
                 setup, "risk_unverifiable",
                 f"account equity unverifiable ({exc}) — failing "
                 f"closed", judgment_rec=judgment_rec)
         peak = self._observe_equity(equity)
         if MAX_DRAWDOWN_PCT and peak > 0 \
                 and (peak - equity) / peak * 100.0 >= MAX_DRAWDOWN_PCT:
-            return self._refuse(
+            return refuse(
                 setup, "drawdown_halt",
                 f"drawdown {(peak - equity) / peak * 100.0:.1f}% "
                 f"from the peak equity {peak:,.2f} >= "
@@ -679,14 +758,14 @@ class ExecutionEngine:
                 extra={"equity": equity, "peak_equity": peak})
         open_now = self.open_positions()
         if MAX_OPEN_POSITIONS and len(open_now) >= MAX_OPEN_POSITIONS:
-            return self._refuse(
+            return refuse(
                 setup, "max_positions",
                 f"{len(open_now)} system positions already open "
                 f"(max {MAX_OPEN_POSITIONS})",
                 judgment_rec=judgment_rec)
         streak = self._loss_streak()
         if MAX_CONSECUTIVE_LOSSES and streak >= MAX_CONSECUTIVE_LOSSES:
-            return self._refuse(
+            return refuse(
                 setup, "loss_streak_halt",
                 f"{streak} consecutive losses — halted until the "
                 f"streak breaks", judgment_rec=judgment_rec)
@@ -695,7 +774,7 @@ class ExecutionEngine:
             cond = self.desk.contract_specs(symbol)
             contract_value = float(self.desk._contract_value(symbol))
         except Exception as exc:  # noqa: BLE001 - fail closed
-            return self._refuse(
+            return refuse(
                 setup, "contract_unknown",
                 f"contract specs unverifiable ({exc}) — sizing "
                 f"refuses to guess", judgment_rec=judgment_rec)
@@ -717,6 +796,7 @@ class ExecutionEngine:
             direction=direction, entry=entry, stop_loss=stop,
             targets=[float(t) for t in targets], sizing=sizing,
             spread=spread, rung=self.rung, demo_check=demo_detail,
+            autonomous=bool(autonomous),
             confirmation=("system_demo_authority"
                           if self.rung == "exness_demo" else "n/a"),
             judgment={"decision": judgment_rec.get("decision"),
@@ -741,7 +821,7 @@ class ExecutionEngine:
                     confirmed=True, idea=idea)
                 broker_id, fill_entry = self._live_fill(res, entry)
         except DeskError as exc:
-            return self._refuse(setup, "desk_gate",
+            return refuse(setup, "desk_gate",
                                 f"the desk refused: {exc}",
                                 judgment_rec=judgment_rec)
         pb = get_playbook(str(setup.get("playbook") or ""))
@@ -768,6 +848,7 @@ class ExecutionEngine:
                         "bottom": zone.get("bottom")},
             atr=(setup.get("evidence") or {}).get("atr"),
             spread=spread, rung=self.rung,
+            autonomous=bool(autonomous),
             ts=float(self._now()),
             judgment={"decision": judgment_rec.get("decision"),
                       "chosen_scenario":
@@ -838,7 +919,9 @@ class ExecutionEngine:
 
     def execution_pass(self, symbol: str, market: str = "forex", *,
                        read: dict[str, Any] | None = None,
-                       forecasts: dict[str, dict[str, Any]] | None = None
+                       forecasts: dict[str, dict[str, Any]] | None = None,
+                       autonomous: bool = False,
+                       max_new: int | None = None
                        ) -> dict[str, Any]:
         """One execution pass over the symbol's TRIGGERED setups.
 
@@ -848,6 +931,16 @@ class ExecutionEngine:
         and executed under the invariants. Friction refusals are
         the one retryable outcome: a narrowed spread on a later
         pass may still take the setup while it lives.
+
+        ``autonomous`` marks a pipeline-driven pass: it is threaded
+        to every ``execute_setup`` call and journaled on the pass
+        summary, so an audit can tell autonomous opens apart from
+        manual ones. ``max_new`` caps how many NEW positions this
+        pass may open (the Pass 6 per-tick cap / daily budget,
+        already composed by the caller); setups past the cap are
+        counted as ``cap_skipped`` — never attempted and never
+        journaled as refusals, so a cap never terminally kills a
+        setup the way a real refusal does. ``None`` means no cap.
         """
         taken = float(self._now())
         sym = (symbol or "").strip().upper()
@@ -870,6 +963,7 @@ class ExecutionEngine:
         executed: list[dict[str, Any]] = []
         refused: list[dict[str, Any]] = []
         skipped = 0
+        cap_skipped = 0
         for setup in load_setups(settings=self.settings,
                                  journal_path=self.journal_path,
                                  symbol=sym):
@@ -883,6 +977,9 @@ class ExecutionEngine:
             if prior - {"friction_gate"}:
                 skipped += 1
                 continue
+            if max_new is not None and len(executed) >= max_new:
+                cap_skipped += 1
+                continue
             verdict = judged.get(sid)
             if verdict is None:
                 try:
@@ -894,17 +991,21 @@ class ExecutionEngine:
                                "why": f"{type(exc).__name__}: {exc}"}
                 else:
                     self._journal("judgment", judged_at=taken, **verdict)
-            result = self.execute_setup(setup, verdict, read=read)
+            result = self.execute_setup(setup, verdict, read=read,
+                                        autonomous=autonomous)
             (executed if result.get("ok") else refused).append(result)
         summary: dict[str, Any] = {
             "kind": "execution_pass", "symbol": sym, "market": market,
             "taken_at": taken, "rung": self.rung,
+            "autonomous": bool(autonomous),
             "executed": executed, "refused": refused,
-            "skipped": skipped,
+            "skipped": skipped, "cap_skipped": cap_skipped,
             "counts": {"executed": len(executed),
                        "refused": len(refused), "skipped": skipped}}
         self._journal("execution_pass", symbol=sym, market=market,
-                      rung=self.rung, counts=summary["counts"])
+                      rung=self.rung, autonomous=bool(autonomous),
+                      cap_skipped=cap_skipped, taken_at=taken,
+                      counts=summary["counts"])
         return summary
 
     # ── management ──
@@ -1310,10 +1411,14 @@ def _fmt(value: Any) -> str:
 def render_execution_pass(summary: dict[str, Any]) -> str:
     counts = summary.get("counts") or {}
     lines = [f"execution pass {summary.get('symbol')} "
-             f"[{summary.get('rung')}] — executed "
+             f"[{summary.get('rung')}]"
+             f"{' — autonomous' if summary.get('autonomous') else ''}"
+             f" — executed "
              f"{counts.get('executed', 0)}, refused "
              f"{counts.get('refused', 0)}, skipped "
-             f"{counts.get('skipped', 0)}"]
+             f"{counts.get('skipped', 0)}"
+             + (f", cap-skipped {summary.get('cap_skipped')}"
+                if summary.get("cap_skipped") else "")]
     for res in summary.get("executed") or []:
         pos = res.get("position") or {}
         lines.append(

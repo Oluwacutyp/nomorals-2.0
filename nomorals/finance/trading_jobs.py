@@ -11,8 +11,12 @@ re-registration is idempotent by name.
 Jobs:
 
 * ``trading pipeline`` — the shadow-pipeline tick (market read →
-  setup lifecycle → forecast → judgment shadow → management
-  poll). Default ``every 15m``; ``settings.trading
+  setup lifecycle → forecast → judgment shadow → execution stage
+  → management poll). The execution stage opens the setups
+  judgment marked ACT on the same gates as a manual execute: on
+  in paper/demo modes, manual-only when ``pipeline_execute`` is
+  false, and off in live mode unless autonomous-live is opted in
+  (a separate opt-in from the live unlock). Default ``every 15m``; ``settings.trading
   .pipeline_tick_spec`` overrides. Registered with
   ``overlap_policy="skip"`` and the tick itself is slot-keyed
   idempotent, so a doubled fire can never double-act.

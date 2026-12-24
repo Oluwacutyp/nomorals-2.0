@@ -8257,7 +8257,7 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm trade scan XAUUSD [--market forex]\n"
                      "nm trade setups XAUUSD [--market forex]\n"
                      "nm trade audit [XAUUSD]\n"
-                     "nm trade pipeline status|start|stop|tick|audit\n"
+                     "nm trade pipeline status|start|stop|tick|audit|autonomous-live enable|disable [--confirm 'I understand autonomous live trading']\n"
                      "nm trade analyze BTC/USDT [--market crypto] [--timeframe 1h]\n"
                      "nm trade backtest XAUUSD --market forex [--profile aggressive]\n"
                      "nm trade signal ETH/USDT\n"
@@ -8321,7 +8321,7 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_manage.add_argument("symbol", nargs="?", default="", help="e.g. XAUUSD (default: all)")
     t_manage.add_argument("--mode", default="paper", help="paper|demo|mt5")
     t_manage.add_argument("--json", action="store_true", help="Output as JSON")
-    t_pipeline = trade_sub.add_parser("pipeline", help="the standing trading pipeline (Pass 6): status | start | stop | tick | audit — runs the shadow chain + management poll on a durable cadence; places no orders")
+    t_pipeline = trade_sub.add_parser("pipeline", help="the standing trading pipeline (Pass 6): status | start | stop | tick | audit | autonomous-live — runs the shadow chain + execution stage + management poll on a durable cadence; the execution stage opens ACT setups in paper/demo (manual-only when pipeline_execute=false, off in live without the autonomous-live opt-in)")
     t_pipeline_sub = t_pipeline.add_subparsers(dest="pipeline_action", required=True)
     for _pact, _phelp in (
             ("status", "pipeline state: control, HALT, cadence jobs, last tick/audit/training"),
@@ -8331,6 +8331,14 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
             ("audit", "run ONE audit cycle now (retrain + self-audit + rung comparison)")):
         t_p = t_pipeline_sub.add_parser(_pact, help=_phelp)
         t_p.add_argument("--json", action="store_true", help="Output as JSON")
+    t_p = t_pipeline_sub.add_parser(
+        "autonomous-live",
+        help="opt autonomous-live trading in/out — enable needs the exact phrase 'I understand autonomous live trading'; disable needs none")
+    t_p.add_argument("state", choices=("enable", "disable"),
+                     help="enable|disable")
+    t_p.add_argument("--confirm", default="",
+                     help="the exact phrase (enable only)")
+    t_p.add_argument("--json", action="store_true", help="Output as JSON")
     t_analyze = trade_sub.add_parser("analyze", help="plain-language regime + strategy brief")
     t_analyze.add_argument("symbol", help="e.g. BTC/USDT, XAUUSD")
     t_analyze.add_argument("--market", default="crypto", help="crypto|forex|stocks")

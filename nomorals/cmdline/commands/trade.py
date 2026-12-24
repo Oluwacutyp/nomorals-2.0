@@ -79,8 +79,14 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
             _emit(args, rep, render_audit(rep))
             return 0
         if action == "pipeline":
-            out = trading_tool.pipeline_action(
-                context, f"pipeline_{args.pipeline_action}")
+            if args.pipeline_action == "autonomous-live":
+                out = trading_tool.pipeline_action(
+                    context, "pipeline_autonomous_live",
+                    state=args.state,
+                    confirm=getattr(args, "confirm", ""))
+            else:
+                out = trading_tool.pipeline_action(
+                    context, f"pipeline_{args.pipeline_action}")
             if not out.get("ok"):
                 _emit(args, out, f"trade pipeline failed: "
                                  f"{out.get('error')}")
