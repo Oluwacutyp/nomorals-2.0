@@ -189,7 +189,7 @@ class TestChatControlPath:
 
         rt = PartnerRuntime.__new__(PartnerRuntime)
         seen: list[str] = []
-        rt._process_inner = lambda msg: seen.append(  # type: ignore[attr-defined]
+        rt._process_inner = lambda msg, **kw: seen.append(  # type: ignore[attr-defined]
             current_idempotency_scope())
         message = SimpleNamespace(
             chat=SimpleNamespace(key="telegram:42"), message_id="m-9")
@@ -202,7 +202,7 @@ class TestChatControlPath:
 
         rt = PartnerRuntime.__new__(PartnerRuntime)
         seen: list[str] = []
-        rt._process_inner = lambda msg: seen.append(  # type: ignore[attr-defined]
+        rt._process_inner = lambda msg, **kw: seen.append(  # type: ignore[attr-defined]
             current_idempotency_scope())
         message = SimpleNamespace(
             chat=SimpleNamespace(key="telegram:42"), message_id="")

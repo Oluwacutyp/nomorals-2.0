@@ -78,11 +78,16 @@ def test_provider_peak_capped_groups_queue_at_gate():
     elapsed = time.monotonic() - start
     # Public work may use limit-reserve = 2 slots; peak never
     # exceeds the gate, and certainly never the 20-way stampede.
-    assert provider.peak <= 3
+    # Peak == 2 is the direct proof of 2-slot parallelism (not
+    # serial, reserve intact); the old wall-clock bound
+    # (elapsed < serial * 0.75) measured host load, not the gate —
+    # wave-31 campaign under parallel builders: 2.98 s with the
+    # gate behaving exactly as pinned here.
+    assert provider.peak == 2
     stats = router.provider_gate_stats()["providers"]["slow"]
-    assert stats["peak"] <= 3 and stats["calls"] == 20
+    assert stats["peak"] == 2 and stats["calls"] == 20
     assert stats["queued_peak"] >= 10  # queued at gate, visibly
-    assert elapsed < 20 * 0.08 * 0.75  # 2 public slots, not serial
+    assert elapsed < 20 * 0.08 * 3  # sanity: no pathological stall
 
 
 def test_owner_not_starved_behind_public_backlog():

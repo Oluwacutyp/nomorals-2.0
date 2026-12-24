@@ -59,10 +59,10 @@ def _records(now=NOW):
 
 def test_seven_missions_harder_three_included(report):
     assert [m["mission"] for m in report["missions"]] == list(MISSIONS)
-    assert len(MISSIONS) == 17
+    assert len(MISSIONS) == 18
     assert set(HARDER_MISSIONS) <= set(MISSIONS)
-    assert report["baseline"]["missions_passed_heldout"] == 17
-    assert report["baseline"]["missions_total"] == 17
+    assert report["baseline"]["missions_passed_heldout"] == 18
+    assert report["baseline"]["missions_total"] == 18
 
 
 def test_harder_missions_learning_delta_measurable(report):

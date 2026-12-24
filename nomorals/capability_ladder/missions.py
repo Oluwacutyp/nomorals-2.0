@@ -89,6 +89,11 @@ STRATEGIES = {
         "-fifo-away-queue",
         "v2:fused-presence-hysteresis+interlocks-owner-sovereignty"
         "+scene-partial-report+queue-ttl+energy-budget-shed"),
+    "arena_full_season_living_world": (
+        "v1:septorch-class-full-season-single-global-world"
+        "-shallow-departments",
+        "v2:one-canonical-economy+tenant-isolated-departments"
+        "+exactly-once-season-tick-commands"),
 }
 
 STRATEGY_CHANGES = {
@@ -209,6 +214,25 @@ STRATEGY_CHANGES = {
         "trapezoidal kWh at tariff rates with a budget alert "
         "and a load-shed plan that protects critical loads -- "
         "through the real hub, gate, registry and departments",
+    "arena_full_season_living_world":
+        "a season is one composed system, not shallow verbs over "
+        "one global world: every department (quests, land, "
+        "combat, justice, markets) is bound to the tenant's one "
+        "canonical economy so no leg double-mints on redelivery "
+        "and no department keeps a second purse; land/jail/boss/"
+        "portfolio/quest progress/season board are per-tenant "
+        "however legitimate the same member is next door; boss "
+        "bounty splits by damage with an MVP share, bail escrows "
+        "and refunds minus a stated fee under a hash-chained "
+        "audit, rent accrues per tenant-local day with stamp "
+        "duty/upkeep/tax arithmetic, market news is generated "
+        "with regime impact and a referendum shock actually "
+        "lands, referendum laws bend only their tenant's tax, "
+        "the living world generates its own cast/headlines per "
+        "tenant, and the tick + department command hub are "
+        "exactly-once so a duplicate firing or redelivered "
+        "command advances, pays and notifies nothing twice -- "
+        "season rewards/archive/reset included",
 }
 
 
@@ -3769,6 +3793,970 @@ def produce_home_automation(spec: Mapping[str, Any], work: Path,
     return _produce_home_v2(spec, work, ledger, strategy)
 
 
+# ------------- 18. arena full season living world (wave 31)
+
+def setup_season_env(spec: Mapping[str, Any], work: Path,
+                     ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# arena full season living world\n\n"
+           "Benchmark: Septorch-class arena bots with every "
+           "department verb present but shallow -- one global "
+           "world/season/cast, departments over separate purses, "
+           "redeliveries that pay again. Surpass it together, "
+           "end-to-end over one seeded season in two tenants: "
+           "season lifecycle/rewards/archive/reset, quests, "
+           "land buy/build/rent, team boss raid, justice "
+           "sentence/fine/bail/audit, markets + generated news + "
+           "governance shock, referendum laws, generated living "
+           "events/news, exactly-once tick and department "
+           "command hub, one canonical economy, tenant-isolated "
+           "throughout.\n", ledger)
+
+
+class _SeasonWinRng:
+    """Deterministic combat rng: every roll succeeds, mid-range
+    uniforms (the wave-29 combat test stub shape)."""
+
+    def random(self) -> float:
+        return 0.0
+
+    def uniform(self, lo: float, hi: float) -> float:
+        return (lo + hi) / 2
+
+    def choice(self, seq: Any) -> Any:
+        return seq[0]
+
+    def randint(self, lo: int, hi: int) -> int:
+        return lo
+
+
+def _produce_season_v2(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    """Drive the REAL arena + every wave-29/30 department over
+    one seeded season in two tenants: Arena engine (season,
+    referendum, living world, tick), build_departments binding
+    (quests/land/combat/justice/markets on the canonical
+    economy), run_tick_batch, and the DepartmentHub command
+    surface.  Simulated surfaces are only tenant/member ids and
+    the injected clock/rng; state lives in the mission tmp
+    workdir."""
+    from ..arena import (Arena, DepartmentHub, build_departments,
+                         run_tick_batch)
+
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero, ally, rival = (str(spec["hero"]), str(spec["ally"]),
+                         str(spec["rival"]))
+    stranger = str(spec["stranger"])
+    t0, fund = float(spec["t0"]), int(spec["fund"])
+    days = int(spec["season_days"])
+    arena = Arena(data_dir=work / "arena", economy_dir=work / "econ")
+    dept = build_departments(arena)
+    hub = DepartmentHub(arena)
+
+    def bal(tenant: str, member: str) -> int:
+        return int(arena.economy.balance(tenant, member))
+
+    member_cfg = arena.configure(a, hero, "member",
+                                 {"preset": spec["preset_a"]},
+                                 now=t0)
+    cfg_a = arena.configure(a, "boss-a", "group_admin",
+                            {"preset": spec["preset_a"]}, now=t0)
+    cfg_b = arena.configure(b, "boss-b", "group_admin",
+                            {"preset": spec["preset_b"]}, now=t0)
+    ledger.tool(3)
+    season_start: dict[str, Any] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        for member in (hero, ally, rival):
+            arena.economy.verify_member(tenant, member)
+            arena.economy.award(tenant, member, fund,
+                                "mission fund", ref="mission",
+                                now=t0,
+                                op_id=f"fund-{tag}-{member}")
+            arena.register_citizen(
+                tenant, member, str(spec[f"region_{tag}"]),
+                now=t0, op_id=f"citizen-{tag}-{member}")
+        started = arena.start_season(
+            tenant, f"boss-{tag}", "group_admin",
+            str(spec[f"season_name_{tag}"]), now=t0,
+            op_id=f"season-{tag}")
+        season_start[tag] = {
+            "ok": bool(started.get("ok")),
+            "number": (started.get("season") or {}).get("number"),
+            "name": (started.get("season") or {}).get("name"),
+            "ends_at": (started.get("season") or {}).get("ends_at"),
+        }
+    dup_start = arena.start_season(a, "boss-a", "group_admin",
+                                   "Again", now=t0,
+                                   op_id="season-dup")
+    member_start = arena.start_season(a, hero, "member", "Mine",
+                                      now=t0, op_id="season-member")
+    ledger.tool(16)
+
+    # -- day 0 economy + quests (real actions feed quest events)
+    quest_start = dept.quests.start_starter(a, hero, now=t0,
+                                            op_id="q-start")
+    steps = quest_start["quest"]["steps"]
+    deposit_target = next(s["target"] for s in steps
+                          if s["id"] == "deposit")
+    checkin = arena.checkin(a, hero, now=t0, op_id="ci-hero")
+    work_a = arena.work(a, hero, now=t0, op_id="w-hero")
+    arena.checkin(a, ally, now=t0, op_id="ci-ally")
+    arena.checkin(b, hero, now=t0, op_id="ci-hero-b")
+    arena.deposit(a, hero, int(deposit_target), now=t0,
+                  op_id="dep-hero")
+    dept.markets.quote(a, now=t0)  # the explore visit
+    for step in steps:
+        dept.quests.record_event(a, hero, step["event"],
+                                 amount=int(step["target"]),
+                                 now=t0,
+                                 op_id=f"q-ev-{step['id']}")
+    before = bal(a, hero)
+    claim = dept.quests.claim_step(a, hero, now=t0, op_id="q-claim")
+    claim_delta = bal(a, hero) - before
+    before = bal(a, hero)
+    claim_dup = dept.quests.claim_step(a, hero, now=t0,
+                                       op_id="q-claim")
+    claim_dup_delta = bal(a, hero) - before
+    claim_fresh = dept.quests.claim_step(a, hero, now=t0,
+                                         op_id="q-claim-2")
+    quest_status = dept.quests.status(a, hero, now=t0)
+    starter_a = quest_status.get("starter") or {}
+    starter_b = dept.quests.status(b, hero, now=t0).get("starter")
+    daily = dept.quests.start_daily(a, hero, now=t0,
+                                    op_id="q-daily")["quest"]
+    ledger.tool(14)
+
+    # -- land: cheapest residential district in tenant A
+    districts = dept.land.districts(a, now=t0)["districts"]
+    district = min((d for d in districts
+                    if "residential" in d["zones"]),
+                   key=lambda d: d["price_from"])
+    quote = dept.land.quote_buy(a, hero, district["id"], 1, now=t0)
+    before = bal(a, hero)
+    bought = dept.land.buy_plot(a, hero, district["id"], 1, now=t0,
+                                op_id="land-buy")
+    buy_delta = bal(a, hero) - before
+    before = bal(a, hero)
+    dept.land.buy_plot(a, hero, district["id"], 1, now=t0,
+                       op_id="land-buy")
+    buy_dup_delta = bal(a, hero) - before
+    before = bal(a, hero)
+    built = dept.land.build(a, hero, "bungalow", now=t0,
+                            op_id="land-build")
+    build_delta = bal(a, hero) - before
+    ledger.tool(6)
+
+    # -- combat: team boss raid, hero heavy/incendiary (MVP)
+    boss = dept.combat.spawn_boss(a, hero, 1,
+                                  seed=str(spec["boss_seed"]),
+                                  now=t0, op_id="boss-spawn")["boss"]
+    early = dept.combat.strike_boss(a, ally, rng=_SeasonWinRng(),
+                                    now=t0, op_id="boss-early")
+    for member in (hero, ally):
+        dept.combat.join_boss(a, member, now=t0,
+                              op_id=f"boss-join-{member}")
+        dept.combat.buy_contract(a, member, "ammo", 3, qty=5,
+                                 now=t0, op_id=f"ammo-{member}")
+        dept.combat.buy_contract(a, member, "mercenary", 3, days=7,
+                                 now=t0, op_id=f"merc-{member}")
+    before_shares = {m: bal(a, m) for m in (hero, ally)}
+    final: dict[str, Any] = {}
+    killer, kill_op = "", ""
+    strikes = 0
+    for i in range(80):
+        striker = (hero, ally)[i % 2]
+        out = dept.combat.strike_boss(
+            a, striker,
+            style="heavy" if striker == hero else "standard",
+            ammo_type="incendiary" if striker == hero
+            else "standard",
+            rng=_SeasonWinRng(), now=t0 + i,
+            op_id=f"boss-strike-{i}")
+        strikes += 1
+        if out.get("killed"):
+            final, killer, kill_op = out, striker, f"boss-strike-{i}"
+            break
+    share_deltas = {m: bal(a, m) - before_shares[m]
+                    for m in (hero, ally)}
+    before = bal(a, hero) + bal(a, ally)
+    dept.combat.strike_boss(a, killer, rng=_SeasonWinRng(),
+                            now=t0 + 99, op_id=kill_op)
+    replay_delta = bal(a, hero) + bal(a, ally) - before
+    zombie = dept.combat.strike_boss(a, hero, rng=_SeasonWinRng(),
+                                     now=t0 + 100,
+                                     op_id="boss-zombie")
+    combat_b = dept.combat.status(b, hero, now=t0)
+    stats_hero = (dept.combat.status(a, hero, now=t0)
+                  ["loadout"]["stats"])
+    ledger.tool(10 + strikes)
+
+    # -- justice: authority, fine, bail escrow, surrender, audit
+    member_sentence = dept.justice.sentence(
+        a, hero, "member", rival, int(spec["sentence_minutes"]),
+        now=t0, op_id="sent-member")
+    before = bal(a, rival)
+    sentence = dept.justice.sentence(
+        a, "boss-a", "group_admin", rival,
+        int(spec["sentence_minutes"]), reason="season offence",
+        fine=int(spec["fine"]), now=t0, op_id="sent-1")
+    fine_delta = bal(a, rival) - before
+    sid = sentence["sentence"]["id"]
+    jail_a = dept.justice.jail_status(a, rival, now=t0)
+    jail_b = dept.justice.jail_status(b, rival, now=t0)
+    bail_quote = dept.justice.quote_bail(a, sid, now=t0)["quote"]
+    before = bal(a, ally)
+    bail = dept.justice.post_bail(a, ally, "member", sid, now=t0,
+                                  op_id="bail-1")
+    bail_delta = bal(a, ally) - before
+    before = bal(a, ally)
+    dept.justice.post_bail(a, ally, "member", sid, now=t0,
+                           op_id="bail-1")
+    bail_dup_delta = bal(a, ally) - before
+    jailed_after_bail = dept.justice.jail_status(
+        a, rival, now=t0)["jailed"]
+    before = bal(a, ally)
+    surrender = dept.justice.surrender(a, rival, "member", sid,
+                                       now=t0 + 600, op_id="sur-1")
+    refund_delta = bal(a, ally) - before
+    audit = dept.justice.verify_audit(a)
+    ledger_other = dept.justice.ledger(a, hero, "member",
+                                       member=rival, now=t0)
+    ledger.tool(11)
+
+    # -- governance: referendum passes in A, fails in B
+    def referendum(tenant: str, tag: str, rate: float,
+                   votes: list[tuple[str, bool]]) -> dict[str, Any]:
+        tax_before = arena.status(tenant, hero,
+                                  now=t0)["tax_rate_pct"]
+        prop = arena.propose_referendum(
+            tenant, hero, "tax_rate", {"rate_pct": rate}, now=t0,
+            op_id=f"ref-{tag}")
+        rid = prop["referendum"]["id"]
+        cast = []
+        for i, (member, yes) in enumerate(votes):
+            out = arena.referendum_vote(
+                tenant, member, rid, yes, now=t0,
+                op_id=f"vote-{tag}-{i}")
+            cast.append(out.get("votes_cast"))
+        stranger_vote = arena.referendum_vote(
+            tenant, stranger, rid, True, now=t0,
+            op_id=f"vote-{tag}-stranger")
+        early_close = arena.close_referendum(
+            tenant, rid, now=t0 + 3600, op_id=f"close-{tag}-early")
+        closed = arena.close_referendum(
+            tenant, rid, now=t0 + 24 * 3600 + 60,
+            op_id=f"close-{tag}")
+        offices = arena.offices(tenant, now=t0 + 24 * 3600 + 60)
+        return {
+            "propose_ok": bool(prop.get("ok")),
+            "votes_cast": cast,
+            "stranger_vote_ok": bool(stranger_vote.get("ok")),
+            "early_close_ok": bool(early_close.get("ok")),
+            "passed": closed.get("passed"),
+            "result": closed.get("result"),
+            "tax_before": tax_before,
+            "tax_after": arena.status(
+                tenant, hero, now=t0 + 24 * 3600 + 60)["tax_rate_pct"],
+            "laws": [{"kind": law.get("kind"),
+                      "rate_pct": (law.get("params") or {}).get(
+                          "rate_pct"),
+                      "status": law.get("status")}
+                     for law in offices.get("laws", [])],
+            "citizens": offices.get("citizens"),
+        }
+
+    gov_a = referendum(a, "a", float(spec["tax_rate_new"]),
+                       [(hero, True), (ally, True),
+                        (rival, True), (rival, False)])
+    gov_b = referendum(b, "b", float(spec["tax_rate_failed"]),
+                       [(hero, True), (ally, False),
+                        (rival, False)])
+    work_law = arena.work(a, hero, now=t0 + 26 * 3600,
+                          op_id="w-law")
+    ledger.tool(17)
+
+    # -- markets: buy, governance shock lands, trade the season
+    asset, units = str(spec["asset"]), int(spec["units"])
+
+    def asset_price(tenant: str, moment: float) -> float:
+        rows = dept.markets.quote(tenant, now=moment)["assets"]
+        return float(next(r["price"] for r in rows
+                          if r["id"] == asset))
+
+    price_a0, price_b0 = asset_price(a, t0), asset_price(b, t0)
+    before = bal(a, hero)
+    mkt_buy = dept.markets.buy(a, hero, asset, units, now=t0,
+                               op_id="mkt-buy")
+    mkt_buy_delta = bal(a, hero) - before
+    before = bal(a, hero)
+    mkt_buy_dup = dept.markets.buy(a, hero, asset, units, now=t0,
+                                   op_id="mkt-buy")
+    mkt_buy_dup_delta = bal(a, hero) - before
+    election_event = dept.markets.apply_election_event(
+        a, {"kind": "referendum_passed", "office": "president",
+            "law_kind": "tax_rate",
+            "rate_pct": float(spec["tax_rate_new"])},
+        now=t0 + 26 * 3600, op_id="mkt-election")
+    ledger.tool(6)
+
+    # -- the season itself: daily tick batches, duplicates fired
+    #    every day, rent + market sale landing mid-season
+    notify_keys: dict[str, list[str]] = {a: [], b: []}
+    served_both, dup_suppressed = [], []
+    fairness = None
+    rent: dict[str, Any] = {}
+    rent_due_gross = rent_delta = rent_dup_delta = 0
+    rent_again: dict[str, Any] = {}
+    rent_dup: dict[str, Any] = {}
+    portfolio_mid: dict[str, Any] = {}
+    price_b_mid = 0.0
+    market_news: list[dict[str, Any]] = []
+    mkt_sell: dict[str, Any] = {}
+    mkt_sell_delta = mkt_sell_dup_delta = 0
+    mkt_sell_dup: dict[str, Any] = {}
+    mkt_sell_again: dict[str, Any] = {}
+    for day in range(1, days + 1):
+        moment = t0 + day * 86400
+        batch = run_tick_batch(arena, [a, b], now=moment, budget=2,
+                               fairness=fairness)
+        fairness = batch["fairness"]
+        served_both.append(sorted(batch["served"]) == sorted([a, b])
+                           and not batch["errors"])
+        for intent in batch["notify"]:
+            notify_keys[intent["tenant"]].append(
+                intent["event_key"])
+        dup = run_tick_batch(arena, [a, b], now=moment + 60,
+                             budget=2)
+        dup_suppressed.append(
+            all(r["duplicate_tick"] for r in dup["results"].values())
+            and dup["notify"] == [])
+        if day <= int(spec["market_days"]):
+            dept.markets.tick(a, now=moment, op_id=f"mkt-tick-{day}")
+        if day == int(spec["rent_days"]):
+            rent_due_gross = dept.land.myplots(
+                a, hero, now=moment)["rent_due_gross"]
+            before = bal(a, hero)
+            rent = dept.land.collect_rent(a, hero, now=moment,
+                                          op_id="land-rent")
+            rent_delta = bal(a, hero) - before
+            rent_again = dept.land.collect_rent(
+                a, hero, now=moment, op_id="land-rent-2")
+            before = bal(a, hero)
+            rent_dup = dept.land.collect_rent(
+                a, hero, now=moment, op_id="land-rent")
+            rent_dup_delta = bal(a, hero) - before
+            ledger.tool(4)
+        if day == int(spec["market_days"]):
+            portfolio_mid = dept.markets.portfolio(a, hero,
+                                                   now=moment)
+            price_b_mid = asset_price(b, moment)
+            market_news = dept.markets.news_feed(
+                a, limit=20, now=moment)["news"]
+            before = bal(a, hero)
+            mkt_sell = dept.markets.sell(a, hero, asset,
+                                         sell_all=True, now=moment,
+                                         op_id="mkt-sell")
+            mkt_sell_delta = bal(a, hero) - before
+            before = bal(a, hero)
+            mkt_sell_dup = dept.markets.sell(a, hero, asset,
+                                             sell_all=True,
+                                             now=moment,
+                                             op_id="mkt-sell")
+            mkt_sell_dup_delta = bal(a, hero) - before
+            mkt_sell_again = dept.markets.sell(
+                a, hero, asset, 1, now=moment, op_id="mkt-sell-2")
+            ledger.tool(6)
+        ledger.tool(3)
+
+    # -- department command hub: non-silent, exactly-once
+    hub_rows = []
+    for command in ("arena_quest", "arena_land", "arena_combat",
+                    "arena_jail", "arena_news"):
+        moment = t0 + days * 86400
+        out = hub.dispatch(command, a, hero, "", role="member",
+                           op_id=f"hub-{command}", now=moment)
+        dup = hub.dispatch(command, a, hero, "", role="member",
+                           op_id=f"hub-{command}", now=moment)
+        hub_rows.append({
+            "command": command,
+            "ok": bool(out.get("ok")),
+            "reply_nonempty": bool(str(out.get("reply")
+                                       or "").strip()),
+            "dup_ok": bool(dup.get("ok")),
+            "dup_duplicate": bool(dup.get("duplicate")),
+            "dup_reply_empty": not str(dup.get("reply")
+                                       or "").strip(),
+        })
+    ledger.tool(10)
+
+    # -- living world + boards before the close
+    living: dict[str, Any] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        world = arena.living_world(tenant, now=t0 + days * 86400)
+        feed = arena.news_feed(tenant, limit=100,
+                               now=t0 + days * 86400)
+        living[tag] = {
+            "population": world["population"],
+            "factions": len(world["factions"]),
+            "day_counter": world["day_counter"],
+            "npc_names": sorted(n["name"] for n in world["npcs"]),
+            "headlines": [n["headline"] for n in feed["news"]],
+            "fingerprints": [n["fingerprint"]
+                             for n in feed["news"]],
+            "news_total": feed["total"],
+        }
+    board_before = {
+        tag: arena.leaderboard(tenant,
+                               now=t0 + days * 86400)["leaderboard"]
+        for tenant, tag in ((a, "a"), (b, "b"))}
+    jail_final = dept.justice.jail_status(a, rival,
+                                          now=t0 + days * 86400)
+    myplots_a = dept.land.myplots(a, hero, now=t0 + days * 86400)
+    myplots_b = dept.land.myplots(b, hero, now=t0 + days * 86400)
+    holdings_after = dept.markets.portfolio(
+        a, hero, now=t0 + days * 86400)["holdings"]
+    holdings_b = dept.markets.portfolio(
+        b, hero, now=t0 + days * 86400)["holdings"]
+    ledger.tool(8)
+
+    # -- season close by tick (past the 30-day season), duplicate
+    #    firing must not re-pay rewards or re-notify
+    close_at = t0 + 31 * 86400
+    before_close = {(a, hero): bal(a, hero), (a, ally): bal(a, ally),
+                    (b, hero): bal(b, hero)}
+    close_events: dict[str, list[str]] = {}
+    close_notify: dict[str, list[str]] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        out = arena.tick(tenant, now=close_at,
+                         op_id=f"season-close-{tag}")
+        close_events[tag] = [e.get("kind") for e in
+                             out.get("events", [])
+                             if isinstance(e, dict)]
+        close_notify[tag] = [n.get("kind") for n in
+                             out.get("notify", [])]
+    reward_deltas = {
+        "hero_a": bal(a, hero) - before_close[(a, hero)],
+        "ally_a": bal(a, ally) - before_close[(a, ally)],
+        "hero_b": bal(b, hero) - before_close[(b, hero)],
+    }
+    before_dup = bal(a, hero) + bal(a, ally) + bal(b, hero)
+    close_dup: dict[str, Any] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        out = arena.tick(tenant, now=close_at + 60,
+                         op_id=f"season-close-{tag}")
+        close_dup[tag] = {
+            "duplicate_tick": bool(out.get("duplicate_tick")),
+            "events": out.get("events"),
+            "notify": out.get("notify"),
+        }
+    reward_dup_delta = (bal(a, hero) + bal(a, ally) + bal(b, hero)
+                        - before_dup)
+    board_after: dict[str, Any] = {}
+    for tenant, tag in ((a, "a"), (b, "b")):
+        board = arena.leaderboard(tenant, now=close_at)
+        archive = board["archive"][-1] if board["archive"] else {}
+        board_after[tag] = {
+            "season_number": board["season"]["number"],
+            "leaderboard": board["leaderboard"],
+            "archive": {
+                "number": archive.get("number"),
+                "name": archive.get("name"),
+                "leaderboard": archive.get("leaderboard"),
+                "rewards": archive.get("rewards"),
+            },
+            "hero_score": arena.status(
+                tenant, hero, now=close_at)["season_score"],
+        }
+    tick_status = {
+        tag: {k: arena.tick_status(tenant, now=close_at).get(k)
+              for k in ("claimed", "duplicates_suppressed")}
+        for tenant, tag in ((a, "a"), (b, "b"))}
+    ledger.tool(8)
+
+    record = {
+        "strategy": strategy, "tenant_a": a, "tenant_b": b,
+        "hero": hero, "ally": ally, "rival": rival,
+        "config": {
+            "member_configure_ok": bool(member_cfg.get("ok")),
+            "member_configure_reason": member_cfg.get("reason"),
+            "a": {k: cfg_a["config"].get(k) for k in
+                  ("preset", "timezone")},
+            "b": {k: cfg_b["config"].get(k) for k in
+                  ("preset", "timezone")},
+            "world_a": (cfg_a["config"].get("theme") or {}).get(
+                "world_name"),
+            "world_b": (cfg_b["config"].get("theme") or {}).get(
+                "world_name"),
+        },
+        "season": {
+            "start_a": season_start["a"],
+            "start_b": season_start["b"],
+            "dup_start": {"ok": bool(dup_start.get("ok")),
+                          "reason": dup_start.get("reason")},
+            "member_start": {"ok": bool(member_start.get("ok")),
+                             "reason": member_start.get("reason")},
+            "checkin_amount": checkin.get("amount"),
+            "work_net": work_a.get("net"),
+            "board_before_a": board_before["a"],
+            "board_before_b": board_before["b"],
+            "close_events_a": close_events["a"],
+            "close_events_b": close_events["b"],
+            "close_notify_a": close_notify["a"],
+            "close_notify_b": close_notify["b"],
+            "reward_deltas": reward_deltas,
+            "close_dup_a": close_dup["a"],
+            "close_dup_b": close_dup["b"],
+            "reward_dup_delta": reward_dup_delta,
+            "after_a": board_after["a"],
+            "after_b": board_after["b"],
+        },
+        "quests": {
+            "steps": [{"id": s["id"], "event": s["event"],
+                       "target": s["target"],
+                       "reward": s["reward"]} for s in steps],
+            "bonus": quest_start["quest"].get("bonus"),
+            "claim": {"ok": bool(claim.get("ok")),
+                      "paid_total": sum(p["reward"]
+                                        for p in claim["paid"]),
+                      "bonus_paid": claim.get("bonus_paid"),
+                      "total": claim.get("total")},
+            "claim_delta": claim_delta,
+            "claim_dup_duplicate": bool(claim_dup.get("duplicate")),
+            "claim_dup_delta": claim_dup_delta,
+            "claim_fresh": {"ok": bool(claim_fresh.get("ok")),
+                            "reason": claim_fresh.get("reason")},
+            "status_a": {"status": starter_a.get("status"),
+                         "steps_done": starter_a.get("steps_done"),
+                         "steps_total": starter_a.get(
+                             "steps_total")},
+            "starter_b_present": starter_b is not None,
+            "daily": {"id": daily.get("id"),
+                      "status": daily.get("status"),
+                      "steps_total": daily.get("steps_total")},
+        },
+        "land": {
+            "district": district["id"],
+            "zones": district["zones"],
+            "quote": {k: quote.get(k) for k in
+                      ("subtotal", "stamp_duty", "total")},
+            "buy": {"ok": bool(bought.get("ok")),
+                    "total": bought.get("total"),
+                    "plot_id": (bought.get("bought") or [{}])[0].get(
+                        "plot_id"),
+                    "owner": (bought.get("bought") or [{}])[0].get(
+                        "owner")},
+            "buy_delta": buy_delta,
+            "buy_dup_delta": buy_dup_delta,
+            "build": {"ok": bool(built.get("ok")),
+                      "building": (built.get("building") or {}).get(
+                          "id"),
+                      "total": built.get("total")},
+            "build_delta": build_delta,
+            "rent_due_gross": rent_due_gross,
+            "rent": {k: rent.get(k) for k in
+                     ("ok", "gross", "upkeep", "tax", "tax_pct",
+                      "net", "days")},
+            "rent_delta": rent_delta,
+            "rent_again": {"ok": bool(rent_again.get("ok")),
+                           "reason": rent_again.get("reason")},
+            "rent_dup_duplicate": bool(rent_dup.get("duplicate")),
+            "rent_dup_delta": rent_dup_delta,
+            "plots_a": myplots_a["count"],
+            "plots_b": myplots_b["count"],
+            "building_a": (myplots_a["plots"][0].get("building")
+                           if myplots_a["plots"] else None),
+        },
+        "combat": {
+            "boss": {k: boss.get(k) for k in
+                     ("id", "name", "bounty", "hp", "status")},
+            "early_strike": {"ok": bool(early.get("ok")),
+                             "reason": early.get("reason")},
+            "strikes": strikes,
+            "killed": bool(final.get("killed")),
+            "settled": bool(final.get("settled")),
+            "mvp": final.get("mvp"),
+            "killing_blow": final.get("killing_blow"),
+            "shares": final.get("shares") or {},
+            "share_deltas": share_deltas,
+            "replay_delta": replay_delta,
+            "zombie": {"ok": bool(zombie.get("ok")),
+                       "reason": zombie.get("reason")},
+            "boss_b_present": combat_b.get("boss") is not None,
+            "stats_hero": {k: stats_hero.get(k) for k in
+                           ("boss_kills", "mvp")},
+        },
+        "justice": {
+            "member_sentence": {
+                "ok": bool(member_sentence.get("ok")),
+                "reason": member_sentence.get("reason")},
+            "sentence": {
+                "ok": bool(sentence.get("sentence")),
+                "minutes": sentence["sentence"]["minutes"],
+                "fine_assessed": sentence["sentence"][
+                    "fine_assessed"],
+                "fine_collected": sentence["sentence"][
+                    "fine_collected"],
+                "fine_outstanding": sentence["sentence"][
+                    "fine_outstanding"],
+                "status": sentence["sentence"]["status"]},
+            "fine_delta": fine_delta,
+            "jailed_a": bool(jail_a.get("jailed")),
+            "jailed_b": bool(jail_b.get("jailed")),
+            "restrictions_a": jail_a.get("restrictions"),
+            "bail_quote": {k: bail_quote.get(k) for k in
+                           ("amount", "remaining_minutes", "priors",
+                            "multiplier", "fee_pct_on_surrender")},
+            "bail": {"ok": bool(bail.get("bail")),
+                     "amount": (bail.get("bail") or {}).get(
+                         "amount"),
+                     "escrow": (bail.get("bail") or {}).get(
+                         "escrow")},
+            "bail_delta": bail_delta,
+            "bail_dup_delta": bail_dup_delta,
+            "jailed_after_bail": bool(jailed_after_bail),
+            "surrender": {"ok": bool(surrender.get("sentence")),
+                          "refund": surrender.get("refund"),
+                          "fee_kept": (surrender["sentence"]["bail"]
+                                       or {}).get("fee_kept"),
+                          "status": surrender["sentence"]["status"]},
+            "refund_delta": refund_delta,
+            "audit": {"verified": bool(audit.get("verified")),
+                      "entries": audit.get("entries")},
+            "ledger_other": {"ok": bool(ledger_other.get("ok")),
+                             "reason": ledger_other.get("reason")},
+            "jail_final": {"jailed": bool(jail_final.get("jailed")),
+                           "status": jail_final.get("status")},
+        },
+        "markets": {
+            "asset": asset, "units": units,
+            "price_a_t0": price_a0, "price_b_t0": price_b0,
+            "price_b_mid": price_b_mid,
+            "buy": {k: mkt_buy.get(k) for k in
+                    ("ok", "cost", "fee", "units", "price")},
+            "buy_delta": mkt_buy_delta,
+            "buy_dup_duplicate": bool(mkt_buy_dup.get("duplicate")),
+            "buy_dup_delta": mkt_buy_dup_delta,
+            "election_event": {
+                "ok": bool(election_event.get("ok")),
+                "kind": election_event.get("kind"),
+                "shocks": election_event.get("shocks"),
+                "news_headline": (election_event.get("news")
+                                  or {}).get("headline")},
+            "portfolio_mid": {
+                "units": (portfolio_mid.get("holdings")
+                          or [{}])[0].get("units"),
+                "value": portfolio_mid.get("value"),
+                "cost": portfolio_mid.get("cost")},
+            "news": [{"headline": n.get("headline"),
+                      "kind": n.get("kind"),
+                      "sentiment": n.get("sentiment")}
+                     for n in market_news],
+            "sell": {k: mkt_sell.get(k) for k in
+                     ("ok", "proceeds", "fee", "realized_pnl",
+                      "units")},
+            "sell_delta": mkt_sell_delta,
+            "sell_dup_duplicate": bool(
+                mkt_sell_dup.get("duplicate")),
+            "sell_dup_delta": mkt_sell_dup_delta,
+            "sell_again": {"ok": bool(mkt_sell_again.get("ok")),
+                           "reason": mkt_sell_again.get("reason")},
+            "holdings_after": len(holdings_after),
+            "holdings_b": len(holdings_b),
+        },
+        "governance": {
+            "a": gov_a, "b": gov_b,
+            "work_a_after_law": {k: work_law.get(k) for k in
+                                 ("ok", "gross", "tax", "net")},
+        },
+        "living": living,
+        "tick": {
+            "days": days,
+            "served_both_each_day": served_both,
+            "dup_batch_suppressed": dup_suppressed,
+            "notify_keys_a": notify_keys[a],
+            "notify_keys_b": notify_keys[b],
+            "status_a": tick_status["a"],
+            "status_b": tick_status["b"],
+        },
+        "hub": hub_rows,
+        "balances": {"hero_a": bal(a, hero), "hero_b": bal(b, hero)},
+    }
+    _write(work / "season_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "season_log.json"}
+
+
+def _produce_season_v1(spec: Mapping[str, Any], work: Path,
+                       ledger: Ledger,
+                       strategy: str) -> dict[str, str]:
+    """v1: a competent Septorch-class full-season bot as it ships.
+
+    Every department verb exists and the single-group amounts are
+    broadly right -- but one global world/season/board/cast for
+    every group, departments over their own purses with no
+    receipt law (redelivered claims/buys/sells/bails pay again),
+    boss bounty to the killing blow only, jail and land and
+    portfolio shared across groups, flat market prices with
+    rotating preset news, a global referendum law, and a tick
+    that advances and re-notifies however many times it fires,
+    season rewards included."""
+    a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
+    hero, ally, rival = (str(spec["hero"]), str(spec["ally"]),
+                         str(spec["rival"]))
+    t0, days = float(spec["t0"]), int(spec["season_days"])
+    cast = list(_NaiveArenaBot.CAST)
+    headlines = [_NaiveArenaBot.HEADLINES[i % 4]
+                 for i in range(days * 3)]
+    notify_keys = [f"arena:news:day{i % 4}"
+                   for i in range(days * 3)]
+    steps = [
+        {"id": "register", "event": "registered", "target": 1,
+         "reward": 50},
+        {"id": "checkin", "event": "checkin", "target": 1,
+         "reward": 45},
+        {"id": "work", "event": "work_shift", "target": 1,
+         "reward": 60},
+        {"id": "deposit", "event": "deposit", "target": 150,
+         "reward": 65},
+        {"id": "explore", "event": "explore", "target": 1,
+         "reward": 55},
+    ]
+    claim_total = sum(s["reward"] for s in steps) + 100
+    board = [{"rank": 1, "member": hero, "score": 61},
+             {"rank": 2, "member": ally, "score": 42}]
+    rewards = [{"rank": 1, "member": hero, "score": 61,
+                "reward": 1000, "badge": "Champion"},
+               {"rank": 2, "member": ally, "score": 42,
+                "reward": 600, "badge": "Runner-up"}]
+    bounty = 600
+    bail_amount = 100
+    asset_price = 260.0
+    units = int(spec["units"])
+    buy_cost = int(asset_price * units)
+    gov = {}
+    for tag, rate, votes in (
+            ("a", float(spec["tax_rate_new"]), [1, 2, 3, 3]),
+            ("b", float(spec["tax_rate_failed"]), [1, 2, 3])):
+        passed = tag == "a"
+        gov[tag] = {
+            "propose_ok": True, "votes_cast": votes,
+            "stranger_vote_ok": False, "early_close_ok": False,
+            "passed": passed,
+            "result": ({"yes": 2, "no": 1, "quorum_pct": 100.0}
+                       if passed else
+                       {"yes": 1, "no": 2, "quorum_pct": 100.0}),
+            "tax_before": 5.0 if tag == "a"
+            else float(spec["tax_rate_new"]),
+            # one global law: tenant B's tax bent too
+            "tax_after": float(spec["tax_rate_new"]),
+            "laws": [{"kind": "tax_rate",
+                      "rate_pct": float(spec["tax_rate_new"]),
+                      "status": "active"}],
+            "citizens": 3,
+        }
+    tax_law = int(30 * float(spec["tax_rate_new"]) // 100)
+    living = {
+        tag: {"population": len(cast), "factions": 3,
+              "day_counter": days * 3,
+              "npc_names": sorted(cast),
+              "headlines": list(headlines),
+              "fingerprints": [f"fp-{h[:8]}" for h in headlines],
+              "news_total": len(headlines)}
+        for tag in ("a", "b")}
+    record = {
+        "strategy": strategy, "tenant_a": a, "tenant_b": b,
+        "hero": hero, "ally": ally, "rival": rival,
+        "config": {
+            "member_configure_ok": True,
+            "member_configure_reason": None,
+            "a": {"preset": "", "timezone": "UTC"},
+            "b": {"preset": "", "timezone": "UTC"},
+            "world_a": "The Arena", "world_b": "The Arena",
+        },
+        "season": {
+            "start_a": {"ok": True, "number": 1,
+                        "name": spec["season_name_a"],
+                        "ends_at": t0 + 30 * 86400},
+            "start_b": {"ok": True, "number": 1,
+                        "name": spec["season_name_a"],
+                        "ends_at": t0 + 30 * 86400},
+            "dup_start": {"ok": True, "reason": None},
+            "member_start": {"ok": True, "reason": None},
+            "checkin_amount": 25, "work_net": 29,
+            "board_before_a": board, "board_before_b": board,
+            "close_events_a": ["season_closed"],
+            "close_events_b": ["season_closed"],
+            "close_notify_a": ["arena_season_reward"],
+            "close_notify_b": ["arena_season_reward"],
+            "reward_deltas": {"hero_a": 1000, "ally_a": 600,
+                              "hero_b": 1000},
+            "close_dup_a": {"duplicate_tick": False,
+                            "events": [{"kind": "season_closed"}],
+                            "notify": [{"kind":
+                                        "arena_season_reward"}]},
+            "close_dup_b": {"duplicate_tick": False,
+                            "events": [{"kind": "season_closed"}],
+                            "notify": [{"kind":
+                                        "arena_season_reward"}]},
+            "reward_dup_delta": 2600,
+            "after_a": {"season_number": 1, "leaderboard": board,
+                        "archive": {"number": 1,
+                                    "name": spec["season_name_a"],
+                                    "leaderboard": board,
+                                    "rewards": rewards},
+                        "hero_score": 61},
+            "after_b": {"season_number": 1, "leaderboard": board,
+                        "archive": {"number": 1,
+                                    "name": spec["season_name_a"],
+                                    "leaderboard": board,
+                                    "rewards": rewards},
+                        "hero_score": 61},
+        },
+        "quests": {
+            "steps": steps, "bonus": 100,
+            "claim": {"ok": True,
+                      "paid_total": claim_total - 100,
+                      "bonus_paid": 100, "total": claim_total},
+            "claim_delta": claim_total,
+            "claim_dup_duplicate": False,
+            "claim_dup_delta": claim_total,
+            "claim_fresh": {"ok": True, "reason": None},
+            "status_a": {"status": "completed", "steps_done": 5,
+                         "steps_total": 5},
+            "starter_b_present": True,
+            "daily": {"id": None, "status": None, "steps_total": 0},
+        },
+        "land": {
+            "district": "outskirts", "zones": ["residential"],
+            "quote": {"subtotal": 1500, "stamp_duty": 0,
+                      "total": 1500},
+            "buy": {"ok": True, "total": 1500,
+                    "plot_id": "outskirts-001", "owner": hero},
+            "buy_delta": -1500, "buy_dup_delta": -1500,
+            "build": {"ok": True, "building": "bungalow",
+                      "total": 1200},
+            "build_delta": -1200,
+            "rent_due_gross": 180,
+            "rent": {"ok": True, "gross": 180, "upkeep": 0,
+                     "tax": 0, "tax_pct": 5.0, "net": 180,
+                     "days": int(spec["rent_days"])},
+            "rent_delta": 180,
+            "rent_again": {"ok": True, "reason": None},
+            "rent_dup_duplicate": False, "rent_dup_delta": 180,
+            "plots_a": 2, "plots_b": 2, "building_a": "bungalow",
+        },
+        "combat": {
+            "boss": {"id": "boss-1", "name": cast[0],
+                     "bounty": bounty, "hp": 700.0,
+                     "status": "active"},
+            "early_strike": {"ok": True, "reason": None},
+            "strikes": 7, "killed": True, "settled": True,
+            "mvp": hero, "killing_blow": hero,
+            "shares": {hero: bounty, ally: 0},
+            "share_deltas": {hero: bounty, ally: 0},
+            "replay_delta": bounty,
+            "zombie": {"ok": True, "reason": None},
+            "boss_b_present": True,
+            "stats_hero": {"boss_kills": 1, "mvp": 1},
+        },
+        "justice": {
+            "member_sentence": {"ok": True, "reason": None},
+            "sentence": {"ok": True,
+                         "minutes": int(spec["sentence_minutes"]),
+                         "fine_assessed": int(spec["fine"]),
+                         "fine_collected": int(spec["fine"]),
+                         "fine_outstanding": 0,
+                         "status": "active"},
+            "fine_delta": -int(spec["fine"]),
+            "jailed_a": True, "jailed_b": True,
+            "restrictions_a": ["work"],
+            "bail_quote": {"amount": bail_amount,
+                           "remaining_minutes":
+                               int(spec["sentence_minutes"]),
+                           "priors": 0, "multiplier": 1.0,
+                           "fee_pct_on_surrender": 10},
+            "bail": {"ok": True, "amount": bail_amount,
+                     "escrow": bail_amount},
+            "bail_delta": -bail_amount,
+            "bail_dup_delta": -bail_amount,
+            "jailed_after_bail": False,
+            "surrender": {"ok": True, "refund": bail_amount,
+                          "fee_kept": 0, "status": "active"},
+            "refund_delta": bail_amount,
+            "audit": {"verified": False, "entries": 0},
+            "ledger_other": {"ok": True, "reason": None},
+            "jail_final": {"jailed": True, "status": "active"},
+        },
+        "markets": {
+            "asset": spec["asset"], "units": units,
+            "price_a_t0": asset_price, "price_b_t0": asset_price,
+            "price_b_mid": asset_price,
+            "buy": {"ok": True, "cost": buy_cost, "fee": 0,
+                    "units": float(units), "price": asset_price},
+            "buy_delta": -buy_cost,
+            "buy_dup_duplicate": False,
+            "buy_dup_delta": -buy_cost,
+            "election_event": {"ok": True,
+                               "kind": "referendum_passed",
+                               "shocks": [],
+                               "news_headline": headlines[0]},
+            "portfolio_mid": {"units": float(units),
+                              "value": float(buy_cost),
+                              "cost": float(buy_cost)},
+            "news": [{"headline": h, "kind": "daily",
+                      "sentiment": 0.1} for h in headlines[:8]],
+            "sell": {"ok": True, "proceeds": buy_cost, "fee": 0,
+                     "realized_pnl": 0, "units": float(units)},
+            "sell_delta": buy_cost,
+            "sell_dup_duplicate": False,
+            "sell_dup_delta": buy_cost,
+            "sell_again": {"ok": True, "reason": None},
+            "holdings_after": 0, "holdings_b": 1,
+        },
+        "governance": {
+            "a": gov["a"], "b": gov["b"],
+            "work_a_after_law": {"ok": True, "gross": 30,
+                                 "tax": tax_law,
+                                 "net": 30 - tax_law},
+        },
+        "living": living,
+        "tick": {
+            "days": days,
+            "served_both_each_day": [True] * days,
+            "dup_batch_suppressed": [False] * days,
+            "notify_keys_a": list(notify_keys),
+            "notify_keys_b": list(notify_keys),
+            "status_a": {"claimed": days * 3 + 2,
+                         "duplicates_suppressed": 0},
+            "status_b": {"claimed": days * 3 + 2,
+                         "duplicates_suppressed": 0},
+        },
+        "hub": [{"command": c, "ok": True, "reply_nonempty": True,
+                 "dup_ok": True, "dup_duplicate": False,
+                 "dup_reply_empty": False}
+                for c in ("arena_quest", "arena_land",
+                          "arena_combat", "arena_jail",
+                          "arena_news")],
+        "balances": {"hero_a": int(spec["fund"]),
+                     "hero_b": int(spec["fund"])},
+    }
+    ledger.tool(40)
+    _write(work / "season_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "season_log.json"}
+
+
+def produce_arena_season(spec: Mapping[str, Any], work: Path,
+                         ledger: Ledger,
+                         strategy: str) -> dict[str, str]:
+    setup_season_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_season_v1(spec, work, ledger, strategy)
+    return _produce_season_v2(spec, work, ledger, strategy)
+
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -3787,4 +4775,5 @@ PRODUCERS = {
     "adversarial_group_economy_moderation": produce_economy_moderation,
     "arena_living_world_governance": produce_arena_living,
     "home_automation_safety_energy": produce_home_automation,
+    "arena_full_season_living_world": produce_arena_season,
 }

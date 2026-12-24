@@ -233,18 +233,21 @@ class PumpWatchdogTest(unittest.TestCase):
         runtime = self.runtime
         orig = self._orig_process_inner
 
-        def _guarded(message, _orig=orig, _runtime=runtime):
+        def _guarded(message, _orig=orig, _runtime=runtime, **kw):
             # Wedge ONE turn per chat: the first message to a blocked
             # chat blocks until the test releases it; later messages
             # to the same chat must flow (that is what the watchdog
             # rescue proves). Blocking every message to the chat
-            # would wedge the replacement pump too.
+            # would wedge the replacement pump too. **kw carries the
+            # production _process_inner contract (_coalesce_hold) —
+            # a double that drops it TypeErrors before the body and
+            # every group turn silently fails (wave-31 suite).
             key = message.chat.key
             if key in self._blocked_keys and key not in self._wedged_once:
                 self._wedged_once.add(key)
                 # Wedged turn: never returns until the test releases it.
                 self._block.wait(timeout=30.0)
-            return _orig(message)
+            return _orig(message, **kw)
 
         self.runtime._process_inner = _guarded  # type: ignore[method-assign]
         self.runtime.start()
@@ -514,6 +517,45 @@ class ErrorIntelligenceBreadcrumbsTest(unittest.TestCase):
             for i in range(250):
                 ei.add_breadcrumb(f"crumb {i}")
             self.assertEqual(len(ei._breadcrumbs), 250)
+
+
+class GroupActorWatchdogTest(unittest.TestCase):
+    """Wave-31: group-lane turns bypass the pump watchdog, so the
+    group actor department carries its own — a wedged turn is
+    stack-dumped via on_stuck and the mailbox handed to a
+    replacement drainer; the group keeps answering."""
+
+    def test_wedged_group_actor_is_rescued(self):
+        from nomorals.agents.partner.group_runtime import GroupTurnRuntime
+
+        stuck: list = []
+        runtime = GroupTurnRuntime(
+            stall_s=0.3, watchdog_interval_s=0.05,
+            on_stuck=lambda key, detail, stack: stuck.append(
+                (key, detail, stack)))
+        block = threading.Event()
+        served: list = []
+
+        def handler(message):
+            if "wedge" in message.text:
+                block.wait(timeout=30.0)
+            served.append(message.text)
+            return "ok"
+
+        chat = _chat(chat_id="group-wedged", kind=ChatKind.GROUP)
+        try:
+            runtime.submit(_msg(chat, "wedge this turn"), handler)
+            runtime.submit(_msg(chat, "second turn"), handler)
+            self.assertTrue(
+                _wait(lambda: "second turn" in served, timeout=10.0),
+                "replacement drainer must serve the wedged group")
+            self.assertTrue(stuck, "watchdog must journal the rescue")
+            self.assertIn("group-wedged", stuck[0][1])
+            self.assertIn("block.wait", stuck[0][2])
+            self.assertEqual(runtime.stats()["stats"]["rescued"], 1)
+        finally:
+            block.set()
+            runtime.shutdown(wait=False)
 
 
 if __name__ == "__main__":

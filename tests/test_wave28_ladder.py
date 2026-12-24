@@ -43,7 +43,7 @@ HOME_CATEGORIES = (
 def test_wave28_missions_registered_and_daily():
     assert WAVE28_MISSIONS == (ARENA, HOME)
     assert set(WAVE28_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 17
+    assert len(MISSIONS) == 18
     # Daily ladder runs MISSIONS when no subset is named, so the
     # new missions are in the daily run by construction.
     default = inspect.signature(run_ladder).parameters[

@@ -66,6 +66,19 @@ Laws:
   ``notify_pending`` for the caller, labelled, not faked sent.
 
 Fake transports only in tests; no network in this module.
+
+Wave 31 — core-verb quest feeding.  Every successful core
+verb (checkin/daily, work, deposit, heist, club, markets,
+citizen, monopoly, …) feeds the events it proves
+(``engine.quest_events_for``) into the department hub's
+QuestBook exactly once: the feed op_id derives from the
+command op_id, so a redelivered message replays the quest
+receipt (and heals a crash between verb and feed) while the
+reply itself stands down as a duplicate.  Mutating verbs
+auto-start the starter + daily quest; progress and claim/
+next-step buttons ride the reply.  Menu replies resolve
+against the most recently opened session (core vs quest), so
+a bare number always means the menu the member just saw.
 """
 from __future__ import annotations
 
@@ -80,7 +93,7 @@ from typing import Any, Callable, Iterable
 
 from .commands import (catalog_entries, dispatch,
                        dispatch_menu_reply, resolve_command)
-from .engine import Arena
+from .engine import Arena, quest_events_for
 from .scheduling import (ARENA_TICK_TOOL, DEFAULT_INTERVAL_S,
                          ensure_arena_tick_jobs, run_tick_batch)
 
@@ -94,6 +107,7 @@ __all__ = [
     "resolve_arena", "deliver_arena_notifications",
     "notify_destination",
     "load_fairness", "save_fairness", "fairness_path",
+    "feed_core_quest_events",
     "run_arena_tick_tool", "ensure_arena_tick_jobs_at_boot",
     "DEFAULT_TICK_BUDGET",
 ]
@@ -584,6 +598,102 @@ def _resolve_hub(context, arena, departments):
                                hub=departments)
 
 
+_MENU_EXPLORE_SOURCES = {
+    "home": "home", "night_menu": "nightlife",
+    "heist_menu": "heist", "gov_menu": "gov",
+    "wallet": "wallet", "work_menu": "jobs",
+    "markets_menu": "markets", "passport_menu": "passport",
+    "monopoly_menu": "monopoly",
+}
+
+
+def feed_core_quest_events(out, ctx, *, context, engine,
+                           departments, op_id, now, args=(),
+                           events=None):
+    """Feed a core result's quest events into the hub QuestBook
+    exactly once and surface progress/buttons (wave 31).
+
+    Duplicate results still feed (same derived op_ids replay
+    the quest receipt; a crash between verb and first feed
+    heals) but never surface — the first surface answered.
+    A feed failure is named on the reply; the core verb that
+    already succeeded is never un-happened by its quest."""
+    result = out.get("result") or {}
+    if not isinstance(result, dict):
+        return out
+    if events is None:
+        events = quest_events_for(
+            out.get("command") or "", ctx.member, result, args)
+    if not events:
+        return out
+    duplicate = bool(result.get("duplicate")
+                     or out.get("duplicate"))
+    # no message id = each call is a legitimately distinct verb;
+    # mint a unique feed base so repeats count (work x2) without
+    # ever false-deduping, while message-id feeds derive from
+    # the command op and replay exactly
+    if not op_id:
+        material = (f"{ctx.tenant}|{ctx.member}|"
+                    f"{out.get('command')}|{time.time_ns()}")
+        base_op = "arena-feed:" + hashlib.sha256(
+            material.encode()).hexdigest()[:24]
+    else:
+        base_op = op_id
+    try:
+        hub = _resolve_hub(context, engine, departments)
+        summary = hub.feed_quest_events(
+            ctx.tenant, ctx.member, events, base_op=base_op,
+            now=now)
+    except Exception as exc:  # noqa: BLE001 - named, verb stands
+        summary = {"ok": False, "errors": [{
+            "reason": "quest_feed_error",
+            "detail": f"{type(exc).__name__}: {exc}"[:200]}]}
+        hub = None
+    out = dict(out)
+    result = dict(result)
+    result["quest_feed"] = summary
+    out["result"] = result
+    if duplicate:
+        return out
+    mutating = any(e.get("mutating") for e in events)
+    # mutating verbs earn the quest buttons; read/menu verbs
+    # keep their own menu and session (a bare number must mean
+    # the menu just shown) and only note a fresh completion
+    surface = bool(mutating and (summary.get("advanced")
+                                 or summary.get("completed")
+                                 or summary.get("claimable_total")))
+    if not mutating and summary.get("completed"):
+        lines = (summary.get("progress") or {}).get("lines") or []
+        if lines:
+            out["reply"] = (str(out.get("reply") or "")
+                            + "\n\n🎯 Quest update:\n"
+                            + "\n".join(lines)
+                            + "\n🎁 Claim: /arena quest claim")
+    if surface and hub is not None:
+        lines = (summary.get("progress") or {}).get("lines") or []
+        body = "🎯 Quest update:\n" + "\n".join(lines)
+        try:
+            menu = hub.open_quest_menu(
+                ctx.tenant, ctx.member, "",
+                float(now if now is not None else time.time()))
+            result.update(menu)
+            out["reply"] = (str(out.get("reply") or "")
+                            + "\n\n" + menu["numbered"])
+        except Exception as exc:  # noqa: BLE001 - named
+            out["reply"] = (str(out.get("reply") or "")
+                            + "\n\n" + body
+                            + "\n⚠️ Quest buttons unavailable ("
+                            + type(exc).__name__ + ").")
+    if summary.get("errors"):
+        out["reply"] = (str(out.get("reply") or "")
+                        + "\n⚠️ Quest progress could not be "
+                          "recorded ("
+                        + str(summary["errors"][0].get("reason"))
+                        + ") — the action itself stands; "
+                          "retrying the command heals it.")
+    return out
+
+
 def handle_arena_command(
         kind: str, tail: str, ctx: ArenaCommandContext, *,
         context: Any = None, arena: Arena | None = None,
@@ -645,9 +755,14 @@ def handle_arena_command(
                            args, role=ctx.role,
                            op_id=_op_id(ctx, command), now=now)
     else:
+        op_id = _op_id(ctx, command)
         out = dispatch(engine, ctx.tenant, ctx.member, command,
                        args, role=ctx.role, now=now,
-                       op_id=_op_id(ctx, command), rng=rng)
+                       op_id=op_id, rng=rng)
+        out = feed_core_quest_events(
+            out, ctx, context=context, engine=engine,
+            departments=departments, op_id=op_id, now=now,
+            args=args)
     return _finish(out, ctx, context=context, ledger=ledger,
                    gateway=gateway, transport=transport, now=now)
 
@@ -655,6 +770,42 @@ def handle_arena_command(
 #: Native department button payload prefixes (wave 29 menus).
 _DEPARTMENT_PAYLOAD_PREFIXES = (
     "mkt:", "casino:", "world:", "justice:", "vault:", "land:")
+
+
+def _hub_session_claims(session, raw: str) -> bool:
+    """Does this hub menu session resolve the reply?  Mirror of
+    DepartmentHub._handle_menu_inner session resolution, as a
+    peek: number in range, exact id/command/label, or an
+    arena:/ix: action the session minted."""
+    if not session:
+        return False
+    actions = session.get("actions") or []
+    bare = raw.lstrip("/")
+    action_id = ""
+    if bare.startswith("ix:"):
+        parts = bare.split(":")
+        action_id = parts[2] if len(parts) == 3 else ""
+    elif bare.startswith("arena:"):
+        action_id = bare.split(":", 1)[1].strip()
+    if action_id:
+        return any(a.get("id") == action_id for a in actions)
+    if bare.isdigit():
+        return 1 <= int(bare) <= len(actions)
+    low = bare.lower()
+    return any(low in (str(a.get("id") or "").lower(),
+                       str(a.get("command") or "").lower(),
+                       str(a.get("label") or "").lower())
+               for a in actions)
+
+
+def _session_opened_at(session) -> float:
+    if not session:
+        return 0.0
+    opened = session.get("opened_at")
+    if opened:
+        return float(opened)
+    # legacy sessions: fixed 1800s TTL both sides
+    return float(session.get("expires_at") or 0) - 1800.0
 
 
 def handle_arena_menu_text(
@@ -669,14 +820,34 @@ def handle_arena_menu_text(
     ``None`` = not an arena menu reply (no live session, or the
     text does not resolve against it) — ordinary chat and other
     systems' picks are never eaten.  A claimed reply dispatches
-    the leaf command for real, exactly once per message id.
-    Core sessions win bare numbers/labels they resolve;
-    department payloads and hub sessions claim the rest."""
+    the leaf command for real, exactly once per message id,
+    and the leaf feeds quests like any core/department verb
+    (wave 31).  When both a core menu session and a hub
+    (quest/department) session resolve the reply, the most
+    recently opened menu wins — a bare number means the menu
+    the member just saw; ties go to the hub session, which a
+    quest update opens after the core verb in the same turn."""
     raw = str(text or "").strip()
     if not raw or not ctx.member:
         return None
     engine = resolve_arena(context, arena=arena)
     bare = raw.lstrip("/")
+    # wave 31 exactly-once: a menu-reply message id already
+    # processed stands down BEFORE session resolution — the
+    # quest menu its first leaf opened must not re-interpret
+    # the duplicate number as a claim pick
+    menu_op = _op_id(ctx, "menu_reply")
+    if menu_op:
+        try:
+            seen_hub = _resolve_hub(context, engine, departments)
+            if seen_hub.menu_reply_seen(menu_op):
+                return ArenaResult(
+                    ok=True, command=None, reply="",
+                    tenant=ctx.tenant, member=ctx.member,
+                    role=ctx.role, duplicate=True,
+                    result={"ok": True, "duplicate": True})
+        except Exception:  # noqa: BLE001 - engine receipts guard
+            pass
     hub_out = None
     if bare.startswith(_DEPARTMENT_PAYLOAD_PREFIXES):
         hub = _resolve_hub(context, engine, departments)
@@ -692,24 +863,61 @@ def handle_arena_menu_text(
             menu = build_menu(
                 str(session.get("menu") or "home"))
             core_claims = parse_reply(raw, menu) is not None
+        hub = None
+        hub_session = None
+        try:
+            hub = _resolve_hub(context, engine, departments)
+            hub_session = hub.menu_session(
+                ctx.tenant, ctx.member, now=now)
+        except Exception:  # noqa: BLE001 - core path still owns
+            hub = None
+        hub_claims = _hub_session_claims(hub_session, raw)
+        if core_claims and hub_claims:
+            core_opened = _session_opened_at(session)
+            hub_opened = _session_opened_at(hub_session)
+            if hub_opened >= core_opened:
+                core_claims = False
         if core_claims:
             out = dispatch_menu_reply(
                 engine, ctx.tenant, ctx.member, raw,
-                role=ctx.role, now=now,
-                op_id=_op_id(ctx, "menu_reply"), rng=rng)
+                role=ctx.role, now=now, op_id=menu_op, rng=rng)
+            if out.get("opened_menu"):
+                source = _MENU_EXPLORE_SOURCES.get(
+                    str(out["opened_menu"]), "home")
+                out = feed_core_quest_events(
+                    out, ctx, context=context, engine=engine,
+                    departments=departments, op_id=menu_op,
+                    now=now, events=[{
+                        "member": ctx.member, "event": "explore",
+                        "amount": 1, "source": source,
+                        "mutating": False,
+                        "command": "arena_home"}])
+            elif out.get("command"):
+                # leaf op identity matches commands.dispatch_
+                # menu_reply's derived leaf op_id
+                out = feed_core_quest_events(
+                    out, ctx, context=context, engine=engine,
+                    departments=departments,
+                    op_id=f"{menu_op}:leaf" if menu_op else "",
+                    now=now)
+            if hub is not None:
+                hub.record_menu_reply(menu_op, ctx.tenant)
             return _finish(out, ctx, context=context,
                            ledger=ledger, gateway=gateway,
                            transport=transport, now=now)
         # department hub: arena:<action> / ix: tail / number /
         # label against its persisted session, native actions
-        hub = _resolve_hub(context, engine, departments)
+        if hub is None:
+            hub = _resolve_hub(context, engine, departments)
         hub_out = hub.handle_menu_text(
             raw, ctx.tenant, ctx.member, role=ctx.role,
             op_id=_op_id(ctx, "menu_reply"), now=now)
     if hub_out is None:
         return None
     if hub_out.get("core_command"):
-        # department back-button into the core surface
+        # department/quest button into the core surface (back
+        # home, check-in, work, deposit-all, …): dispatch for
+        # real, quest feeding included
         return handle_arena_command(
             str(hub_out["core_command"]),
             " ".join(hub_out.get("core_args") or []), ctx,

@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-23, wave-29 working tree (counts re-derived by the wave-29 integrator; tool census 1178 -> 1180, arena/home ticks)
-- **Test files:** 2,816 (`tests/test_*.py`)
-- **Test functions:** 57,837 test functions (`def test_` in
+- **Test files:** 2,820 (`tests/test_*.py`)
+- **Test functions:** 57,909 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,645,209 non-blank, non-comment lines across 6,782 files (1,769,450 lines in `nomorals/` across 3,924 files)
+- **Python in repo:** 2,650,141 non-blank, non-comment lines across 6,787 files (1,772,911 lines in `nomorals/` across 3,925 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -762,6 +762,32 @@ failure for direct-media URLs — downloader chain fallthrough,
 classified in `docs/WAVE30_SUITE.md`, not skipped).
 Resume: `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w30/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-31 — campaign slice + 4/7 queue root-fixed (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `e0c026c6`
+(wave 30). Campaign on a fresh snapshot (`git archive e0c026c6`;
+parallel builders on arena/downloader/api/ladder) at
+`~/workspace/suite-runs-w31/`: 4/116 chunks, 88/2,820 files,
+executed 2,380, passed 1,849, failed 7, errors 0, skipped 524,
+wall 761 s, exit INCOMPLETE.
+
+Queue 7: root-fixed 4 — group-actor watchdog product fix
+(group-lane turns bypassed the pump watchdog; wedged group actor
+now stack-dumped, journaled to the pump_watchdog ledger site, and
+replaced; hang_fix ×2 incl. stale `_process_inner` test double),
+scheduler rhythm time-of-day hermetic pin, wave3 provider-gate
+peak==2 direct proof replacing the load-sensitive wall-clock
+bound; addressed + adjacent files after fixes: 84 passed.
+Remaining queue: ws4p5_download_artifacts ×3 (guard failure
+memory poisoned by an earlier intentional-failure test for the
+shared fixture URL — downloader sibling's surface, classified in
+`docs/WAVE31_SUITE.md`, not skipped).
+Resume: `scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w31/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

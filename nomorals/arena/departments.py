@@ -36,6 +36,23 @@ No silent paths: unknown subverbs, missing args and refusals
 all answer with usage/reason in words; a department exception
 is a named ``department_error`` reply, never a dropped turn.
 Fake transports only in tests; no network here.
+
+Wave 31 — core-verb quest feeding.  The hub is where quest
+state lives (the persisted QuestBook), so it owns feeding:
+:meth:`DepartmentHub.feed_quest_events` takes the events a
+core verb proved (``engine.quest_events_for``) or a department
+verb proved (:func:`department_quest_events`), auto-starts the
+starter + today's daily quest on a member's first mutating
+verb (progress banks out of order, never lost because
+quickstart came second), and records each event into
+``quests.record_event`` under an op_id derived from the
+command op_id — a redelivered message replays the quest
+receipt, a crash between verb and feed heals on redelivery,
+and explore visits dedupe per distinct place per tenant-local
+day.  Quest/career replies carry a DYNAMIC quest menu (claim
+when claimable, the current step's own command as the next
+button, daily, paycheck) instead of a static list, and
+``arena_quest claim`` sweeps starter + daily claimable steps.
 """
 from __future__ import annotations
 
@@ -48,6 +65,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ..community.group_economy import canonical_member_key
 from .careers import CAREER_COMMAND_INTENTS, CareerBook
 from .casino import CasinoEngine
 from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
@@ -58,7 +76,9 @@ from .land import (LAND_COMMANDS, LandOffice, dispatch_land,
 from .markets import MarketEngine
 from .menus import Menu, MenuAction, render_numbered, \
     render_telegram, render_whatsapp
-from .quests import QUEST_COMMAND_INTENTS, QuestBook
+from .clock import local_date
+from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
+    QuestBook
 from .vaults import Vaults
 from .world import WORLD_COMMANDS, World, economy_hooks
 
@@ -67,6 +87,7 @@ __all__ = [
     "DEPARTMENT_MENU_KINDS", "department_catalog_entries",
     "all_catalog_entries", "resolve_department_command",
     "DepartmentHub", "resolve_departments",
+    "department_quest_events",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -476,6 +497,185 @@ def _humanize(title: str, result: Any) -> str:
     return "\n".join(lines)
 
 
+# ── department-verb quest events (wave 31) ─────────────────────
+# Department primaries prove quest events the same way core
+# verbs do (engine.quest_events_for): (event, source, mutating).
+# Reads/visits bank explore on an existing quest only; mutations
+# auto-start onboarding.  ``arena_quest`` feeds nothing (it IS
+# the quest surface) and ``arena_quickstart`` already banks
+# ``registered`` inside careers — the hub only ensures today's
+# daily quest exists so the first check-in/work also count
+# there.  Safe/offshore deposits are banking: they count toward
+# the deposit step with their real amount.  Building a gem mine
+# is the arena's ``mine`` verb.
+_DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
+    "arena_register": (("registered", "citizen", True),
+                       ("gov", "gov", True)),
+    "arena_return": (("registered", "citizen", True),),
+    "arena_land": (("explore", "land", False),),
+    "arena_districts": (("explore", "land", False),),
+    "arena_plots": (("explore", "land", False),),
+    "arena_buyland": (("land_buy", "land", True),
+                      ("explore", "land", True)),
+    "arena_build": (("build", "land", True),
+                    ("explore", "land", True)),
+    "arena_buildall": (("build", "land", True),
+                       ("explore", "land", True)),
+    "arena_giftland": (("land_gift", "land", True),
+                       ("explore", "land", True)),
+    "arena_sellland": (("land_sell", "land", True),
+                       ("explore", "land", True)),
+    "arena_buylisted": (("land_buy", "land", True),
+                        ("explore", "land", True)),
+    "arena_myplots": (("explore", "land", False),),
+    "arena_collectrent": (("rent", "land", True),
+                          ("explore", "land", True)),
+    "arena_blackmarket": (("explore", "blackmarket", False),),
+    "arena_landbarons": (("explore", "land", False),),
+    "arena_combat": (("explore", "combat", False),),
+    "arena_boss": (("explore", "combat", False),),
+    "arena_boss_join": (("combat", "combat", True),
+                        ("explore", "combat", True)),
+    "arena_boss_strike": (("combat", "combat", True),
+                          ("explore", "combat", True)),
+    "arena_contracts": (("explore", "combat", False),),
+    "arena_troops": (("combat", "combat", True),
+                     ("explore", "combat", True)),
+    "arena_clash": (("combat", "combat", True),
+                    ("explore", "combat", True)),
+    "arena_ring": (("explore", "combat", False),),
+    "arena_ring_join": (("combat", "combat", True),
+                        ("explore", "combat", True)),
+    "arena_ring_bust": (("combat", "combat", True),
+                        ("explore", "combat", True)),
+    "arena_defense": (("explore", "combat", False),),
+    "arena_jail": (("explore", "justice", False),),
+    "arena_bail": (("explore", "justice", False),),
+    "arena_appeal": (("explore", "justice", False),),
+    "arena_pardon": (("explore", "justice", False),),
+    "arena_council": (("gov", "gov", False),),
+    "arena_decree": (("gov", "gov", False),),
+    "arena_ticket": (("explore", "justice", False),),
+    "arena_bunker": (("explore", "vault", False),),
+    "arena_safe": (("explore", "vault", False),),
+    "arena_offshore": (("explore", "vault", False),),
+    "arena_wire": (("explore", "vault", False),),
+    "arena_casino": (("explore", "casino", False),),
+    "arena_slots": (("casino", "casino", True),
+                    ("explore", "casino", True)),
+    "arena_odds": (("explore", "casino", False),),
+    "arena_crash": (("casino", "casino", True),
+                    ("explore", "casino", True)),
+    "arena_forbes": (("markets", "markets", False),),
+    "arena_news": (("markets", "markets", False),),
+    "arena_kingmakers": (("markets", "markets", False),),
+    "arena_world": (("explore", "world", False),),
+    "arena_register_world": (("registered", "world", True),
+                             ("explore", "world", True)),
+    "arena_travel": (("travel", "world", True),
+                     ("explore", "world", True)),
+    "arena_relocate": (("travel", "world", True),
+                       ("explore", "world", True)),
+    "arena_passport2": (("passport", "passport", True),),
+    "arena_visa2": (("visa", "passport", True),
+                    ("passport", "passport", True)),
+    "arena_pass": (("explore", "world", False),),
+    "arena_titles": (("explore", "world", False),),
+    # arena_landconfig / arena_depart: administration and
+    # departure never farm quest progress.
+}
+_MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
+
+
+def department_quest_events(
+        name: str, argv: Any, result: Any,
+        ) -> tuple[list[dict[str, Any]], bool | None]:
+    """(events, auto_start override) a department result proves.
+
+    Pure derivation, mirror of ``engine.quest_events_for`` for
+    the 58 department primaries.  Subverb-sensitive: paycheck
+    status is a read, paycheck claim feeds the daily pool's
+    ``paycheck_claimed``; safe/offshore deposit feeds
+    ``deposit`` with the moved amount; building a gem mine
+    feeds ``mine``."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return [], None
+    args = [str(a).lower() for a in (argv or [])]
+    sub = args[0] if args else ""
+    if name == "arena_quest":
+        return [], None
+    if name == "arena_quickstart":
+        return [], True  # ensure starter+daily; careers banked it
+    if name == "arena_paycheck":
+        if sub == "claim":
+            return [{"event": "paycheck_claimed", "amount": 1,
+                     "source": "paycheck", "mutating": True,
+                     "command": name}], None
+        return [], None
+    if name == "arena_promotion":
+        if sub in ("pass", "use_pass", "usepass") or (
+                sub == "exam" and len(args) > 1
+                and result.get("passed")):
+            return [{"event": "promotion", "amount": 1,
+                     "source": "promotion", "mutating": True,
+                     "command": name}], None
+        return [], None
+    if name in ("arena_safe", "arena_offshore") \
+            and sub == "deposit":
+        amount = _amount(args[1]) if len(args) > 1 else None
+        if amount:
+            return [{"event": "deposit", "amount": amount,
+                     "source": "vault", "mutating": True,
+                     "command": name},
+                    {"event": "explore", "amount": 1,
+                     "source": "vault", "mutating": True,
+                     "command": name}], None
+    if name == "arena_wire" and sub not in ("", "list", "quote"):
+        return [{"event": "wire", "amount": 1, "source": "vault",
+                 "mutating": True, "command": name},
+                {"event": "explore", "amount": 1,
+                 "source": "vault", "mutating": True,
+                 "command": name}], None
+    if name == "arena_odds" and sub == "bet":
+        return [{"event": "casino", "amount": 1,
+                 "source": "casino", "mutating": True,
+                 "command": name},
+                {"event": "explore", "amount": 1,
+                 "source": "casino", "mutating": True,
+                 "command": name}], None
+    if name == "arena_pass" and sub in ("buy", "gift"):
+        return [{"event": "pass", "amount": 1, "source": "world",
+                 "mutating": True, "command": name},
+                {"event": "explore", "amount": 1,
+                 "source": "world", "mutating": True,
+                 "command": name}], None
+    spec = _DEPT_QUEST_EVENTS.get(name)
+    if not spec:
+        return [], None
+    events = [{"event": event, "amount": 1, "source": source,
+               "mutating": mutating, "command": name}
+              for event, source, mutating in spec]
+    if name in ("arena_build", "arena_buildall") and args \
+            and args[0] in _MINE_BUILDINGS:
+        events.insert(0, {"event": "mine", "amount": 1,
+                          "source": "mine", "mutating": True,
+                          "command": name})
+    return events, None
+
+
+def _quest_brief(quest):
+    if not quest:
+        return None
+    return {"id": quest["id"], "title": quest["title"],
+            "status": quest["status"],
+            "steps_done": quest["steps_done"],
+            "steps_total": quest["steps_total"],
+            "current_step": quest.get("current_step"),
+            "claimable": quest.get("claimable") or [],
+            "bonus_claimable": bool(
+                quest.get("bonus_claimable"))}
+
+
 class DepartmentHub:
     """All wave-29 departments beside one arena engine."""
 
@@ -487,6 +687,9 @@ class DepartmentHub:
         self._lock = threading.RLock()
         self._sessions: dict[str, dict[str, Any]] = {}
         self._op_receipts: dict[str, str] = {}
+        # wave 31: explore dedupe — "tenant|member|day|source"
+        # -> feed op_id that banked it (persisted in books.json)
+        self._quest_feed_seen: dict[str, str] = {}
         economy = arena.economy
         ov = dict(overrides or {})
         shared = None
@@ -613,6 +816,9 @@ class DepartmentHub:
     def _load_books(self) -> None:
         data = self._read_json("books.json")
         self._op_receipts = dict(data.get("op_receipts") or {})
+        seen = data.get("quest_feed_seen")
+        self._quest_feed_seen = dict(seen) \
+            if isinstance(seen, dict) else {}
         if data.get("quests"):
             self.quests.restore(data["quests"])
         if data.get("careers"):
@@ -632,6 +838,8 @@ class DepartmentHub:
         data = self._read_json("books.json")
         data["op_receipts"] = dict(
             list(self._op_receipts.items())[-2000:])
+        data["quest_feed_seen"] = dict(
+            list(self._quest_feed_seen.items())[-4000:])
         data["quests"] = self.quests.snapshot()
         data["careers"] = self.careers.snapshot()
         if tenant:
@@ -667,15 +875,27 @@ class DepartmentHub:
                     actions=[MenuAction(a["id"], a["label"],
                                         a["command"])
                              for a in actions[:10]])
+        try:
+            whatsapp = render_whatsapp(menu)
+            telegram = render_telegram(menu)
+        except Exception:  # noqa: BLE001 - WA body cap (1024)
+            # a long department body must never sink the reply:
+            # the button menu carries a capped body, the full
+            # text rides the chat reply beside it
+            menu = Menu(id=menu_id, title=title or menu_id,
+                        body=body[:700].rstrip() + "…",
+                        actions=menu.actions)
+            whatsapp = render_whatsapp(menu)
+            telegram = render_telegram(menu)
         self._sessions[f"{tenant}|{member}"] = {
             "menu_id": menu_id, "title": menu.title,
             "actions": actions[:10],
+            "opened_at": float(now),
             "expires_at": float(now) + _MENU_TTL_S}
         self._save_sessions()
         return {"menu": menu_id, "menu_actions": actions[:10],
                 "numbered": render_numbered(menu),
-                "whatsapp": render_whatsapp(menu),
-                "telegram": render_telegram(menu)}
+                "whatsapp": whatsapp, "telegram": telegram}
 
     def menu_session(self, tenant, member, *, now=None):
         session = self._sessions.get(f"{tenant}|{member}")
@@ -685,6 +905,445 @@ class DepartmentHub:
                 float(now if now is not None else time.time()):
             return None
         return session
+
+    # ── quest feeding (wave 31) ────────────────────────────────
+    def _tenant_cfg(self, tenant):
+        """The tenant's live arena config (timezone, regions,
+        theme) for quest/career generation, or None (department
+        defaults) when the arena cannot answer — named by the
+        caller, never a silent fork of tenant policy."""
+        try:
+            out = self.arena.config(tenant)
+            cfg = out.get("config") if isinstance(out, dict) \
+                else None
+            return cfg if isinstance(cfg, dict) and cfg else None
+        except Exception:  # noqa: BLE001 - defaults, named upstream
+            return None
+
+    def _registration_region(self, tenant, member):
+        """Peek (never materialise) the careers registration
+        region for quest flavour; "" when unregistered."""
+        states = getattr(self.careers, "_states", None)
+        if not isinstance(states, dict):
+            return ""
+        record = ((states.get(tenant) or {}).get("members")
+                  or {}).get(canonical_member_key(member)) or {}
+        return str((record.get("registration") or {})
+                   .get("region") or "")
+
+    def _repair_starter_region(self, tenant, member):
+        """A starter auto-started by a core verb before
+        quickstart carries generic region flavour; once the
+        member registers, fill the real region in (hub owns
+        the persisted quest slice).  Presentation only —
+        progress/rewards/seed never change."""
+        region = self._registration_region(tenant, member)
+        if not region:
+            return
+        try:
+            state = self.quests.state(tenant)
+            record = (state.get("members") or {}).get(
+                canonical_member_key(member)) or {}
+            quest = (record.get("quests") or {}).get("starter")
+            if not quest or quest.get("region"):
+                return
+            quest["region"] = region
+            for field in ("title",):
+                quest[field] = str(quest.get(field) or "").replace(
+                    "your state", region)
+            for step in quest.get("steps") or []:
+                step["title"] = str(
+                    step.get("title") or "").replace(
+                        "your state", region)
+        except Exception:  # noqa: BLE001 - flavour, never fatal
+            pass
+
+    def quest_progress(self, tenant, member, *, now=None):
+        """Starter + today's daily progress, claimable rewards
+        and the next step — the one progress view every surface
+        (core-verb reply, quest menu, quickstart) renders."""
+        moment = float(now if now is not None else time.time())
+        cfg = self._tenant_cfg(tenant)
+        day = local_date((cfg or {}).get("timezone") or "UTC",
+                         moment)
+        status = self.quests.status(tenant, member, now=moment)
+        starter = status.get("starter")
+        daily = next((q for q in status.get("quests") or []
+                      if q.get("id") == f"daily:{day}"), None)
+        claimable = []
+        for quest in (starter, daily):
+            if not quest:
+                continue
+            for step in quest.get("steps") or []:
+                if step["progress"] >= step["target"] \
+                        and not step["claimed"]:
+                    claimable.append({
+                        "quest": quest["id"], "step": step["id"],
+                        "title": step["title"],
+                        "reward": int(step["reward"])})
+            if quest.get("bonus_claimable"):
+                claimable.append({
+                    "quest": quest["id"], "step": "bonus",
+                    "title": f"{quest['title']} bonus",
+                    "reward": int(quest["bonus"])})
+        lines = []
+        for quest, icon in ((starter, "🎯"), (daily, "📅")):
+            if not quest:
+                continue
+            lines.append(
+                f"{icon} {quest['title']} — "
+                f"{quest['steps_done']}/{quest['steps_total']} steps")
+            for step in quest.get("steps") or []:
+                mark = "✅" if step["claimed"] else (
+                    "🎁" if step["progress"] >= step["target"]
+                    else "⬜")
+                lines.append(
+                    f"{mark} {step['title']} "
+                    f"({step['progress']}/{step['target']}) "
+                    f"— {step['reward']}")
+            if not quest.get("bonus_claimed"):
+                lines.append(
+                    f"🏆 Completion bonus: {quest['bonus']}")
+        if claimable:
+            lines.append(
+                "🎁 Claimable now: "
+                + ", ".join(f"{c['title']} (+{c['reward']})"
+                            for c in claimable))
+        return {"tenant": tenant, "member": member, "day": day,
+                "starter": starter, "daily": daily,
+                "claimable": claimable,
+                "claimable_total": sum(c["reward"]
+                                       for c in claimable),
+                "next_step": (starter or {}).get("current_step"),
+                "lines": lines}
+
+    def _quest_actions(self, tenant, member, progress):
+        """Dynamic quest-menu buttons: claim first when money is
+        waiting, then the current starter step's OWN command
+        (check-in / work / deposit-all / quickstart / explore),
+        daily, status, paycheck (claim when pending), promotion,
+        back home.  <=10 so WA list + TG keyboard + numbered
+        all carry the same menu."""
+        actions = []
+        if progress["claimable"]:
+            actions.append({
+                "id": "quest_claim",
+                "label": f"🎁 Claim +{progress['claimable_total']}",
+                "command": "arena_quest", "args": "claim",
+                "handler": "command"})
+        starter = progress.get("starter")
+        current = None
+        if starter:
+            current = next(
+                (st for st in starter.get("steps") or []
+                 if st["progress"] < st["target"]), None)
+        if current is not None:
+            nxt = {
+                "registered": ("quickstart", "🚀 Quickstart",
+                               "arena_quickstart", ""),
+                "checkin": ("checkin", "✅ Daily check-in",
+                            "arena_checkin", ""),
+                "work_shift": ("work", "💼 Work a shift",
+                               "arena_work", ""),
+                # deposit whatever clean money they hold toward
+                # the target; a shortfall banks partial progress
+                "deposit": ("deposit", "🏦 Deposit clean money",
+                            "arena_deposit", "all"),
+                "explore": ("explore_home", "🗺 Explore",
+                            "arena_home", ""),
+            }.get(current["event"])
+            if nxt and nxt[0] not in [a["id"] for a in actions]:
+                actions.append({
+                    "id": nxt[0], "label": nxt[1],
+                    "command": nxt[2], "args": nxt[3],
+                    "handler": "command"})
+        elif starter is None:
+            actions.append({
+                "id": "quickstart", "label": "🚀 Quickstart",
+                "command": "arena_quickstart", "args": "",
+                "handler": "command"})
+        daily = progress.get("daily")
+        if not daily or daily.get("status") == "active":
+            actions.append({
+                "id": "quest_daily", "label": "📅 Daily quest",
+                "command": "arena_quest", "args": "daily",
+                "handler": "command"})
+        actions.append({
+            "id": "quest_status", "label": "🎯 Quest progress",
+            "command": "arena_quest", "args": "",
+            "handler": "command"})
+        pending = 0
+        states = getattr(self.careers, "_states", None)
+        if isinstance(states, dict):
+            record = ((states.get(tenant) or {}).get("members")
+                      or {}).get(
+                          canonical_member_key(member)) or {}
+            pending = int(((record.get("career") or {})
+                           .get("pending_paycheck") or {})
+                          .get("net") or 0)
+        actions.append({
+            "id": "paycheck",
+            "label": f"💵 Claim paycheck (+{pending})"
+                     if pending else "💵 Paycheck",
+            "command": "arena_paycheck",
+            "args": "claim" if pending else "",
+            "handler": "command"})
+        actions.append({
+            "id": "promotion", "label": "📈 Promotion",
+            "command": "arena_promotion", "args": "",
+            "handler": "command"})
+        actions.append({
+            "id": "dept_home", "label": "⬅ Arena home",
+            "command": "arena_home", "args": "",
+            "handler": "command"})
+        return actions[:10]
+
+    def open_quest_menu(self, tenant, member, body, now,
+                        progress=None):
+        """Open the dynamic quest menu session (tenant+member
+        bound, expiring) and return its surface payloads."""
+        progress = progress or self.quest_progress(
+            tenant, member, now=now)
+        lines = progress.get("lines") or []
+        # the button menu body is the progress itself (WA
+        # interactive bodies cap at 1024 chars); the caller's
+        # result text rides the chat reply beside the menu
+        return self._open_menu(
+            tenant, member, "quest_menu", "\n".join(lines), now,
+            actions=self._quest_actions(tenant, member, progress),
+            title="🎯 Quests & career")
+
+    def feed_quest_events(self, tenant, member, events, *,
+                          base_op="", now=None, auto_start=None):
+        """Feed proven events into quests.record_event exactly
+        once (wave 31).  ``events`` are engine/department
+        derivations ``{member?, event, amount, source,
+        mutating, dedupe_key?}``; heist crew events feed each
+        crew member's own quest.  A mutating event auto-starts
+        the starter + today's daily quest first, so progress is
+        never lost for acting before quickstart; a read/visit
+        feeds only an existing quest.  Feed op_ids derive from
+        ``base_op`` (the command op_id): redelivery replays the
+        quest receipt, and a crash between verb and feed heals
+        on the duplicate delivery.  Explore dedupes per
+        distinct source per tenant-local day.  Never raises:
+        failures come back named in ``errors`` — the verb that
+        already succeeded is never un-happened by its quest."""
+        moment = float(now if now is not None else time.time())
+        cfg = self._tenant_cfg(tenant)
+        day = local_date((cfg or {}).get("timezone") or "UTC",
+                         moment)
+        summary: dict[str, Any] = {
+            "ok": True, "fed": [], "advanced": [],
+            "completed": [], "settlements": [], "skipped": [],
+            "errors": [], "auto_started": []}
+        by_member: dict[str, list[dict[str, Any]]] = {}
+        for event in events or []:
+            if not isinstance(event, dict) or not event.get("event"):
+                continue
+            who = str(event.get("member") or member)
+            by_member.setdefault(who, []).append(event)
+        if not by_member and auto_start:
+            by_member[str(member)] = []
+        with self._lock:
+            for who, rows in by_member.items():
+                mutating = any(r.get("mutating") for r in rows)
+                start = mutating if auto_start is None \
+                    else bool(auto_start)
+                try:
+                    if start:
+                        for kind, starter_fn in (
+                                ("starter",
+                                 self.quests.start_starter),
+                                ("daily",
+                                 self.quests.start_daily)):
+                            extra = {}
+                            if kind == "starter":
+                                region = \
+                                    self._registration_region(
+                                        tenant, who)
+                                if region:
+                                    extra["region"] = region
+                            out = starter_fn(
+                                tenant, who, cfg=cfg, now=moment,
+                                op_id=(f"{base_op}:quest-{kind}:"
+                                       f"{who}" if base_op
+                                       else ""), **extra)
+                            if out.get("ok") and not out.get(
+                                    "already"):
+                                summary["auto_started"].append(
+                                    {"member": who,
+                                     "quest": kind})
+                        self._repair_starter_region(tenant, who)
+                    elif rows:
+                        status = self.quests.status(
+                            tenant, who, now=moment)
+                        if not any(
+                                q.get("status") == "active"
+                                for q in status.get("quests")
+                                or []):
+                            summary["skipped"].append({
+                                "member": who,
+                                "reason": "no_active_quest"})
+                            continue
+                    for row in rows:
+                        event = str(row["event"]).strip().lower()
+                        source = str(row.get("source") or event)
+                        if row.get("dedupe_key"):
+                            digest = hashlib.sha256(
+                                f"{tenant}|{who}|"
+                                f"{row['dedupe_key']}".encode()
+                            ).hexdigest()[:24]
+                            feed_op = f"quest-feed:{digest}"
+                        elif base_op:
+                            feed_op = (f"{base_op}:quest:{who}:"
+                                       f"{event}:{source}")
+                        else:
+                            feed_op = ""
+                        canonical = EVENT_ALIASES.get(event, event)
+                        seen_key = (f"{tenant}|{who}|{day}|"
+                                    f"{source}")
+                        if canonical == "explore":
+                            seen_op = self._quest_feed_seen.get(
+                                seen_key)
+                            if seen_op and seen_op != feed_op:
+                                summary["skipped"].append({
+                                    "member": who,
+                                    "event": event,
+                                    "source": source,
+                                    "reason":
+                                        "already_explored_today"})
+                                continue
+                        out = self.quests.record_event(
+                            tenant, who, event,
+                            amount=max(1, int(
+                                row.get("amount") or 1)),
+                            cfg=cfg, now=moment, op_id=feed_op)
+                        if not out.get("ok"):
+                            summary["errors"].append({
+                                "member": who, "event": event,
+                                "reason": out.get("reason")})
+                            continue
+                        summary["fed"].append({
+                            "member": who, "event": event,
+                            "source": source,
+                            "amount": max(1, int(
+                                row.get("amount") or 1)),
+                            "duplicate": bool(
+                                out.get("duplicate"))})
+                        for key in ("advanced", "completed",
+                                    "settlements"):
+                            for item in out.get(key) or []:
+                                summary[key].append(
+                                    {"member": who, **item})
+                        if canonical == "explore" and \
+                                out.get("advanced"):
+                            self._quest_feed_seen[seen_key] = \
+                                feed_op or "auto"
+                except Exception as exc:  # noqa: BLE001 - named
+                    summary["errors"].append({
+                        "member": who,
+                        "reason": "quest_feed_error",
+                        "detail": f"{type(exc).__name__}: {exc}"
+                                  [:200]})
+            try:
+                self._save_books(tenant)
+            except Exception as exc:  # noqa: BLE001 - named
+                summary["errors"].append({
+                    "reason": "quest_persist_error",
+                    "detail": f"{type(exc).__name__}: {exc}"[:200]})
+        summary["ok"] = not summary["errors"]
+        try:
+            progress = self.quest_progress(tenant, member,
+                                           now=moment)
+            summary["claimable"] = progress["claimable"]
+            summary["claimable_total"] = \
+                progress["claimable_total"]
+            summary["next_step"] = progress["next_step"]
+            summary["progress"] = {
+                "starter": _quest_brief(progress["starter"]),
+                "daily": _quest_brief(progress["daily"]),
+                "lines": progress["lines"]}
+        except Exception as exc:  # noqa: BLE001 - named
+            summary["errors"].append({
+                "reason": "quest_progress_error",
+                "detail": f"{type(exc).__name__}: {exc}"[:200]})
+            summary["ok"] = False
+        return summary
+
+    def _feed_department_result(self, name, tenant, member, argv,
+                                out, *, op_id, now):
+        """Feed a department dispatch result into quests and
+        surface progress: summary on the result always, a
+        progress line on the reply when a step completed or
+        money is claimable (quest-family replies already carry
+        the dynamic menu).  Feeding never sinks the verb."""
+        result = out.get("result") or {}
+        if not isinstance(result, dict) \
+                or "quest_feed" in result:
+            return out
+        try:
+            events, auto_start = department_quest_events(
+                name, argv, result)
+            if not events and not auto_start:
+                return out
+            summary = self.feed_quest_events(
+                tenant, member, events, base_op=op_id, now=now,
+                auto_start=auto_start)
+        except Exception as exc:  # noqa: BLE001 - named
+            summary = {"ok": False, "errors": [{
+                "reason": "quest_feed_error",
+                "detail": f"{type(exc).__name__}: {exc}"[:200]}]}
+        result = dict(result)
+        result["quest_feed"] = summary
+        out = dict(out)
+        out["result"] = result
+        if result.get("menu") == "quest_menu" and (
+                summary.get("fed") or summary.get("auto_started")):
+            # feeding happened after _wrap built the dynamic
+            # menu (register/paycheck): rebuild it from live
+            # progress so claim/next-step buttons are current
+            try:
+                progress = self.quest_progress(tenant, member,
+                                               now=now)
+                menu = self.open_quest_menu(
+                    tenant, member,
+                    str(result.get("quest_menu_body") or ""),
+                    now, progress=progress)
+                result.update(menu)
+                result["quest_progress"] = {
+                    "starter": _quest_brief(progress["starter"]),
+                    "daily": _quest_brief(progress["daily"]),
+                    "claimable": progress["claimable"],
+                    "claimable_total":
+                        progress["claimable_total"],
+                    "next_step": progress["next_step"]}
+                out["result"] = result
+                head = str(result.get("quest_menu_body") or "")
+                out["reply"] = (head + "\n\n"
+                                + menu["numbered"]).strip()
+            except Exception:  # noqa: BLE001 - summary stands
+                pass
+        if summary.get("completed"):
+            if name not in ("arena_quest", "arena_quickstart",
+                            "arena_register", "arena_paycheck",
+                            "arena_promotion", "arena_depart",
+                            "arena_return"):
+                lines = (summary.get("progress") or {}).get(
+                    "lines") or []
+                if lines:
+                    out["reply"] = (str(out.get("reply") or "")
+                                    + "\n\n🎯 Quest update:\n"
+                                    + "\n".join(lines))
+        if summary.get("errors"):
+            out["reply"] = (str(out.get("reply") or "")
+                            + "\n⚠️ Quest progress could not be "
+                              "recorded ("
+                            + str(summary["errors"][0].get(
+                                "reason"))
+                            + ") — the action itself stands; "
+                              "retrying the command heals it.")
+        return out
 
     # ── dispatch ───────────────────────────────────────────────
     def dispatch(self, command, tenant, member, args=None, *,
@@ -728,6 +1387,11 @@ class DepartmentHub:
                                 "dropped — try again or tell an "
                                 "admin.",
                        "notify": []}
+            # wave 31: department verbs feed quests inside the
+            # same lock/receipt as the verb itself
+            out = self._feed_department_result(
+                name, tenant, member, argv, out,
+                op_id=op_id, now=moment)
             if receipt_key:
                 self._op_receipts[receipt_key] = name
             # snapshot departments persist after every dispatch
@@ -770,7 +1434,24 @@ class DepartmentHub:
         out = {"ok": bool(result.get("ok", True)),
                "result": result, "reply": body,
                "notify": list(notify)}
-        if menu_id:
+        if menu_id == "quest_menu":
+            # wave 31: dynamic buttons from live progress, not
+            # a static list — claim/next-step/daily/paycheck
+            progress = self.quest_progress(tenant, member,
+                                           now=now)
+            result["quest_menu_body"] = body
+            menu = self.open_quest_menu(tenant, member, body,
+                                        now, progress=progress)
+            result.update(menu)
+            result["quest_progress"] = {
+                "starter": _quest_brief(progress["starter"]),
+                "daily": _quest_brief(progress["daily"]),
+                "claimable": progress["claimable"],
+                "claimable_total": progress["claimable_total"],
+                "next_step": progress["next_step"]}
+            out["reply"] = (body + "\n\n"
+                            + menu["numbered"]).strip()
+        elif menu_id:
             menu = self._open_menu(tenant, member, menu_id,
                                    body, now)
             result.update(menu)
@@ -932,20 +1613,24 @@ class DepartmentHub:
     def _cmd_quest(self, tenant, member, argv, *, role, op_id,
                    now):
         sub = argv[0].lower() if argv else ""
-        kw = {"now": now, "op_id": op_id}
+        cfg = self._tenant_cfg(tenant)
+        kw = {"now": now, "op_id": op_id, "cfg": cfg}
         if sub in ("", "status"):
             result = self.quests.status(tenant, member, now=now)
             if not (result.get("quest") or result.get("starter")):
                 result = self.quests.start_starter(
                     tenant, member, **kw)
+            # opening the quest surface starts today's daily too,
+            # so core verbs feed it from here on (wave 31)
+            daily = self.quests.start_daily(
+                tenant, member, cfg=cfg, now=now,
+                op_id=f"{op_id}:quest-daily:{member}"
+                if op_id else "")
+            result = {**result, "daily_quest": daily.get("quest")}
         elif sub == "claim":
-            result = self.quests.claim_step(tenant, member, **kw)
-            if result.get("ok") is False and \
-                    result.get("reason") in (
-                        "no_claimable", "not_complete",
-                        "nothing_to_claim"):
-                result = self.quests.claim_bonus(
-                    tenant, member, **kw)
+            result = self._claim_quests(
+                tenant, member, argv[1:], cfg=cfg, op_id=op_id,
+                now=now)
         elif sub == "bonus":
             result = self.quests.claim_bonus(tenant, member, **kw)
         elif sub == "daily":
@@ -962,11 +1647,60 @@ class DepartmentHub:
                           member=member, now=now,
                           menu_id="quest_menu")
 
+    def _claim_quests(self, tenant, member, argv, *, cfg,
+                      op_id, now):
+        """Claim sweep (wave 31): bare ``claim`` pays every
+        claimable starter + today's-daily step and any bonus
+        riding them; ``claim daily|starter|<quest-id>`` narrows
+        to one quest.  Each quest claims under a derived op_id
+        and claimed steps are structurally once-ever, so a
+        redelivered claim tap pays nothing twice.  Claiming
+        nothing is a named refusal, never a silent zero."""
+        day = local_date((cfg or {}).get("timezone") or "UTC",
+                         now)
+        target = argv[0].lower() if argv else ""
+        if target == "daily":
+            quest_ids = [f"daily:{day}"]
+        elif target in ("", "all"):
+            quest_ids = ["starter", f"daily:{day}"]
+        elif target == "starter" or target.startswith("daily:"):
+            quest_ids = [target]
+        else:
+            return {"ok": False, "reason": "usage",
+                    "usage": "/arena quest claim [daily|starter]"}
+        paid, total, bonus_paid, refusals = [], 0, 0, []
+        for quest_id in quest_ids:
+            out = self.quests.claim_step(
+                tenant, member, quest_id=quest_id, cfg=cfg,
+                now=now,
+                op_id=f"{op_id}:claim:{quest_id}" if op_id else "")
+            if out.get("ok"):
+                for row in out.get("paid") or []:
+                    paid.append({"quest": quest_id, **row})
+                total += int(out.get("total") or 0)
+                bonus_paid += int(out.get("bonus_paid") or 0)
+            else:
+                refusals.append({"quest": quest_id,
+                                 "reason": out.get("reason")})
+        if not paid and not bonus_paid:
+            reason = (refusals[0]["reason"] if refusals
+                      else "nothing_to_claim")
+            if reason == "no_quest" and len(quest_ids) > 1:
+                reason = "nothing_to_claim"
+            return {"ok": False, "reason": reason,
+                    "refusals": refusals}
+        out = {"ok": True, "paid": paid, "total": total,
+               "bonus_paid": bonus_paid}
+        if refusals:
+            out["refusals"] = refusals
+        return out
+
     def _cmd_quickstart(self, tenant, member, argv, *, role,
                         op_id, now):
         result = self.careers.quickstart(
             tenant, member, " ".join(argv), now=now,
-            op_id=op_id, quest_book=self.quests)
+            op_id=op_id, quest_book=self.quests,
+            cfg=self._tenant_cfg(tenant))
         return self._wrap("🚀 Quickstart", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="quest_menu")
@@ -975,7 +1709,7 @@ class DepartmentHub:
                       op_id, now):
         result = self.careers.register(
             tenant, member, " ".join(argv), now=now,
-            op_id=op_id)
+            op_id=op_id, cfg=self._tenant_cfg(tenant))
         return self._wrap("🪪 Register", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="quest_menu")
@@ -985,9 +1719,11 @@ class DepartmentHub:
         sub = argv[0].lower() if argv else ""
         if sub == "claim":
             result = self.careers.claim_paycheck(
-                tenant, member, now=now, op_id=op_id)
+                tenant, member, now=now, op_id=op_id,
+                cfg=self._tenant_cfg(tenant))
         elif sub in ("", "status"):
-            result = self.careers.status(tenant, member)
+            result = self.careers.status(
+                tenant, member, cfg=self._tenant_cfg(tenant))
         else:
             return self._usage("arena_paycheck")
         return self._wrap("💵 Paycheck", result, tenant=tenant,
@@ -999,18 +1735,20 @@ class DepartmentHub:
         sub = argv[0].lower() if argv else ""
         if sub in ("", "status"):
             result = self.careers.promotion_status(
-                tenant, member)
+                tenant, member, cfg=self._tenant_cfg(tenant))
         elif sub == "exam":
             if len(argv) > 1:
                 result = self.careers.submit_exam(
                     tenant, member, argv[1:], now=now,
-                    op_id=op_id)
+                    op_id=op_id, cfg=self._tenant_cfg(tenant))
             else:
                 result = self.careers.start_exam(
-                    tenant, member, now=now, op_id=op_id)
+                    tenant, member, now=now, op_id=op_id,
+                    cfg=self._tenant_cfg(tenant))
         elif sub in ("pass", "use_pass", "usepass"):
             result = self.careers.use_cap_pass(
-                tenant, member, now=now, op_id=op_id)
+                tenant, member, now=now, op_id=op_id,
+                cfg=self._tenant_cfg(tenant))
         else:
             return self._usage("arena_promotion")
         return self._wrap("📈 Promotion", result, tenant=tenant,
@@ -1022,7 +1760,8 @@ class DepartmentHub:
         target = _member(argv[0]) if argv else member
         result = self.careers.depart(
             tenant, target, now=now, op_id=op_id,
-            actor=member, role=role)
+            actor=member, role=role,
+            cfg=self._tenant_cfg(tenant))
         return self._wrap("👋 Depart", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="quest_menu")
@@ -1030,7 +1769,8 @@ class DepartmentHub:
     def _cmd_return(self, tenant, member, argv, *, role, op_id,
                     now):
         result = self.careers.return_member(
-            tenant, member, now=now, op_id=op_id)
+            tenant, member, now=now, op_id=op_id,
+            cfg=self._tenant_cfg(tenant))
         return self._wrap("↩️ Return", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="quest_menu")
@@ -1656,6 +2396,24 @@ class DepartmentHub:
                           menu_id="world_home")
 
     # ── button payloads / menu replies ─────────────────────────
+    def menu_reply_seen(self, op_id):
+        """Wave 31: has this menu-reply message id already been
+        processed (core or hub leaf)?  Checked before session
+        resolution so a quest menu opened by the first leaf can
+        never re-interpret its duplicate as a new pick."""
+        return bool(op_id
+                    and f"menu:{op_id}" in self._op_receipts)
+
+    def record_menu_reply(self, op_id, tenant=""):
+        if not op_id:
+            return
+        with self._lock:
+            self._op_receipts[f"menu:{op_id}"] = "menu"
+            try:
+                self._save_books(tenant)
+            except Exception:  # noqa: BLE001 - in-memory stands
+                pass
+
     def handle_menu_text(self, text, tenant, member, *,
                          role="member", op_id="", now=None):
         """Department button payload / numbered / label reply.
@@ -1675,6 +2433,46 @@ class DepartmentHub:
             out = self._handle_menu_inner(
                 raw, tenant, member, role=role, op_id=op_id,
                 now=moment)
+            if out is not None and not out.get("core_command"):
+                # wave 31: native department button taps
+                # (mkt:/casino:/world:/land/combat actions) bank
+                # explore progress too; primary-command leaves
+                # already fed inside dispatch (quest_feed guard)
+                result = out.get("result") or {}
+                if isinstance(result, dict) and result.get("ok") \
+                        and "quest_feed" not in result:
+                    prefix = raw.split(":", 1)[0].lower()
+                    source = {"mkt": "markets",
+                              "casino": "casino",
+                              "world": "world",
+                              "justice": "justice",
+                              "vault": "vault",
+                              "land": "land"}.get(prefix)
+                    action_id = ""
+                    if raw.startswith("ix:"):
+                        parts = raw.split(":")
+                        action_id = parts[2] if len(parts) == 3 \
+                            else ""
+                    elif raw.startswith("arena:"):
+                        action_id = raw.split(":", 1)[1]
+                    if source is None and action_id.startswith(
+                            "land_"):
+                        source = "land"
+                    if source is None and action_id.startswith(
+                            "combat_"):
+                        source = "combat"
+                    if source:
+                        summary = self.feed_quest_events(
+                            tenant, member,
+                            [{"event": "explore", "amount": 1,
+                              "source": source,
+                              "mutating": False,
+                              "command": out.get("command")}],
+                            base_op=op_id, now=moment)
+                        result = dict(result)
+                        result["quest_feed"] = summary
+                        out = dict(out)
+                        out["result"] = result
             if out is not None:
                 if receipt_key:
                     self._op_receipts[receipt_key] = "menu"

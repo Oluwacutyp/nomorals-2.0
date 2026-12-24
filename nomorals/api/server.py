@@ -1279,6 +1279,13 @@ class APIServer:
             _log.warning("deployment routes not registered",
                          exc_info=True)
 
+        try:
+            from .probe_routes import register_probe_routes
+
+            register_probe_routes(self, context)
+        except Exception:  # noqa: BLE001 - probe routes additive
+            _log.warning("probe routes not registered", exc_info=True)
+
         @self.route(
             "POST", "/tools/call",
             description="Call a tool as the principal, with exactly its capability grant",

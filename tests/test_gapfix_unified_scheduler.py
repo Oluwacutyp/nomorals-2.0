@@ -248,6 +248,16 @@ def test_failing_tick_never_kills_run_due(tmp_path):
     from nomorals.autonomy.wiring import build_stack
 
     stack = build_stack(tmp_path)
+    # Hermetic vs wall clock: the production rhythm defers ambient
+    # organ ticks in quiet hours, which would make this pin pass or
+    # fail by time of day (wave-31 suite: deferred, failed == 0).
+    # Rhythm deferral itself is pinned by test_rhythm_deferral_applies.
+    class _AlwaysFire:
+        def should_fire(self, now, *, priority="ambient",
+                        kind="", force=False):
+            return True
+
+    stack.scheduler.rhythm = _AlwaysFire()
     stack.scheduler.register_handler("echo", _echo)
     stack.schedule_mission(_due_mission())
 

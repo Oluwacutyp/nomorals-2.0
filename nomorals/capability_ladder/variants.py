@@ -791,6 +791,63 @@ def home_automation_variant(seed: int) -> dict[str, Any]:
     }
 
 
+def arena_full_season_variant(seed: int) -> dict[str, Any]:
+    """Wave 31: the full living-world season, end to end.
+
+    One seeded season across two tenants on different presets/
+    clocks, composing every arena department built since wave
+    26: season lifecycle + rewards/archive/reset, starter/daily
+    quests, land buy/build/rent, a team boss raid, justice
+    sentence/fine/bail/surrender/audit, markets trade + generated
+    news + a governance shock, referendum laws, generated
+    living-world events/news, the exactly-once tick (daily batch
+    duplicates + season-close duplicate), and the department
+    command hub -- all on one canonical economy, tenant-isolated
+    however legitimate the same member id is in the other room.
+    """
+    rng = random.Random(seed ^ 0x31A)
+    day_preset = rng.choice(_ARENA_DAY_PRESETS)
+    names = rng.sample(_CODENAMES, 5)
+    season_words = rng.sample(
+        ["Ember", "Harvest", "Monsoon", "Aurora", "Carnival",
+         "Solstice", "Tempest", "Lantern"], 2)
+    return {
+        "mission": "arena_full_season_living_world",
+        "seed": seed,
+        "tenant_a": f"whatsapp:season-{names[0]}-{rng.randint(100, 999)}",
+        "tenant_b": f"telegram:season-{names[1]}-{rng.randint(100, 999)}",
+        "preset_a": day_preset[0], "timezone_a": day_preset[1],
+        "day_window_a": list(day_preset[2]),
+        "night_window_a": list(day_preset[3]),
+        "region_a": day_preset[4],
+        "preset_b": _ARENA_NIGHT_PRESET[0],
+        "timezone_b": _ARENA_NIGHT_PRESET[1],
+        "day_window_b": list(_ARENA_NIGHT_PRESET[2]),
+        "night_window_b": list(_ARENA_NIGHT_PRESET[3]),
+        "region_b": _ARENA_NIGHT_PRESET[4],
+        "hero": f"hero-{names[2]}",
+        "ally": f"ally-{names[3]}",
+        "rival": f"rival-{names[4]}",
+        "stranger": f"stranger-{rng.choice(_CODENAMES)}",
+        # 2026-01-05 12:00 UTC + seeded whole days (January: every
+        # preset zone is on standard time, phases are stable).
+        "t0": 1_767_614_400.0 + rng.randint(0, 6) * 86400,
+        "fund": rng.randint(36000, 48000),
+        "season_name_a": f"{season_words[0]} Season",
+        "season_name_b": f"{season_words[1]} Season",
+        "season_days": rng.randint(9, 12),
+        "tax_rate_new": rng.choice([9, 12, 15, 18]),
+        "tax_rate_failed": rng.choice([20, 25]),
+        "fine": rng.choice([300, 400, 500, 600]),
+        "sentence_minutes": rng.choice([90, 120, 180]),
+        "asset": rng.choice(["ACME", "DVN", "NOVA", "ORB"]),
+        "units": rng.randint(8, 14),
+        "boss_seed": f"season-{rng.randint(1000, 9999)}",
+        "rent_days": rng.randint(3, 5),
+        "market_days": rng.randint(6, 8),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -809,6 +866,7 @@ VARIANT_BUILDERS = {
     "adversarial_group_economy_moderation": economy_moderation_variant,
     "arena_living_world_governance": arena_living_world_variant,
     "home_automation_safety_energy": home_automation_variant,
+    "arena_full_season_living_world": arena_full_season_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -839,3 +897,7 @@ WAVE24_MISSIONS = ("adversarial_group_economy_moderation",)
 #: automation safety/presence/scene/away-queue/energy).
 WAVE28_MISSIONS = ("arena_living_world_governance",
                    "home_automation_safety_energy")
+
+#: Wave-31 missions (full living-world season: quests, land,
+#: combat, justice, markets, governance, events, season close).
+WAVE31_MISSIONS = ("arena_full_season_living_world",)

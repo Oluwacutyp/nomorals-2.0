@@ -21,7 +21,17 @@ four-stage chain that keeps trying instead of erroring out:
    also guards the chain's edges: a disk preflight before any byte
    moves, an up-front refusal for sources the registry marks
    not-downloadable, quality-label → format translation, and an
-   integrity-ledger entry for every landed download.
+   integrity-ledger entry for every landed download.  For a
+   direct-file URL the kit ALWAYS gets its turn after the direct
+   stage fails — a dead-link verdict from the direct stage (404 /
+   private / DRM) stops the chain only after the kit rung, never
+   before it, and the direct stage's own SSRF-guard refusal (the
+   yt-dlp-absent direct-HTTP fallback refusing a private/loopback
+   address) is box policy, not link death: it neither proves the
+   link dead nor condemns the URL in the failure memory (wave 31
+   cobalt: without this, a loopback/LAN direct-media link died at
+   ``stages=['direct']`` whenever yt-dlp was absent, although the
+   same link lands through yt-dlp when it is installed).
 1c. **connector** — a source's own connector resolves the stream
    itself (the site descriptor names the connector id — today:
    SoundCloud, ``stream_url`` with the track's
@@ -240,7 +250,11 @@ _NETWORK_MARKERS = (
 #: browser (owner report 2026-11-17 — SoundCloud hammering).
 #: Deliberately tight: a generic "site error" or a timeout is NOT
 #: here — those may be transient, and the later rungs exist for
-#: exactly that case.
+#: exactly that case.  One false friend is excluded by name in
+#: :meth:`MediaDownloader._stage_proved_dead_link`: the SSRF
+#: guard's "private address" refusal contains ``private`` but
+#: proves nothing about the link — it is this box's egress policy
+#: refusing an address class (wave 31 cobalt).
 _DEAD_LINK_MARKERS = (
     "404",
     "410",
@@ -251,6 +265,22 @@ _DEAD_LINK_MARKERS = (
     "drm",
     "no longer available",
 )
+
+
+def _is_ssrf_refusal(error_text: str) -> bool:
+    """True when a stage error is this box's SSRF guard refusing
+    the address class (``SSRF block: private address …`` /
+    ``… resolves to private address …`` — :mod:`nomorals.core.http`).
+
+    That refusal is evidence about the ROUTE the stage used (the
+    yt-dlp-absent direct-HTTP fallback), never about the link:
+    the same URL lands through yt-dlp when it is installed, and
+    through the kit's resumable fetcher either way.  It therefore
+    never proves a link dead and never condemns the URL in the
+    failure memory (wave 31 cobalt)."""
+    text = (error_text or "").lower()
+    return "ssrf block" in text or "private address" in text
+
 
 #: A connector-classified SoundCloud block, as journaled on a stage
 #: log's note (``"soundcloud block: preview"`` — see
@@ -1439,10 +1469,17 @@ class MediaDownloader:
         carries a :data:`_DEAD_LINK_MARKERS` marker (404 /
         deleted / private / DRM).  Only logs appended since
         *since* are read, so a stale log from an earlier stage
-        can never stop the chain.  Never raises."""
+        can never stop the chain.  An SSRF-guard refusal is never
+        proof — "private address" is the box refusing an address
+        class, not the site marking content private (wave 31
+        cobalt: that false positive stopped the chain before the
+        kit rung for every loopback/LAN direct-media link when
+        yt-dlp was absent).  Never raises."""
         try:
             for entry in report.stages[since:]:
                 if entry.error_class != FailureKind.SITE_ERROR.value:
+                    continue
+                if _is_ssrf_refusal(entry.error or ""):
                     continue
                 text = (entry.error or "").lower()
                 if any(m in text for m in _DEAD_LINK_MARKERS):
@@ -2000,9 +2037,11 @@ class MediaDownloader:
                             report, stage_log_mark):
                         # The learned-first attempt already proved
                         # the link dead — the canonical loop below
-                        # breaks on its first check instead of
-                        # re-fetching the dead URL through other
-                        # rungs.  Fall through to failure handling.
+                        # stops instead of re-fetching the dead URL
+                        # through other rungs (the kit rung of a
+                        # direct-file URL still gets its one turn —
+                        # see the loop).  Fall through to failure
+                        # handling.
                         _dead_link_proved = True
                     else:
                         _dead_link_proved = False
@@ -2012,22 +2051,43 @@ class MediaDownloader:
             else:
                 stage_log_mark = len(report.stages)
                 _dead_link_proved = False
+            # The kit rung engages only for a direct-file URL
+            # (extraction rule ``direct`` — the same gate
+            # ``_stage_kit`` applies).  For such a URL the kit is
+            # the stronger fetcher of the SAME file, so a dead-link
+            # verdict from an earlier rung must not stop the chain
+            # before the kit has had its turn: the direct stage's
+            # verdict is about ITS route (yt-dlp absent → the
+            # SSRF-guarded direct-HTTP fallback; a 404 to its
+            # headers), and the kit's resumable fetch is exactly
+            # the fallthrough that exists for that failure (wave
+            # 31 cobalt — the break ran at the top of the kit
+            # iteration, so the kit never engaged after direct
+            # failed).  The verdict is remembered, not dropped:
+            # if the kit also fails, the chain stops before
+            # connector / proxy / rendered / browser instead of
+            # hammering the dead URL (owner report 2026-11-17).
+            _kit_engages = (
+                descriptor is not None
+                and getattr(descriptor, "extraction_rule", "")
+                == "direct"
+                and "kit" in chain)
             for stage_name in chain:
-                if _dead_link_proved:
-                    break
                 if report.block_reason:
                     # A classified login block already set the
                     # LOGIN failure fields (up-front gate or the
                     # connector retry) — the chain stops here and
                     # never burns another anonymous rung.
                     break
-                if self._stage_proved_dead_link(report, stage_log_mark):
+                if _dead_link_proved and not (
+                        stage_name == "kit" and _kit_engages
+                        and "kit" not in skip_stages):
                     # A previous stage proved the LINK dead (404 /
-                    # deleted / private / DRM): no later rung can
-                    # resurrect it, and re-fetching it through
-                    # proxy / rendered / browser is just hammering
-                    # the same dead URL (owner report 2026-11-17
-                    # — SoundCloud).  The chain stops here.
+                    # deleted / private / DRM) and the kit rung
+                    # (when it engages at all) has had its turn:
+                    # no later rung can resurrect it, and
+                    # re-fetching it through proxy / rendered /
+                    # browser is just hammering the same dead URL.
                     break
                 stage_log_mark = len(report.stages)
                 if stage_name in skip_stages:
@@ -2039,6 +2099,9 @@ class MediaDownloader:
                         swarm_min_bytes=swarm_min_bytes):
                     return self._succeed(report, started, format_facts,
                                          audio_only=audio_only)
+                if self._stage_proved_dead_link(
+                        report, stage_log_mark):
+                    _dead_link_proved = True
         except Exception as exc:  # noqa: BLE001 — the chain never raises
             _log.warning("downloader crashed mid-chain on %s: %s",
                          url, exc)
@@ -2082,10 +2145,16 @@ class MediaDownloader:
         # recorded: a run whose stages all failed locally (disk
         # full, missing directory, yt-dlp absent) is evidence
         # about this box, never the link, and records nothing.
-        # A login block is not recorded either — those return
-        # before this point.
+        # An SSRF-guard refusal is the same kind of local evidence
+        # (box egress policy, wave 31 cobalt) and is excluded by
+        # name — it classifies SITE_ERROR, so without this a
+        # loopback/LAN link the direct stage refused was condemned
+        # as site_error and the next caller was refused fast
+        # without any fetch.  A login block is not recorded
+        # either — those return before this point.
         stage_kinds = [s.error_class for s in report.stages
-                       if s.error_class]
+                       if s.error_class
+                       and not _is_ssrf_refusal(s.error or "")]
         recordable = [k for k in stage_kinds
                       if k not in (FailureKind.LOCAL_WRITE_ERROR.value,
                                    FailureKind.DEPENDENCY_MISSING.value)]

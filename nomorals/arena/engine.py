@@ -58,7 +58,8 @@ from .menus import build_menu, parse_reply, render_numbered, \
 from .monopoly import JAIL_INDEX, CHANCE_CARDS, board_for, \
     owns_set, rent_for, render_board
 
-__all__ = ["Arena", "ArenaError"]
+__all__ = ["Arena", "ArenaError", "CORE_QUEST_EVENTS",
+           "quest_events_for"]
 
 try:
     import fcntl
@@ -118,6 +119,159 @@ def _empty_state() -> dict[str, Any]:
                        "laws": [], "region_tax": {}},
         "receipts": {}, "audit": [], "counters": {},
     }
+
+
+# ── core-verb quest events (wave 31) ────────────────────────────
+# The engine owns core-verb semantics, so it owns the derivation
+# of quest events from a core result: which canonical event(s) a
+# successful verb proves, for whom, with what amount, and whether
+# it was a mutation (auto-starts onboarding) or a read/visit
+# (banks explore progress on an existing quest only).  The
+# surface binding feeds these into quests.record_event under an
+# op_id derived from the command op_id, so a redelivered message
+# replays the quest receipt instead of double-counting, and a
+# crash between the core verb and the feed heals on redelivery.
+# Amounts ride only deposit-style events: spraying 500 must never
+# complete an "explore 2 places" step in one tap.
+#
+# command -> ((event, source, mutating), ...); ``source`` is the
+# distinct place/activity for explore dedupe (club != markets).
+CORE_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
+    "arena_home": (("explore", "home", False),),
+    "arena_checkin": (("checkin", "checkin", True),),
+    "arena_wallet": (("wallet", "wallet", False),),
+    "arena_deposit": (("deposit", "bank", True),),
+    "arena_withdraw": (("withdraw", "bank", True),),
+    "arena_interest": (("interest", "bank", True),),
+    "arena_launder": (("launder", "launder", True),),
+    "arena_shield": (("shield", "shield", True),),
+    "arena_work": (("work_shift", "work", True),),
+    "arena_jobs": (("explore", "jobs", False),),
+    "arena_rent": (("rent", "property", True),),
+    "arena_night": (("nightlife", "nightlife", False),),
+    "arena_club": (("club", "club", True),),
+    "arena_bottle": (("bottle", "club", True),
+                     ("club", "club", True)),
+    "arena_party": (("party", "club", True),
+                    ("club", "club", True)),
+    "arena_spray": (("spray", "club", True),
+                    ("club", "club", True)),
+    "arena_hustle": (("hustle", "hustle", True),
+                     ("nightlife", "hustle", True)),
+    "arena_heist": (("nightlife", "heist", False),),
+    "arena_heist_start": (("heist", "heist", True),
+                          ("nightlife", "heist", True)),
+    "arena_heist_join": (("heist", "heist", True),
+                         ("nightlife", "heist", True)),
+    "arena_heist_go": (("heist", "heist", True),
+                       ("nightlife", "heist", True)),
+    "arena_rob": (("rob", "rob", True),
+                  ("nightlife", "rob", True)),
+    "arena_snitch": (("snitch", "snitch", True),
+                     ("nightlife", "snitch", True)),
+    "arena_markets": (("markets", "markets", False),),
+    "arena_buy": (("trade", "markets", True),
+                  ("markets", "markets", True)),
+    "arena_sell": (("trade", "markets", True),
+                   ("markets", "markets", True)),
+    "arena_portfolio": (("markets", "portfolio", False),),
+    "arena_property": (("property", "property", True),
+                       ("markets", "property", True)),
+    "arena_season": (("season", "season", False),),
+    "arena_gov": (("gov", "gov", False),),
+    "arena_citizen": (("registered", "citizen", True),
+                      ("gov", "gov", True)),
+    "arena_offices": (("gov", "gov", False),),
+    "arena_nominate": (("nominate", "gov", True),
+                       ("gov", "gov", True)),
+    "arena_vote": (("vote", "gov", True),
+                   ("gov", "gov", True)),
+    "arena_referendum": (("referendum", "gov", True),
+                         ("gov", "gov", True)),
+    "arena_tax": (("gov", "gov", False),),
+    "arena_passport": (("passport", "passport", True),),
+    "arena_visa": (("visa", "passport", True),
+                   ("passport", "passport", True)),
+    "arena_monopoly": (("monopoly", "monopoly", True),),
+    "arena_monopoly_join": (("monopoly", "monopoly", True),),
+    "arena_monopoly_roll": (("monopoly", "monopoly", True),),
+    "arena_monopoly_buy": (("monopoly", "monopoly", True),),
+    # arena_config: tenant administration, never quest progress
+}
+
+# Refusals that PROVE the underlying daily event already happened
+# (the member checked in before the quest existed / after a
+# reset): bank it once per tenant-local day via dedupe_key, so
+# onboarding never dead-ends until tomorrow.
+_PROVEN_DAILY_REFUSALS = {
+    "arena_checkin": ("already_checked_in", "checkin"),
+    "arena_interest": ("already_claimed", "interest"),
+    "arena_rent": ("already_claimed", "rent"),
+}
+
+
+def quest_events_for(command: str, member: str,
+                     result: dict[str, Any],
+                     args: Any = ()) -> list[dict[str, Any]]:
+    """Quest events a core-command result proves (wave 31).
+
+    Pure derivation over ``(command, result, args)`` — the same
+    list for the original dispatch and any duplicate replay, so
+    the binding can feed it under a derived op_id exactly once.
+    Each entry: ``{member, event, amount, source, mutating,
+    command}`` plus ``dedupe_key`` for proven-daily refusals.
+    Heist resolution feeds every crew member, not just the
+    leader who tapped go."""
+    name = str(command or "").strip().lower().lstrip("/")
+    if name and not name.startswith("arena_"):
+        name = f"arena_{name}"
+    if not isinstance(result, dict):
+        return []
+    argv = [str(a).lower() for a in (args or ())]
+    if not result.get("ok"):
+        proven = _PROVEN_DAILY_REFUSALS.get(name)
+        if proven and result.get("reason") == proven[0] \
+                and result.get("day"):
+            event = proven[1]
+            return [{"member": str(member), "event": event,
+                     "amount": 1, "source": event,
+                     "mutating": True, "command": name,
+                     "dedupe_key": f"{event}:{result['day']}"}]
+        return []
+    spec = CORE_QUEST_EVENTS.get(name)
+    if not spec:
+        return []
+    # subverb reads hiding inside mutating primaries
+    read_only = False
+    if name == "arena_property" and not (
+            argv and argv[0] in ("buy", "sell")):
+        read_only = True
+    elif name == "arena_referendum" and not (
+            argv and argv[0] in ("propose", "vote", "close")):
+        read_only = True
+    elif name == "arena_monopoly" and (
+            (argv and argv[0] in ("state", "board"))
+            or result.get("game")):
+        read_only = True
+    elif name == "arena_passport" and result.get("menu"):
+        read_only = True
+    members = [str(member)]
+    if name == "arena_heist_go":
+        crew = result.get("crew")
+        if isinstance(crew, dict) and crew:
+            members = [str(m) for m in crew]
+    events: list[dict[str, Any]] = []
+    for who in members:
+        for event, source, mutating in spec:
+            amount = 1
+            if event == "deposit":
+                amount = max(1, int(result.get("amount") or 1))
+            events.append({
+                "member": who, "event": event, "amount": amount,
+                "source": source,
+                "mutating": bool(mutating and not read_only),
+                "command": name})
+    return events
 
 
 class Arena:
@@ -2921,6 +3075,7 @@ class Arena:
                     f"{self._heat(cfg, record, moment):.0f}%")
             menu = build_menu(menu_id, cfg["theme"], body=body)
             record["menu"] = {"id": menu.id,
+                              "opened_at": moment,
                               "expires_at": moment + 1800,
                               "action_ids": menu.action_ids()}
             return {"ok": True, "menu": menu.id,
@@ -2957,6 +3112,7 @@ class Arena:
                 next_menu = build_menu(action_id, cfg["theme"])
                 record["menu"] = {
                     "id": next_menu.id,
+                    "opened_at": moment,
                     "expires_at": moment + 1800,
                     "action_ids": next_menu.action_ids()}
                 return {"ok": True, "action": action_id,
@@ -2991,7 +3147,15 @@ class Arena:
                     if live else [],
                     "expires_at": float(
                         session.get("expires_at") or 0)
-                    if live else 0.0}
+                    if live else 0.0,
+                    # legacy sessions derive opened_at from the
+                    # fixed TTL; the binding uses it to let the
+                    # most recently opened menu (core vs quest)
+                    # claim a bare number/button (wave 31)
+                    "opened_at": float(
+                        session.get("opened_at")
+                        or (float(session.get("expires_at") or 0)
+                            - 1800.0)) if live else 0.0}
         return self._read(tenant, now, fn)
 
     # ── tick: the living world advances ──────────────────────────

@@ -39,9 +39,12 @@ the 20-group simulation and prints the proof.
 """
 from __future__ import annotations
 
+import logging
 import os
+import sys
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from typing import Any, Callable, Iterable
 
@@ -53,6 +56,8 @@ from .group_actors import (
     ContextCache, DurableInbox, GroupMetrics, OutboxLanes, ProviderGate,
     ShardRing, deserialize_message, serialize_message,
 )
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "GroupBackpressure", "GroupTurnRuntime", "canonical_chat_key",
@@ -312,6 +317,16 @@ class GroupActor:
     chat_key: str
     mailbox: deque = field(default_factory=deque)
     draining: bool = False
+    # Watchdog state (wave-31): generation of the live drainer, when
+    # its current turn started, and on which thread — a wedged turn
+    # is stack-dumped and the mailbox handed to a replacement
+    # drainer (generation bumped; the wedged drainer exits when its
+    # turn finally returns), mirroring the partner pump watchdog.
+    gen: int = 0
+    drain_submitted_at: float | None = None
+    running_since: float | None = None
+    running_ident: int | None = None
+    running_msg_id: str = ""
     restarts: int = 0
     processed: int = 0
     last_error: str = ""
@@ -327,7 +342,11 @@ class GroupTurnRuntime:
                  inbox_path: str | None = None,
                  provider_limit: int | None = None,
                  shard_nodes: list[str] | None = None,
-                 tune: Any = None) -> None:
+                 tune: Any = None,
+                 stall_s: float | None = None,
+                 watchdog_interval_s: float | None = None,
+                 on_stuck: Callable[[str, str, str], Any] | None = None
+                 ) -> None:
         # Width resolution: explicit → env → profile envelope →
         # lane default.  Owner override always wins.
         self._tune = tune
@@ -368,7 +387,7 @@ class GroupTurnRuntime:
         self._stats = {"submitted": 0, "deduped": 0, "rejected": 0,
                        "completed": 0, "failed": 0, "offloaded": 0,
                        "slow_completed": 0, "slow_failed": 0,
-                       "replayed": 0}
+                       "replayed": 0, "rescued": 0}
         self._by_platform: dict[str, int] = {}
         # The corporation departments:
         self.actors: dict[str, GroupActor] = {}
@@ -379,6 +398,30 @@ class GroupTurnRuntime:
         self.metrics = GroupMetrics()
         self.outbox = OutboxLanes(self._executor)
         self.shards = ShardRing(shard_nodes or ["local"])
+        # Actor watchdog: a group turn wedged past stall_s must not
+        # silence its group forever (the pump watchdog cannot see
+        # group-lane turns). Defaults mirror the pump watchdog
+        # (600 s / 10 s); <= 0 disables. on_stuck(chat_key, detail,
+        # stack) journals the rescue (runtime wires the failure
+        # ledger); without it the rescue is logged here.
+        if stall_s is None:
+            try:
+                stall_s = float(os.environ.get(
+                    "NM_GROUP_STALL_S", "600") or 600)
+            except ValueError:
+                stall_s = 600.0
+        self.stall_s = float(stall_s)
+        if watchdog_interval_s is None:
+            try:
+                watchdog_interval_s = float(os.environ.get(
+                    "NM_GROUP_WATCHDOG_INTERVAL_S", "10") or 10)
+            except ValueError:
+                watchdog_interval_s = 10.0
+        self.watchdog_interval_s = float(watchdog_interval_s)
+        self._on_stuck = on_stuck
+        self._watchdog_thread: threading.Thread | None = None
+        self._watchdog_stop = threading.Event()
+        self._shutdown = False
 
 
     # -- submission --------------------------------------------------
@@ -501,23 +544,33 @@ class GroupTurnRuntime:
             actor = self.actors.setdefault(key, GroupActor(chat_key=key))
             actor.mailbox.append(item)
             kick = not actor.draining
+            gen = actor.gen
             if kick:
                 actor.draining = True
+                actor.drain_submitted_at = time.monotonic()
         if kick:
+            self._ensure_watchdog()
             self._executor.submit(
-                self._drain_actor, key, platform,
+                self._drain_actor, key, platform, gen,
                 priority=priority, key=f"actor:{key}")
         return future
 
-    def _drain_actor(self, key: str, platform: str) -> None:
+    def _drain_actor(self, key: str, platform: str,
+                     gen: int = 0) -> None:
         """Actor loop: one worker per group, mailbox FIFO with
-        bounded owner-command overtake, supervision on crash."""
+        bounded owner-command overtake, supervision on crash.
+
+        ``gen`` is the drainer generation: after a watchdog rescue
+        the superseded drainer exits as soon as its wedged turn
+        returns, leaving the mailbox to the replacement."""
         while True:
             with self._lock:
                 actor = self.actors.get(key)
-                if actor is None or not actor.mailbox:
-                    if actor is not None:
-                        actor.draining = False
+                if actor is None or actor.gen != gen:
+                    return  # superseded by a watchdog replacement
+                if not actor.mailbox:
+                    actor.draining = False
+                    actor.drain_submitted_at = None
                     return
                 item = actor.mailbox[0]
                 if not item.owner_command:
@@ -526,7 +579,118 @@ class GroupTurnRuntime:
                             item = candidate
                             break
                 actor.mailbox.remove(item)
-            self._run_item(key, platform, item)
+                actor.running_since = time.monotonic()
+                actor.running_ident = threading.get_ident()
+                actor.running_msg_id = str(
+                    getattr(item.message, "message_id", "") or "")
+            try:
+                self._run_item(key, platform, item)
+            finally:
+                with self._lock:
+                    actor = self.actors.get(key)
+                    if actor is not None and actor.gen == gen:
+                        actor.running_since = None
+                        actor.running_ident = None
+                        actor.running_msg_id = ""
+
+    # -- actor watchdog --------------------------------------------------
+    def _ensure_watchdog(self) -> None:
+        if self.stall_s <= 0 or self._shutdown:
+            return
+        thread = self._watchdog_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._watchdog_stop.clear()
+        thread = threading.Thread(
+            target=self._watchdog_loop, daemon=True,
+            name="group-actor-watchdog")
+        self._watchdog_thread = thread
+        thread.start()
+
+    def _watchdog_loop(self) -> None:
+        while not self._watchdog_stop.is_set():
+            try:
+                self._watchdog_once()
+            except Exception as exc:  # noqa: BLE001 - watch must not die
+                _log.debug("group actor watchdog sweep failed: %s", exc)
+            self._watchdog_stop.wait(
+                max(0.05, float(self.watchdog_interval_s)))
+
+    def _watchdog_once(self) -> None:
+        """Rescue every actor wedged (or never started) past stall_s."""
+        if self.stall_s <= 0 or self._shutdown:
+            return
+        now = time.monotonic()
+        with self._lock:
+            candidates = [
+                (key, actor.gen, actor.running_since,
+                 actor.running_ident, actor.running_msg_id,
+                 actor.drain_submitted_at)
+                for key, actor in self.actors.items()
+                if actor.draining]
+        for key, gen, running_since, ident, msg_id, submitted in candidates:
+            if running_since is not None:
+                age = now - running_since
+                reason = "stuck on one message"
+            elif submitted is not None:
+                age = now - submitted
+                reason = "queued behind a starved pool"
+            else:
+                continue
+            if age > self.stall_s:
+                self._rescue_actor(key, gen, age, reason, ident, msg_id)
+
+    def _rescue_actor(self, key: str, gen: int, age: float,
+                      reason: str, ident: int | None,
+                      msg_id: str) -> None:
+        stack = ""
+        if ident:
+            try:
+                frame = sys._current_frames().get(int(ident))
+                if frame is not None:
+                    stack = "".join(
+                        traceback.format_stack(frame))[-4000:]
+            except Exception:  # noqa: BLE001 - best-effort capture
+                stack = ""
+        detail = (f"group actor for chat {key} {reason} for "
+                  f"{age:.0f}s (message {msg_id or '?'}, via "
+                  f"group-lanes); replacing it")
+        with self._lock:
+            actor = self.actors.get(key)
+            if actor is None or actor.gen != gen or not actor.draining:
+                return  # recovered / already rescued since snapshot
+            # Re-validate staleness under the lock.
+            now = time.monotonic()
+            since = actor.running_since
+            if since is None:
+                since = actor.drain_submitted_at
+            if since is None or now - since <= self.stall_s:
+                return
+            actor.gen = gen + 1
+            actor.running_since = None
+            actor.running_ident = None
+            actor.running_msg_id = ""
+            actor.drain_submitted_at = now
+            actor.restarts += 1
+            self._stats["rescued"] += 1
+            new_gen = actor.gen
+        _log.warning("group actor watchdog: %s", detail)
+        if stack:
+            _log.warning("group actor watchdog: stuck stack for %s:\n%s",
+                         key, stack)
+        if self._on_stuck is not None:
+            try:
+                self._on_stuck(key, detail, stack)
+            except Exception:  # noqa: BLE001 - journal never breaks rescue
+                pass
+        # Dedicated thread, not the lane executor: the wedged
+        # drainer still holds its per-key lane slot, so a same-key
+        # executor job would queue behind the wedge it replaces.
+        platform = key.split(":", 1)[0] if ":" in key else ""
+        thread = threading.Thread(
+            target=self._drain_actor, args=(key, platform, new_gen),
+            daemon=True, name=f"group-actor-{key}")
+        thread.start()
 
     def _run_item(self, key: str, platform: str,
                   item: _MailboxItem) -> None:
@@ -709,6 +873,11 @@ class GroupTurnRuntime:
                                "restarts": a.restarts,
                                "processed": a.processed,
                                "last_error": a.last_error,
+                               "gen": a.gen,
+                               "running_age_s": (
+                                   None if a.running_since is None
+                                   else round(time.monotonic()
+                                              - a.running_since, 1)),
                                "shard": self.shards.owner(k)}
                            for k, a in sorted(self.actors.items())},
                 "inbox": self.inbox.stats() if self.inbox else None,
@@ -720,6 +889,8 @@ class GroupTurnRuntime:
             }
 
     def shutdown(self, wait: bool = True) -> None:
+        self._shutdown = True
+        self._watchdog_stop.set()
         self._executor.shutdown(wait=wait)
         if self.inbox is not None:
             self.inbox.close()

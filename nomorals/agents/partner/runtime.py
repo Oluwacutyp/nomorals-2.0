@@ -1523,7 +1523,8 @@ class PartnerRuntime(
         chat = getattr(message, "chat", None)
         if str(getattr(chat, "kind", "") or "") not in ("", ChatKind.DM):
             return False
-        return is_owner_chat(chat, owner_chats=self._owner_chats)
+        return is_owner_chat(
+            chat, owner_chats=getattr(self, "_owner_chats", set()))
 
     def _parsed_command(self, message: ChatMessage) -> Any | None:
         """The parsed control command for a slash message, or None.
@@ -1653,8 +1654,22 @@ class PartnerRuntime(
                 _ctx = getattr(self, "context", None)
                 _tune = (getattr(_ctx, "extras", None) or {}).get(
                     "tune")
-            runtime = GroupTurnRuntime(inbox_path=inbox_path,
-                                       tune=_tune)
+            # Group-lane turns bypass the pump watchdog, so the
+            # actor watchdog rides the same stall threshold and
+            # journals rescues to the same failure-ledger site
+            # (wave-31: a wedged group actor silenced its group
+            # forever, invisible to the pump watch).
+            def _on_group_stuck(key, detail, stack):
+                record_failure(
+                    "runtime.PartnerRuntime.pump_watchdog",
+                    RuntimeError(detail + ("\n" + stack if stack else "")))
+
+            runtime = GroupTurnRuntime(
+                inbox_path=inbox_path, tune=_tune,
+                stall_s=float(getattr(self, "_pump_stall_s", 600.0)),
+                watchdog_interval_s=float(getattr(
+                    self, "_pump_watchdog_interval_s", 10.0)),
+                on_stuck=_on_group_stuck)
             self._group_runtime = runtime
             # Crash recovery: replay durable pending group events.
             try:
@@ -8454,7 +8469,8 @@ class PartnerRuntime(
         chat = getattr(message, "chat", None)
         if str(getattr(chat, "kind", "") or "") not in ("", ChatKind.DM):
             return False
-        return is_owner_chat(chat, owner_chats=self._owner_chats)
+        return is_owner_chat(
+            chat, owner_chats=getattr(self, "_owner_chats", set()))
 
     # ── one command, one handling, across surfaces ─────────────
     # (owner order 2026-11-05; see command_claims.py for the
@@ -11410,7 +11426,7 @@ class PartnerRuntime(
             from ...social.chat.base import is_owner_chat
 
             if not is_owner_chat(message.chat,
-                                 owner_chats=self._owner_chats):
+                                 owner_chats=getattr(self, "_owner_chats", set())):
                 with contextlib.suppress(Exception):
                     self._send_owner_only_line(
                         reply, platform=message.chat.platform,

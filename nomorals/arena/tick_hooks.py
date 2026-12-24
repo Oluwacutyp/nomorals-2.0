@@ -300,12 +300,15 @@ def tick_base_op(tenant: str, op_id: str = "",
     """The tick's identity for derived hook op ids: the caller's
     op id, else the scheduler slot identity (same derivation as
     scheduling.run_tick_batch), else a fresh manual-tick id."""
-    if op_id:
-        return str(op_id)
+    # Slot is the canonical tick identity; op_id is only a
+    # delivery id. Preferring op_id let a backstop firing of an
+    # already-claimed slot (new op_id) rerun department hooks.
     if slot is not None:
         digest = hashlib.sha256(
             str(tenant).encode()).hexdigest()[:12]
         return f"arena-tick:{digest}:{int(slot)}"
+    if op_id:
+        return str(op_id)
     return f"arena-tick:manual:{time.time_ns()}"
 
 

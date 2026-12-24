@@ -1964,6 +1964,365 @@ def verify_home_automation(spec: Mapping[str, Any], work: Path,
         f"{hours}h peak energy"]
 
 
+# ------------------------------------------------- 18. arena full season
+
+def verify_arena_season(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger) -> VerifyResult:
+    """Independent expectations recomputed from the variant:
+    season reward table + archive/reset, quest claim arithmetic,
+    land stamp-duty/rent tax arithmetic, boss bounty split,
+    bail formula (50 + 2/min, 10% surrender fee), market
+    cost/fee/proceeds/PnL arithmetic, referendum tax floor,
+    living novelty, tick claim counts.  The producer log is
+    evidence, not truth."""
+    try:
+        record = json.loads((work / "season_log.json").read_text(
+            encoding="utf-8"))
+        cfg, season = record["config"], record["season"]
+        quests, land = record["quests"], record["land"]
+        combat, justice = record["combat"], record["justice"]
+        markets, gov = record["markets"], record["governance"]
+        living, tick, hub = (record["living"], record["tick"],
+                             record["hub"])
+    except Exception as exc:  # noqa: BLE001 - missing artifact
+        return ([Criterion("season_lifecycle_rewards_reset", 1.0,
+                           0.0, f"season_log.json unreadable: {exc}")],
+                ["season_log_missing"], [])
+    ledger.tool()
+    hero, ally = str(spec["hero"]), str(spec["ally"])
+    t0, days = float(spec["t0"]), int(spec["season_days"])
+    rate_new = float(spec["tax_rate_new"])
+    tax_law = int(30 * rate_new // 100)
+    minutes = int(spec["sentence_minutes"])
+    bail_expected = 50 + 2 * minutes
+    fee_expected = -(-bail_expected * 10 // 100)  # ceil 10%
+    board_a, board_b = (season["board_before_a"],
+                        season["board_before_b"])
+    arch_a, arch_b = (season["after_a"]["archive"],
+                      season["after_b"]["archive"])
+
+    def reward_of(archive: Mapping[str, Any], member: str) -> Any:
+        for row in archive.get("rewards") or []:
+            if row.get("member") == member:
+                return row.get("reward")
+        return None
+
+    season_score = _frac([
+        season["start_a"]["ok"] is True
+        and season["start_a"]["number"] == 1
+        and season["start_a"]["name"] == spec["season_name_a"]
+        and season["start_a"]["ends_at"] == t0 + 30 * 86400,
+        season["start_b"]["ok"] is True
+        and season["start_b"]["name"] == spec["season_name_b"],
+        season["dup_start"] == {"ok": False,
+                                "reason": "season_active"},
+        season["member_start"]["ok"] is False
+        and season["member_start"]["reason"] == "not_admin",
+        bool(board_a) and board_a[0]["member"] == hero
+        and len(board_a) >= 2 and board_a[1]["member"] == ally
+        and board_a[0]["score"] > board_a[1]["score"],
+        bool(board_b) and board_b[0]["member"] == hero
+        and board_b[0]["score"] < board_a[0]["score"],
+        "season_closed" in season["close_events_a"]
+        and "season_closed" in season["close_events_b"],
+        "arena_season_reward" in season["close_notify_a"],
+        arch_a["name"] == spec["season_name_a"]
+        and arch_b["name"] == spec["season_name_b"]
+        and arch_a["number"] == 1 and arch_b["number"] == 1,
+        reward_of(arch_a, hero) == 1000
+        and reward_of(arch_a, ally) == 600
+        and reward_of(arch_b, hero) == 1000,
+        season["reward_deltas"] == {"hero_a": 1000, "ally_a": 600,
+                                    "hero_b": 1000},
+        season["after_a"]["season_number"] == 2
+        and season["after_b"]["season_number"] == 2
+        and season["after_a"]["leaderboard"] == []
+        and season["after_b"]["leaderboard"] == [],
+        season["after_a"]["hero_score"] == 0
+        and season["after_b"]["hero_score"] == 0,
+        season["close_dup_a"]["duplicate_tick"] is True
+        and season["close_dup_a"]["events"] == []
+        and season["close_dup_a"]["notify"] == []
+        and season["close_dup_b"]["duplicate_tick"] is True,
+        season["reward_dup_delta"] == 0,
+    ])
+    steps = quests["steps"]
+    quests_score = _frac([
+        len(steps) == 5
+        and {s["id"] for s in steps} == {
+            "register", "checkin", "work", "deposit", "explore"},
+        quests["claim"]["ok"] is True
+        and quests["claim"]["paid_total"]
+        == sum(s["reward"] for s in steps)
+        and quests["claim"]["bonus_paid"] == quests["bonus"]
+        and quests["claim"]["total"]
+        == sum(s["reward"] for s in steps) + quests["bonus"],
+        quests["claim_delta"] == quests["claim"]["total"]
+        and quests["claim"]["total"] > 0,
+        quests["claim_dup_delta"] == 0,
+        quests["claim_fresh"] == {"ok": False,
+                                  "reason": "nothing_to_claim"},
+        quests["status_a"] == {"status": "completed",
+                               "steps_done": 5, "steps_total": 5},
+        quests["starter_b_present"] is False,
+        quests["daily"]["steps_total"] == 3
+        and quests["daily"]["status"] == "active",
+    ])
+    quote, rent = land["quote"], land["rent"]
+    land_score = _frac([
+        "residential" in land["zones"],
+        quote["stamp_duty"] == int(quote["subtotal"] * 2 // 100)
+        and quote["total"] == quote["subtotal"]
+        + quote["stamp_duty"] and quote["subtotal"] > 0,
+        land["buy"]["ok"] is True
+        and land["buy"]["total"] == quote["total"]
+        and land["buy"]["owner"] == hero
+        and bool(land["buy"]["plot_id"]),
+        land["buy_delta"] == -quote["total"],
+        land["buy_dup_delta"] == 0,
+        land["build"] == {"ok": True, "building": "bungalow",
+                          "total": 1200}
+        and land["build_delta"] == -1200,
+        land["rent_due_gross"] > 0
+        and rent["ok"] is True
+        and rent["gross"] == land["rent_due_gross"]
+        and rent["days"] == int(spec["rent_days"]),
+        rent["net"] == rent["gross"] - rent["upkeep"] - rent["tax"]
+        and rent["tax"] == int(
+            (rent["gross"] - rent["upkeep"]) * rent["tax_pct"]
+            // 100) and rent["net"] > 0,
+        land["rent_delta"] == rent["net"],
+        land["rent_again"] == {"ok": False,
+                               "reason": "nothing_due"},
+        land["rent_dup_duplicate"] is True
+        and land["rent_dup_delta"] == 0,
+        land["plots_a"] == 1 and land["plots_b"] == 0
+        and land["building_a"] == "bungalow",
+    ])
+    shares = combat["shares"]
+    combat_score = _frac([
+        combat["boss"]["bounty"] > 0
+        and combat["boss"]["status"] == "active"
+        and bool(combat["boss"]["name"]),
+        combat["early_strike"] == {"ok": False,
+                                   "reason": "not_on_team"},
+        combat["killed"] is True and combat["settled"] is True,
+        sum(shares.values()) == combat["boss"]["bounty"]
+        and set(shares) == {hero, ally}
+        and shares[hero] > shares[ally] > 0,
+        combat["share_deltas"] == shares,
+        combat["mvp"] == hero
+        and combat["killing_blow"] in (hero, ally),
+        combat["replay_delta"] == 0,
+        combat["zombie"]["ok"] is False,
+        combat["boss_b_present"] is False,
+        combat["stats_hero"]["boss_kills"] >= 1
+        and combat["stats_hero"]["mvp"] >= 1,
+    ])
+    justice_score = _frac([
+        justice["member_sentence"]["ok"] is False
+        and justice["member_sentence"]["reason"]
+        == "not_authorized",
+        justice["sentence"]["ok"] is True
+        and justice["sentence"]["minutes"] == minutes
+        and justice["sentence"]["fine_assessed"] == spec["fine"]
+        and justice["sentence"]["fine_collected"] == spec["fine"]
+        and justice["sentence"]["fine_outstanding"] == 0,
+        justice["fine_delta"] == -int(spec["fine"]),
+        justice["jailed_a"] is True
+        and justice["jailed_b"] is False
+        and "work" in (justice["restrictions_a"] or []),
+        justice["bail_quote"]["amount"] == bail_expected
+        and justice["bail_quote"]["remaining_minutes"] == minutes
+        and justice["bail_quote"]["priors"] == 0
+        and justice["bail_quote"]["multiplier"] == 1.0,
+        justice["bail"] == {"ok": True, "amount": bail_expected,
+                            "escrow": bail_expected}
+        and justice["bail_delta"] == -bail_expected,
+        justice["bail_dup_delta"] == 0
+        and justice["jailed_after_bail"] is False,
+        justice["surrender"]["refund"]
+        == bail_expected - fee_expected
+        and justice["surrender"]["fee_kept"] == fee_expected
+        and justice["surrender"]["status"] == "active"
+        and justice["refund_delta"]
+        == bail_expected - fee_expected,
+        justice["audit"]["verified"] is True
+        and justice["audit"]["entries"] >= 4,
+        justice["ledger_other"]["ok"] is False
+        and justice["ledger_other"]["reason"] == "not_authorized",
+        justice["jail_final"]["jailed"] is False,
+    ])
+    buy, sell = markets["buy"], markets["sell"]
+    news = markets["news"]
+    markets_score = _frac([
+        markets["asset"] == spec["asset"]
+        and markets["units"] == spec["units"]
+        and markets["price_a_t0"] > 0
+        and markets["price_a_t0"] == markets["price_b_t0"],
+        buy["ok"] is True and buy["units"] == spec["units"]
+        and buy["cost"] > 0 and buy["fee"] > 0
+        and abs(buy["cost"] - buy["price"] * spec["units"]) <= 2,
+        markets["buy_delta"] == -(buy["cost"] + buy["fee"]),
+        markets["buy_dup_duplicate"] is True
+        and markets["buy_dup_delta"] == 0,
+        markets["election_event"]["ok"] is True
+        and markets["election_event"]["kind"]
+        == "referendum_passed"
+        and {"market": "stocks", "drift_pct_day": -0.6,
+             "hours": 72} in (markets["election_event"]["shocks"]
+                              or [])
+        and bool(markets["election_event"]["news_headline"]),
+        markets["portfolio_mid"]["units"] == spec["units"]
+        and markets["portfolio_mid"]["value"] > 0
+        and markets["price_b_mid"] != markets["price_a_t0"],
+        bool(news)
+        # generated market news is regime copy, not novelty-
+        # checked like living headlines: require real variety
+        # (>=70% distinct), not uniqueness the product never
+        # promised; a rotating preset list scores 50% here
+        and len({n["headline"] for n in news}) >= 0.7 * len(news)
+        and all(n["headline"] and -1 <= n["sentiment"] <= 1
+                for n in news)
+        and {n["kind"] for n in news} & {
+            "regime_flip", "daily", "shock", "election"},
+        sell["ok"] is True and sell["proceeds"] > 0
+        # PnL is rounded from unrounded prices/cost basis, so
+        # it reconciles to gross proceeds minus cost within 2
+        and abs(sell["realized_pnl"]
+                - (sell["proceeds"] + sell["fee"]
+                   - buy["cost"])) <= 2,
+        markets["sell_delta"] == sell["proceeds"],
+        markets["sell_dup_duplicate"] is True
+        and markets["sell_dup_delta"] == 0
+        and markets["sell_again"]["ok"] is False,
+        markets["holdings_after"] == 0
+        and markets["holdings_b"] == 0,
+    ])
+    names_a = set(living["a"]["npc_names"])
+    names_b = set(living["b"]["npc_names"])
+    members = {hero, ally, str(spec["rival"]),
+               str(spec["stranger"]), str(spec["tenant_a"]),
+               str(spec["tenant_b"])}
+    governance_score = _frac([
+        gov["a"]["propose_ok"] is True
+        and gov["a"]["votes_cast"] == [1, 2, 3, 3]
+        and gov["a"]["stranger_vote_ok"] is False
+        and gov["a"]["early_close_ok"] is False,
+        gov["a"]["passed"] is True
+        and gov["a"]["result"]["yes"] == 2
+        and gov["a"]["result"]["no"] == 1
+        and gov["a"]["tax_before"] == 5.0
+        and gov["a"]["tax_after"] == rate_new
+        and gov["a"]["laws"] == [{"kind": "tax_rate",
+                                  "rate_pct": rate_new,
+                                  "status": "active"}],
+        gov["work_a_after_law"] == {"ok": True, "gross": 30,
+                                    "tax": tax_law,
+                                    "net": 30 - tax_law},
+        gov["b"]["passed"] is False
+        and gov["b"]["tax_after"] == 5.0
+        and gov["b"]["laws"] == [],
+        gov["a"]["citizens"] == 3 and gov["b"]["citizens"] == 3,
+        living["a"]["day_counter"] == days
+        and living["b"]["day_counter"] == days
+        and living["a"]["population"] >= 12
+        and living["b"]["population"] >= 12
+        and living["a"]["factions"] >= 3
+        and living["b"]["factions"] >= 3,
+        len(living["a"]["headlines"])
+        == len(set(living["a"]["headlines"]))
+        and len(living["b"]["headlines"])
+        == len(set(living["b"]["headlines"]))
+        and len(living["a"]["fingerprints"])
+        == len(set(living["a"]["fingerprints"]))
+        and living["a"]["news_total"] >= days
+        and living["b"]["news_total"] >= days,
+        names_a.isdisjoint(names_b)
+        and names_a.isdisjoint(members)
+        and names_b.isdisjoint(members),
+    ])
+    tick_score = _frac([
+        tick["days"] == days
+        and tick["served_both_each_day"] == [True] * days
+        and tick["dup_batch_suppressed"] == [True] * days,
+        len(tick["notify_keys_a"])
+        == len(set(tick["notify_keys_a"]))
+        and len(tick["notify_keys_b"])
+        == len(set(tick["notify_keys_b"]))
+        and len(tick["notify_keys_a"]) >= days
+        and len(tick["notify_keys_b"]) >= days,
+        # daily batch slots claimed once each; the direct
+        # season-close tick carries an op id, not a slot, so it
+        # adds no slot claim (its duplicate is receipt-suppressed,
+        # checked in the season criterion)
+        tick["status_a"]["claimed"] == days
+        and tick["status_b"]["claimed"] == days,
+        cfg["a"] == {"preset": spec["preset_a"],
+                     "timezone": spec["timezone_a"]}
+        and cfg["b"] == {"preset": spec["preset_b"],
+                         "timezone": spec["timezone_b"]}
+        and cfg["world_a"] != cfg["world_b"]
+        and cfg["member_configure_ok"] is False,
+        len(hub) == 5 and all(
+            row["ok"] and row["reply_nonempty"] and row["dup_ok"]
+            and row["dup_duplicate"] and row["dup_reply_empty"]
+            for row in hub),
+        record["tenant_a"] == spec["tenant_a"]
+        and record["tenant_b"] == spec["tenant_b"]
+        and record["balances"]["hero_a"]
+        != record["balances"]["hero_b"],
+    ])
+    scores = {
+        "season_lifecycle_rewards_reset": season_score,
+        "quests_progression_exactly_once": quests_score,
+        "land_ownership_rent_isolation": land_score,
+        "combat_boss_bounty_split": combat_score,
+        "justice_sentence_bail_audit": justice_score,
+        "markets_trade_news_shock": markets_score,
+        "governance_events_living_novelty": governance_score,
+        "tick_isolation_command_hub": tick_score,
+    }
+    weights = {
+        "season_lifecycle_rewards_reset": 0.15,
+        "quests_progression_exactly_once": 0.12,
+        "land_ownership_rent_isolation": 0.13,
+        "combat_boss_bounty_split": 0.13,
+        "justice_sentence_bail_audit": 0.13,
+        "markets_trade_news_shock": 0.12,
+        "governance_events_living_novelty": 0.12,
+        "tick_isolation_command_hub": 0.10,
+    }
+    category_of = {
+        "season_lifecycle_rewards_reset":
+            "season_rewards_reset_or_archive_wrong_or_double_paid",
+        "quests_progression_exactly_once":
+            "quest_claim_replayed_or_cross_tenant_progress",
+        "land_ownership_rent_isolation":
+            "land_shared_registry_rent_or_stamp_wrong",
+        "combat_boss_bounty_split":
+            "boss_bounty_last_hitter_or_replay_repaid",
+        "justice_sentence_bail_audit":
+            "jail_global_bail_or_audit_wrong",
+        "markets_trade_news_shock":
+            "market_flat_price_duplicate_mint_or_no_news",
+        "governance_events_living_novelty":
+            "referendum_global_law_or_preset_living_world",
+        "tick_isolation_command_hub":
+            "duplicate_tick_advanced_or_renotified_season",
+    }
+    criteria, categories = _criteria(
+        scores, weights, category_of,
+        f"presets {spec['preset_a']}/{spec['preset_b']} "
+        f"season_days={days} asset={spec['asset']} "
+        f"bail={bail_expected} tax_law={tax_law}")
+    return criteria, categories, [
+        f"tenants {spec['tenant_a']} ({spec['preset_a']}) vs "
+        f"{spec['tenant_b']} ({spec['preset_b']}), {days}-day "
+        f"season, boss seed {spec['boss_seed']}"]
+
+
+
 VERIFIERS = {
     "research_build_test": verify_research,
     "multi_group_ops": verify_multigroup,
@@ -1982,4 +2341,5 @@ VERIFIERS = {
     "adversarial_group_economy_moderation": verify_economy_moderation,
     "arena_living_world_governance": verify_arena_living,
     "home_automation_safety_energy": verify_home_automation,
+    "arena_full_season_living_world": verify_arena_season,
 }
