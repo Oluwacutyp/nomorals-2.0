@@ -20,14 +20,30 @@ and the sessions are a surface, not a path.
 Live trading is INERT unless every gate passes:
 
 1. ``settings.trading.live_enabled`` is true, AND
-2. a live unlock grant exists and has not expired (24h TTL), AND
+2. a live unlock grant exists in the ONE unified live state
+   (``finance.live_unlock.LiveUnlockStore`` — one phrase,
+   ``"I understand the risks"``, one TTL, one status verb; the old
+   CCXT phrase ``"I understand"`` is still accepted during the
+   transition and recorded as deprecated; a grant made through the
+   Exness desk authorises this path and vice versa), AND
 3. today's live loss is under ``settings.trading.max_daily_loss_pct``, AND
-4. fewer than 3 consecutive engine errors.
+4. fewer than 3 consecutive engine errors, AND
+5. for ``live_order``: the desk's risk policy (``TradingDesk._check_risk``
+   — HALT kill-switch, loss streak, instrument, side, stop-loss
+   required + geometry, min reward:risk, position count, daily/weekly
+   loss kills), evaluated through a CCXT→desk adapter. A stop-loss
+   is required; doctrine sizing applies when ``risk_pct`` is given.
 
 Exchange API keys come ONLY from the credential vault
 (any owner credential — seal, power key, or ``NM_VAULT_PASSPHRASE`` —
 unlocks it via the one open path) — never from CLI args, env values, or
-configs. Every live action is journaled to the append-only ``trade_journal``.
+configs. Live actions are journaled to the SHARED desk journal
+(``trading_journal.jsonl`` in the finance home, same record family
+as the Exness desk — see ``finance.live_unlock.fold_live_orders``).
+The DB ``trade_journal`` table is legacy for live rows: old rows are
+still read (daily-loss baseline, audit fold) and kill rows are still
+written there (pinned by the storage conformance suite), but no new
+live order/fill is written to it; paper sessions keep their own rows.
 """
 
 from __future__ import annotations
@@ -54,6 +70,15 @@ LiveTradingDisabled = bridge.LiveTradingDisabled
 # Paper P&L is marked in the quote currency of the symbol; fees in bps.
 _PAPER_FEE_BPS = 5.0
 _ERROR_BUDGET = 3  # consecutive engine errors before auto-kill
+
+
+class _DeskRefusal(Exception):
+    """A desk-risk-policy refusal of a live order.
+
+    Distinct from engine/exchange failures: a refusal is a gate
+    doing its job, so it must NOT bump the consecutive-error budget
+    or trip the auto-kill — it is journaled with its reason instead.
+    """
 
 
 # ── exchange client (injectable for tests) ──────────────────────────────
@@ -169,11 +194,31 @@ def _bump_errors(db: Any) -> int:
     return n
 
 
-def _daily_live_loss_pct(db: Any) -> float:
+def _shared_journal(settings: Any, event: str, **fields: Any) -> dict[str, Any] | None:
+    """Append one record to the SHARED desk journal (Focus 2).
+
+    The same JSONL journal the Exness desk writes
+    (``trading_journal.jsonl`` in the finance home), same record
+    family — so one audit fold reads both brokers' live orders.
+    Returns the record as written, or None when no finance home is
+    resolvable (test stubs with no ``home_path``): the caller must
+    never silently write live records into the default home.
+    """
+    if settings is None or getattr(settings, "home_path", None) is None:
+        return None
+    from ..finance.live_unlock import desk_journal_path
+    from ..finance.trading_journal import _append_record
+    rec = {"ts": _ts(), "event": event, **fields}
+    return _append_record(desk_journal_path(settings), rec)
+
+
+def _daily_live_loss_pct(db: Any, settings: Any = None) -> float:
     """Today's live P&L as a fraction of today's starting equity.
 
-    Equity is tracked per journal fill via meta.equity_after; the day's
-    start is the last fill before today (or the first fill today).
+    Equity is tracked per journal fill via meta.equity_after (legacy
+    ``trade_journal`` rows) or ``equity_after`` on the shared-journal
+    fill record (new CCXT fills). Both sources feed the same
+    baseline: the LAST fill before today (or the first fill today).
     """
     day_start = _ts() - (_ts() % 86400)
     journal = _rows(db, "trade_journal")
@@ -194,6 +239,24 @@ def _daily_live_loss_pct(db: Any) -> float:
             eq = 0.0
         if eq > 0:
             equities.append((float(r["ts"]), eq))
+    if settings is not None and getattr(settings, "home_path", None) is not None:
+        # New fills live in the shared journal (Focus 2) — fold them
+        # in beside the legacy rows; the same baseline rule applies.
+        # No home_path means no finance home to read (never the
+        # default home — test stubs stay hermetic).
+        try:
+            from ..finance.live_unlock import fold_live_orders
+            for rec in fold_live_orders(settings):
+                eq = rec.get("equity_after")
+                try:
+                    eq = float(eq or 0)
+                except (TypeError, ValueError):
+                    continue
+                if eq > 0 and rec.get("event") in ("live_order", "live_open"):
+                    equities.append((float(rec.get("ts") or 0), eq))
+        except Exception:  # noqa: BLE001 - shared-journal read is additive
+            pass
+    equities.sort(key=lambda pair: pair[0])
     if len(equities) < 1:
         return 0.0
     # The day's baseline is the LAST fill before today (the docstring's
@@ -279,6 +342,14 @@ def _valid_unlock(db: Any) -> dict[str, Any] | None:
 def _auto_kill(context: Any, reason: str) -> dict[str, Any]:
     """Revoke all unlocks and journal the kill. Live goes inert."""
     db = context.db
+    # Revoke the ONE unified live state (both backends) first, so a
+    # kill through either path locks the other too.
+    try:
+        from ..finance.live_unlock import LiveUnlockStore
+        LiveUnlockStore(getattr(context, "settings", None),
+                        db).revoke(reason)
+    except Exception:  # noqa: BLE001 - legacy rows below still clear
+        pass
     unlocks = _rows(db, "live_unlocks")
     if unlocks is not None:
         unlocks.delete_where()
@@ -286,25 +357,39 @@ def _auto_kill(context: Any, reason: str) -> dict[str, Any]:
         db.execute("DELETE FROM live_unlocks")
     _kv_set(db, "trading.last_kill", json.dumps(
         {"ts": _ts(), "reason": reason}))
+    # The kill row stays in the legacy trade_journal table: the
+    # storage conformance suite pins journal_id to that row. It is
+    # ALSO journaled to the shared journal so the audit fold sees it.
     jid = _journal(db, "live", "", "kill", 0, 0, "",
                    f"kill switch: {reason}")
+    _shared_journal(getattr(context, "settings", None), "kill",
+                    id=new_id("tj"), mode="live", broker="unified",
+                    reason=f"kill switch: {reason}")
     _log.warning("trading kill switch: %s", reason)
     return {"ok": True, "reason": reason, "journal_id": jid}
 
 
 def _check_live_gates(context: Any) -> None:
-    """Raise LiveTradingDisabled unless every live gate passes."""
+    """Raise LiveTradingDisabled unless every live gate passes.
+
+    The unlock gate consults the ONE unified live state (Focus 2):
+    a grant made through the Exness desk authorises this path and
+    vice versa. The other gates are unchanged.
+    """
     settings = _trading_settings(context)
     if not getattr(settings, "live_enabled", False):
         raise LiveTradingDisabled(
             "live trading is disabled (settings.trading.live_enabled=false). "
             "Paper trading is always available.")
-    if _valid_unlock(context.db) is None:
+    from ..finance.live_unlock import LIVE_PHRASE, LiveUnlockStore
+    store = LiveUnlockStore(getattr(context, "settings", None), context.db)
+    if not store.is_live():
         raise LiveTradingDisabled(
             "no valid live unlock — run "
-            "`nm trade live unlock --confirm \"I understand\"` first")
+            f"`nm trade live unlock --confirm \"{LIVE_PHRASE}\"` first "
+            "(or unlock from the Exness desk — one state, either path)")
     max_loss = float(getattr(settings, "max_daily_loss_pct", 3.0)) / 100.0
-    loss = _daily_live_loss_pct(context.db)
+    loss = _daily_live_loss_pct(context.db, getattr(context, "settings", None))
     if loss >= max_loss:
         _auto_kill(context,
                    f"daily loss {loss:.2%} >= limit {max_loss:.2%}")
@@ -479,79 +564,438 @@ def paper_stop(context: Any, session_id: str = "") -> dict[str, Any]:
 
 # ── live ────────────────────────────────────────────────────────────────
 def live_unlock(context: Any, confirm: str = "") -> dict[str, Any]:
+    """Unlock live trading in the ONE unified live state (Focus 2).
+
+    The grant lands in the shared store, so this unlock authorises
+    the Exness desk too — unlocking one path unlocks the other. The
+    canonical phrase is ``"I understand the risks"``; the old CCXT
+    phrase ``"I understand"`` is still accepted during the transition
+    and recorded as deprecated. The unlock is journaled to the shared
+    journal (no new row in the legacy ``trade_journal`` table).
+    """
+    from ..finance.live_unlock import LiveUnlockStore
     settings = _trading_settings(context)
     if not getattr(settings, "live_enabled", False):
         raise LiveTradingDisabled(
             "settings.trading.live_enabled=false — enable it in config "
             "first, then unlock")
-    if (confirm or "").strip().lower() not in ("i understand",):
+    store = LiveUnlockStore(getattr(context, "settings", None), context.db)
+    try:
+        out = store.grant(confirm, by="ccxt")
+    except ValueError as exc:
+        raise bridge.SentinelError(str(exc)) from exc
+    _shared_journal(getattr(context, "settings", None), "live_unlocked",
+                    id=out["unlock_id"], mode="live", broker="ccxt",
+                    note="live trading unlocked",
+                    store=out["store"], phrase=out["phrase"],
+                    deprecated_phrase=out["deprecated_phrase"])
+    return out
+
+
+def live_status(context: Any) -> dict[str, Any]:
+    """The one live-state status verb: unlock, mode, gates, errors."""
+    from ..finance.live_unlock import LiveUnlockStore
+    out = LiveUnlockStore(getattr(context, "settings", None),
+                          context.db).status()
+    out["ok"] = True
+    out["daily_loss_pct"] = round(
+        _daily_live_loss_pct(context.db, getattr(context, "settings", None)), 4)
+    out["consecutive_errors"] = _error_count(context.db)
+    out["error_budget"] = _ERROR_BUDGET
+    return out
+
+
+class CCXTDeskConnector:
+    """A CCXT exchange client dressed as a desk connector (Focus 2).
+
+    The desk's risk policy speaks the Exness connector protocol
+    (``get_snapshot`` / ``get_account_details`` / ``get_candles`` /
+    ``get_instrument_condition``). This adapter answers that protocol
+    from a CCXT client handle so ``live_order`` is evaluated by the
+    SAME ``TradingDesk._check_risk`` the Exness desk uses — HALT,
+    loss streak, instrument, side, SL required + geometry, min RR,
+    position count, daily/weekly loss kills — instead of bypassing it.
+
+    It is a risk gate, never an execution rung: ``open_position`` /
+    ``close_position`` refuse outright; orders go through the CCXT
+    client itself, after the gate passes. Any account fact the
+    exchange does not expose (equity, open positions, contract
+    specs for doctrine sizing) is a loud refusal, never a silent
+    skip: a snapshot that cannot be verified is not a free pass.
+    """
+
+    def __init__(self, client: Any, exchange: str, symbol: str) -> None:
+        self.client = client
+        self.exchange = (exchange or "").strip().lower()
+        self.symbol = symbol
+        self._ex = getattr(client, "_ex", None)
+
+    def account_id(self) -> str:
+        return f"ccxt:{self.exchange}"
+
+    def _quote(self) -> str:
+        return ((self.symbol or "").rsplit("/", 1)[-1]
+                if "/" in (self.symbol or "") else "").strip().upper()
+
+    def _balance_total(self) -> dict[str, float]:
+        from ..finance.trading_desk import DeskError
+        if self._ex is None:
+            raise DeskError(
+                "cannot verify account state for the risk policy: "
+                "the exchange client exposes no balance handle — "
+                "refusing the live order")
+        try:
+            balance = self._ex.fetch_balance() or {}
+        except Exception as exc:  # noqa: BLE001
+            raise DeskError(
+                "cannot verify account state for the risk policy: "
+                f"fetch_balance failed ({exc}) — refusing") from exc
+        total = balance.get("total") or {}
+        out: dict[str, float] = {}
+        for key, val in total.items():
+            try:
+                out[str(key).upper()] = float(val)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _equity(self) -> float:
+        from ..finance.trading_desk import DeskError
+        total = self._balance_total()
+        quote = self._quote()
+        for ccy in (quote, "USDT", "USD"):
+            val = total.get(ccy, 0.0)
+            if val > 0:
+                return val
+        positives = [v for v in total.values() if v > 0]
+        if len(positives) == 1:
+            return positives[0]
+        raise DeskError(
+            "cannot read equity for the risk policy: the exchange "
+            "balance carries no usable quote-currency total — refusing")
+
+    def get_snapshot(self) -> dict[str, Any]:
+        """Account state + open positions, or a loud refusal."""
+        from ..finance.trading_desk import DeskError
+        equity = self._equity()
+        positions: list[dict[str, Any]] = []
+        if self._ex is None:
+            raise DeskError(
+                "cannot verify open positions for the risk policy — "
+                "refusing the live order")
+        fetched = False
+        if hasattr(self._ex, "fetch_positions"):
+            try:
+                raw = self._ex.fetch_positions([self.symbol]) or []
+                fetched = True
+            except Exception:  # noqa: BLE001 - fall through to orders
+                raw = []
+            for pos in raw:
+                if not isinstance(pos, dict):
+                    continue
+                try:
+                    profit = float(pos.get("unrealizedPnl")
+                                   or pos.get("unrealizedPNL") or 0)
+                except (TypeError, ValueError):
+                    profit = 0.0
+                positions.append({"id": str(pos.get("id") or pos.get("symbol")
+                                            or self.symbol),
+                                  "symbol": str(pos.get("symbol") or self.symbol),
+                                  "profit": profit})
+        if not fetched and hasattr(self._ex, "fetch_open_orders"):
+            try:
+                raw = self._ex.fetch_open_orders(self.symbol) or []
+                fetched = True
+            except Exception as exc:  # noqa: BLE001
+                raise DeskError(
+                    "cannot verify open positions for the risk policy: "
+                    f"fetch_open_orders failed ({exc}) — refusing") from exc
+            for order in raw:
+                if not isinstance(order, dict):
+                    continue
+                positions.append({"id": str(order.get("id") or ""),
+                                  "symbol": str(order.get("symbol")
+                                                or self.symbol),
+                                  "profit": 0.0})
+        if not fetched:
+            raise DeskError(
+                "cannot verify open positions for the risk policy: "
+                "the exchange exposes neither fetch_positions nor "
+                "fetch_open_orders — refusing the live order")
+        return {"account_state": {"balance": equity, "equity": equity,
+                                  "currency": self._quote() or "USD"},
+                "positions": positions, "orders": []}
+
+    def get_account_details(self) -> dict[str, Any]:
+        """CCXT is never the demo rung (demo is the Exness desk)."""
+        return {"settings": {"trade_mode": "real"}}
+
+    def get_candles(self, instrument: str, timeframe: str = "H1",
+                    count: int = 200) -> list[dict[str, Any]]:
+        from ..finance.trading_desk import DeskError
+        if self._ex is None or not hasattr(self._ex, "fetch_ohlcv"):
+            raise DeskError(
+                f"no candles for {instrument} — the exchange client "
+                "exposes no OHLCV; pass entry= explicitly")
+        tf = {"H1": "1h", "H4": "4h", "D1": "1d", "M15": "15m",
+              "M30": "30m", "M5": "5m"}.get(timeframe, timeframe)
+        try:
+            rows = self._ex.fetch_ohlcv(instrument, tf, limit=count) or []
+        except Exception as exc:  # noqa: BLE001
+            raise DeskError(f"no candles for {instrument} ({exc})") from exc
+        return [{"close": float(r[4])} for r in rows
+                if isinstance(r, (list, tuple)) and len(r) > 4]
+
+    def get_instrument_condition(self, instrument: str) -> dict[str, Any]:
+        """Contract terms from the exchange's market info.
+
+        Spot markets are definitional: 1 unit of base, priced in the
+        quote currency, so the contract size is 1.0. Anything else
+        without a ``contractSize`` is a loud refusal — doctrine sizing
+        never invents a contract value.
+        """
+        from ..finance.trading_desk import DeskError
+        if self._ex is None:
+            raise DeskError(
+                f"no contract conditions for {instrument} — the exchange "
+                "client exposes no market info")
+        markets = None
+        if hasattr(self._ex, "fetch_markets"):
+            try:
+                markets = self._ex.fetch_markets() or []
+            except Exception as exc:  # noqa: BLE001
+                raise DeskError(
+                    "no contract conditions for "
+                    f"{instrument} ({exc})") from exc
+        elif isinstance(getattr(self._ex, "markets", None), dict):
+            markets = [{"symbol": k, **(v or {})}
+                       for k, v in self._ex.markets.items()]
+        market = None
+        for m in markets or []:
+            if isinstance(m, dict) and str(m.get("symbol") or "") == instrument:
+                market = m
+                break
+        if market is None:
+            raise DeskError(
+                f"no contract conditions for {instrument} — the exchange "
+                "lists no market for it")
+        quote = str(market.get("quote") or self._quote() or "").upper()
+        contract_size = market.get("contractSize")
+        try:
+            size = float(contract_size) if contract_size else 0
+        except (TypeError, ValueError):
+            size = 0
+        if size <= 0 and market.get("spot"):
+            size = 1.0
+        if size <= 0:
+            raise DeskError(
+                f"cannot derive contract value for {instrument} "
+                "(no contractSize and not a spot market) — pass an "
+                "explicit size instead of risk_pct sizing")
+        limits = market.get("limits") or {}
+        amount = limits.get("amount") or {}
+        precision = market.get("precision") or {}
+        step = 0.01
+        try:
+            amt_prec = precision.get("amount")
+            if amt_prec is not None:
+                step = 10.0 ** (-int(amt_prec))
+        except (TypeError, ValueError):
+            pass
+        return {"contract_size": size, "quote_currency": quote,
+                "volume_min": float(amount.get("min") or 0.01),
+                "volume_max": float(amount.get("max") or 100.0),
+                "volume_step": step}
+
+    def open_position(self, *args: Any, **kwargs: Any) -> Any:
+        from ..finance.trading_desk import DeskError
+        raise DeskError(
+            "CCXT adapter is a risk gate, not an execution rung — "
+            "orders go through the CCXT client after the gate passes")
+
+    def close_position(self, *args: Any, **kwargs: Any) -> Any:
+        from ..finance.trading_desk import DeskError
+        raise DeskError(
+            "CCXT adapter is a risk gate, not an execution rung — "
+            "closes go through the CCXT client")
+
+
+def _ccxt_desk(context: Any, client: Any, exchange: str,
+               symbol: str) -> Any:
+    """The desk that evaluates a CCXT live order (Focus 2).
+
+    Same policy, same state file, same journal as the Exness desk —
+    only the connector is the CCXT adapter. Requires an explicit
+    finance home on settings: without one there is no desk journal,
+    state or HALT file to consult, and the order is refused loudly
+    rather than evaluated against a default home.
+    """
+    from ..finance.trading_desk import TradingDesk
+    settings = getattr(context, "settings", None)
+    if settings is None or getattr(settings, "home_path", None) is None:
         raise bridge.SentinelError(
-            "refusing to unlock: pass --confirm \"I understand\"")
-    ttl = float(getattr(settings, "unlock_ttl_hours", 24.0)) * 3600
-    now = _ts()
-    uid = new_id("unlock")
-    unlocks = _rows(context.db, "live_unlocks")
-    if unlocks is not None:
-        unlocks.put({"id": uid, "granted_at": now, "expires_at": now + ttl,
-                     "note": "operator confirmed understanding"})
-    else:
-        context.db.execute(
-            "INSERT INTO live_unlocks (id, granted_at, expires_at, note)"
-            " VALUES (?,?,?,?)", (uid, now, now + ttl,
-                                   "operator confirmed understanding"))
-    _journal(context.db, "live", "", "unlock", 0, 0, uid,
-             "live trading unlocked for 24h")
-    return {"ok": True, "unlock_id": uid,
-            "expires_at": now + ttl,
-            "expires_in_hours": round(ttl / 3600, 1)}
+            "live_order needs settings.home_path: the desk risk policy "
+            "reads its journal, state and HALT file from the finance "
+            "home, and no home is configured on this context")
+    adapter = CCXTDeskConnector(client, exchange, symbol)
+    return TradingDesk(adapter, mode="live", settings=settings,
+                       db=getattr(context, "db", None))
 
 
 def live_order(context: Any, symbol: str, side: str, size: float,
-               exchange: str = "binance") -> dict[str, Any]:
-    """Place ONE live market order. Every gate must pass first."""
+               exchange: str = "binance", *,
+               stop_loss: float | None = None,
+               take_profit: float | None = None,
+               entry: float | None = None,
+               risk_pct: float | None = None) -> dict[str, Any]:
+    """Place ONE live market order. Every gate must pass first.
+
+    Gates, in order: the CCXT live gates (``_check_live_gates`` —
+    live_enabled, unified unlock, daily loss, error budget), then
+    the desk's risk policy (``TradingDesk._check_risk`` via the CCXT
+    adapter — HALT, loss streak, instrument, side, stop-loss
+    required + geometry, min reward:risk, position count, daily and
+    weekly loss kills). A desk refusal is journaled with its reason
+    and raised; it is a gate doing its job, not an engine error, so
+    it does not bump the error budget.
+
+    Sizing, two designs (exactly one per order): explicit ``size``
+    in base units (as before), or ``risk_pct`` for doctrine sizing
+    (``size_position`` from the exchange's real contract specs +
+    equity + entry/SL). A stop-loss is required either way — the
+    policy refuses naked market orders, loudly.
+    """
+    from ..finance.trading_desk import DeskError, size_position
     _check_live_gates(context)
     side = (side or "").strip().lower()
     if side not in ("buy", "sell"):
         raise bridge.SentinelError("side must be 'buy' or 'sell'")
-    size = float(size)
-    if size <= 0:
-        raise bridge.SentinelError("size must be positive")
+    if risk_pct is not None and size:
+        raise bridge.SentinelError(
+            "pass exactly one of size= (explicit units) or risk_pct= "
+            "(doctrine sizing), not both")
+    if risk_pct is not None:
+        try:
+            risk_pct = float(risk_pct)
+        except (TypeError, ValueError):
+            raise bridge.SentinelError("risk_pct must be a number") from None
+        if not 0 < risk_pct <= 100:
+            raise bridge.SentinelError(
+                f"risk_pct must be in (0, 100], got {risk_pct}")
+        if stop_loss is None:
+            raise bridge.SentinelError(
+                "risk_pct sizing needs stop_loss= — the policy "
+                "refuses naked market orders")
+        size = 0.0
+    else:
+        size = float(size)
+        if size <= 0:
+            raise bridge.SentinelError("size must be positive")
+    settings = getattr(context, "settings", None)
+    account_id = f"ccxt:{(exchange or '').strip().lower()}"
     api_key, secret = _exchange_keys(context, exchange)
     try:
         client = _EXCHANGE_CLIENT_FACTORY(symbol, exchange, api_key, secret)
         price = 0.0
-        try:  # mark price for the journal; best effort
-            ticker = client._ex.fetch_ticker(symbol) \
-                if getattr(client, "_ex", None) else None
-            price = float((ticker or {}).get("last", 0) or 0)
-        except Exception:  # noqa: BLE001
-            pass
+        if entry is not None:
+            price = float(entry)
+        else:
+            try:  # mark price for the journal; best effort
+                ticker = client._ex.fetch_ticker(symbol) \
+                    if getattr(client, "_ex", None) else None
+                price = float((ticker or {}).get("last", 0) or 0)
+            except Exception:  # noqa: BLE001
+                pass
+        if not price or price <= 0:
+            raise bridge.SentinelError(
+                "no usable entry price for the risk policy — pass "
+                "entry= explicitly")
+        entry = price
+        desk = _ccxt_desk(context, client, exchange, symbol)
+        # Doctrine sizing (risk_pct design): volume from the real
+        # contract specs + equity + entry/SL. A contract value the
+        # exchange does not expose refuses loudly — sizing never
+        # invents one.
+        risk_sized: dict[str, Any] | None = None
+        if risk_pct is not None:
+            cond = desk.contract_specs(symbol)
+            contract_value = desk._contract_value(symbol)
+            equity = desk.equity()
+            risk_sized = size_position(
+                equity=equity, entry=entry, stop_loss=float(stop_loss),
+                risk_pct=float(risk_pct), contract_value=contract_value,
+                volume_min=float(cond.get("volume_min") or 0.01),
+                volume_max=float(cond.get("volume_max") or 100.0),
+                volume_step=float(cond.get("volume_step") or 0.01))
+            size = float(risk_sized["volume"])
+        # The desk's risk policy — the same evaluation the Exness
+        # desk runs. HALT, streak, instrument, side, SL + geometry,
+        # min RR, position count, daily/weekly loss kills.
+        try:
+            desk._check_risk(symbol, side, float(size),
+                             (float(stop_loss) if stop_loss is not None
+                              else None),
+                             (float(take_profit) if take_profit is not None
+                              else None),
+                             entry)
+        except DeskError as exc:
+            _shared_journal(settings, "live_order_refused",
+                            id=new_id("tj"), mode="live", broker="ccxt",
+                            exchange=exchange, account_id=account_id,
+                            instrument=symbol, side=side,
+                            volume=float(size), entry=entry,
+                            stop_loss=stop_loss, take_profit=take_profit,
+                            reason=str(exc))
+            raise _DeskRefusal(str(exc)) from exc
         units = size if side == "buy" else -size
         # Journal the submission BEFORE the exchange call (the desk's
         # live_open_attempt pattern): if market() raises after the
         # exchange accepted the order, the attempt row is the honest
         # record that money may have moved — previously a failed call
         # left no journal trace at all, and a retry could re-submit
-        # with nothing to reconcile against.
-        _journal(context.db, "live", symbol, side, abs(units), price, "",
-                 "manual live order — submitted (outcome pending)",
-                 {"exchange": exchange, "attempt": True})
+        # with nothing to reconcile against. Now in the SHARED
+        # journal, same family as the desk's attempt records.
+        _shared_journal(settings, "live_order_attempt",
+                        id=new_id("tj"), mode="live", broker="ccxt",
+                        exchange=exchange, account_id=account_id,
+                        instrument=symbol, side=side, volume=abs(units),
+                        entry=price, stop_loss=stop_loss,
+                        take_profit=take_profit,
+                        reason="manual live order — submitted "
+                               "(outcome pending)", attempt=True)
         fill = client.market(units, price, tag="devon:manual")
         order_id = str(fill.get("ccxt_id") or fill.get("order_id")
                        or new_id("ord"))
         _reset_errors(context.db)
-        meta: dict[str, Any] = {"exchange": exchange,
-                                "fill": str(fill)[:500]}
+        meta: dict[str, Any] = {"fill": str(fill)[:500]}
         equity_after = _equity_after_fill(client, fill, symbol)
         if equity_after > 0:
             meta["equity_after"] = equity_after
-        jid = _journal(context.db, "live", symbol, side, abs(units), price,
-                       order_id, "manual live order", meta)
+        rec = _shared_journal(settings, "live_order",
+                              id=new_id("tj"), mode="live", broker="ccxt",
+                              exchange=exchange, account_id=account_id,
+                              instrument=symbol, side=side,
+                              volume=abs(units), entry=price,
+                              stop_loss=stop_loss, take_profit=take_profit,
+                              order_id=order_id,
+                              reason="manual live order", **meta)
+        jid = (rec or {}).get("id", "") if rec else ""
         _log.warning("LIVE order placed: %s %s %s (%s)", side, units,
                      symbol, order_id)
-        return {"ok": True, "order_id": order_id, "journal_id": jid,
-                "symbol": symbol, "side": side, "size": abs(units),
-                "exchange": exchange}
+        out: dict[str, Any] = {"ok": True, "order_id": order_id,
+                               "journal_id": jid, "symbol": symbol,
+                               "side": side, "size": abs(units),
+                               "exchange": exchange,
+                               "stop_loss": stop_loss,
+                               "take_profit": take_profit,
+                               "entry": entry,
+                               "risk_sized": risk_sized}
+        if equity_after > 0:
+            out["equity_after"] = equity_after
+        return out
+    except _DeskRefusal as exc:
+        raise bridge.SentinelError(
+            f"desk risk policy refused the live order: {exc}") from exc
     except LiveTradingDisabled:
         raise
     except Exception as exc:  # noqa: BLE001 - engine/exchange failure
@@ -581,7 +1025,11 @@ def _exness_desk(context: Any, mode: str = "paper") -> Any:
     from ..finance.trading_desk import TradingDesk
     vault = _desk_vault(context)
     connector = ExnessConnector(vault=vault)
-    return TradingDesk(connector, mode=mode)
+    # The desk consults the ONE unified live state (Focus 2): the db
+    # lets it see grants made through the CCXT path and vice versa.
+    return TradingDesk(connector, mode=mode,
+                       settings=getattr(context, "settings", None),
+                       db=getattr(context, "db", None))
 
 
 def _fmt_desk_error(exc: Exception) -> dict[str, Any]:
@@ -768,6 +1216,8 @@ def exness_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
         if action == "exness_unlock":
             return {**acct, "ok": True, **desk.unlock_live(
                 str(kw.get("confirm") or ""))}
+        if action == "exness_live_status":
+            return {"ok": True, **desk.live_status()}
         if action == "exness_risk":
             return {**acct, "ok": True, "mode": mode,
                     "policy": desk.policy.to_dict(),
@@ -796,7 +1246,8 @@ def _system_engine(context: Any, mode: str) -> Any:
     vault = _desk_vault(context)
     connector = ExnessConnector(vault=vault)
     desk = build_system_desk(connector, "live" if mode == "demo"
-                             else "paper", settings=settings)
+                             else "paper", settings=settings,
+                             db=getattr(context, "db", None))
     return ExecutionEngine(desk, settings=settings)
 
 
@@ -946,14 +1397,29 @@ def register(registry: Any) -> None:
             "durable cadence (tick every 15m, audit every 6h by "
             "default — settings.trading.pipeline_*); "
             "analyze/backtest/signal/compare/strategies are research tools; "
-            "paper_* run simulated sessions; live_order is inert unless "
-            "every live gate passes (settings + 24h unlock + loss limit); "
+            "paper_* run simulated sessions; live_unlock grants the ONE "
+            "unified live state (phrase 'I understand the risks'; the "
+            "old 'I understand' is accepted during the transition and "
+            "recorded deprecated; a grant here authorises the Exness "
+            "desk too and vice versa); live_status reports that state "
+            "(live, expiry, phrase, chat mode, gates); live_order is "
+            "inert unless every live gate passes (settings + unified "
+            "unlock + loss limit + error budget) AND the desk's risk "
+            "policy passes (HALT, loss streak, instrument, side, "
+            "stop-loss required + geometry, min RR, position count, "
+            "daily/weekly loss kills) with doctrine sizing when "
+            "risk_pct= is given; live_audit folds the shared journal "
+            "so one audit sees both brokers' live orders; "
             "kill revokes live immediately. "
-            "exness_* are the Exness desk (paper-first, risk-managed): "
+            "exness_* are ALIASES of the finance_trade surface (the "
+            "canonical Exness desk: paper-first, risk-managed): "
             "exness_snapshot, exness_positions, exness_size (real-contract "
             "position sizing), exness_open, exness_close, exness_mark "
             "(paper SL/TP), exness_stats, exness_journal, exness_unlock, "
-            "exness_risk. mode=paper|live (exness_*, default paper); "
+            "exness_live_status, exness_risk — they delegate to the same "
+            "desk; prefer finance_trade for Exness work and this tool "
+            "for research, shadow passes, paper sessions and CCXT live "
+            "orders. mode=paper|live (exness_*, default paper); "
             "paper|demo|mt5 (execute|positions|manage, default paper); "
             "live orders need confirmed=true or a human checkpoint. "
             "feed_status/force_include/retry/release_override are the "
@@ -966,10 +1432,11 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — read|scan|setups|forecast|judge|judgments|audit|execute|positions|manage|pipeline|pipeline_status|pipeline_start|pipeline_stop|pipeline_tick|pipeline_audit|analyze|backtest|signal|compare|strategies|"
                       "paper_start|paper_status|paper_stop|doctor|"
-                      "live_unlock|live_order|kill|"
+                      "live_unlock|live_status|live_order|live_audit|kill|"
                       "exness_snapshot|exness_positions|exness_size|"
                       "exness_open|exness_close|exness_mark|exness_stats|"
-                      "exness_journal|exness_unlock|exness_risk|"
+                      "exness_journal|exness_unlock|exness_live_status|"
+                      "exness_risk|"
                       "feed_status|force_include|retry|release_override",
             "symbol": "str — e.g. BTC/USDT, XAUUSD",
             "symbols": "str — comma-separated, for compare",
@@ -980,17 +1447,17 @@ def register(registry: Any) -> None:
             "capital": "float — paper starting capital",
             "session_id": "str — paper session",
             "side": "str — buy|sell (live_order, exness_open)",
-            "size": "float — order size in units (live_order)",
+            "size": "float — order size in units (live_order; omit with risk_pct)",
             "exchange": "str — exchange id (live_order)",
-            "confirm": "str — 'I understand' (live_unlock)",
+            "confirm": "str — 'I understand the risks' (live_unlock; legacy 'I understand' still accepted, deprecated)",
             "reason": "str — why (pipeline_start|pipeline_stop)",
             "mode": "str — paper|live (exness_*, default paper)",
             "instrument": "str — e.g. XAUUSD (exness_*)",
             "volume": "float — lots (exness_open)",
-            "entry": "float — entry price (exness_size, exness_open)",
-            "stop_loss": "float — required by the risk policy (exness_open)",
-            "take_profit": "float — optional (exness_open)",
-            "risk_pct": "float — % of equity to risk (exness_size)",
+            "entry": "float — entry price (live_order, exness_size, exness_open)",
+            "stop_loss": "float — required by the risk policy (live_order, exness_open)",
+            "take_profit": "float — optional (live_order, exness_open)",
+            "risk_pct": "float — % of equity to risk (live_order doctrine sizing, exness_size)",
             "position_id": "str — (exness_close)",
             "price": "float — mark price (exness_mark)",
             "exit_price": "float — paper close price (exness_close)",
@@ -1007,6 +1474,7 @@ def register(registry: Any) -> None:
         # pipeline_status (a read) and pipeline_stop (safety).
         if action not in ("doctor", "kill", "pipeline_status",
                           "pipeline_stop", "feed_status",
+                          "live_status", "live_audit",
                           "force_include", "feed_force_include",
                           "retry", "feed_retry",
                           "release_override",
@@ -1122,11 +1590,36 @@ def register(registry: Any) -> None:
             return bridge.doctor().to_dict()
         if action == "live_unlock":
             return live_unlock(context, str(kwargs.get("confirm") or ""))
+        if action == "live_status":
+            return live_status(context)
+        if action == "live_audit":
+            from ..finance.live_unlock import fold_live_orders
+            limit = kwargs.get("limit")
+            try:
+                limit = int(limit) if limit is not None else None
+            except (TypeError, ValueError):
+                limit = None
+            return {"ok": True,
+                    "entries": fold_live_orders(
+                        getattr(context, "settings", None),
+                        getattr(context, "db", None), limit=limit)}
         if action == "live_order":
+            def _f(name: str) -> float | None:
+                v = kwargs.get(name)
+                if v is None or v == "":
+                    return None
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    raise bridge.SentinelError(f"{name} must be a number")
             return live_order(context, symbol,
                               str(kwargs.get("side") or ""),
                               float(kwargs.get("size") or 0),
-                              str(kwargs.get("exchange") or "binance"))
+                              str(kwargs.get("exchange") or "binance"),
+                              stop_loss=_f("stop_loss"),
+                              take_profit=_f("take_profit"),
+                              entry=_f("entry"),
+                              risk_pct=_f("risk_pct"))
         if action == "kill":
             return kill_switch(
                 context, str(kwargs.get("reason") or "operator kill"))

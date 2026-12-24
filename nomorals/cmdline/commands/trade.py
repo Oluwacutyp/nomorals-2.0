@@ -252,14 +252,34 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
             if laction == "unlock":
                 out = trading_tool.live_unlock(context,
                                                confirm=args.confirm)
+                note = (" (legacy phrase — next time use "
+                        "\"I understand the risks\")"
+                        if out.get("deprecated_phrase") else "")
                 _emit(args, out,
                       f"live unlocked for {out['expires_in_hours']}h "
-                      f"(id {out['unlock_id']})")
+                      f"(id {out['unlock_id']}){note}")
+                return 0
+            if laction == "status":
+                out = trading_tool.live_status(context)
+                _emit(args, out,
+                      f"live: {'ON' if out.get('live') else 'OFF'}"
+                      + (f" expires in {out.get('expires_in_hours')}h "
+                         f"(store: {out.get('store')})"
+                         if out.get("live") else "")
+                      + f" · chat mode: {out.get('chat_mode')} · "
+                        f"live_enabled: {out.get('live_enabled')} · "
+                        f"daily loss: {out.get('daily_loss_pct', 0):.2%} · "
+                        f"errors: {out.get('consecutive_errors', 0)}"
+                        f"/{out.get('error_budget', 3)}")
                 return 0
             if laction == "order":
-                out = trading_tool.live_order(context, args.symbol,
-                                              args.side, args.size,
-                                              exchange=args.exchange)
+                out = trading_tool.live_order(
+                    context, args.symbol, args.side, args.size,
+                    exchange=args.exchange,
+                    stop_loss=getattr(args, "stop_loss", None),
+                    take_profit=getattr(args, "take_profit", None),
+                    entry=getattr(args, "entry", None),
+                    risk_pct=getattr(args, "risk_pct", None))
                 _emit(args, out,
                       f"LIVE {out['side']} {out['size']} {out['symbol']} "
                       f"order={out['order_id']}")
@@ -406,6 +426,13 @@ def _render_exness(action: str, out: dict[str, Any]) -> str:
     if action == "unlock":
         return (f"live unlocked: {out.get('note', '')}"
                 f"{_acct_marker(out)}")
+    if action == "live_status":
+        return (f"live: {'ON' if out.get('live') else 'OFF'}"
+                + (f" expires in {out.get('expires_in_hours')}h "
+                   f"(store: {out.get('store')})" if out.get("live") else "")
+                + f" · chat mode: {out.get('chat_mode')} · desk mode: "
+                  f"{out.get('desk_mode')} · account: "
+                  f"{out.get('account_kind')}")
     if action == "risk":
         pol = out.get("policy") or {}
         return ("risk policy: "

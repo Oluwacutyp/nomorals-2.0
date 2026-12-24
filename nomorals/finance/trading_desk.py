@@ -36,6 +36,7 @@ from ..core.logging_setup import get_logger
 from ..ta.analyst import executor_check
 from .budgets import finance_paths
 from .limits import effective_limit, truncate_detail
+from .live_unlock import LIVE_PHRASE, LiveUnlockStore, validate_phrase
 from .trading_journal import _append_record
 
 _log = get_logger("nomorals.finance.trading")
@@ -256,6 +257,8 @@ class TradingDesk:
         state_path: str | Path | None = None,
         now: Any = None,
         settings: Any = None,
+        db: Any = None,
+        unlock_store: LiveUnlockStore | None = None,
     ) -> None:
         if mode not in ("paper", "live"):
             raise DeskError(f"mode must be paper|live, got {mode!r}")
@@ -269,6 +272,9 @@ class TradingDesk:
                            else _desk_state_path(settings))
         self._now = now or time.time
         self._paper_positions: dict[str, PaperPosition] = {}
+        self.settings = settings
+        self.db = db
+        self._unlock_store = unlock_store
         self._load_state()
 
     # ── persistence ──────────────────────────────────────────────
@@ -307,11 +313,66 @@ class TradingDesk:
         # in-process + cross-process lock, torn tail isolated,
         # fdatasynced. The old buffered text append interleaved
         # across processes and merged into crash-partial lines.
+        #
+        # Every record carries the shared-journal family fields
+        # (Focus 2): ``broker`` (this desk is the Exness rung) and
+        # ``account_id`` when the connector can say — the CCXT path
+        # writes the same shape with broker="ccxt", so one audit
+        # fold reads both.
         rec = {"ts": self._now(), "event": event, "mode": self.mode,
+               "broker": "exness",
                **({"account_id": self._account_id}
                   if self._account_id else {}),
                **fields}
         _append_record(self.journal_path, rec)
+
+    # ── unified live state (Focus 2) ─────────────────────────────
+
+    def unlock_store(self) -> LiveUnlockStore:
+        """The single live-unlock store this desk consults.
+
+        An explicitly injected store wins; otherwise the desk builds
+        one from its db (``live_unlocks`` table) or, with no db, the
+        JSON file in the finance home — the same store the CCXT path
+        uses, so unlocking through either path unlocks the other.
+        """
+        if self._unlock_store is None:
+            self._unlock_store = LiveUnlockStore(
+                getattr(self, "settings", None), self.db)
+        return self._unlock_store
+
+    def _store_is_live(self) -> bool:
+        """True when the unified store holds a live grant (never raises)."""
+        try:
+            return self.unlock_store().is_live()
+        except Exception:  # noqa: BLE001 - a store read failure is not live
+            return False
+
+    def live_status(self) -> dict[str, Any]:
+        """The one live-state status verb for this desk."""
+        try:
+            out = self.unlock_store().status()
+        except Exception as exc:  # noqa: BLE001
+            out = {"live": False, "store": "error", "error": str(exc)}
+        out["desk_mode"] = self.mode
+        out["policy_live_unlocked"] = bool(self.policy.live_unlocked)
+        try:
+            out["account_kind"] = ("demo" if self._is_demo_account()
+                                   else "not-demo")
+        except Exception:  # noqa: BLE001
+            out["account_kind"] = "unknown"
+        account_id = self._account_id
+        if account_id:
+            out["account_id"] = account_id
+        return out
+
+    def revoke_live(self, reason: str = "") -> dict[str, Any]:
+        """Revoke the unified live unlock + the desk flag. Live goes inert."""
+        out = self.unlock_store().revoke(reason or "operator revoke")
+        self.policy.live_unlocked = False
+        self._save_state()
+        self._journal("live_revoked", reason=reason or "operator revoke")
+        return out
 
     def journal(self, *, limit: int | None = 50) -> list[dict[str, Any]]:
         """Last N journal records, newest first.
@@ -858,26 +919,59 @@ class TradingDesk:
     def unlock_live(self, confirm: str = "") -> dict[str, Any]:
         """Enable live money on a NON-demo account. Explicit by design.
 
-        The phrase is checked first, even for demo accounts; a verified
-        demo account (structured ``trade_mode == "demo"`` check) then
-        needs no unlock, while any other account gets
-        ``live_unlocked`` persisted. Every order still needs its own
-        explicit confirmation at call time."""
-        if (confirm or "").strip().lower() not in (
-                "i understand the risks", "i understand"):
-            raise DeskError(
-                'refusing: pass confirm="I understand the risks"')
+        The phrase is validated against the ONE unified live state
+        (Focus 2): the canonical phrase is ``"I understand the
+        risks"``; the old CCXT phrase ``"I understand"`` is still
+        accepted during the transition and recorded as deprecated.
+        The grant lands in the shared store, so a CCXT ``live_unlock``
+        and this call authorise each other — unlocking one unlocks
+        the other. The desk's ``policy.live_unlocked`` flag is kept
+        as a backward-compatible mirror of the same grant.
+        """
+        try:
+            validate_phrase(confirm)
+        except ValueError as exc:
+            raise DeskError(str(exc)) from exc
         if self._is_demo_account():
             return {"ok": True, "mode": "demo",
                     "note": "demo account — confirmation gates still apply, "
                             "no unlock needed"}
+        try:
+            grant = self.unlock_store().grant(confirm, by="desk")
+        except ValueError as exc:
+            if "no live-unlock store available" not in str(exc):
+                raise DeskError(str(exc)) from exc
+            # No unified store resolvable (bare desk: no DB and no
+            # finance home to hold the unlock file) — persist the grant
+            # on the desk itself, as before the unification. Every real
+            # path has a DB or a finance home, so this only ever fires
+            # for bare/test desks; the desk flag still gates live_open.
+            self.policy.live_unlocked = True
+            self._save_state()
+            self._journal("live_unlocked",
+                          note="operator confirmed risks", store="desk")
+            _log.warning("trading desk live unlocked (non-demo account)")
+            return {"ok": True, "mode": "live",
+                    "note": "live unlocked — every order still needs "
+                            "explicit confirmation at call time",
+                    "store": "desk",
+                    "deprecated_phrase": (
+                        confirm.strip().lower() != LIVE_PHRASE.lower())}
         self.policy.live_unlocked = True
         self._save_state()
-        self._journal("live_unlocked", note="operator confirmed risks")
+        self._journal("live_unlocked", note="operator confirmed risks",
+                      store=grant["store"],
+                      phrase=grant["phrase"],
+                      deprecated_phrase=grant["deprecated_phrase"])
         _log.warning("trading desk live unlocked (non-demo account)")
         return {"ok": True, "mode": "live",
                 "note": "live unlocked — every order still needs explicit "
-                        "confirmation at call time"}
+                        "confirmation at call time",
+                "unlock_id": grant["unlock_id"],
+                "expires_at": grant["expires_at"],
+                "expires_in_hours": grant["expires_in_hours"],
+                "store": grant["store"],
+                "deprecated_phrase": grant["deprecated_phrase"]}
 
     def live_open(self, instrument: str, side: str, volume: float, *,
                   stop_loss: float | None = None,
@@ -896,7 +990,11 @@ class TradingDesk:
                 "desk is in paper mode — switch to mode='live' to trade "
                 "real money")
         self._idea_gate(idea)
-        if not self.policy.live_unlocked and not self._is_demo_account():
+        # One live state (Focus 2): the desk flag mirrors the shared
+        # store, and a grant made through the CCXT path authorises
+        # this desk too. Demo accounts keep their exemption.
+        if (not self.policy.live_unlocked and not self._store_is_live()
+                and not self._is_demo_account()):
             raise DeskError(
                 "live trading is locked — run unlock_live("
                 '"I understand the risks") first (demo accounts exempt)')

@@ -260,14 +260,14 @@ def system_policy() -> RiskPolicy:
 
 
 def build_system_desk(connector: Any, mode: str, *,
-                      settings: Any = None) -> Any:
+                      settings: Any = None, db: Any = None) -> Any:
     """A TradingDesk shaped for the trading system (see module doc)."""
     from ..finance.trading_desk import TradingDesk
 
     _ledger, budgets_path = finance_paths(settings)
     state = Path(budgets_path).parent / "trading_desk_system.json"
     return TradingDesk(connector, policy=system_policy(), mode=mode,
-                       state_path=state)
+                       state_path=state, db=db)
 
 
 # ── small helpers ────────────────────────────────────────────────────

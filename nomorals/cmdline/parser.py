@@ -8469,13 +8469,24 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_live_sub = t_live.add_subparsers(dest="live_action", required=True)
     t_lunlock = t_live_sub.add_parser("unlock", help="unlock live for 24h")
     t_lunlock.add_argument("--confirm", default="",
-                           help='must be exactly "I understand"')
+                           help='must be exactly "I understand the risks" '
+                                '(legacy "I understand" still accepted)')
     t_lunlock.add_argument("--json", action="store_true", help="Output as JSON")
+    t_lstatus = t_live_sub.add_parser("status", help="one live state: unlock, mode, gates")
+    t_lstatus.add_argument("--json", action="store_true", help="Output as JSON")
     t_lorder = t_live_sub.add_parser("order", help="place ONE live market order")
     t_lorder.add_argument("symbol", help="e.g. BTC/USDT")
     t_lorder.add_argument("--side", required=True, help="buy|sell")
-    t_lorder.add_argument("--size", type=float, required=True,
-                          help="size in base units")
+    t_lorder.add_argument("--size", type=float, default=0.0,
+                          help="size in base units (omit with --risk-pct)")
+    t_lorder.add_argument("--stop-loss", type=float, default=None,
+                          help="stop-loss price (required by the risk policy)")
+    t_lorder.add_argument("--take-profit", type=float, default=None,
+                          help="take-profit price (optional)")
+    t_lorder.add_argument("--entry", type=float, default=None,
+                          help="entry price (default: latest ticker)")
+    t_lorder.add_argument("--risk-pct", type=float, default=None,
+                          help="doctrine sizing: % of equity to risk (instead of --size)")
     t_lorder.add_argument("--exchange", default="binance")
     t_lorder.add_argument("--json", action="store_true", help="Output as JSON")
     t_kill = trade_sub.add_parser("kill", help="kill switch: cancel live, revoke unlocks")
@@ -8527,6 +8538,9 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_ex.add_argument("--json", action="store_true", help="Output as JSON")
     t_ex = t_exness_sub.add_parser("unlock", help="unlock live on a non-demo account")
     t_ex.add_argument("--confirm", default="", help='must be "I understand the risks"')
+    t_ex.add_argument("--json", action="store_true", help="Output as JSON")
+    t_ex = t_exness_sub.add_parser("live_status", help="one live state: unlock, mode, gates")
+    t_ex.add_argument("--mode", default="paper", help="paper|live")
     t_ex.add_argument("--json", action="store_true", help="Output as JSON")
     t_ex = t_exness_sub.add_parser("risk", help="show the risk policy + daily P&L")
     t_ex.add_argument("--mode", default="paper", help="paper|live")

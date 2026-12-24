@@ -28,6 +28,7 @@ import json
 import os
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -42,14 +43,26 @@ from nomorals.tools import trading as trading_tool
 
 # ── helpers ──────────────────────────────────────────────────────────
 
-def _ctx(db=None, *, enabled=True, live_enabled=False, mode="paper"):
+def _ctx(db=None, *, enabled=True, live_enabled=False, mode="paper",
+         home_path=None):
     db = db or Database(":memory:")
     db.migrate()
     return SimpleNamespace(
         db=db,
-        settings=SimpleNamespace(trading=SimpleNamespace(
-            enabled=enabled, live_enabled=live_enabled, mode=mode,
-            max_daily_loss_pct=3.0, unlock_ttl_hours=24.0)))
+        settings=SimpleNamespace(
+            home_path=home_path,
+            trading=SimpleNamespace(
+                enabled=enabled, live_enabled=live_enabled, mode=mode,
+                max_daily_loss_pct=3.0, unlock_ttl_hours=24.0)))
+
+
+def _shared_journal_records(home_path):
+    """Records in the shared desk journal under a tmp finance home."""
+    p = Path(home_path) / "finance" / "trading_journal.jsonl"
+    if not p.exists():
+        return []
+    return [json.loads(line) for line in
+            p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _store_keys(ctx, passphrase="pw"):
@@ -153,33 +166,51 @@ class DailyLossGateTests(unittest.TestCase):
                                0.04, places=6)
 
     def test_live_order_writes_equity_after(self):
-        ctx = _ctx(live_enabled=True)
-        _store_keys(ctx)
-        _grant_unlock(ctx)
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            ctx = _ctx(live_enabled=True, home_path=home)
+            _store_keys(ctx)
+            _grant_unlock(ctx)
 
-        class FakeEx:
-            def fetch_ticker(self, symbol):
-                return {"last": 50000.0}
+            class FakeEx:
+                def fetch_ticker(self, symbol):
+                    return {"last": 50000.0}
 
-            def fetch_balance(self):
-                return {"total": {"USDT": 90000.0}}
+                def fetch_balance(self):
+                    return {"total": {"USDT": 90000.0}}
 
-        class FakeClient:
-            _ex = FakeEx()
+                def fetch_open_orders(self, symbol=None):
+                    return []
 
-            def market(self, delta, price, tag=""):
-                return {"filled": float(delta), "ccxt_id": "X1"}
+                def fetch_markets(self):
+                    return [{"symbol": "BTC/USDT", "spot": True,
+                             "quote": "USDT",
+                             "limits": {"amount": {"min": 0.0001,
+                                                  "max": 100.0}},
+                             "precision": {"amount": 4}}]
 
-        with mock.patch.dict(os.environ, {"NM_VAULT_PASSPHRASE": "pw"}), \
-                mock.patch.object(trading_tool, "_EXCHANGE_CLIENT_FACTORY",
-                                  lambda *a: FakeClient()):
-            out = trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01)
-        self.assertTrue(out["ok"])
-        fill = ctx.db.query_one(
-            "SELECT meta_json FROM trade_journal"
-            " WHERE reason='manual live order'")
-        meta = json.loads(fill["meta_json"])
-        self.assertEqual(meta.get("equity_after"), 90000.0)
+            class FakeClient:
+                _ex = FakeEx()
+
+                def market(self, delta, price, tag=""):
+                    return {"filled": float(delta), "ccxt_id": "X1"}
+
+            with mock.patch.dict(os.environ,
+                                 {"NM_VAULT_PASSPHRASE": "pw"}), \
+                    mock.patch.object(
+                        trading_tool, "_EXCHANGE_CLIENT_FACTORY",
+                        lambda *a: FakeClient()):
+                out = trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01,
+                                              stop_loss=49000.0)
+            self.assertTrue(out["ok"])
+            # equity_after now rides the SHARED journal fill record.
+            fills = [r for r in _shared_journal_records(home)
+                     if r.get("event") == "live_order"]
+            self.assertEqual(len(fills), 1)
+            self.assertEqual(fills[0].get("equity_after"), 90000.0)
+            self.assertEqual(
+                ctx.db.query("SELECT * FROM trade_journal"
+                             " WHERE kind='live'"), [])
 
     def test_gate_trips_on_equities_recorded_by_real_fills(self):
         # Yesterday's fill at 100k, today's at 95.9k (-4.1% > 3% limit):
@@ -201,47 +232,82 @@ class DailyLossGateTests(unittest.TestCase):
 
 class LiveOrderJournalTests(unittest.TestCase):
     def test_attempt_is_journaled_before_the_exchange_call(self):
-        ctx = _ctx(live_enabled=True)
-        _store_keys(ctx)
-        _grant_unlock(ctx)
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            ctx = _ctx(live_enabled=True, home_path=home)
+            _store_keys(ctx)
+            _grant_unlock(ctx)
 
-        class BoomClient:
-            _ex = None
+            class BoomEx:
+                def fetch_ticker(self, symbol):
+                    return {"last": 50000.0}
 
-            def market(self, delta, price, tag=""):
-                raise RuntimeError("network died after submit")
+                def fetch_balance(self):
+                    return {"total": {"USDT": 100000.0}}
 
-        with mock.patch.dict(os.environ, {"NM_VAULT_PASSPHRASE": "pw"}), \
-                mock.patch.object(trading_tool, "_EXCHANGE_CLIENT_FACTORY",
-                                  lambda *a: BoomClient()):
-            with self.assertRaises(bridge.SentinelError):
-                trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01)
-        rows = ctx.db.query(
-            "SELECT reason FROM trade_journal WHERE kind='live'")
-        self.assertEqual(len(rows), 1)
-        self.assertIn("outcome pending", rows[0]["reason"])
+                def fetch_open_orders(self, symbol=None):
+                    return []
+
+            class BoomClient:
+                _ex = BoomEx()
+
+                def market(self, delta, price, tag=""):
+                    raise RuntimeError("network died after submit")
+
+            with mock.patch.dict(os.environ,
+                                 {"NM_VAULT_PASSPHRASE": "pw"}), \
+                    mock.patch.object(
+                        trading_tool, "_EXCHANGE_CLIENT_FACTORY",
+                        lambda *a: BoomClient()):
+                with self.assertRaises(bridge.SentinelError):
+                    trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01,
+                                            stop_loss=49000.0)
+            # The attempt is journaled BEFORE the exchange call, in the
+            # SHARED journal (Focus 2) — not the legacy trade_journal.
+            attempts = [r for r in _shared_journal_records(home)
+                        if r.get("event") == "live_order_attempt"]
+            self.assertEqual(len(attempts), 1)
+            self.assertIn("outcome pending", attempts[0]["reason"])
+            self.assertEqual(
+                ctx.db.query("SELECT * FROM trade_journal"
+                             " WHERE kind='live'"), [])
 
     def test_success_leaves_attempt_then_fill(self):
-        ctx = _ctx(live_enabled=True)
-        _store_keys(ctx)
-        _grant_unlock(ctx)
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            ctx = _ctx(live_enabled=True, home_path=home)
+            _store_keys(ctx)
+            _grant_unlock(ctx)
 
-        class OkClient:
-            _ex = None
+            class OkEx:
+                def fetch_ticker(self, symbol):
+                    return {"last": 50000.0}
 
-            def market(self, delta, price, tag=""):
-                return {"filled": float(delta), "ccxt_id": "X9"}
+                def fetch_balance(self):
+                    return {"total": {"USDT": 100000.0}}
 
-        with mock.patch.dict(os.environ, {"NM_VAULT_PASSPHRASE": "pw"}), \
-                mock.patch.object(trading_tool, "_EXCHANGE_CLIENT_FACTORY",
-                                  lambda *a: OkClient()):
-            trading_tool.live_order(ctx, "BTC/USDT", "sell", 0.02)
-        reasons = [r["reason"] for r in ctx.db.query(
-            "SELECT reason FROM trade_journal WHERE kind='live'"
-            " ORDER BY ts, rowid")]
-        self.assertEqual(len(reasons), 2)
-        self.assertIn("outcome pending", reasons[0])
-        self.assertEqual(reasons[1], "manual live order")
+                def fetch_open_orders(self, symbol=None):
+                    return []
+
+            class OkClient:
+                _ex = OkEx()
+
+                def market(self, delta, price, tag=""):
+                    return {"filled": float(delta), "ccxt_id": "X9"}
+
+            with mock.patch.dict(os.environ,
+                                 {"NM_VAULT_PASSPHRASE": "pw"}), \
+                    mock.patch.object(
+                        trading_tool, "_EXCHANGE_CLIENT_FACTORY",
+                        lambda *a: OkClient()):
+                trading_tool.live_order(ctx, "BTC/USDT", "sell", 0.02,
+                                        stop_loss=51000.0)
+            recs = [r for r in _shared_journal_records(home)
+                    if r.get("event") in ("live_order_attempt", "live_order")]
+            self.assertEqual(len(recs), 2)
+            self.assertIn("outcome pending", recs[0]["reason"])
+            self.assertEqual(recs[1]["reason"], "manual live order")
+            self.assertEqual(recs[1]["event"], "live_order")
 
 
 # ── E: checkpoint resume fidelity ────────────────────────────────────

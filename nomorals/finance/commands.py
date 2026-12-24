@@ -822,7 +822,16 @@ _TRADE_USAGE = ("usage:\n"
                 "  /trade meta status  — gate training state\n"
                 "  /trade evidence [setup]  — decay-weighted results\n"
                 "  /trade evidence list|monitor  — records / stale setups\n"
-                "  /trade status  — feeds, live gates, paper vs live")
+                "  /trade status  — feeds, live gates, paper vs live\n"
+                "  ── live (one state, both brokers) ──\n"
+                "  live is ONE state: unlock once (phrase "
+                "'I understand the risks') and it authorises the Exness "
+                "desk AND the CCXT path — see `live_status`.\n"
+                "  /trade live status  — live on? expiry, phrase, mode\n"
+                "  /trade live unlock <phrase>  — grant the live unlock\n"
+                "  live CCXT orders go through the desk's risk policy "
+                "(HALT, loss streak, SL required, position count, "
+                "daily/weekly loss kills); a stop-loss is required.")
 
 
 def _mode_store(context: Any) -> Any:
@@ -980,7 +989,8 @@ def _trade_desk(context: Any) -> Any:
     # never a hardcoded "paper" — see nomorals/finance/trading_mode.py.
     mode = TradingModeStore(settings).desk_mode()
     return TradingDesk(connector, mode=mode,
-                       settings=settings)
+                       settings=settings,
+                       db=getattr(context, "db", None))
 
 
 def _trade_ta(verb: str, args: list[str], context: Any) -> str:
@@ -1125,13 +1135,57 @@ def control_trade(tail: str, context: Any) -> str:
         if len(parts) < 2:
             return _mode_card(context)
         return _flip_mode(context, parts[1], " ".join(parts[2:]))
-    if verb in ("live", "demo"):
+    if verb in ("live", "demo") and not (
+            verb == "live" and len(parts) >= 2
+            and parts[1].lower() in ("status", "unlock")):
+        # Bare `/trade live` / `/trade demo` (or with a phrase) flips the
+        # mode. `/trade live status` / `/trade live unlock …` are the
+        # Focus 2 live-state verbs and fall through to the desk handler
+        # below — they must not be swallowed as a flip attempt.
         return _flip_mode(context, verb, " ".join(parts[1:]))
     try:
         desk = _trade_desk(context)
     except Exception as exc:
         return f"couldn't reach the trading desk: {exc}"
     try:
+        if verb == "live":
+            # One live state (Focus 2): status + unlock for the shared
+            # store — a grant here authorises the CCXT path too.
+            sub = parts[1].lower() if len(parts) >= 2 else "status"
+            if sub == "status":
+                st = desk.live_status()
+                lines = ["live: " + ("ON" if st.get("live") else "OFF")]
+                if st.get("live"):
+                    lines.append(
+                        f"  expires in {st.get('expires_in_hours')}h "
+                        f"(store: {st.get('store')})")
+                    if st.get("deprecated_phrase"):
+                        lines.append(
+                            "  granted with the legacy phrase — next "
+                            "unlock use \"I understand the risks\"")
+                lines.append(
+                    f"  chat mode: {st.get('chat_mode')} · desk mode: "
+                    f"{st.get('desk_mode')} · live_enabled: "
+                    f"{st.get('live_enabled')} · account: "
+                    f"{st.get('account_kind')}")
+                if st.get("mode_note"):
+                    lines.append(f"  {st['mode_note']}")
+                return "\n".join(lines)
+            if sub == "unlock":
+                phrase = " ".join(parts[2:])
+                out = desk.unlock_live(phrase)
+                if out.get("mode") == "demo":
+                    return ("demo account — no unlock needed "
+                            "(confirmation gates still apply)")
+                extra = ""
+                if out.get("deprecated_phrase"):
+                    extra = (" (legacy phrase — next time use "
+                             "\"I understand the risks\")")
+                return (f"live unlocked for {out.get('expires_in_hours')}h"
+                        f"{extra} — every order still needs its own gates")
+            return ("usage:\n"
+                    "  /trade live status\n"
+                    "  /trade live unlock I understand the risks")
         if verb == "stats":
             return desk.render_stats() + "\n" + _account_line(desk)
         if verb == "positions":

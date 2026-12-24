@@ -819,20 +819,27 @@ def register(registry: Any) -> None:
     @registry.register(
         "finance_trade",
         description=(
-            "Trading desk: risk-managed trading over Exness. The mode "
-            "comes from the persistent trading-mode state (demo by "
-            "default, flipped from chat with /trade mode live|demo). "
-            "Args: action (mode|size|open|close|positions|stats|heat|"
-            "kelly|feed_status|force_include|retry|release_override), "
+            "Trading desk: risk-managed trading over Exness — the "
+            "CANONICAL Exness desk surface (the `trading` tool's "
+            "`exness_*` verbs are aliases of this one and delegate to "
+            "the same desk). The mode comes from the persistent "
+            "trading-mode state (demo by default, flipped from chat "
+            "with /trade mode live|demo). Args: action (mode|size|open|"
+            "close|positions|stats|heat|kelly|unlock|live_status|"
+            "feed_status|force_include|retry|release_override), "
             "instrument (e.g. XAUUSD), side (buy|sell), volume, entry, "
-            "stop_loss, take_profit, position_id, confirmed. Demo mode "
-            "opens paper (simulated) positions only — no broker order "
-            "is ever placed. Live mode opens REAL positions and needs "
-            "the unlock phrase (given in chat, /trade mode live) + "
-            "live enabled in config (NM_TRADING_ALLOW_LIVE=1) + "
-            "confirmed=true on the order; without confirmed=true a "
-            "live order is refused. Every market order requires a "
-            "stop-loss. Feed actions ride the signal-feed "
+            "stop_loss, take_profit, position_id, confirmed, confirm. "
+            "Demo mode opens paper (simulated) positions only — no "
+            "broker order is ever placed. Live mode opens REAL "
+            "positions and needs the ONE unified live unlock "
+            "(confirm=\"I understand the risks\"; the old "
+            "\"I understand\" is accepted during the transition, "
+            "deprecated) + live enabled in config "
+            "(NM_TRADING_ALLOW_LIVE=1) + confirmed=true on the order; "
+            "without confirmed=true a live order is refused. A grant "
+            "here authorises the CCXT live path too and vice versa — "
+            "live_status reports that one state. Every market order "
+            "requires a stop-loss. Feed actions ride the signal-feed "
             "validation engine (per-symbol quarantine, never engine "
             "death): feed_status reports active/quarantined/"
             "force-included symbols, force_include is the recorded "
@@ -843,7 +850,7 @@ def register(registry: Any) -> None:
         ),
         capability="finance",
         parameters={
-            "action": "str — mode|size|open|close|positions|stats|heat|kelly|feed_status|force_include|retry|release_override",
+            "action": "str — mode|size|open|close|positions|stats|heat|kelly|unlock|live_status|feed_status|force_include|retry|release_override",
             "reason": "str — owner-override reason for force_include",
             "ttl_s": "float — force_include override TTL seconds (0=no expiry)",
             "instrument": "str — e.g. XAUUSD",
@@ -855,6 +862,7 @@ def register(registry: Any) -> None:
             "position_id": "str — for close",
             "risk_pct": "float — for size (default: policy max)",
             "confirmed": "bool — live orders only: true places a real order (default false = refused)",
+            "confirm": "str — 'I understand the risks' (unlock; legacy 'I understand' still accepted, deprecated)",
         },
     )
     def finance_trade(
@@ -863,7 +871,7 @@ def register(registry: Any) -> None:
         stop_loss: float = 0.0, take_profit: float = 0.0,
         position_id: str = "", risk_pct: float = 0.0,
         reason: str = "", ttl_s: float = 0.0,
-        confirmed: bool = False,
+        confirmed: bool = False, confirm: str = "",
     ) -> dict[str, Any]:
         # Feed-validation actions first: they need no Exness
         # connector (the quarantine state is the point), so an
@@ -918,6 +926,10 @@ def register(registry: Any) -> None:
                 "account_kind": acct.get("kind")}
         action = (action or "stats").lower()
         try:
+            if action == "unlock":
+                return {"ok": True, **desk.unlock_live(confirm)}
+            if action == "live_status":
+                return {"ok": True, **desk.live_status()}
             if action == "size":
                 eq = desk.equity()
                 spec = desk.contract_specs(instrument)
@@ -1018,7 +1030,8 @@ def _trade_desk_for_tool(context: Any, store: Any) -> Any:
     if connector is None:
         raise RuntimeError("no Exness connector available")
     return TradingDesk(connector, mode=store.desk_mode(),
-                       settings=getattr(context, "settings", None))
+                       settings=getattr(context, "settings", None),
+                       db=getattr(context, "db", None))
 
 
 __all__ = [

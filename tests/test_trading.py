@@ -107,12 +107,34 @@ class _FakeEngine:
         return dict(self._metrics)
 
 
+class _FakeEx:
+    """Fake ccxt exchange handle: ticker, balance, orders, markets."""
+
+    def __init__(self, equity=100000.0, price=50000.0):
+        self._equity = equity
+        self._price = price
+
+    def fetch_ticker(self, symbol):
+        return {"last": self._price}
+
+    def fetch_balance(self):
+        return {"total": {"USDT": self._equity}}
+
+    def fetch_open_orders(self, symbol=None):
+        return []
+
+    def fetch_markets(self):
+        return [{"symbol": "BTC/USDT", "spot": True, "quote": "USDT",
+                 "limits": {"amount": {"min": 0.0001, "max": 100.0}},
+                 "precision": {"amount": 4}}]
+
+
 class _FakeClient:
     """Fake exchange client: records market() calls, never touches network."""
 
     def __init__(self):
         self.calls = []
-        self._ex = None
+        self._ex = _FakeEx()
 
     def market(self, delta_units, price, tag=""):
         self.calls.append({"delta": delta_units, "price": price, "tag": tag})
@@ -138,12 +160,13 @@ def _no_macro(symbol):
     raise market_data.MarketDataError("no macro feed in this test")
 
 
-def _ctx(db=None, live_enabled=False):
+def _ctx(db=None, live_enabled=False, home_path=None):
     db = db or Database(":memory:")
     db.migrate()
     return SimpleNamespace(
         db=db,
         settings=SimpleNamespace(
+            home_path=home_path,
             trading=SimpleNamespace(
                 live_enabled=live_enabled,
                 max_daily_loss_pct=3.0,
@@ -153,6 +176,15 @@ def _ctx(db=None, live_enabled=False):
                 unlock_ttl_hours=24.0,
                 followed_symbols=[])),
         router=None)
+
+
+def _shared_journal_records(home_path):
+    """Records in the shared desk journal under a tmp finance home."""
+    p = Path(home_path) / "finance" / "trading_journal.jsonl"
+    if not p.exists():
+        return []
+    return [json.loads(line) for line in
+            p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _grant_unlock(ctx, expired=False):
@@ -347,7 +379,9 @@ class PaperSessionTests(unittest.TestCase):
 
 class LiveGateTests(unittest.TestCase):
     def setUp(self):
-        self.ctx = _ctx(live_enabled=False)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ctx = _ctx(live_enabled=False, home_path=self.tmp.name)
         self.client = _FakeClient()
         self._p = patch.object(trading_tool, "_EXCHANGE_CLIENT_FACTORY",
                                return_value=self.client)
@@ -372,7 +406,7 @@ class LiveGateTests(unittest.TestCase):
             trading_tool.live_unlock(self.ctx, confirm="I understand")
 
     def test_expired_unlock_rejected(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _store_keys(ctx)
         _grant_unlock(ctx, expired=True)
         with self.assertRaises(bridge.LiveTradingDisabled) as cm:
@@ -381,20 +415,30 @@ class LiveGateTests(unittest.TestCase):
         self.assertEqual(self.client.calls, [])
 
     def test_live_order_success_journaled(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _store_keys(ctx)
         _grant_unlock(ctx)
-        out = trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01)
+        out = trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01,
+                                      stop_loss=49000.0)
         self.assertTrue(out["ok"])
         self.assertEqual(len(self.client.calls), 1)
         self.assertAlmostEqual(self.client.calls[0]["delta"], 0.01)
-        j = ctx.db.query_one(
-            "SELECT * FROM trade_journal WHERE kind='live' AND side='buy'")
-        self.assertIsNotNone(j)
-        self.assertEqual(j["symbol"], "BTC/USDT")
+        # Live orders journal to the SHARED desk journal now (Focus 2),
+        # same family as the Exness desk — not the legacy trade_journal.
+        recs = _shared_journal_records(self.tmp.name)
+        fills = [r for r in recs if r.get("event") == "live_order"]
+        self.assertEqual(len(fills), 1)
+        self.assertEqual(fills[0]["instrument"], "BTC/USDT")
+        self.assertEqual(fills[0]["broker"], "ccxt")
+        self.assertEqual(fills[0]["account_id"], "ccxt:binance")
+        self.assertEqual(fills[0]["stop_loss"], 49000.0)
+        self.assertEqual(fills[0]["order_id"], "X1")
+        self.assertEqual(
+            ctx.db.query("SELECT * FROM trade_journal WHERE kind='live'"),
+            [])
 
     def test_keys_come_from_vault_only(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _grant_unlock(ctx)
         # no keys stored in the vault -> clear error, zero exchange calls
         with self.assertRaises(bridge.SentinelError) as cm:
@@ -403,7 +447,7 @@ class LiveGateTests(unittest.TestCase):
         self.assertEqual(self.client.calls, [])
 
     def test_daily_loss_auto_kill(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _store_keys(ctx)
         _grant_unlock(ctx)
         day_start = time.time() - (time.time() % 86400)
@@ -426,17 +470,24 @@ class LiveGateTests(unittest.TestCase):
         self.assertIsNotNone(kill)
 
     def test_three_errors_auto_kill(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _store_keys(ctx)
         _grant_unlock(ctx)
 
+        class BoomClient:
+            _ex = _FakeEx()
+
+            def market(self, delta, price, tag=""):
+                raise RuntimeError("exchange exploded")
+
         def boom(symbol, exchange, api_key, secret):
-            raise RuntimeError("exchange exploded")
+            return BoomClient()
 
         with patch.object(trading_tool, "_EXCHANGE_CLIENT_FACTORY", boom):
             for _ in range(3):
                 with self.assertRaises(bridge.SentinelError):
-                    trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01)
+                    trading_tool.live_order(ctx, "BTC/USDT", "buy", 0.01,
+                                            stop_loss=49000.0)
         self.assertIsNone(trading_tool._valid_unlock(ctx.db))
         kill = ctx.db.query_one(
             "SELECT * FROM trade_journal WHERE side='kill'")
@@ -444,7 +495,7 @@ class LiveGateTests(unittest.TestCase):
         self.assertIn("consecutive", kill["reason"])
 
     def test_kill_switch(self):
-        ctx = _ctx(live_enabled=True)
+        ctx = _ctx(live_enabled=True, home_path=self.tmp.name)
         _grant_unlock(ctx)
         out = trading_tool.kill_switch(ctx, "test kill")
         self.assertTrue(out["ok"])
