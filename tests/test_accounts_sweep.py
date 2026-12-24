@@ -414,9 +414,12 @@ class TestIdentityBank:
             assert p.phone.startswith("+234")
             assert p.bio
             assert p.handle_variants
-            # disposable-surname policy intact
-            from nomorals.accounts.identity_bank import DISPOSABLE_SURNAMES
-            assert p.last_name in DISPOSABLE_SURNAMES
+            # wave 58: realistic surnames by default, not disposable
+            from nomorals.accounts.identity_bank import (
+                DISPOSABLE_SURNAMES, LOCALE_LAST_NAMES)
+            assert p.last_name in LOCALE_LAST_NAMES[locale]
+            assert p.last_name not in DISPOSABLE_SURNAMES
+            assert p.name_shape == "realistic"
 
     def test_mint_seeded_reproducible(self):
         from nomorals.accounts.identity_bank import IdentityBank

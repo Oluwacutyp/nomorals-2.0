@@ -23,9 +23,14 @@ ISOLATION CONTRACT (enforced by ``tests/test_more_gaps456.py``):
   can add / revoke members, change roles, or read the audit log.
   Revoking a member cuts their access immediately; the last owner
   cannot be revoked.
-* Kid-safe (``safety.py``): content for child/teen members passes a
-  locale-aware filter; unsafe content is refused (child) or masked
-  (teen), and every item carries a ``kid_safe`` flag.
+* Safety (``safety.py``): filtering for child/teen members is the
+  household owner's own configuration — per-role off/mask/refuse,
+  owner term add/remove over the locale pack, entirely disable-able
+  (``Household.set_safety_config``). The shipped default
+  (child=refuse, teen=mask) applies only to roles the owner
+  explicitly assigned; adult/owner always pass unchanged. Every
+  item carries a ``kid_safe`` flag and every check reports its
+  mode + config source.
 
 UNIVERSAL — N PACKS, NIGERIA DEFAULT, NEVER A BOUNDARY: locale packs
 (``locales.py``) are data, not gates. The default pack is ``ng``
@@ -59,6 +64,8 @@ from .department import (
     integrity_check,
     keyed_parallel_map,
     kid_safe_scan_many,
+    safety_config,
+    set_safety_config,
     learning_stats,
     locale_matrix,
     member_digests,
@@ -78,7 +85,9 @@ from .members import Household
 from .policy import FAMILY_CAPABILITIES, check_capability, family_policy
 from .registry import FAMILY_TOOL_NAMES, family_registry
 from .roles import CHILD, ADULT, OWNER, TEEN, can, role_rank
-from .safety import filter_for_role, is_kid_safe, scan_text
+from .safety import (default_safety_config, effective_mode,
+                     effective_terms, filter_for_role, is_kid_safe,
+                     normalize_safety_config, scan_text)
 from .store import FamilyItem, PerPersonStore, default_family_root
 
 __all__ = [
@@ -87,7 +96,8 @@ __all__ = [
     "SCOPES", "SPECIALISTS", "TOOL_SPEC", "DigestCache",
     "audit_digest", "department_tool_spec", "export_household",
     "family_health", "integrity_check", "keyed_parallel_map",
-    "kid_safe_scan_many", "learning_stats", "locale_matrix",
+    "kid_safe_scan_many", "safety_config", "set_safety_config",
+    "learning_stats", "locale_matrix",
     "member_digests", "metrics", "parallel_map", "qa_self_check",
     "record_outcome", "resolve_workers", "run_department_action",
     "search_visible", "self_proof", "shared_board", "validate_export",
@@ -96,5 +106,7 @@ __all__ = [
     "FAMILY_TOOL_NAMES", "family_registry",
     "CHILD", "ADULT", "OWNER", "TEEN", "can", "role_rank",
     "filter_for_role", "is_kid_safe", "scan_text",
+    "default_safety_config", "normalize_safety_config",
+    "effective_mode", "effective_terms",
     "FamilyItem", "PerPersonStore", "default_family_root",
 ]

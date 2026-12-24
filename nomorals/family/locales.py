@@ -1,7 +1,10 @@
 """Locale packs for family mode: N packs, Nigeria default, never a boundary.
 
 A pack is DATA: country, default city, timezone label, languages,
-currency, and the extra kid-safe blocked terms for that locale. Packs
+currency, and the extra default safety terms for that locale. Those
+terms are only a starting list: the household owner overrides them
+per household (add/remove terms, per-role off/mask/refuse, or
+filtering entirely off — see ``safety.py``). Packs
 never gate capability — every code path accepts every pack, and a
 caller may pass an unknown pack code and still get the base behaviour
 with that code recorded. The default is ``ng`` (Nigeria) because the
@@ -15,7 +18,8 @@ from typing import Any
 #: The default locale pack. Nigeria first, never Nigeria-only.
 DEFAULT_LOCALE = "ng"
 
-#: Base blocked terms applied in EVERY pack (English, word-boundary match).
+#: Base default safety terms in EVERY pack (English, word-boundary
+#: match). A starting list the household owner overrides, never fixed.
 BASE_BLOCKED_TERMS: tuple[str, ...] = (
     "porn", "pornography", "xxx", "nude", "naked", "sex video",
     "prostitute", "brothel", "strip club",
@@ -32,7 +36,7 @@ LOCALE_PACKS: dict[str, dict[str, Any]] = {
         "timezone": "Africa/Lagos",
         "languages": ["en", "pcm", "yo", "ha", "ig"],
         "currency": "NGN",
-        # Pidgin / local terms that trip the kid-safe filter in Nigeria.
+        # Pidgin / local default safety terms for Nigeria (owner-overridable).
         "extra_blocked_terms": ("ashawo", "runs girl", "yahoo boy", "juju", "ogogoro", "igbo smoke"),
     },
     "gh": {
@@ -113,7 +117,11 @@ def list_locale_packs() -> list[str]:
 
 
 def blocked_terms_for(code: str | None) -> tuple[str, ...]:
-    """Base terms + the pack's extra terms, de-duplicated, order kept."""
+    """Base terms + the pack's extra terms, de-duplicated, order kept.
+
+    This is the DEFAULT term list only; a household owner's
+    ``extra_terms``/``removed_terms`` override it (``safety.py``).
+    """
     pack = get_locale_pack(code)
     seen: set[str] = set()
     out: list[str] = []

@@ -219,7 +219,16 @@ class FederatedDeadlineTests(unittest.TestCase):
         with self.assertRaises(SearchError):
             federated_search("q", adapters=_adapters(), deadline_s=0)
         with self.assertRaises(SearchError):
-            federated_search("q", adapters=_adapters(), probe_timeout_s=0)
+            federated_search("q", adapters=_adapters(),
+                             probe_timeout_s=-1)
+        # probe_timeout_s=0 is NOT bad: it is the documented
+        # "no per-probe deadline" knob (NM_SEARCH_PROBE_TIMEOUT_S
+        # 0 = unlimited; the probe phase budget still caps the
+        # phase), so it must run, not raise.
+        resp = federated_search("q", adapters=_adapters(),
+                                probe_timeout_s=0)
+        self.assertEqual(resp.hits, [])
+        self.assertEqual(resp.sources_skipped, {})
 
 
 # ── _web_hunt deadline ────────────────────────────────────────────────

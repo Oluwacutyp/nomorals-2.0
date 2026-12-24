@@ -177,12 +177,17 @@ class TrialFlowP9Tests(unittest.TestCase):
         with self.assertRaises(ToolError):
             flow.deliver("nope")
 
-    def test_assist_refuses_existing_account(self):
+    def test_assist_refuses_existing_account_under_owner_cap(self):
+        # Wave 58: only the owner's own cap refuses a second account.
+        from nomorals.accounts.creator import AccountOwnerOptions
+
         flow, _, _ = self._flow()
+        flow.owner_options = AccountOwnerOptions(
+            max_accounts_per_service=1)
         flow.save("github", "octocat", "pw123")
         text = flow.assist("github", auto_yes=True)
-        self.assertIn("already have an account", text)
-        self.assertIn("one account per service", text)
+        self.assertIn("owner-configured cap", text)
+        self.assertIn("max_accounts_per_service=1", text)
         self.assertIn("/trial send github", text)
 
     def test_existing_account_none_when_checked_and_empty(self):
@@ -233,18 +238,26 @@ class TrialFlowP9Tests(unittest.TestCase):
             self.assertEqual(("found", ("accounts", "octocat")),
                              flow._existing_account("github"))
 
-    def test_assist_refuses_when_unknown(self):
-        # No passphrase + no trial entry -> unknown -> refuse, never draft.
+    def test_assist_refuses_when_unknown_under_owner_cap(self):
+        # With an owner cap, an unverifiable count fails closed.
+        from nomorals.accounts.creator import AccountOwnerOptions
+
         flow, _, _ = self._flow()
+        flow.owner_options = AccountOwnerOptions(
+            max_accounts_per_service=1)
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("NM_VAULT_PASSPHRASE", None)
             text = flow.assist("github", auto_yes=True)
         self.assertIn("couldn't verify", text)
-        self.assertNotIn("already have an account", text)
+        self.assertIn("owner-configured cap", text)
 
-    def test_launch_assist_refuses_when_unknown(self):
-        # Passphrase gate passes, then the tri-state check fails closed.
+    def test_launch_assist_refuses_when_unknown_under_owner_cap(self):
+        # Passphrase gate passes, then the cap check fails closed.
+        from nomorals.accounts.creator import AccountOwnerOptions
+
         flow, _, _ = self._flow()
+        flow.owner_options = AccountOwnerOptions(
+            max_accounts_per_service=1)
         with mock.patch.dict(os.environ,
                              {"NM_VAULT_PASSPHRASE": "test-pass"}), \
                 mock.patch.object(flow.vault, "get",
@@ -267,13 +280,17 @@ class TrialFlowP9Tests(unittest.TestCase):
                                        identity={"name": "n", "email": "e"})
         self.assertIn("vault is locked", text)
 
-    def test_launch_assist_refuses_existing_with_passphrase(self):
+    def test_launch_assist_refuses_existing_under_owner_cap(self):
+        from nomorals.accounts.creator import AccountOwnerOptions
+
         flow, _, _ = self._flow()
+        flow.owner_options = AccountOwnerOptions(
+            max_accounts_per_service=1)
         flow.save("github", "octocat", "pw123")
         with mock.patch.dict(os.environ, {"NM_VAULT_PASSPHRASE": "t"}):
             text = flow._launch_assist("github", chat_key="",
                                        identity={"name": "n", "email": "e"})
-        self.assertIn("already have an account", text)
+        self.assertIn("owner-configured cap", text)
 
     def test_temp_number_uses_cascade(self):
         flow, _, _ = self._flow()

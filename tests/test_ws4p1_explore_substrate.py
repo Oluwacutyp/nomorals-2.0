@@ -487,23 +487,31 @@ def test_tool_run_and_status(tmp_path, monkeypatch):
     from nomorals.media.explore import engine as engine_mod
     monkeypatch.setattr(engine_mod, "_DEFAULT_STORE", store)
 
-    out = registry.call("video_explore", action="run")
+    # Registry law: bare registry is deny-closed; production
+    # calls carry the owner grant. Enforcement stays ON.
+    from nomorals.core.policy import CapabilitySet
+    grant = CapabilitySet.all()
+    out = registry.call("video_explore", action="run",
+                        capabilities=grant)
     assert out.ok, out.error if not out.ok else ""
     payload = out.unwrap()
     assert payload["report"]["results"] == 1
     assert "sweep-1" not in payload["text"]  # no internal ids in text
     assert "Gold Levels" not in payload["text"]
 
-    out = registry.call("video_explore", action="status")
+    out = registry.call("video_explore", action="status",
+                        capabilities=grant)
     assert out.ok
     payload = out.unwrap()
     assert payload["summary"]["sweeps"] == 1
     assert "Gold House" in payload["text"]
     assert "obs-" not in payload["text"]
 
-    out = registry.call("video_explore", action="candidates")
+    out = registry.call("video_explore", action="candidates",
+                        capabilities=grant)
     assert out.unwrap()["count"] >= 1
-    out = registry.call("video_explore", action="beats")
+    out = registry.call("video_explore", action="beats",
+                        capabilities=grant)
     assert out.unwrap()["count"] >= 1
 
 
@@ -514,7 +522,9 @@ def test_tool_registers_in_production_registry():
     assert "video_explore" in registry.names()
     failed = {m["module"] for m in registry.failed_modules()}
     assert "nomorals.media.explore.tool" not in failed
-    out = registry.call("video_explore", action="beats")
+    from nomorals.core.policy import CapabilitySet
+    out = registry.call("video_explore", action="beats",
+                        capabilities=CapabilitySet.all())
     assert out.ok
     topics = {b["topic"] for b in out.unwrap()["beats"]}
     assert "XAUUSD and gold trading" in topics

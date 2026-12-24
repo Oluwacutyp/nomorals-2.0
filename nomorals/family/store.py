@@ -4,6 +4,9 @@ Layout under the family root (default ``~/.devon/family/``)::
 
     <root>/members.json          household roster (members.py owns it)
     <root>/audit.jsonl           household audit log (members.py owns it)
+    <root>/safety.json           household owner's safety config
+                                 (absent = shipped default for the
+                                 owner-assigned child/teen roles)
     <root>/<person_id>/profile.json
     <root>/<person_id>/items.json
 
@@ -25,12 +28,14 @@ import os
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from . import roles as roles_mod
-from .safety import is_kid_safe, scan_text
+from .safety import (SOURCE_OWNER, default_safety_config,
+                     filter_for_role, normalize_safety_config,
+                     scan_text)
 
 __all__ = ["FamilyItem", "PerPersonStore", "default_family_root"]
 
@@ -49,6 +54,7 @@ _RESERVED_PERSON_IDS = frozenset({
     "members.json",      # members.py roster file
     "audit.jsonl",       # members.py audit log
     "household_shared.db",  # household shared-layer SQLite file
+    "safety.json",       # household owner's safety config file
 })
 
 
@@ -250,6 +256,84 @@ class PerPersonStore:
             return None
         return json.loads(p.read_text(encoding="utf-8"))
 
+    # ── household safety config (owner-configured, per root) ────────
+    # One config per household root: tenant isolation is structural
+    # (a different root is a different household with its own file).
+    # Absent file = the shipped default, which only ever applies to
+    # child/teen roles the household owner explicitly assigned.
+    # Authorization (roster owner only) lives in members.Household;
+    # this layer persists + enforces.
+    def _safety_path(self) -> Path:
+        return self.root / "safety.json"
+
+    def get_safety_config(self) -> dict[str, Any]:
+        """This household's safety config, with provenance.
+
+        A corrupt/invalid ``safety.json`` raises ValueError naming
+        the file: silently falling back to the default could
+        re-impose filtering the owner turned off, and silent
+        behaviour is exactly what this config exists to remove.
+        """
+        p = self._safety_path()
+        if not p.exists():
+            return default_safety_config()
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(
+                f"household safety config {p} is corrupt: {exc}"
+            ) from None
+        try:
+            return normalize_safety_config(raw, source=SOURCE_OWNER)
+        except ValueError as exc:
+            raise ValueError(
+                f"household safety config {p} is invalid: {exc}"
+            ) from None
+
+    def put_safety_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Persist the owner's safety config atomically; returns it."""
+        cfg = normalize_safety_config(config, source=SOURCE_OWNER)
+        if config.get("configured_by"):
+            cfg["configured_by"] = str(config["configured_by"])
+        cfg["updated_ts"] = time.time()
+        with self._lock:
+            atomic_write_text(
+                self._safety_path(),
+                json.dumps(cfg, indent=2, sort_keys=True))
+        return dict(cfg)
+
+    def _apply_safety_on_read(self, item: FamilyItem, role: str,
+                              config: dict[str, Any],
+                              ) -> FamilyItem | None:
+        """The item as ``role`` may receive it under ``config``.
+
+        ``refuse`` mode with flags -> None (withheld); ``mask`` mode
+        -> a masked COPY (the stored item is never mutated by a
+        read); ``off`` / adult / owner -> the item unchanged. This
+        is the read-side twin of ``put_item`` enforcement, for both
+        child and teen (previously only child reads were filtered,
+        so a teen received shared flagged content unmasked even
+        though teen writes were masked).
+        """
+        checked = filter_for_role(f"{item.title}\n{item.body}", role,
+                                  item.locale, config)
+        if not checked["allowed"]:
+            return None
+        if checked["mode"] == "mask" and checked["flags"]:
+            # flags/kid_safe describe the copy as presented: carrying
+            # the original flag list would hand the masked term back
+            # to the very reader the owner asked to mask it from.
+            # (The stored item keeps its original flags for the
+            # owner's audit view.)
+            return replace(
+                item,
+                title=str(filter_for_role(item.title, role, item.locale,
+                                          config)["text"]),
+                body=str(filter_for_role(item.body, role, item.locale,
+                                         config)["text"]),
+                flags=[], kid_safe=True)
+        return item
+
     # ── items ────────────────────────────────────────────────────────
     def _load_items(self, person_id: str) -> list[FamilyItem]:
         p = self._items_path(person_id)
@@ -273,24 +357,37 @@ class PerPersonStore:
             json.dumps([it.to_dict() for it in items], indent=2, sort_keys=True))
 
     def put_item(self, item: FamilyItem, *, requester_role: str) -> FamilyItem:
-        """Store an item. Kid-safe rules enforced for teen/child writers.
+        """Store an item under this household's safety config.
 
         The writer must be the item's owner (or the household owner
         acting on their behalf is handled by the registry layer, which
-        passes the owner's own role). Child writers: any flagged
-        content is refused. Teen writers: flagged content is masked
-        by the caller (safety.filter_for_role) before it gets here;
-        a teen item that still scans dirty is refused.
+        passes the owner's own role). Enforcement is the owner's
+        config for the writer's role: ``off`` (or filtering disabled,
+        or adult/owner) stores unchanged; ``mask`` stores masked
+        here, at the single enforcement point, so no caller path can
+        store unmasked teen/child content the owner asked to mask;
+        ``refuse`` refuses flagged content with the mode + config
+        source named. ``flags``/``kid_safe`` always describe the
+        ORIGINAL text against the owner's effective term list.
         """
         if item.visibility not in ("shared", "private"):
             raise ValueError(f"bad visibility {item.visibility!r}")
         role = roles_mod.validate_role(requester_role)
+        config = self.get_safety_config()
         text = f"{item.title}\n{item.body}"
-        if role == roles_mod.CHILD and not is_kid_safe(text, item.locale):
-            raise ValueError("content refused: not kid-safe for a child member")
-        if role == roles_mod.TEEN and not is_kid_safe(text, item.locale):
-            raise ValueError("content refused: teen content must be filtered first")
-        flags = scan_text(text, item.locale)
+        checked = filter_for_role(text, role, item.locale, config)
+        if not checked["allowed"]:
+            raise ValueError(
+                f"content refused: household safety mode="
+                f"{checked['mode']} for role {role} "
+                f"(config: {checked['config_source']}); flagged: "
+                + ", ".join(checked["flags"]))  # type: ignore[arg-type]
+        flags = scan_text(text, item.locale, config)
+        if checked["mode"] == "mask" and flags:
+            item.title = str(filter_for_role(
+                item.title, role, item.locale, config)["text"])
+            item.body = str(filter_for_role(
+                item.body, role, item.locale, config)["text"])
         item.flags = flags
         item.kid_safe = not flags
         now = time.time()
@@ -322,6 +419,10 @@ class PerPersonStore:
           owner (audit) — never by peers.
         * Private items: owner, or ``read_private_other`` holders.
         * Shared items: any non-revoked household member.
+        * The household safety config applies to the requester's
+          role on read too: ``refuse`` withholds flagged content,
+          ``mask`` returns a masked copy, ``off``/adult/owner
+          unchanged.
         """
         role = roles_mod.validate_role(requester_role)
         if requester_revoked:
@@ -330,13 +431,17 @@ class PerPersonStore:
             raise PermissionError("items of a revoked member are owner-only")
         for it in self._load_items(person_id):
             if it.id == item_id:
-                if it.visibility == "shared":
-                    return it
-                if requester_id == person_id:
-                    return it
-                if roles_mod.can(role, "read_private_other"):
-                    return it
-                raise PermissionError("private item: not the owner")
+                if not (it.visibility == "shared"
+                        or requester_id == person_id
+                        or roles_mod.can(role, "read_private_other")):
+                    raise PermissionError("private item: not the owner")
+                visible = self._apply_safety_on_read(
+                    it, role, self.get_safety_config())
+                if visible is None:
+                    raise PermissionError(
+                        "content withheld: household safety mode=refuse "
+                        f"for role {role}")
+                return visible
         raise KeyError(f"no item {item_id!r} for person {person_id!r}")
 
     def list_items(self, person_id: str, *,
@@ -349,14 +454,16 @@ class PerPersonStore:
             raise PermissionError("revoked members cannot read family items")
         if owner_revoked and role != roles_mod.OWNER:
             return []
+        config = self.get_safety_config()
         out: list[FamilyItem] = []
         for it in self._load_items(person_id):
-            if it.visibility == "shared":
-                out.append(it)
-            elif requester_id == person_id:
-                out.append(it)
-            elif roles_mod.can(role, "read_private_other"):
-                out.append(it)
+            if not (it.visibility == "shared"
+                    or requester_id == person_id
+                    or roles_mod.can(role, "read_private_other")):
+                continue
+            visible = self._apply_safety_on_read(it, role, config)
+            if visible is not None:
+                out.append(visible)
         return out
 
     def delete_item(self, person_id: str, item_id: str, *,

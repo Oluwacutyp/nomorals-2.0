@@ -58,6 +58,7 @@ from nomorals.os.launcher.screenshots import (
     terms_for,
     write_atomic,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -86,10 +87,21 @@ def _registry() -> ToolRegistry:
 
 
 def _call(registry, **kwargs):
-    outcome = registry.call("craftlauncher", **kwargs)
-    if hasattr(outcome, "value"):
-        return outcome.value
-    return outcome
+    # Registry law: a bare registry is deny-closed (no context
+    # grant); production calls carry Devon's owner grant. The
+    # seam under test is the tool, so call with the grant and
+    # enforcement ON — never enforce=False.
+    outcome = registry.call(
+        "craftlauncher", capabilities=CapabilitySet.all(), **kwargs)
+    if not outcome.ok:
+        # CR-10 law: a tool dict {"ok": False, "error": …} is
+        # converted by the registry to Err carrying the domain
+        # reason — surface it in the tool's own shape so pins
+        # assert the refusal, never a bare None.
+        return {"ok": False,
+                "error": str(getattr(outcome.error, "message", "")
+                             or outcome.error)}
+    return outcome.value
 
 
 # ---------------------------------------------------------------------------

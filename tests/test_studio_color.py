@@ -549,6 +549,10 @@ class TestMediaOps:
         assert "studio_scopes" in names
         p = tmp_path / "red.png"
         Image.new("RGB", (8, 8), (255, 0, 0)).save(p)
-        out = reg.call("studio_scopes", path=str(p))
+        # Bare registry is deny-closed by law; call with the
+        # owner grant production carries, enforcement ON.
+        from nomorals.core.policy import CapabilitySet
+        out = reg.call("studio_scopes", path=str(p),
+                       capabilities=CapabilitySet.all())
         assert out.ok and out.value["ok"] is True
         assert out.value["histogram"]["r"][255] == 64

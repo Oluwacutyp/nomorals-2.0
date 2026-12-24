@@ -136,3 +136,16 @@ against the owner. No code behaviour changed in these two modules.
 parity/census are integrator-owned during wave-57 seasonal wiring.
 Update those strings to `/fleet add <id> [kind] …` when integrating.
 No census/count files were touched by this audit.
+
+## Wave-58 addendum (2026-12-24)
+
+The two borderline items above got their dedicated pass:
+accounts identity bank / creator / trial (`docs/WAVE58_ACCOUNTS_STRIP.md`
+— 15 labelled removals; one-account-per-service is now an owner cap,
+unlimited by default; personas any name shape; confirmation is
+owner-configurable sovereignty) and family safety
+(`docs/WAVE58_FAMILY_SAFETY.md` — per-household owner config:
+on/off, per-role off|mask|refuse, owner terms; adult/owner always
+unchanged). Sibling flags carried forward: connectors'
+second-connected-account refusals, `TrialVault` one completed
+credential per platform, chat/CLI verbs for the new owner options.

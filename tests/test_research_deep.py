@@ -442,8 +442,13 @@ class RegisterTests(unittest.TestCase):
         from nomorals.research.pipeline import register
         register(registry)
 
+        # Bare registry is deny-closed by law; production calls
+        # carry the owner grant (nested web_search/web_fetch
+        # calls inherit it). Enforcement stays ON.
+        from nomorals.core.policy import CapabilitySet
         outcome = registry.call(
             "research_deep", actor="system",
+            capabilities=CapabilitySet.all(),
             question="current 2026 Nigeria AI news",
             max_queries=1,
         )

@@ -19,15 +19,21 @@ This module is the service-general machinery:
   success, and the vault→env bridge that makes the key readable where
   the feature reads it (no restart where the seam reads env per call).
 * Account-creation fallback: when no login exists and none is handed
-  over, the driver falls into :class:`creator.AccountCreator` — the
-  accounts-policy path (one account per service, human verification
-  pauses on a persisted checkpoint). It never creates a duplicate
-  when a login already exists. Identity resolution (owner's rule,
+  over, the driver falls into :class:`creator.AccountCreator` (human
+  verification pauses on a persisted checkpoint). Provisioning's own
+  objective is exactly-once — a key already provisioned / a login
+  already held is reused, not duplicated — but that is the
+  provisioning goal, not an account cap: ``provision(...,
+  force_new_account=True)`` creates an additional account, and the
+  only count limit anywhere is the owner's own
+  ``max_accounts_per_service`` (unlimited by default), wired through
+  to the creator. Identity resolution (owner's rule,
   2026-10-20 — "not limited to my provided identity"): a RECORDED
   owner identity is preferred when one exists; when none is
   recorded, the driver resolves the service's self-generated
   :class:`~nomorals.accounts.identity_bank.IdentityBank` persona
-  (one per service, reused across retries) and mints its real
+  (reused across one flow's retries; fresh for an additional
+  account) and mints its real
   disposable email through the same temp-mail path the trial signup
   driver uses — creation proceeds instead of dead-ending, and the
   result/audit state plainly that a generated identity was used.
@@ -175,8 +181,9 @@ class ProvisionService:
     signup_flow: str = ""
     licenses: tuple[LicenseStep, ...] = ()
     #: env var that, when set, names an account the owner is KNOWN to
-    #: already hold at this service (so creation is never attempted —
-    #: the login handoff is the right path).
+    #: already hold at this service (so the default provisioning run
+    #: hands off to that login instead of creating; an explicit
+    #: ``force_new_account=True`` still creates an additional one).
     known_account_env: str = ""
 
     def __post_init__(self) -> None:
@@ -1317,7 +1324,7 @@ class SignupBlocked(Exception):
 
 class SignupAccountExists(Exception):
     """The signup page says an account already exists for the owner's
-    email — creation must not be retried (one account per service);
+    email — this flow must not be re-submitted (exactly-once);
     the right path is the login handoff."""
 
 
@@ -1689,6 +1696,10 @@ class ProvisionDriver:
         http_get: HttpGet | None = None,
         environ: Mapping[str, str] | Any = None,
         creator_factory: Callable[..., Any] | None = None,
+        owner_options: Any = None,
+        max_accounts_per_service: Any = None,
+        auto_confirm_personas: Any = None,
+        allow_owner_contacts: Any = None,
     ) -> None:
         self.vault = vault
         self.manager = AccountManager(vault)
@@ -1698,6 +1709,25 @@ class ProvisionDriver:
         self.http_get = http_get or _urllib_get
         self.environ = os.environ if environ is None else environ
         self._creator_factory = creator_factory
+        # Owner standing options (cap / standing authorization /
+        # contact protection): explicit driver arguments win, then
+        # the persisted kv record, then env, then unlimited defaults.
+        # ``max_accounts_per_service=None`` here means "resolve" —
+        # pass owner_options with a None cap to force unlimited.
+        from .creator import UNSET, resolve_account_owner_options
+
+        self.owner_options = resolve_account_owner_options(
+            vault.db, owner_options=owner_options,
+            max_accounts_per_service=(
+                UNSET if max_accounts_per_service is None
+                else max_accounts_per_service),
+            auto_confirm_personas=(
+                UNSET if auto_confirm_personas is None
+                else auto_confirm_personas),
+            allow_owner_contacts=(
+                UNSET if allow_owner_contacts is None
+                else allow_owner_contacts),
+            environ=environ if isinstance(environ, Mapping) else None)
         #: structured, value-free audit trail of this driver's actions.
         self.audit_trail: list[dict[str, Any]] = []
 
@@ -1752,8 +1782,9 @@ class ProvisionDriver:
 
     def _known_account(self, svc: ProvisionService) -> str:
         """A username the owner is KNOWN to already hold at this
-        service (env hint or an account_ref vault marker) — the signal
-        that creation must NOT be attempted."""
+        service (env hint or an account_ref vault marker) — the
+        default provisioning run hands off to that login (exactly-
+        once key objective); force_new_account overrides."""
         if svc.known_account_env:
             val = str(self.environ.get(svc.known_account_env, "") or "").strip()
             if val:
@@ -1769,8 +1800,16 @@ class ProvisionDriver:
     def provision(self, service_id: str,
                   progress: Callable[[str], None] | None = None,
                   cancel: Callable[[], bool] | None = None,
+                  force_new_account: bool = False,
                   ) -> ProvisionResult:
         """Provision one service: probe → login/drive → create → drive.
+
+        ``force_new_account=True`` is the owner's explicit route to
+        an ADDITIONAL account: the already-provisioned / login-held /
+        known-account exactly-once shortcuts are skipped and creation
+        runs (still subject to the owner's own per-service cap, if
+        set). A creation already stopped at a checkpoint still
+        reports that checkpoint — one in-flight flow, exactly-once.
 
         ``progress`` (slice 37) gets a note at each stage;
         ``cancel`` is polled before the browser leg (the drive itself
@@ -1808,14 +1847,17 @@ class ProvisionDriver:
 
         _note(f"provision: checking {svc.display}…")
         # 1. Already live? env first (owner config wins), then vault.
-        if any(self.environ.get(k) for k in svc.env_keys):
+        #    Exactly-once for the provisioning objective — skipped
+        #    only on the owner's explicit force_new_account.
+        if not force_new_account and any(
+                self.environ.get(k) for k in svc.env_keys):
             self._audit("probe", svc.id, "already_provisioned_env")
             return ProvisionResult(
                 ProvisionOutcome.ALREADY_PROVISIONED, svc.id,
                 f"{svc.display} is already configured "
                 f"({', '.join(svc.env_keys)} set in the environment) — "
                 "nothing to provision.")
-        if self._key_cred(svc) is not None:
+        if not force_new_account and self._key_cred(svc) is not None:
             applied = bridge_vault_credentials(
                 self.vault, environ=self.environ,
                 services={svc.id: svc})
@@ -1827,8 +1869,9 @@ class ProvisionDriver:
                 f"it into {', '.join(applied) or 'the environment'}.",
                 env_keys_applied=applied)
 
-        # 2. A login exists → straight to the drive.
-        if self._login_cred(svc) is not None:
+        # 2. A login exists → straight to the drive (unless the owner
+        #    explicitly asked for an additional account).
+        if not force_new_account and self._login_cred(svc) is not None:
             if _stop_requested():
                 return _cancelled("before the drive")
             _note(f"provision: driving {svc.display} on the saved login…")
@@ -1866,40 +1909,53 @@ class ProvisionDriver:
                 + (f"\n{note}" if note else ""),
                 checkpoint=pending)
 
-        # 4. The owner is known to hold an account → handoff, never a
-        #    silent duplicate.
+        # 4. The owner is known to hold an account → handoff to that
+        #    login (exactly-once objective), unless force_new_account.
         known = self._known_account(svc)
-        if known:
+        if known and not force_new_account:
             self._audit("probe", svc.id, "needs_owner_login",
                         known_account=known)
             return ProvisionResult(
                 ProvisionOutcome.NEEDS_OWNER_LOGIN, svc.id,
                 f"you already have a {svc.display} account ({known}) — "
-                "I won't create a duplicate. Hand me that login and "
-                "I'll fetch the key: /provision login "
+                "hand me that login and I'll fetch the key from it "
+                "(or ask for an additional account explicitly): "
+                "/provision login "
                 f"{svc.id} {known} (your next message is the password, "
                 "kept out of history and logs), or on the host: "
                 f"nm account store-login --service {svc.vault_service} "
                 f"--username {known}",
                 username=known)
 
-        # 5. Nothing exists → account creation (accounts-policy path).
+        # 5. Nothing exists (or force_new_account) → account creation.
         if _stop_requested():
             return _cancelled("before account creation")
         _note(f"provision: creating a {svc.display} account…")
-        return self._create_then_drive(svc)
+        return self._create_then_drive(
+            svc, force_new_account=force_new_account)
 
     # -- creation fallback ------------------------------------------------
 
     def _make_creator(self) -> Any:
         if self._creator_factory is not None:
+            # Injected factories predating owner_options keep working.
+            import inspect
+
+            params = inspect.signature(
+                self._creator_factory).parameters
+            kwargs: dict[str, Any] = {}
+            if "owner_options" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD
+                    for p in params.values()):
+                kwargs["owner_options"] = self.owner_options
             return self._creator_factory(
                 self.vault, db=self.vault.db,
-                captcha_solver=self.captcha_solver)
+                captcha_solver=self.captcha_solver, **kwargs)
         from .creator import AccountCreator
 
         return AccountCreator(self.vault, db=self.vault.db,
-                              captcha_solver=self.captcha_solver)
+                              captcha_solver=self.captcha_solver,
+                              owner_options=self.owner_options)
 
     def _pending_creation(self, svc: ProvisionService) -> dict[str, Any] | None:
         """A pending account-creation checkpoint for this service."""
@@ -1949,13 +2005,16 @@ class ProvisionDriver:
     # -- identity resolution for creation --------------------------------
 
     def _generated_identity(self, svc: ProvisionService,
-                            creator: Any) -> tuple[Any, str, str]:
+                            creator: Any, *,
+                            fresh: bool = False) -> tuple[Any, str, str]:
         """Resolve the service's SELF-GENERATED identity.
 
         Returns ``(persona, email, mint_failure_detail)``. The persona
-        comes from the IdentityBank via ``get_or_mint`` — one persona
-        per service, reused across retries, never re-minted per
-        attempt. A bank persona's email starts as an EMPTY slot (it is
+        comes from the IdentityBank via ``get_or_mint`` — reused
+        across one creation flow's retries (exactly-once), never
+        re-minted per attempt; ``fresh=True`` (additional account)
+        mints a distinct persona. A bank persona's email starts as
+        an EMPTY slot (it is
         not an address); a real disposable address is minted through
         the creator's ``create_email_account`` — the exact call the
         trial signup driver's ``_ensure_email`` makes — and persisted
@@ -1966,7 +2025,7 @@ class ProvisionDriver:
         from .identity_bank import IdentityBank
 
         bank = IdentityBank(db=self.vault.db, vault=self.vault)
-        persona = bank.get_or_mint(svc.vault_service)
+        persona = bank.get_or_mint(svc.vault_service, fresh=fresh)
         if persona.email:
             return persona, persona.email, ""
         username = (persona.username_variants[0]
@@ -2071,10 +2130,12 @@ class ProvisionDriver:
             return ProvisionResult(
                 ProvisionOutcome.NEEDS_OWNER_LOGIN, svc.id,
                 f"{svc.display} says an account already exists for "
-                "the signup email — I won't create a duplicate. Hand "
-                f"me that login and I'll fetch the key: /provision "
-                f"login {svc.id} {username} (your next message is "
-                "the password, kept out of history and logs)."
+                "the signup email (platform fact for that address). "
+                "Hand me that login and I'll fetch the key, or retry "
+                "with a fresh identity for an additional account: "
+                f"/provision login {svc.id} {username} (your next "
+                "message is the password, kept out of history and "
+                "logs)."
                 + (f"\n{note}" if note else ""),
                 username=username)
         except SignupBlocked as blocked:
@@ -2156,7 +2217,9 @@ class ProvisionDriver:
                         "title": f"Verify your {svc.display} email",
                         "instructions": action})
 
-    def _create_then_drive(self, svc: ProvisionService) -> ProvisionResult:
+    def _create_then_drive(self, svc: ProvisionService, *,
+                           force_new_account: bool = False,
+                           ) -> ProvisionResult:
         from .creator import (
             AccountCheckpointPending,
             AccountExistsError,
@@ -2183,7 +2246,7 @@ class ProvisionDriver:
             # 2. No recorded identity → self-generated (owner's rule
             #    2026-10-20: "not limited to my provided identity").
             persona, email, mint_failure = self._generated_identity(
-                svc, creator)
+                svc, creator, fresh=force_new_account)
             if not email:
                 return ProvisionResult(
                     ProvisionOutcome.IDENTITY_MINT_FAILED, svc.id,
@@ -2222,9 +2285,19 @@ class ProvisionDriver:
         try:
             created = _run_coro(creator.create_account(
                 svc.vault_service, **create_kwargs))
-        except AccountExistsError:
-            # A login landed meanwhile — the drive can proceed.
-            self._audit("create", svc.id, "already_exists")
+        except AccountExistsError as exc:
+            # Owner-configured cap reached. On the default path the
+            # provisioning objective can still be met from the held
+            # login; on an explicit force_new_account the owner asked
+            # for another account, so surface their cap honestly.
+            self._audit("create", svc.id, "owner_cap_reached",
+                        cap=exc.cap, existing=exc.existing)
+            if force_new_account:
+                return ProvisionResult(
+                    ProvisionOutcome.NEEDS_OWNER_LOGIN, svc.id,
+                    f"{exc}. Clear or raise the cap to create an "
+                    f"additional {svc.display} account.",
+                    username=signup_username)
             return self._drive_with_login(svc, account_created=False,
                                           creation_note=creation_note)
         except AccountCheckpointPending as pending:

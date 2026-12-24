@@ -6,7 +6,9 @@ directories, shared/private visibility enforced on every read),
 ``roles`` (owner > adult > teen > child, permissions in code),
 ``policy`` (closed capability allowlist, default-deny), ``registry``
 (the closed family tool allowlist, roster-derived authority),
-``safety`` (locale-aware kid-safe filtering) and ``locales`` (N
+``safety`` (the household owner's own filtering config for the
+child/teen roles that owner assigned — off/mask/refuse per role,
+owner term overrides, entirely disable-able) and ``locales`` (N
 packs, Nigeria default, never a boundary). This organ is the
 corporation around them, composed into the one system, never a
 parallel truth — and never a leak:
@@ -26,8 +28,9 @@ in code, not by convention:
 - **visible-to-actor** — digests/search count and return only what
   ``PerPersonStore.list_items`` already allows that actor to see
   (own private + others' shared; owner: all; revoked: nothing;
-  a revoked member's items: owner only). Child actors additionally
-  get the kid-safe read filter, exactly as the registry applies.
+  a revoked member's items: owner only). Child/teen actors
+  additionally get the household owner's safety config on read
+  (store-enforced), exactly as the registry applies.
 
 **Learning without leaking.** Every outcome, success AND failure,
 records into the shared department-learning contract
@@ -55,7 +58,7 @@ organ; exports are explicit, scope-labelled, and validated.
   specialists' per-person store (the truth). This organ adds a
   counts-only digest cache (stat-keyed, scope-keyed: the actor is
   part of the key, so a cached owner digest can never serve a
-  peer), schema-versioned scope-labelled exports with a leak
+  peer; the safety-config stat is in the key too), schema-versioned scope-labelled exports with a leak
   validator, and integrity supervision (roster/audit/per-person
   validation, corrupt per-person file quarantine on repair — the
   roster and audit log are never quarantined or rewritten).
@@ -119,6 +122,8 @@ __all__ = [
     "integrity_check",
     "keyed_parallel_map",
     "kid_safe_scan_many",
+    "safety_config",
+    "set_safety_config",
     "learned",
     "learning_stats",
     "locale_matrix",
@@ -172,9 +177,14 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                         "allowlist dispatcher, "
                                         "claimed role never trusted"},
     "kid-safety": {"module": "nomorals.family.safety",
-                   "responsibility": "locale-aware kid-safe filter: "
-                                     "child refused, teen masked, "
-                                     "adult unchanged + flags"},
+                   "responsibility": "household-owner-configured "
+                                     "filter for owner-assigned "
+                                     "child/teen roles: per-role "
+                                     "off/mask/refuse, owner term "
+                                     "add/remove over locale packs, "
+                                     "entirely disable-able, "
+                                     "adult/owner unchanged + flags, "
+                                     "mode/source always reported"},
     "locales": {"module": "nomorals.family.locales",
                 "responsibility": "N locale packs, Nigeria default, "
                                   "never a boundary"},
@@ -555,18 +565,15 @@ def _visible_items(household: Household, person_id: str,
                    actor_id: str, actor_role: str) -> list[Any]:
     """Items of ``person_id`` visible to the actor (store-enforced).
 
-    Child actors additionally get the kid-safe read filter, exactly
-    as the registry's item list applies it.
+    The store applies visibility AND the household owner's safety
+    config for the actor's role on read (refuse withholds, mask
+    returns masked copies, off/adult/owner unchanged), exactly as
+    the registry's item list applies it.
     """
-    items = household.store.list_items(
+    return household.store.list_items(
         person_id, requester_id=actor_id, requester_role=actor_role,
         requester_revoked=False,
         owner_revoked=household.is_revoked(person_id))
-    if actor_role == roles_mod.CHILD:
-        items = [it for it in items
-                 if filter_for_role(f"{it.title}\n{it.body}",
-                                    actor_role, it.locale)["allowed"]]
-    return items
 
 
 class DigestCache:
@@ -600,6 +607,10 @@ class DigestCache:
             actor_id: str, actor_role: str) -> tuple[Any, ...]:
         return (str(household.root), person_id, actor_id, actor_role,
                 self._stat(household.root / "members.json"),
+                # The owner's safety config decides what a child/teen
+                # actor counts; a config change must not serve a
+                # digest computed under the old config.
+                self._stat(household.root / "safety.json"),
                 self._stat(household.store.person_dir(person_id)
                            / "items.json"))
 
@@ -669,7 +680,7 @@ def member_digests(household: Household, actor_id: str, *,
     (including revoked members, flagged by status); a peer counts
     their own private items plus everyone else's shared items, and
     revoked members do not appear at all; a child counts only
-    kid-safe visible items. Per-person lanes run concurrently with
+    safety-config-visible items. Per-person lanes run concurrently with
     per-person error isolation (one corrupt person file yields an
     error-type slot, never a sunk household digest).
     """
@@ -704,8 +715,10 @@ def shared_board(household: Household, actor_id: str, *,
     Group scope by construction: items come through the store's
     visibility enforcement and are then re-filtered to
     ``visibility == "shared"``, so private items cannot ride the
-    board even when the actor is the owner. Child actors never
-    receive flagged shared content. Revoked members' items never
+    board even when the actor is the owner. Child/teen actors
+    receive flagged shared content only as the household owner's
+    safety config allows (refuse withholds, mask masks, off
+    passes). Revoked members' items never
     appear. Sorted by creation, then owner, then id.
     """
     actor, role = _actor(household, actor_id)
@@ -805,19 +818,33 @@ def search_visible(household: Household, actor_id: str, query: str, *,
 def kid_safe_scan_many(texts: Iterable[str], *, role: str,
                        locale: str = "ng",
                        workers: int | None = None,
-                       owner: bool = False) -> dict[str, Any]:
-    """Kid-safe scan of many texts in parallel lanes.
+                       owner: bool = False,
+                       household: Household | None = None,
+                       config: dict[str, Any] | None = None,
+                       ) -> dict[str, Any]:
+    """Safety scan of many texts in parallel lanes.
 
-    Child: flagged text refused (empty text returned). Teen:
-    masked. Adult/owner: unchanged, flags reported. Results keep
-    input order; learning records counts only, never the texts.
+    Runs under ``config`` if given, else the ``household`` owner's
+    saved safety config, else the shipped default for
+    owner-assigned child/teen roles. Each result (and the summary)
+    reports the effective mode/enabled/config source — a household
+    whose owner disabled filtering passes child/teen text unchanged.
+    Learning records counts only, never the texts.
     """
+    from .safety import default_safety_config, normalize_safety_config
+
     checked_role = roles_mod.validate_role(role)
+    if config is not None:
+        cfg = normalize_safety_config(config)
+    elif household is not None:
+        cfg = household.store.get_safety_config()
+    else:
+        cfg = default_safety_config()
     seq = [str(t) for t in texts]
     started = time.perf_counter()
     with suppress_learning():
         results = parallel_map(
-            lambda t: dict(filter_for_role(t, checked_role, locale)),
+            lambda t: dict(filter_for_role(t, checked_role, locale, cfg)),
             seq, workers=workers, owner=owner, capture_errors=True)
     refused = sum(1 for r in results
                   if isinstance(r, dict) and r.get("allowed") is False)
@@ -827,11 +854,48 @@ def kid_safe_scan_many(texts: Iterable[str], *, role: str,
     record_outcome("kid_safe_scan_many", failed == 0, count=len(seq),
                    latency_ms=elapsed * 1000)
     return {"role": checked_role, "locale": locale,
+            "enabled": bool(cfg["enabled"]),
+            "config_source": cfg["source"],
             "count": len(seq), "refused": refused, "failed": failed,
             "results": results,
             "workers": len(seq) if owner and seq else
             resolve_workers(workers, items=len(seq) or None),
             "elapsed_s": round(elapsed, 4)}
+
+
+def safety_config(household: Household, actor_id: str) -> dict[str, Any]:
+    """Read the household owner's safety config (owner-only).
+
+    Authority is the roster record via ``Household.get_safety_config``;
+    a non-owner actor is refused. The config carries its provenance
+    (``source``): shipped default vs owner-configured.
+    """
+    actor, role = _actor(household, actor_id)
+    cfg = household.get_safety_config(actor_id=actor, actor_role=role)
+    record_outcome("safety_config", True, count=1)
+    return {"scope": "owner-private", "safety": cfg}
+
+
+def set_safety_config(household: Household, actor_id: str,
+                      **changes: Any) -> dict[str, Any]:
+    """Change the household owner's safety config (owner-only, audited).
+
+    ``changes`` are ``Household.set_safety_config`` fields:
+    ``enabled`` (False turns filtering entirely off for this
+    household), ``child_mode``/``teen_mode`` (off|mask|refuse),
+    ``extra_terms``/``removed_terms`` (replace), ``add_terms``/
+    ``remove_terms`` (adjust). Unknown fields refuse cleanly.
+    """
+    actor, role = _actor(household, actor_id)
+    allowed = {"enabled", "child_mode", "teen_mode", "extra_terms",
+               "removed_terms", "add_terms", "remove_terms"}
+    unknown = sorted(set(changes) - allowed)
+    if unknown:
+        raise ValueError(f"unknown safety config change(s) {unknown}")
+    cfg = household.set_safety_config(
+        actor_id=actor, actor_role=role, **changes)
+    record_outcome("set_safety_config", True, count=1)
+    return {"scope": "owner-private", "safety": cfg}
 
 
 def locale_matrix() -> dict[str, Any]:
@@ -1061,6 +1125,15 @@ def integrity_check(root: str | Path | Household, *,
             except Exception:  # noqa: BLE001
                 issue("audit-line-corrupt")
 
+    safety_path = base / "safety.json"
+    if safety_path.is_file():
+        try:
+            from .safety import normalize_safety_config
+            normalize_safety_config(
+                json.loads(safety_path.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001 — named, counted
+            issue("safety-config-corrupt")
+
     person_dirs = []
     if base.is_dir():
         person_dirs = sorted(
@@ -1182,6 +1255,15 @@ def family_health(household: Household | None = None) -> dict[str, Any]:
             report["household"] = {"members": len(members),
                                    "by_role": by_role,
                                    "by_status": by_status}
+            cfg = household.store.get_safety_config()
+            report["household"]["safety"] = {
+                "enabled": bool(cfg["enabled"]),
+                "child_mode": cfg["child_mode"],
+                "teen_mode": cfg["teen_mode"],
+                "config_source": cfg["source"],
+                "extra_terms": len(cfg["extra_terms"]),
+                "removed_terms": len(cfg["removed_terms"]),
+            }
         except Exception as exc:  # noqa: BLE001 — health never raises
             report["status"] = "degraded"
             report["household_error_type"] = type(exc).__name__
@@ -1282,7 +1364,7 @@ def qa_self_check() -> dict[str, Any]:
         again = member_digests(household, "owner1", cache=cache)
         check("digest-cache-hit",
               all(d.get("cache_hit") for d in again["digests"]))
-        # Child kid-safe: flagged shared item withheld from child.
+        # Default config: flagged shared item withheld from child.
         reg.call("family_item_put", actor_id="adult1",
                  actor_role="adult", person_id="adult1",
                  item_id="adult1-flagged", kind="note",
@@ -1295,6 +1377,26 @@ def qa_self_check() -> dict[str, Any]:
         scan = kid_safe_scan_many(["hello", "casino night"],
                                   role="child")
         check("kid-scan-refuses", scan["refused"] == 1)
+        # Teen read: shared flagged content arrives masked, not raw.
+        teen_board = shared_board(household, "teen1")
+        flagged = [it for it in teen_board["items"]
+                   if it["id"] == "adult1-flagged"]
+        check("teen-board-masked",
+              len(flagged) == 1 and "casino" not in flagged[0]["title"]
+              and "***" in flagged[0]["title"])
+        # Owner turns filtering entirely off: the same child now
+        # receives the flagged shared item and kid_check passes —
+        # no imposed filtering survives the owner's off switch.
+        household.set_safety_config(actor_id="owner1",
+                                    actor_role="owner", enabled=False)
+        kid_board_off = shared_board(household, "kid1")
+        check("owner-safety-off-switch",
+              any(it["id"] == "adult1-flagged"
+                  for it in kid_board_off["items"])
+              and reg.call("family_kid_check", text="casino night",
+                           role="child")["allowed"] is True)
+        household.set_safety_config(actor_id="owner1",
+                                    actor_role="owner", enabled=True)
         # Export scopes + leak validator.
         group_export = export_household(household, "adult1",
                                         scope="group")
@@ -1493,7 +1595,17 @@ TOOL_SPEC: dict[str, Any] = {
         "search_visible": "search_visible(household, actor_id, "
                           "query, scope?) — visible/group search",
         "kid_safe_scan_many": "kid_safe_scan_many(texts, role, "
-                              "locale?) — parallel kid-safe scans",
+                              "locale?, household?/config?) — parallel "
+                              "safety scans under the household "
+                              "owner's config",
+        "safety_config": "safety_config(household, actor_id) — read "
+                         "the household owner's safety config "
+                         "(owner-only, source reported)",
+        "set_safety_config": "set_safety_config(household, actor_id, "
+                             "enabled?/child_mode?/teen_mode?/"
+                             "add_terms?/remove_terms?/...) — change "
+                             "it (owner-only, audited; enabled=False "
+                             "turns filtering entirely off)",
         "audit_digest": "audit_digest(household, actor_id) — "
                         "owner-private counts",
         "export_household": "export_household(household, actor_id, "
@@ -1542,14 +1654,16 @@ def run_department_action(action: str, *,
             kwargs.get("texts") or [], role=kwargs.get("role") or "adult",
             locale=kwargs.get("locale") or "ng",
             workers=kwargs.get("workers"),
-            owner=bool(kwargs.get("owner")))
+            owner=bool(kwargs.get("owner")),
+            household=household, config=kwargs.get("config"))
     if act == "integrity_check":
         root = kwargs.get("root") or household
         if root is None:
             raise ValueError("integrity_check needs root or household")
         return integrity_check(root, repair=bool(kwargs.get("repair")))
     scoped = ("member_digests", "shared_board", "search_visible",
-              "audit_digest", "export_household")
+              "audit_digest", "export_household", "safety_config",
+              "set_safety_config")
     if act in scoped:
         if household is None or not actor_id:
             raise ValueError(
@@ -1570,6 +1684,10 @@ def run_department_action(action: str, *,
                 owner=bool(kwargs.get("owner")))
         if act == "audit_digest":
             return audit_digest(household, actor_id)
+        if act == "safety_config":
+            return safety_config(household, actor_id)
+        if act == "set_safety_config":
+            return set_safety_config(household, actor_id, **kwargs)
         return export_household(
             household, actor_id, scope=kwargs.get("scope") or "group",
             workers=kwargs.get("workers"),

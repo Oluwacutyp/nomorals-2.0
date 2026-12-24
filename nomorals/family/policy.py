@@ -6,7 +6,8 @@ The family surface may only exercise these capabilities:
 * ``family.item``    — per-person items (shared / private)
 * ``family.share``   — flip an item's visibility to shared
 * ``family.audit``   — household audit log (owner-only)
-* ``family.safety``  — kid-safe content checks
+* ``family.safety``  — content checks under the household owner's
+  own safety config (owner-configured, disable-able; see safety.py)
 
 Everything else — memory, vaults, accounts, connectors, exec/shell,
 network, model calls, social posting, the owner's single-owner

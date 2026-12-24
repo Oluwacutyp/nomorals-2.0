@@ -192,7 +192,10 @@ def test_family_kid_safe_through_chat(tmp_path):
     # A teen storing flagged content gets it masked, not refused.
     teen_id = _add_item(host, person="teen", title="porn video")
     shown = host._control_family(f"show teen {teen_id}")
-    assert "***" in shown and "porn" not in shown
+    # Title/body masked; the owner-facing show still reports the
+    # original flag (audit), so "flagged: porn" may appear — the
+    # unmasked title may not.
+    assert "***" in shown and "porn video" not in shown
     # A clean child item stores fine.
     kid_id = _add_item(host, person="kid", title="homework")
     assert kid_id

@@ -226,9 +226,13 @@ def test_dc_welcome_generated_buttons_raid_held():
 def test_deeper_registry_honest_partial_vs_catalog():
     assert len(DEEPER_WIRING) == 10 == len(DEEPER_FEATURES)
     by_id = {f.id: f for f in CATALOG}
+    # all ten promoted by wave 45 (wa.sticker_maker,
+    # wa.view_once_receive, wa.voice_transcription last)
     promoted = {"tg.gifts", "tg.boosts", "dc.new_member_welcome",
                 "tg.translation", "dc.voice_transcription",
-                "wa.broadcast_lists", "tg.view_once_ttl"}
+                "wa.broadcast_lists", "tg.view_once_ttl",
+                "wa.sticker_maker", "wa.view_once_receive",
+                "wa.voice_transcription"}
     for wiring in DEEPER_WIRING:
         assert wiring.status == "partial"  # wave-37 registry shape
         row = by_id[wiring.feature_id]
@@ -240,7 +244,7 @@ def test_deeper_registry_honest_partial_vs_catalog():
             assert "wave37" in row.remedy
     # wave-36 rows re-judged too, counts unchanged
     assert counts()["by_status"] == {
-        "implemented": 159, "partial": 18, "gap": 0,
+        "implemented": 169, "partial": 8, "gap": 0,
         "platform-limited": 4, "unverified": 0}
     assert verify_evidence(ROOT) == []
 

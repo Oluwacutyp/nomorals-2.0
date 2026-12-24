@@ -10,8 +10,9 @@ Permissions:
 * ``manage_members`` — add / revoke members, change roles. OWNER only.
 * ``view_audit`` — read the household audit log. OWNER only.
 * ``read_shared`` — read shared items. Everyone.
-* ``write_shared`` — write shared items. Everyone (content still
-  passes the kid-safe filter for teen/child — see safety.py).
+* ``write_shared`` — write shared items. Everyone (teen/child
+  content passes the household owner's safety config — off/mask/
+  refuse per role, entirely disable-able by that owner; safety.py).
 * ``read_private_own`` — read your own private items. Everyone.
 * ``read_private_other`` — read another member's private items.
   OWNER only (audit), and a revoked member's items are owner-only.

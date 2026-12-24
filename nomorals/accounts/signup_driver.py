@@ -21,16 +21,27 @@ when genuinely stuck:
   can't crack it.
 * **email verification** → disposable temp-mail inbox (already wired).
 * **SMS/phone gate** → temp-number cascade (simcodes → 7sim → …),
-  automatically. The owner's real phone number is NEVER used.
+  automatically. The owner's real phone number is not burned by
+  default (privacy); the owner may lift that
+  (``allow_owner_contacts``).
 * **rate limit** → backoff retries, then owner ping.
 * **manual review / real-ID demand / age gate / unknown signup URL** →
   genuinely stuck: hand to the owner with the exact status (what's done,
   what's needed).
 
-Contact invariant: signups run on SELF-GENERATED identities — generated
-names, temp emails, temp/virtual numbers. The owner's real email/phone
-(``owner_contacts``) are checked against every contact detail the flow
-touches; a match fails closed with ``NoMoralsError``.
+Personas of any name shape drive signups — owner-supplied, realistic
+generated, or disposable-labelled; ``disposable`` is a card label,
+never a gate, and there is no default limit on accounts per service
+(only the owner's own ``max_accounts_per_service`` cap, enforced via
+the creator). Confirmation is owner sovereignty: per-persona
+confirmation, or the owner's standing authorization
+(``auto_confirm_personas``) bypassing it.
+
+Contact protection (default): persona signups run on generated/temp
+contacts so the owner's real email/phone (``owner_contacts``) are not
+burned or leaked by accident — a match fails closed. The owner may
+lift it (``allow_owner_contacts=True``) when they want their own
+contacts used; that is their call, recorded in owner options.
 """
 
 from __future__ import annotations
@@ -47,6 +58,7 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from .creator import (
+    UNSET,
     AccountCheckpoint,
     AccountCheckpointPending,
     AccountCreator,
@@ -540,6 +552,10 @@ class SignupDriver:
         temp_email_provider: str = "tempmail",
         verify_timeout_s: float = 240.0,
         verify_poll_s: float = 12.0,
+        max_accounts_per_service: Any = UNSET,
+        auto_confirm_personas: Any = UNSET,
+        allow_owner_contacts: Any = UNSET,
+        sms_max_numbers: int = 3,
     ) -> None:
         self.creator = creator
         self.attempts = attempts
@@ -553,6 +569,28 @@ class SignupDriver:
         self.temp_email_provider = temp_email_provider
         self.verify_timeout_s = verify_timeout_s
         self.verify_poll_s = verify_poll_s
+        # Owner options inherit from the creator (kv/env/explicit
+        # there); explicit driver arguments override for this driver.
+        from .creator import resolve_account_owner_options
+
+        self.owner_options = resolve_account_owner_options(
+            owner_options=getattr(creator, "owner_options", None),
+            max_accounts_per_service=max_accounts_per_service,
+            auto_confirm_personas=auto_confirm_personas,
+            allow_owner_contacts=allow_owner_contacts)
+        #: temp numbers tried at an SMS wall before handing to the
+        #: owner — a reliability bound, owner-tunable.
+        self.sms_max_numbers = max(1, int(sms_max_numbers))
+
+    def _options(self):
+        """Resolved owner options (defaults if constructed bare)."""
+        opts = getattr(self, "owner_options", None)
+        if opts is None:
+            from .creator import AccountOwnerOptions
+
+            opts = AccountOwnerOptions()
+            self.owner_options = opts
+        return opts
 
     # ── public entry ──────────────────────────────────────────────
 
@@ -561,7 +599,7 @@ class SignupDriver:
         *,
         service: str,
         persona: Persona,
-        confirmed: bool,
+        confirmed: bool = False,
         page: Any = None,
         signup_url: str | None = None,
         field_overrides: dict[str, str] | None = None,
@@ -573,47 +611,56 @@ class SignupDriver:
         the solve cascade is exhausted and the owner has been handed an
         exact status).
 
-        ``confirmed`` is the code-level confirmation gate — False raises
-        :class:`ConfirmationRequired` before anything happens. Chat/CLI
-        callers set it from the ``--yes`` flag or a consumed
-        ``ConfirmationGate`` token; there is no silent default.
+        ``confirmed`` is the per-persona owner confirmation (chat/CLI
+        callers set it from ``--yes`` or a consumed
+        ``ConfirmationGate`` token). The owner's standing authorization
+        (``auto_confirm_personas`` in owner options) satisfies it
+        without per-persona magic words. With neither, raises
+        :class:`ConfirmationRequired` — sovereignty, not a purpose
+        screen. Any persona name shape drives; ``disposable`` is a
+        label only. A second account for the service is allowed
+        unless the owner's ``max_accounts_per_service`` cap is reached.
 
         ``owner_contacts`` (``{"emails": [...], "phones": [...]}``) is the
-        owner's real contact details — every email/phone the flow touches
-        is checked against them and the drive fails closed on a match.
-        The signup always runs on the persona's self-generated temp
-        contacts, never the owner's.
+        owner's real contact details — by default every email/phone
+        the flow touches is checked against them and the drive fails
+        closed on a match (privacy: don't burn the owner's contacts).
+        ``allow_owner_contacts`` in owner options lifts that.
 
         Raises:
-            ConfirmationRequired: not explicitly confirmed
+            ConfirmationRequired: no confirmation / standing auth
             NoMoralsError: a real owner contact detail would be used
-            AccountExistsError: an active account already exists
+                (and the owner has not lifted that protection)
+            AccountExistsError: owner-configured per-service cap
+                already reached
             AccountCheckpointPending: genuinely stuck — the checkpoint
                 carries the exact status and the owner's next step
         """
-        if not confirmed:
+        if not confirmed and not self._options().auto_confirm_personas:
             raise ConfirmationRequired(
-                "signup needs explicit owner confirmation first — "
-                "show the persona draft card and confirm it "
-                "(--yes, or /trial confirm <token>)")
-        if not persona.disposable:
-            raise NoMoralsError(
-                "refusing to drive a signup with a non-disposable persona")
+                "signup needs owner confirmation first — show the "
+                "persona draft card and confirm it (--yes, or /trial "
+                "confirm <token>), or set the standing authorization "
+                "(auto_confirm_personas) to pre-authorize personas")
         service = service.strip().lower()
         if not service:
             raise ValueError("service must be a non-empty string")
         owner_contacts = owner_contacts or {}
         self._assert_no_real_contact_email(persona, owner_contacts)
 
-        existing = [
-            c for c in self.creator.vault.list_all(service=service,
-                                                   active_only=True)
-            if (c.credential_type or "") == "account"
-        ]
-        if existing:
-            raise AccountExistsError(
-                f"an active {service} account already exists — one account "
-                "per service")
+        # Owner-configured cap only (unlimited by default): an
+        # existing account never refuses a second one on its own.
+        # Count through the creator so driver/creator/trial agree.
+        cap = self._options().max_accounts_per_service
+        if cap is not None:
+            count = len(self.creator.existing_account_usernames(service))
+            if count >= cap:
+                raise AccountExistsError(
+                    f"owner-configured cap reached for {service}: "
+                    f"max_accounts_per_service={cap} and {count} active "
+                    f"account(s) already exist — raise or clear the cap "
+                    f"to create another",
+                    service=service, cap=cap, existing=count)
 
         url = (signup_url or "").strip() or KNOWN_SIGNUP_URLS.get(service, "")
         attempt = self.attempts.create(
@@ -712,15 +759,20 @@ class SignupDriver:
     def _assert_no_real_contact_email(
         self, persona: Persona, owner_contacts: dict[str, list[str]]
     ) -> None:
-        """Fail closed if the persona would use the owner's real email."""
+        """Fail closed if the persona would use the owner's real email
+        — unless the owner lifted that protection
+        (``allow_owner_contacts``)."""
+        if self._options().allow_owner_contacts:
+            return
         owner_emails = {self._norm_contact(e)
                         for e in (owner_contacts.get("emails") or [])}
         owner_emails.discard("")
         if persona.email and self._norm_contact(persona.email) in owner_emails:
             raise NoMoralsError(
-                "refusing signup: the persona's email matches the owner's "
-                "real email — trial signups never use the owner's real "
-                "contact details")
+                "persona email matches the owner's real email — "
+                "contact protection is on so the owner's address is "
+                "not burned by a persona signup; set "
+                "allow_owner_contacts to use it deliberately")
 
     def _assert_no_real_contact_phone(
         self, number: str, owner_contacts: dict[str, list[str]]
@@ -730,6 +782,8 @@ class SignupDriver:
         Returns False (skip this number) instead of raising, so the
         temp-number cascade can try the next source.
         """
+        if self._options().allow_owner_contacts:
+            return True
         owner_phones = {self._norm_contact(p)
                         for p in (owner_contacts.get("phones") or [])}
         owner_phones.discard("")
@@ -995,7 +1049,8 @@ class SignupDriver:
         if wall is WallKind.SMS_PHONE:
             await self._handle_sms_wall(
                 attempt, tab, evidence, page_url,
-                owner_contacts=owner_contacts or {})
+                owner_contacts=owner_contacts or {},
+                max_numbers=self.sms_max_numbers)
             return
         if wall is WallKind.RATE_LIMIT:
             await self._handle_rate_limit_wall(
@@ -1112,8 +1167,9 @@ class SignupDriver:
         """Solve an SMS/phone gate with the temp-number cascade.
 
         Grabs temp numbers across providers, fills each into the form,
-        and polls its public inbox for the code.  The owner's real phone
-        is never used — a grabbed number matching it is skipped.  Only
+        and polls its public inbox for the code.  By default the
+        owner's real phone is not used — a grabbed number matching it
+        is skipped (``allow_owner_contacts`` lifts that).  Only
         when every source is exhausted (no number, or no code arrives)
         does the flow hand to the owner with the exact status.
         Returns None when the gate is passed so the drive continues.
@@ -1276,8 +1332,8 @@ class SignupDriver:
             f"I drove the {attempt.service} signup as far as I could and "
             f"got genuinely stuck.\n\n"
             f"Completed: {done}\n"
-            f"Persona: {attempt.persona_name} (disposable, "
-            f"{attempt.persona_id})\n"
+            f"Persona: {attempt.persona_name} "
+            f"({attempt.persona_id})\n"
             f"Stuck at: {wall.value} — {detail}\n\n"
             f"What I need from you: {needed}")
 
@@ -1293,9 +1349,9 @@ class SignupDriver:
                     "at the site if you want the account, then tell me "
                     "and I'll finalize the attempt.")
         if wall is WallKind.AGE_GATE:
-            return ("the site's age gate blocked the disposable persona. "
-                    "Confirm you want to continue with your own details, "
-                    "or abandon this attempt.")
+            return ("the site's age gate blocked this persona. "
+                    "Confirm how you want to continue (another persona, "
+                    "your own details), or abandon this attempt.")
         return (f"the one step only you can do: complete the step at "
                 f"{page_url or 'the signup page'} — then tell me, and "
                 "I'll continue from the checkpoint.")

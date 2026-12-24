@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-57 working tree
-- **Test files:** 2,927 (`tests/test_*.py`)
-- **Test functions:** 59,562 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-58 working tree
+- **Test files:** 2,929 (`tests/test_*.py`)
+- **Test functions:** 59,601 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,776,354 non-blank, non-comment lines across 7,001 files (1,864,567 lines in `nomorals/` across 4,031 files)
+- **Python in repo :** 2,778,287 non-blank, non-comment lines across 7,003 files (1,865,708 lines in `nomorals/` across 4,031 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -1121,3 +1121,17 @@ test files; 1015 registered commands (566 public; +1 owner-only
 arena 203 primaries, parity missing 0, WA/TG cells degraded
 until live tap proof with Stephanie. Full-suite green still
 owed, not claimed.
+
+## Wave-58 — accounts strip + family owner-config + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Frozen-plan campaign
+resumed from the wave-57 base snapshot (`c270225f`): **89/156 chunks,
+1,298/2,279 files, executed 27,257, passed 26,576, failed 468,
+errors 28, skipped 185, wall 686 s** (was 87/156, 26,737 executed).
+Wave-57 queue of 15 root-fixed in the live tree; new queue of 4
+classified in `docs/WAVE58_SUITE.md`. Census 59,601 test functions /
+2,929 test files; commands unchanged 1015 (566 public), parity
+missing 0. Accounts identity-bank moral/artificial strip and
+family-safety owner-config audit: `docs/WAVE58_ACCOUNTS_STRIP.md`,
+`docs/WAVE58_FAMILY_SAFETY.md`. Full-suite green still owed, not
+claimed; live proof with Stephanie still owed.

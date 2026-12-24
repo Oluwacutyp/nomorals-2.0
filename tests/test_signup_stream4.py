@@ -219,12 +219,26 @@ class ConfirmationGateTests(unittest.TestCase):
                                       confirmed=False,
                                       page=FakePage()))
 
-    def test_driver_refuses_non_disposable_persona(self):
+    def test_driver_drives_non_disposable_persona(self):
+        # Wave 58: disposable is a label, never a gate — an
+        # owner-chosen (non-disposable) persona drives fine.
         driver, _, _ = _driver()
+
+        async def fake_email(*a, **k):
+            return _email_account()
+
+        driver.creator.create_email_account = fake_email
+        driver._read_inbox = lambda cred, provider: [{
+            "subject": "verify your account",
+            "text": "welcome! confirm: https://example.com/verify?token=x",
+            "html": "",
+        }]
         p = _persona(disposable=False)
-        with self.assertRaises(NoMoralsError):
-            asyncio.run(driver.adrive(service="github", persona=p,
-                                      confirmed=True, page=FakePage()))
+        with mock.patch("asyncio.sleep", new=_no_sleep):
+            attempt = asyncio.run(driver.adrive(
+                service="github", persona=p, confirmed=True,
+                page=FakePage()))
+        self.assertEqual(attempt.stage, SignupStage.COMPLETE)
 
 
 # ── wall classification ──────────────────────────────────────────

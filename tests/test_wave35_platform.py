@@ -373,7 +373,8 @@ def test_catalog_counts_and_promoted_rows():
     c = counts()
     assert c["total"] == 181
     # before (wave33): implemented 72, partial 97
-    assert c["by_status"] == {"implemented": 159, "partial": 18,
+    # wave45 promoted the next ten partials: 159/18 -> 169/8
+    assert c["by_status"] == {"implemented": 169, "partial": 8,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     rows = {r.id: r for r in CATALOG}
@@ -389,10 +390,13 @@ def test_catalog_counts_and_promoted_rows():
                 if re.search(row.probe, (ROOT / f).read_text())]
         assert hits, fid
     # honest cells: equivalents/recognition/guidance stay partial
+    # tg.fact_check / dc.message_effects / wa.channel_stats /
+    # tg.voice_chats were promoted by wave 45; the eight
+    # owner-client / account-surface rows stay honest-partial.
     for fid in ("wa.chat_lock", "wa.passkeys",
-                "tg.fact_check", "tg.voice_chats",
-                "dc.message_effects", "dc.family_center",
-                "wa.channel_stats"):  # dc.stickers_emoji promoted wave 41
+                "wa.encrypted_backup", "tg.passport",
+                "tg.two_step", "tg.newer_platform_bets",
+                "dc.quests_orbs", "dc.family_center"):
         assert rows[fid].status.value == "partial", fid
     assert verify_evidence(ROOT) == []
     # implemented rows no longer emit radar signals; partials still do
@@ -421,4 +425,6 @@ def test_gap_services_wired_over_fake_pool():
         assert wiring[fid].methods, fid
     # pre-wave-35 wiring stays partial
     assert wiring["wa.chat_lock"].status == "partial"
-    assert wiring["dc.clyde_ai"].status == "partial"
+    # dc.clyde_ai promoted wave 45 (wiring follows catalog)
+    assert wiring["dc.clyde_ai"].status == "implemented"
+    assert wiring["dc.clyde_ai"].live_owed

@@ -486,14 +486,29 @@ class CreatorFlowTests(unittest.TestCase):
         self.assertEqual(cred.credential_type, "account")
         self.assertEqual(len(self.creator.get_pending_checkpoints()), 0)
 
-    def test_one_account_per_service(self):
+    def test_second_account_same_service_allowed_by_default(self):
+        # Wave 58: no one-per-service refusal by default.
         with self.assertRaises(AccountCheckpointPending) as ctx:
             asyncio.run(self.creator.create_account("github"))
         self.creator.resume_checkpoint(ctx.exception.checkpoint.id)
-        with self.assertRaises(AccountExistsError):
-            asyncio.run(self.creator.create_account("github"))
+        with self.assertRaises(AccountCheckpointPending):
+            asyncio.run(self.creator.create_account(
+                "github", username="second-bot"))
 
-    def test_one_per_service_allows_after_deactivate(self):
+    def test_owner_cap_one_refuses_with_owner_config_label(self):
+        self.creator.set_owner_options(max_accounts_per_service=1)
+        with self.assertRaises(AccountCheckpointPending) as ctx:
+            asyncio.run(self.creator.create_account("github"))
+        self.creator.resume_checkpoint(ctx.exception.checkpoint.id)
+        with self.assertRaises(AccountExistsError) as caught:
+            asyncio.run(self.creator.create_account("github"))
+        self.assertIn("owner-configured cap", str(caught.exception))
+        self.assertIn("max_accounts_per_service=1",
+                      str(caught.exception))
+        self.assertEqual(caught.exception.cap, 1)
+
+    def test_owner_cap_allows_after_deactivate(self):
+        self.creator.set_owner_options(max_accounts_per_service=1)
         with self.assertRaises(AccountCheckpointPending) as ctx:
             asyncio.run(self.creator.create_account("github"))
         self.creator.resume_checkpoint(ctx.exception.checkpoint.id)

@@ -5,11 +5,16 @@ signup flows (``nomorals/connectors/checkpoints.py``) — accounts is a
 lower layer and may not import connectors, so the pattern is
 re-implemented here rather than imported:
 
-* **one account per service** — a second creation flow refuses while an
-  active credential exists for that service;
-* **the owner's own identity** — flows never invent fake identities;
-  when a real identity (name/email) is needed and none is on file, the
-  flow pauses on a checkpoint and the owner supplies it;
+* **owner-configured account cap** — by default there is NO limit on
+  accounts per service (the browser fleet's disposable accounts need
+  several); the owner may set ``max_accounts_per_service`` (cap=1
+  restores one-per-service as the owner's own choice). A refusal under
+  a cap is labelled owner-configured, never a standing policy;
+* **identity of the owner's choosing** — the recorded owner identity,
+  a caller-supplied identity of any name shape, or a persona from the
+  identity bank. When an identity (name/email) is needed and none is
+  on file or supplied, the flow pauses on a checkpoint and the owner
+  supplies it (sovereignty: Devon does not guess whose name to use);
 * **solver first, human fallback** — when automation hits a CAPTCHA, the
   CAPTCHA solver (``nomorals.tools.captcha``) is tried FIRST — it is ON
   by default (service backend, then owner-takeover backend as fallback).
@@ -48,9 +53,9 @@ import os
 import secrets
 import string
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from enum import StrEnum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ..core.checkpoints import (
     CheckpointKind,
@@ -66,6 +71,8 @@ from .vault import Credential, CredentialVault
 
 __all__ = [
     "AccountCreator",
+    "AccountOwnerOptions",
+    "resolve_account_owner_options",
     "CreatedAccount",
     "AccountCheckpoint",
     "AccountCheckpointPending",
@@ -82,13 +89,179 @@ _log = get_logger(__name__)
 
 
 class AccountExistsError(NoMoralsError):
-    """Raised when a creation flow is requested but an active account
-    already exists for the service (one account per service)."""
+    """Raised when a creation flow would exceed the OWNER-configured
+    ``max_accounts_per_service`` cap. There is no default cap: with no
+    owner cap set, a second (or Nth) account for a service is allowed.
+    Carries ``service`` / ``cap`` / ``existing`` so callers can label
+    the refusal as the owner's own configuration."""
+
+    def __init__(self, message: str, *, service: str = "",
+                 cap: int | None = None, existing: int = 0) -> None:
+        super().__init__(message)
+        self.service = service
+        self.cap = cap
+        self.existing = existing
+
+
+#: kv_store key for the owner's standing account options.
+OWNER_OPTIONS_KV_KEY = "accounts.owner_options"
+
+#: env knobs for the same standing options (owner config, read per
+#: construction). ``NM_ACCOUNTS_MAX_PER_SERVICE`` unset / ``0`` /
+#: ``none`` / ``unlimited`` = no cap; a positive integer = the cap.
+#: ``NM_ACCOUNTS_AUTO_CONFIRM_PERSONAS=1`` = standing authorization to
+#: use drafted personas without a per-persona confirmation.
+#: ``NM_ACCOUNTS_ALLOW_OWNER_CONTACTS=1`` = personas may use the
+#: owner's real email/phone when the owner so chooses.
+ENV_MAX_PER_SERVICE = "NM_ACCOUNTS_MAX_PER_SERVICE"
+ENV_AUTO_CONFIRM_PERSONAS = "NM_ACCOUNTS_AUTO_CONFIRM_PERSONAS"
+ENV_ALLOW_OWNER_CONTACTS = "NM_ACCOUNTS_ALLOW_OWNER_CONTACTS"
+
+#: sentinel: "not passed" — distinct from an explicit ``None``
+#: (unlimited), so an explicit owner choice beats kv/env.
+UNSET: Any = object()
+
+
+def _parse_cap(raw: Any) -> int | None:
+    """Parse an owner cap value: None/0/'none'/'unlimited'/'' -> None
+    (unlimited); a positive int -> itself. Anything else is a config
+    error the owner should hear about, not a silent default."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"max_accounts_per_service must be a positive "
+                         f"int or None (unlimited), got {raw!r}")
+    if isinstance(raw, int):
+        if raw == 0:
+            return None
+        if raw < 0:
+            raise ValueError(f"max_accounts_per_service must be a "
+                             f"positive int or None (unlimited), got {raw!r}")
+        return raw
+    text = str(raw).strip().lower()
+    if text in ("", "0", "none", "unlimited", "inf", "infinity"):
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        raise ValueError(f"max_accounts_per_service must be a positive "
+                         f"int or None (unlimited), got {raw!r}") from None
+    return _parse_cap(value)
+
+
+def _parse_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class AccountOwnerOptions:
+    """The owner's standing choices for account creation.
+
+    Classification (wave 58): every field is owner sovereignty /
+    reliability configuration — none of it screens purpose or identity
+    shape. Defaults impose NO artificial limit:
+
+    * ``max_accounts_per_service=None`` — unlimited accounts per
+      service. The owner may set a cap (1 = the old one-per-service
+      behaviour, as their choice).
+    * ``auto_confirm_personas=False`` — a drafted persona needs one
+      explicit owner confirmation (sovereignty: a signup in a drafted
+      name is an owner act). ``True`` is the owner's standing
+      authorization: personas proceed without per-persona magic words.
+    * ``allow_owner_contacts=False`` — persona signups do not burn the
+      owner's real email/phone by accident (privacy/anti-hijack).
+      ``True`` lifts that when the owner wants their own contacts used.
+    """
+
+    max_accounts_per_service: int | None = None
+    auto_confirm_personas: bool = False
+    allow_owner_contacts: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "max_accounts_per_service",
+                           _parse_cap(self.max_accounts_per_service))
+        object.__setattr__(self, "auto_confirm_personas",
+                           _parse_bool(self.auto_confirm_personas))
+        object.__setattr__(self, "allow_owner_contacts",
+                           _parse_bool(self.allow_owner_contacts))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_accounts_per_service": self.max_accounts_per_service,
+            "auto_confirm_personas": self.auto_confirm_personas,
+            "allow_owner_contacts": self.allow_owner_contacts,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> "AccountOwnerOptions":
+        data = dict(data or {})
+        return cls(
+            max_accounts_per_service=data.get("max_accounts_per_service"),
+            auto_confirm_personas=data.get("auto_confirm_personas", False),
+            allow_owner_contacts=data.get("allow_owner_contacts", False),
+        )
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None,
+                 ) -> "AccountOwnerOptions":
+        env = os.environ if environ is None else environ
+        return cls(
+            max_accounts_per_service=_parse_cap(
+                env.get(ENV_MAX_PER_SERVICE)),
+            auto_confirm_personas=_parse_bool(
+                env.get(ENV_AUTO_CONFIRM_PERSONAS)),
+            allow_owner_contacts=_parse_bool(
+                env.get(ENV_ALLOW_OWNER_CONTACTS)),
+        )
+
+
+def resolve_account_owner_options(
+    db: Database | None = None,
+    *,
+    owner_options: AccountOwnerOptions | Mapping[str, Any] | None = None,
+    max_accounts_per_service: Any = UNSET,
+    auto_confirm_personas: Any = UNSET,
+    allow_owner_contacts: Any = UNSET,
+    environ: Mapping[str, str] | None = None,
+) -> AccountOwnerOptions:
+    """Resolve standing owner options: explicit arguments win, then a
+    whole ``owner_options`` value, then the persisted kv record
+    (``accounts.owner_options``), then env, then the unlimited
+    defaults. A broken kv read never wedges account creation — it
+    falls through to env/defaults."""
+    if isinstance(owner_options, AccountOwnerOptions):
+        base = owner_options
+    elif isinstance(owner_options, Mapping):
+        base = AccountOwnerOptions.from_dict(owner_options)
+    else:
+        base = None
+        if db is not None:
+            try:
+                stored = KVStore(db).get(OWNER_OPTIONS_KV_KEY)
+                if isinstance(stored, Mapping) and stored:
+                    base = AccountOwnerOptions.from_dict(stored)
+            except Exception as exc:  # noqa: BLE001 - fall through
+                _log.debug("owner options kv read failed: %s", exc)
+        if base is None:
+            base = AccountOwnerOptions.from_env(environ)
+    overrides: dict[str, Any] = {}
+    if max_accounts_per_service is not UNSET:
+        overrides["max_accounts_per_service"] = _parse_cap(
+            max_accounts_per_service)
+    if auto_confirm_personas is not UNSET:
+        overrides["auto_confirm_personas"] = _parse_bool(
+            auto_confirm_personas)
+    if allow_owner_contacts is not UNSET:
+        overrides["allow_owner_contacts"] = _parse_bool(
+            allow_owner_contacts)
+    return _dc_replace(base, **overrides) if overrides else base
 
 
 class MissingOwnerIdentity(NoMoralsError):
-    """Raised when a flow needs the owner's real identity and the
-    checkpoint carrying that request could not be created."""
+    """Raised when a flow needs an identity and the checkpoint
+    carrying that request could not be created."""
 
 
 # Canonical home is nomorals.core.checkpoints (slice 8, census #7);
@@ -260,9 +433,11 @@ CaptchaSolverFn = Callable[[dict[str, Any]], dict[str, Any]]
 class AccountCreator:
     """Creates accounts on services with human-in-the-loop checkpoints.
 
-    One account per service, the owner's own identity, and human
-    verification steps (CAPTCHA, email/phone verification) pause on a
-    persisted checkpoint instead of being bypassed or faked.
+    No default limit on accounts per service (owner cap optional —
+    see :class:`AccountOwnerOptions`); the identity is the owner's
+    choosing (recorded, supplied, or persona); human verification
+    steps (CAPTCHA, email/phone verification) pause on a persisted
+    checkpoint instead of being bypassed or faked.
 
     CAPTCHA policy: the injected ``captcha_solver`` is tried FIRST
     whenever a challenge is hit — it is ON by default. The owner is
@@ -271,8 +446,10 @@ class AccountCreator:
     audit-logged by the solver itself.
     """
 
-    #: Services that hand out throwaway addresses via API — exempt from
-    #: the one-account-per-service rule and the owner-identity rule.
+    #: Services that hand out throwaway addresses via API — routed to
+    #: the disposable-email flow (no identity/cap bookkeeping: an
+    #: address mint is not an account signup). Routing, not a gate:
+    #: every other service name runs the generic creation flow.
     DISPOSABLE_EMAIL_SERVICES = frozenset({
         "guerrilla", "tempmail", "mailtm", "1secmail",
     })
@@ -286,6 +463,10 @@ class AccountCreator:
         notify: NotifyHook | None = None,
         captcha_solver: CaptchaSolverFn | None = None,
         solver_enabled: bool | None = None,
+        owner_options: AccountOwnerOptions | Mapping[str, Any] | None = None,
+        max_accounts_per_service: Any = UNSET,
+        auto_confirm_personas: Any = UNSET,
+        allow_owner_contacts: Any = UNSET,
     ) -> None:
         self.vault = vault
         self.browser = browser_session
@@ -296,6 +477,11 @@ class AccountCreator:
         # solver_enabled=None → NM_CAPTCHA_SOLVER env, default ON.
         self.captcha_solver = captcha_solver
         self._solver_enabled = solver_enabled
+        self.owner_options = resolve_account_owner_options(
+            self.db, owner_options=owner_options,
+            max_accounts_per_service=max_accounts_per_service,
+            auto_confirm_personas=auto_confirm_personas,
+            allow_owner_contacts=allow_owner_contacts)
         self._owner_identity: dict[str, str] | None = None
         self._creation_history: list[CreatedAccount] = []
         _log.info("Account creator initialized")
@@ -312,11 +498,13 @@ class AccountCreator:
         *,
         phone: str | None = None,
     ) -> dict[str, str]:
-        """Record the owner's real identity for account flows.
+        """Record the owner's identity for account flows.
 
-        Flows never invent fake identities; the name/email here is what
-        signups use. Replaces any previously recorded identity. Persisted
-        to the database so it survives restarts (the profile bank).
+        Any name shape the owner chooses is recorded verbatim; signups
+        prefer this identity when set, and a supplied/persona identity
+        is used when the caller provides one. Replaces any previously
+        recorded identity. Persisted to the database so it survives
+        restarts (the profile bank).
 
         Raises:
             ValueError: If name or email is empty
@@ -345,6 +533,72 @@ class AccountCreator:
             self._owner_identity = loaded
             return dict(loaded)
         return None
+
+    # ── owner options / account cap ─────────────────────────────
+
+    def set_owner_options(
+        self,
+        *,
+        max_accounts_per_service: Any = UNSET,
+        auto_confirm_personas: Any = UNSET,
+        allow_owner_contacts: Any = UNSET,
+    ) -> AccountOwnerOptions:
+        """Set + persist the owner's standing account options.
+
+        Only the fields passed change; ``max_accounts_per_service=None``
+        clears any cap (unlimited). Persisted to kv_store so every
+        later creator/driver/flow construction resolves the same
+        standing choice."""
+        self.owner_options = resolve_account_owner_options(
+            owner_options=self.owner_options,
+            max_accounts_per_service=max_accounts_per_service,
+            auto_confirm_personas=auto_confirm_personas,
+            allow_owner_contacts=allow_owner_contacts)
+        if self.db is not None:
+            try:
+                KVStore(self.db).set(OWNER_OPTIONS_KV_KEY,
+                                     self.owner_options.to_dict())
+            except Exception as exc:  # noqa: BLE001 - best-effort
+                _log.warning("could not persist owner options: %s", exc)
+        return self.owner_options
+
+    def existing_account_usernames(self, service: str) -> list[str]:
+        """Distinct active account usernames held for ``service``.
+
+        Counts ``account`` and ``password`` credentials by distinct
+        username (provisioning registers a created account as a
+        password login too — that is one account, not two). API keys,
+        personas and disposable-email rows are not accounts."""
+        seen: dict[str, str] = {}
+        for cred in self._existing_active(service.strip().lower()):
+            if (cred.credential_type or "") not in ("account", "password"):
+                continue
+            key = (cred.username or "").strip().lower()
+            if key and key not in seen:
+                seen[key] = cred.username
+        return list(seen.values())
+
+    def assert_account_cap(self, service: str,
+                           *, existing: int | None = None) -> None:
+        """Enforce the OWNER-configured per-service cap, if any.
+
+        No cap set (the default) never refuses — a second account for
+        a service is ordinary. With a cap, reaching it raises
+        :class:`AccountExistsError` labelled owner-configured so the
+        owner sees their own setting, not a standing policy."""
+        cap = self.owner_options.max_accounts_per_service
+        if cap is None:
+            return
+        count = (len(self.existing_account_usernames(service))
+                 if existing is None else existing)
+        if count >= cap:
+            raise AccountExistsError(
+                f"owner-configured cap reached for {service}: "
+                f"max_accounts_per_service={cap} and {count} active "
+                f"account(s) already exist — raise or clear the cap "
+                f"(set_owner_options(max_accounts_per_service=None) "
+                f"for unlimited) to create another",
+                service=service, cap=cap, existing=count)
 
     def _persist_identity(self, identity: dict[str, str]) -> None:
         """Save the identity bank to kv_store (best-effort)."""
@@ -1194,13 +1448,20 @@ class AccountCreator:
         *,
         username: str | None = None,
         email: str | None = None,
+        identity: Mapping[str, Any] | None = None,
         password: str | None = None,
         **kwargs: Any,
     ) -> CreatedAccount:
         """Start an account creation flow for a service.
 
-        One account per service: raises :class:`AccountExistsError` while
-        an active credential exists. When automation hits a CAPTCHA, the
+        No default limit on accounts per service: a second account is
+        allowed unless the owner set ``max_accounts_per_service`` and
+        it is reached (:class:`AccountExistsError`, owner-configured
+        label). ``identity`` may supply any name/email shape the owner
+        chooses (``{"name": ..., "email": ...}``); without it the
+        recorded owner identity is preferred, and with neither the
+        flow pauses for the owner to supply one. When automation hits
+        a CAPTCHA, the
         injected solver is tried FIRST (ON by default) — only if it is
         disabled or fails does the flow pause on a checkpoint and raise
         :class:`AccountCheckpointPending`. Resume with
@@ -1212,12 +1473,16 @@ class AccountCreator:
             service: Service name (github, gmail, twitter, ...) or a
                 disposable provider (guerrilla, tempmail)
             username: Desired username (generated if omitted)
-            email: Email to use (owner's email by default; a disposable
-                address is minted when the flow allows it)
+            email: Email to use (supplied identity's, else the recorded
+                owner identity's)
+            identity: Caller-supplied identity of any shape
+                (``name``/``email``/``phone``) — persona, owner, or
+                anything else the owner chooses
             password: Password (generated if omitted)
 
         Raises:
-            AccountExistsError: An active account already exists
+            AccountExistsError: The owner-configured per-service cap
+                is already reached
             AccountCheckpointPending: Paused for the owner's human step
             ValueError: ``service`` is not a non-empty string
             TypeError: a provided ``username``/``email``/``password`` is not a string
@@ -1235,21 +1500,25 @@ class AccountCreator:
                 provider=provider, username=username
             )
 
-        if self._existing_active(service):
-            raise AccountExistsError(
-                f"an active {service} account already exists — one account "
-                "per service; deactivate or delete it first to create another"
-            )
+        # Owner-configured cap only — unlimited by default, so an
+        # existing account never refuses a second one on its own.
+        self.assert_account_cap(service)
 
         username = username or generate_username()
         password = password or generate_password()
 
-        # Identity: the owner's own, never invented.
+        # Identity: supplied (any shape) wins, then the explicit
+        # email, then the recorded owner identity; with none of those
+        # the flow pauses for the owner rather than guessing a name.
+        supplied = dict(identity or {})
         if email:
             owner_email = email
+        elif supplied.get("email"):
+            owner_email = str(supplied["email"])
         else:
-            identity = self._require_owner_identity(service, username, password)
-            owner_email = identity["email"]
+            recorded = self._require_owner_identity(
+                service, username, password)
+            owner_email = recorded["email"]
 
         flow = self._flow_for(service)
         cp = self._pause_for_human(
@@ -1265,6 +1534,7 @@ class AccountCreator:
             resume_state={
                 "flow": "account_create",
                 "service": service,
+                "identity_name": str(supplied.get("name") or ""),
                 "username": username,
                 "password": password,
                 "email": owner_email,

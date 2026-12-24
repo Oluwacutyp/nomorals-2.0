@@ -11,7 +11,9 @@ The bot can:
 - Support multiple identity profiles
 
 Account creation follows the human-in-the-loop checkpoint discipline:
-one account per service, the owner's own identity, and human
+no default limit on accounts per service (only the owner's own
+``max_accounts_per_service`` cap), identity of the owner's choosing
+(recorded, supplied, or persona of any name shape), and human
 verification steps (CAPTCHA, email/phone checks) pause on a persisted
 checkpoint instead of being bypassed.
 """
@@ -48,6 +50,8 @@ from .browser_login import (
 )
 from .creator import (
     AccountCreator,
+    AccountOwnerOptions,
+    resolve_account_owner_options,
     CreatedAccount,
     AccountCheckpoint,
     AccountCheckpointPending,
@@ -120,6 +124,7 @@ from .identity_bank import (
     NIGERIAN_FIRST_NAMES,
     INTERNATIONAL_FIRST_NAMES,
     DISPOSABLE_SURNAMES,
+    LOCALE_LAST_NAMES,
     render_persona_card,
     LOCALE_FIRST_NAMES,
     YORUBA_FIRST_NAMES,
@@ -187,6 +192,8 @@ __all__ = [
     "USERNAME_FIELD_CANDIDATES",
     "PASSWORD_FIELD_CANDIDATES",
     "AccountCreator",
+    "AccountOwnerOptions",
+    "resolve_account_owner_options",
     "CreatedAccount",
     "AccountCheckpoint",
     "AccountCheckpointPending",
@@ -249,6 +256,7 @@ __all__ = [
     "NIGERIAN_FIRST_NAMES",
     "INTERNATIONAL_FIRST_NAMES",
     "DISPOSABLE_SURNAMES",
+    "LOCALE_LAST_NAMES",
     "render_persona_card",
     "LOCALE_FIRST_NAMES",
     "YORUBA_FIRST_NAMES",

@@ -18,6 +18,11 @@ Owner controls, enforced here in code:
   has exactly at least one owner.
 * Every membership change is appended to the audit log. The audit
   log is append-only and readable only by an OWNER.
+* Only an OWNER may read or change the household safety config
+  (``get_safety_config`` / ``set_safety_config``) — the filtering
+  applied to child/teen members is that owner's own configuration,
+  including turning it entirely off. Authority is the roster
+  record, never a claimed role; changes are audit-logged.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import roles as roles_mod
+from . import safety as safety_mod
 from .locales import DEFAULT_LOCALE
 from .store import (PerPersonStore, atomic_write_text, default_family_root,
                     root_lock, sanitize_person_id)
@@ -251,6 +257,87 @@ class Household:
     def is_active(self, person_id: str) -> bool:
         m = self.get_member(person_id)
         return bool(m and m.get("status") == "active")
+
+    # ── household safety config (owner's own configuration) ────────
+    def get_safety_config(self, *, actor_id: str,
+                          actor_role: str) -> dict[str, Any]:
+        """This household's safety config. OWNER-only (roster record).
+
+        Returns the shipped default (``source`` =
+        ``default:owner-assigned-role``) until the owner saves their
+        own, then the saved config (``source`` = ``owner-configured``).
+        """
+        roles_mod.validate_role(actor_role)  # format only; roster rules
+        with self._lock:
+            self._require_manager(actor_id, self._load_members())
+            return self.store.get_safety_config()
+
+    def set_safety_config(self, *, actor_id: str, actor_role: str,
+                          enabled: bool | None = None,
+                          child_mode: str | None = None,
+                          teen_mode: str | None = None,
+                          extra_terms: list[str] | None = None,
+                          removed_terms: list[str] | None = None,
+                          add_terms: list[str] | None = None,
+                          remove_terms: list[str] | None = None,
+                          ) -> dict[str, Any]:
+        """Change this household's safety config. OWNER-only, audited.
+
+        Partial update: only the named fields change. ``enabled=False``
+        turns filtering entirely off for this household — no imposed
+        filtering remains. ``child_mode``/``teen_mode`` are each
+        ``off`` | ``mask`` | ``refuse`` (adult/owner always pass
+        unchanged). ``extra_terms``/``removed_terms`` replace the
+        owner's term lists outright; ``add_terms``/``remove_terms``
+        adjust them incrementally (adding a term also un-removes it,
+        removing a term also un-adds it), overriding the locale pack
+        either way. Persisted in this household root's
+        ``safety.json`` only — another household is unaffected.
+        """
+        roles_mod.validate_role(actor_role)  # format only; roster rules
+        with self._lock:
+            self._require_manager(actor_id, self._load_members())
+            cfg = self.store.get_safety_config()
+            if enabled is not None:
+                cfg["enabled"] = enabled
+            if child_mode is not None:
+                cfg["child_mode"] = child_mode
+            if teen_mode is not None:
+                cfg["teen_mode"] = teen_mode
+            if extra_terms is not None:
+                cfg["extra_terms"] = list(extra_terms)
+            if removed_terms is not None:
+                cfg["removed_terms"] = list(removed_terms)
+            # Validate the merged shape before term arithmetic so a
+            # bad mode/type refuses cleanly with nothing persisted.
+            cfg = safety_mod.normalize_safety_config(cfg)
+            extra = list(cfg["extra_terms"])
+            removed = list(cfg["removed_terms"])
+            for term in safety_mod.normalize_safety_config(
+                    {"extra_terms": add_terms or []})["extra_terms"]:
+                if term in removed:
+                    removed.remove(term)
+                if term not in extra:
+                    extra.append(term)
+            for term in safety_mod.normalize_safety_config(
+                    {"removed_terms": remove_terms or []})["removed_terms"]:
+                if term in extra:
+                    extra.remove(term)
+                if term not in removed:
+                    removed.append(term)
+            cfg["extra_terms"] = extra
+            cfg["removed_terms"] = removed
+            cfg["configured_by"] = actor_id
+            saved = self.store.put_safety_config(cfg)
+            # Audit counts/modes only — the owner's term list itself
+            # does not ride the log.
+            self._audit(
+                actor_id, "safety_config", "",
+                f"enabled={saved['enabled']} "
+                f"child={saved['child_mode']} teen={saved['teen_mode']} "
+                f"extra_terms={len(saved['extra_terms'])} "
+                f"removed_terms={len(saved['removed_terms'])}")
+            return saved
 
     # ── audit ────────────────────────────────────────────────────
     def audit_log(self, *, actor_role: str,

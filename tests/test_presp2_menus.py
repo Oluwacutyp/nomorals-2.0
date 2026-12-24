@@ -11,9 +11,9 @@ Pins:
 * /pair home is a Card (the prose tail is gone) whose toggle
   buttons flip real toggles;
 * the /boards index and the /pack listing compose as Cards;
-* a long PLAIN control reply rides the Doc-16 output route —
-  no (i/n) chunk labels — while markup-bearing replies keep the
-  gateway path.
+* a long control reply rides the Doc-16 output route — no
+  (i/n) chunk labels — plain and markup-bearing alike
+  (helpdouble, 2026-12-02).
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ from nomorals.social.chat.control import (
     menu_sections,
     menu_session_render,
 )
-from nomorals.social.chat.design import name as styled_name
-from nomorals.social.chat.design import number as styled_number
+from nomorals.social.chat.design import surface_name
+from nomorals.social.chat.design import surface_number
 from nomorals.social.chat.typography import DIVIDER, STAMP_TEXT_STYLED
 from nomorals.storage.db import Database
 
@@ -56,12 +56,16 @@ class SessionHomeCompositionTests(unittest.TestCase):
 
         for _emoji, title, items in menu_sections("telegram"):
             if items:
-                # section titles render in script and counts
-                # double-struck per the design system since the
-                # format sweep; the telegram layer escapes after.
-                self.assertIn(escape(styled_name(title)), text)
+                # section titles/counts render in the HELP
+                # surface fonts (per-surface font law,
+                # 2026-12-06: every surface its own identity;
+                # the menu card composes surface_name('help', …)
+                # in control._menu_home_card); telegram escapes.
                 self.assertIn(
-                    f"{styled_number(len(items))} commands", text)
+                    escape(surface_name("help", title)), text)
+                self.assertIn(
+                    f"{surface_number('help', len(items))} commands",
+                    text)
         # Stamp policy unchanged; no pin fallback anywhere.
         self.assertIn(STAMP_TEXT_STYLED, text)
         self.assertNotIn("📌", text)
@@ -79,9 +83,10 @@ class SessionHomeCompositionTests(unittest.TestCase):
         self.assertIn("╭━━〔", text)          # framed boxes
         self.assertIn("╰━━━━━━━━━━━━┈⊷", text)
         self.assertIn("┃ ✫ 👋", text)         # masthead fields ride ✫
-        # category names render in script per the design system
-        # since the format sweep, not plain ASCII.
-        self.assertIn(f"┃ ✫✧│ 🎬 {styled_name('media')}", text)
+        # category names render in the help surface fonts,
+        # not plain ASCII.
+        self.assertIn(
+            f"┃ ✫✧│ 🎬 {surface_name('help', 'media')}", text)
         self.assertIn("ᴛᴀʟᴋ ᴛᴏ ᴍᴇ", text)     # cluster titles small-capped
         self.assertNotIn("📌", text)
         self.assertIn(f"_{STAMP_TEXT_STYLED}_", text)
@@ -134,8 +139,18 @@ class StartMenuUnificationTests(unittest.TestCase):
         start = rt.handle_control("/start", chat.key, message=msg)
         menu = rt.handle_control("/menu", chat.key, message=msg)
         self.assertEqual(getattr(start, "session", ""), "menu")
-        self.assertEqual(start.text, menu.text)
-        self.assertEqual(start.buttons, menu.buttons)
+        # Same front door, one deliberate difference: a chat's
+        # FIRST /start appends the once-ever onboarding note +
+        # Start-here row (_help_first_run_row); /menu never does,
+        # and a second /start is the plain home again.
+        self.assertTrue(start.text.startswith(menu.text))
+        self.assertIn("🌱 new here?", start.text[len(menu.text):])
+        self.assertEqual(start.buttons[:-1], menu.buttons)
+        self.assertEqual(start.buttons[-1][0][0],
+                         "🌱 Start here: /joke")
+        again = rt.handle_control("/start", chat.key, message=msg)
+        self.assertEqual(again.text, menu.text)
+        self.assertEqual(again.buttons, menu.buttons)
         # The gated/public split is intact: no Power row, no
         # owner-only content in the composed public home.
         flat = [data for row in start.buttons for _l, data in row]
@@ -151,6 +166,7 @@ class _FakeRec:
         self.platform = platform
         self.status = "linked"
         self.primary = True
+        self.label = ""  # real records carry a label slot
         self._toggles = toggles
 
     def toggle(self, name):
@@ -362,7 +378,7 @@ class LongControlReplyRouteTests(unittest.TestCase):
         self.assertEqual(len(rt.gateway.sends), 1)
         self.assertIn("pong", rt.gateway.sends[0].text)
 
-    def test_markup_reply_is_not_routed(self):
+    def test_markup_reply_routes_like_plain(self):
         rt = _control_runtime(_tmp_root())
         chat = ChatRef(platform="telegram-personal",
                        chat_id="42", kind=ChatKind.DM)
@@ -371,10 +387,18 @@ class LongControlReplyRouteTests(unittest.TestCase):
         body = "<b>head</b> " + ("x" * 5000)
         result = rt._send_control_reply(msg, body)
         self.assertTrue(result.ok)
-        # The gateway path owns markup (its splitter is
-        # markup-balanced): one send carrying the full text.
+        # helpdouble law (2026-12-02): markup-bearing long
+        # replies route too — the router's reader edition is
+        # markup-safe (gateway repairs HTML, markup-balanced
+        # splitter), so no raw 5k wall and no (i/n) labels;
+        # page 1 carries the head + a next-part pointer.
         self.assertEqual(len(rt.gateway.sends), 1)
-        self.assertIn(body, rt.gateway.sends[0].text)
+        sent = rt.gateway.sends[0].text
+        self.assertNotIn(body, sent)
+        self.assertIn("<b>head</b>", sent)
+        self.assertIn("page 1 of 2", sent)
+        self.assertIn("next part of this document", sent)
+        self.assertIsNone(re.search(r"\(\d+/\d+\)", sent))
 
 
 if __name__ == "__main__":

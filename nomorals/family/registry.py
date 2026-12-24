@@ -13,7 +13,8 @@ ALLOWLIST (the whole thing — nothing else is registered here):
 * ``family_item_delete``    (family.item)    — delete own item (owner: any)
 * ``family_item_share``     (family.share)   — flip own item to shared
 * ``family_audit_list``     (family.audit)   — read the audit log (owner)
-* ``family_kid_check``      (family.safety)  — kid-safe scan of text
+* ``family_kid_check``      (family.safety)  — scan text under this
+  household owner's safety config (mode + config source reported)
 
 Every tool takes explicit actor ids / roles: no ambient owner context
 leaks in. AUTHORITY IS NEVER THE CLAIMED ROLE: each tool resolves the
@@ -78,7 +79,8 @@ class FamilyRegistry:
         self._reg("family_person_list", h.list_members, "family.profile",
                   "List household members.")
         self._reg("family_item_put", self._item_put, "family.item",
-                  "Store a per-person item (kid-safe enforced for teen/child).")
+                  "Store a per-person item (household owner's safety "
+                  "config enforced for teen/child).")
         self._reg("family_item_get", self._item_get, "family.item",
                   "Read one item with visibility enforced.")
         self._reg("family_item_list", self._item_list, "family.item",
@@ -90,7 +92,8 @@ class FamilyRegistry:
         self._reg("family_audit_list", self._audit_list, "family.audit",
                   "Read the household audit log (owner-only).")
         self._reg("family_kid_check", self._kid_check, "family.safety",
-                  "Kid-safe scan of text for a role + locale.")
+                  "Scan text for a role under this household's "
+                  "owner-configured safety config.")
 
     # ── tool implementations (explicit actor context, no ambient state) ──
     def _actor_role(self, actor_id: str, claimed_role: str) -> str:
@@ -117,14 +120,22 @@ class FamilyRegistry:
             raise PermissionError("cannot store items for another member")
         if not self.household.is_active(person_id):
             raise PermissionError(f"person {person_id!r} is not an active member")
-        # Teen content is masked before storage; child content refused.
-        title_checked = filter_for_role(title, role, locale)
-        body_checked = filter_for_role(body, role, locale)
-        if not title_checked["allowed"] or not body_checked["allowed"]:
-            raise ValueError("content refused: not kid-safe for this role")
+        # The household owner's safety config decides: refuse-mode
+        # flagged content is refused here (mode + source named);
+        # mask-mode content is masked by store.put_item, the single
+        # enforcement point, so flags/kid_safe describe the original.
+        config = self.household.store.get_safety_config()
+        for text in (title, body):
+            checked = filter_for_role(text, role, locale, config)
+            if not checked["allowed"]:
+                raise ValueError(
+                    f"content refused: household safety mode="
+                    f"{checked['mode']} for role {role} "
+                    f"(config: {checked['config_source']}); flagged: "
+                    + ", ".join(checked["flags"]))  # type: ignore[arg-type]
         item = FamilyItem(
             id=item_id, owner_id=person_id, kind=kind,
-            title=str(title_checked["text"]), body=str(body_checked["text"]),
+            title=title, body=body,
             visibility=visibility, locale=locale,
             created_ts=time.time())
         stored = self.household.store.put_item(item, requester_role=role)
@@ -138,13 +149,11 @@ class FamilyRegistry:
             requester_role=role,
             requester_revoked=self.household.is_revoked(actor_id),
             owner_revoked=self.household.is_revoked(person_id))
-        # Kid-safe on READ too: a child never receives flagged content,
-        # even from a shared item an adult stored.
-        if role == roles_mod.CHILD:
-            checked = filter_for_role(f"{item.title}\n{item.body}",
-                                      role, item.locale)
-            if not checked["allowed"]:
-                raise PermissionError("content withheld: not kid-safe for a child")
+        # Safety on READ too, enforced in the store under the
+        # household owner's config for the requester's role
+        # (refuse withholds, mask returns a masked copy, off /
+        # adult / owner unchanged) — even for a shared item an
+        # adult stored.
         return item.to_dict()
 
     def _item_list(self, *, actor_id: str, actor_role: str,
@@ -154,10 +163,9 @@ class FamilyRegistry:
             person_id, requester_id=actor_id, requester_role=role,
             requester_revoked=self.household.is_revoked(actor_id),
             owner_revoked=self.household.is_revoked(person_id))
-        if role == roles_mod.CHILD:
-            items = [it for it in items
-                     if filter_for_role(f"{it.title}\n{it.body}",
-                                        role, it.locale)["allowed"]]
+        # Read-side safety already applied by the store (see
+        # _item_get): refuse-mode items are absent, mask-mode
+        # items arrive masked.
         return [it.to_dict() for it in items]
 
     def _item_delete(self, *, actor_id: str, actor_role: str,
@@ -198,10 +206,18 @@ class FamilyRegistry:
         role = self._actor_role(actor_id, actor_role)
         return self.household.audit_log(actor_role=role, actor_id=actor_id)
 
-    @staticmethod
-    def _kid_check(*, text: str, role: str, locale: str = "ng") -> dict[str, Any]:
-        result = filter_for_role(text, role, locale)
-        return dict(result)
+    def _kid_check(self, *, text: str, role: str,
+                   locale: str = "ng") -> dict[str, Any]:
+        """Scan under THIS household's owner-configured safety config.
+
+        The result reports the effective mode, enabled flag and
+        config source, so a refusal/mask/pass is never silent about
+        whose configuration produced it. A household whose owner
+        disabled filtering passes child/teen text unchanged here,
+        exactly as on the item paths.
+        """
+        config = self.household.store.get_safety_config()
+        return dict(filter_for_role(text, role, locale, config))
 
     # ── dispatch ─────────────────────────────────────────────────
     @property

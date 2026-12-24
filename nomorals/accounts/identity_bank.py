@@ -1,23 +1,35 @@
-"""Disposable persona bank for *authorized* signups.
+"""Persona bank for signups — any name shape the owner chooses.
 
-A persona is a consistent, clearly-disposable identity draft used for ONE
-service's trial signup: the same persona supplies the name on the form,
-the username, and the (temp/disposable) email address, so a signup never
-mixes identities halfway through.
+A persona is a consistent identity draft for a service's signup: the
+same persona supplies the name on the form, the username, and the
+email address, so a signup never mixes identities halfway through.
+As many personas per service as the owner wants (the browser fleet's
+disposable accounts each get their own).
 
-Boundaries (the owner's standing policy, enforced here and in the
-signup driver):
+Name shape is the owner's choice, never a gate:
 
-* personas are **disposable drafts only** — generated names use an
-  obviously-disposable surname pool (Trial/Demo/Test/…) and every
-  persona carries ``disposable=True``. They are never the owner's real
-  identity and never presented as such.
-* a persona is **never used without explicit owner confirmation** —
-  :class:`ConfirmationGate` is one-shot and defaults to "no". The chat
-  flow shows the drafted persona with a warning and proceeds only on
-  ``--yes`` or ``/trial confirm <token>``.
-* personas exist for **one account per service** and for authorized
-  trial signups only — never bulk creation, never fake-identity abuse.
+* **owner-supplied** — ``mint(name="…")`` / ``first_name``/``last_name``
+  recorded verbatim, any shape;
+* **realistic generated** (default) — first+surname drawn from the
+  locale's real name pools;
+* **disposable-labelled** — ``name_shape="disposable"`` draws from the
+  obviously-disposable surname pool (Trial/Demo/Test/…) when the owner
+  wants the draft visibly synthetic.
+
+``disposable`` on a persona is an honesty LABEL shown on the draft
+card (this identity is a throwaway draft, not the owner's recorded
+identity) — it never gates whether the persona may be used.
+
+Confirmation is owner sovereignty, owner-configurable: by default a
+drafted persona is used only after one explicit owner confirmation
+(:class:`ConfirmationGate`, one-shot, defaults to "no"; the chat flow
+shows the card and proceeds on ``--yes`` or ``/trial confirm
+<token>``). A standing owner authorization
+(``auto_confirm_personas`` / ``ConfirmationGate(standing_authorization
+=True)``) bypasses the per-persona step — the owner already said yes,
+standingly. There is no account-count, purpose, or bulk limit here;
+the only cap is the owner's own ``max_accounts_per_service`` (see
+:mod:`nomorals.accounts.creator`), enforced by the creator/driver.
 
 Personas are stored vault-side (``CredentialVault``, service
 ``identity_bank``) so they survive restarts and stay encrypted at rest
@@ -49,6 +61,12 @@ __all__ = [
     "NIGERIAN_FIRST_NAMES",
     "INTERNATIONAL_FIRST_NAMES",
     "DISPOSABLE_SURNAMES",
+    "LOCALE_LAST_NAMES",
+    "YORUBA_LAST_NAMES",
+    "HAUSA_LAST_NAMES",
+    "IGBO_LAST_NAMES",
+    "NIGERIAN_LAST_NAMES",
+    "INTERNATIONAL_LAST_NAMES",
     "LOCALE_FIRST_NAMES",
     "YORUBA_FIRST_NAMES",
     "HAUSA_FIRST_NAMES",
@@ -73,12 +91,41 @@ INTERNATIONAL_FIRST_NAMES = (
     "Priya", "Diego", "Mei", "Lucas", "Sofia", "Yuki",
 )
 
-#: Surnames that mark a persona as obviously disposable — never a real
-#: person's name shape. This is deliberate: the standing policy forbids
-#: fake-identity creation, so generated personas stay visibly synthetic.
+#: Surnames that mark a persona as obviously disposable. An
+#: owner-selectable name shape (``name_shape="disposable"``) for when
+#: a visibly-synthetic draft is wanted — no longer the forced default.
 DISPOSABLE_SURNAMES = (
     "Trial", "Demo", "Test", "Temp", "Guest",
 )
+
+#: Realistic surname pools per locale — the default generated shape.
+YORUBA_LAST_NAMES = (
+    "Adeyemi", "Ogunleye", "Adebayo", "Olawale", "Bakare",
+    "Oyelaran", "Adebowale", "Ogundele", "Akinola", "Fashola",
+    "Oyetola", "Adepoju", "Ogunrinde", "Afolabi", "Oyelami",
+)
+HAUSA_LAST_NAMES = (
+    "Musa", "Bello", "Abubakar", "Sani", "Usman",
+    "Aminu", "Garba", "Ibrahim", "Yusuf", "Aliyu",
+)
+IGBO_LAST_NAMES = (
+    "Okafor", "Eze", "Okonkwo", "Nwosu", "Obi",
+    "Okeke", "Nnamdi", "Umeh", "Onyema", "Ekwueme",
+)
+NIGERIAN_LAST_NAMES = YORUBA_LAST_NAMES + HAUSA_LAST_NAMES + IGBO_LAST_NAMES
+INTERNATIONAL_LAST_NAMES = (
+    "Smith", "Garcia", "Kim", "Novak", "Haddad",
+    "Meyer", "Rossi", "Dubois", "Silva", "Nair",
+)
+
+#: locale -> realistic surname pool
+LOCALE_LAST_NAMES: dict[str, tuple[str, ...]] = {
+    "ng_yoruba": YORUBA_LAST_NAMES,
+    "ng_hausa": HAUSA_LAST_NAMES,
+    "ng_igbo": IGBO_LAST_NAMES,
+    "ng": NIGERIAN_LAST_NAMES,
+    "intl": INTERNATIONAL_LAST_NAMES,
+}
 
 #: Locale name pools — the user's language scope puts Ekiti/Ilawe
 #: Ekiti Yoruba first, then Hausa, Igbo, then international.
@@ -178,12 +225,19 @@ REUSE_WINDOW_SECONDS = 7 * 24 * 3600
 
 
 class ConfirmationRequired(NoMoralsError):
-    """Raised when a signup is attempted without explicit owner confirmation."""
+    """Raised when a signup is attempted without owner confirmation
+    (per-persona or standing authorization). Sovereignty, not a
+    purpose screen: the owner confirms once, or standingly."""
 
 
 @dataclass
 class Persona:
-    """One consistent disposable persona for a service's signup."""
+    """One consistent persona for a service's signup, any name shape.
+
+    ``disposable`` is an honesty label (throwaway draft vs owner-chosen
+    identity), ``name_shape`` records how the name was chosen
+    (``realistic`` / ``disposable`` / ``owner`` / any owner label).
+    Neither gates use."""
 
     id: str
     service: str
@@ -200,6 +254,7 @@ class Persona:
     email_provider: str = ""
     password: str = ""
     disposable: bool = True
+    name_shape: str = "realistic"
     created_at: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -224,6 +279,7 @@ class Persona:
             "email_provider": self.email_provider,
             "password": self.password,
             "disposable": self.disposable,
+            "name_shape": self.name_shape,
             "created_at": self.created_at,
             "metadata": dict(self.metadata),
         }
@@ -246,6 +302,10 @@ class Persona:
             email_provider=str(data.get("email_provider", "")),
             password=str(data.get("password", "")),
             disposable=bool(data.get("disposable", True)),
+            name_shape=str(data.get("name_shape") or (
+                "disposable"
+                if str(data.get("last_name", "")) in DISPOSABLE_SURNAMES
+                else "realistic")),
             created_at=float(data.get("created_at", 0) or 0),
             metadata=dict(data.get("metadata") or {}),
         )
@@ -268,8 +328,17 @@ class Persona:
         """
         rng = rng or random.Random()
         service = str(identity.get("service") or "").strip().lower()
-        first = str(identity.get("first_name") or "Trial")
-        last = str(identity.get("last_name") or "Demo")
+        full = str(identity.get("name") or "").strip()
+        first = str(identity.get("first_name") or "").strip()
+        last = str(identity.get("last_name") or "").strip()
+        if full and not (first and last):
+            parts = full.split(None, 1)
+            first = first or parts[0]
+            last = last or (parts[1] if len(parts) > 1 else "")
+        if not first:
+            first = rng.choice(YORUBA_FIRST_NAMES)
+        if not last:
+            last = rng.choice(YORUBA_LAST_NAMES)
         username = str(identity.get("username") or "")
         email = str(identity.get("email") or "")
         variants = ([username] + _username_variants(first, last, rng)
@@ -298,9 +367,11 @@ class Persona:
             email=email,
             email_provider=email.split("@")[1] if "@" in email else "",
             password=str(identity.get("password") or ""),
-            disposable=True,
+            disposable=bool(identity.get("disposable", True)),
+            name_shape=str(identity.get("name_shape") or "realistic"),
             created_at=float(identity.get("created_at") or time.time()),
-            metadata={"pool": "trial-identity", "disposable": True,
+            metadata={"pool": "trial-identity",
+                      "disposable": bool(identity.get("disposable", True)),
                       "trial_binder": True},
         )
 
@@ -343,7 +414,8 @@ def _adult_dob(rng: random.Random) -> str:
 
 
 class IdentityBank:
-    """Mints, stores (vault-side), and reuses disposable signup personas."""
+    """Mints, stores (vault-side), and reuses signup personas —
+    as many per service as the owner wants, any name shape."""
 
     def __init__(
         self,
@@ -382,7 +454,8 @@ class IdentityBank:
                 username=persona.id,
                 password="",
                 credential_type="persona",
-                tags=["persona", persona.service, "disposable"],
+                tags=(["persona", persona.service]
+                      + (["disposable"] if persona.disposable else [])),
                 metadata=persona.to_dict(),
             )
             return
@@ -428,11 +501,19 @@ class IdentityBank:
 
     def mint(self, service: str, *,
              rng: random.Random | None = None,
-             locale: str = "ng_yoruba") -> Persona:
-        """Mint a fresh disposable persona for ``service`` and store it.
+             locale: str = "ng_yoruba",
+             name: str | None = None,
+             first_name: str | None = None,
+             last_name: str | None = None,
+             name_shape: str = "realistic",
+             disposable: bool | None = None,
+             email: str = "") -> Persona:
+        """Mint a fresh persona for ``service`` and store it.
 
-        The persona is a *draft* — it must pass the confirmation gate
-        before any signup uses it.
+        Always mints a NEW persona — minting is never capped here, so
+        a service can hold as many personas (fleet accounts) as the
+        owner wants. The persona is a *draft* until the owner confirms
+        it (per-persona or standing authorization).
 
         Args:
             service: Service the persona is minted for
@@ -440,13 +521,43 @@ class IdentityBank:
             locale: Name-pool locale — ``ng_yoruba`` (Ekiti/Ilawe Ekiti
                 Yoruba first), ``ng_hausa``, ``ng_igbo``, ``ng``,
                 ``intl``. Unknown locales fall back to ``ng_yoruba``.
+            name: Owner-supplied full name, recorded verbatim (any
+                shape). Wins over generated names.
+            first_name / last_name: Owner-supplied parts, verbatim;
+                a missing part is generated in the chosen shape.
+            name_shape: ``"realistic"`` (default, locale surname pool),
+                ``"disposable"`` (visibly-synthetic surname pool), or
+                any owner label (generated realistically, labelled as
+                given). Never a refusal.
+            disposable: Honesty label for the card. Defaults to True
+                for generated drafts, False for owner-supplied names.
+            email: Owner-supplied email for the persona, if any.
         """
         rng = rng or random.Random()
         service = service.strip().lower()
         locale = (locale or "ng_yoruba").strip().lower()
+        shape = (name_shape or "realistic").strip().lower() or "realistic"
         first_pool = LOCALE_FIRST_NAMES.get(locale) or YORUBA_FIRST_NAMES
-        first = rng.choice(first_pool)
-        last = rng.choice(DISPOSABLE_SURNAMES)
+        last_pool = (DISPOSABLE_SURNAMES if shape == "disposable"
+                     else LOCALE_LAST_NAMES.get(locale)
+                     or YORUBA_LAST_NAMES)
+        supplied_name = bool((name or "").strip()
+                             or (first_name or "").strip()
+                             or (last_name or "").strip())
+        first = (first_name or "").strip()
+        last = (last_name or "").strip()
+        if (name or "").strip() and not (first and last):
+            parts = str(name).strip().split(None, 1)
+            first = first or parts[0]
+            last = last or (parts[1] if len(parts) > 1 else "")
+        if not first:
+            first = rng.choice(first_pool)
+        if not last:
+            last = rng.choice(last_pool)
+        if supplied_name and shape == "realistic":
+            shape = "owner"
+        is_disposable = (not supplied_name) if disposable is None \
+            else bool(disposable)
         persona = Persona(
             id=new_id("persona"),
             service=service,
@@ -459,31 +570,41 @@ class IdentityBank:
             phone=_ng_phone(rng),
             bio=_persona_bio(rng),
             locale=locale,
+            email=(email or "").strip(),
+            email_provider=(email.split("@")[1]
+                            if email and "@" in email else ""),
             password=generate_password(20),
-            disposable=True,
+            disposable=is_disposable,
+            name_shape=shape,
             created_at=time.time(),
-            metadata={"pool": locale, "disposable": True},
+            metadata={"pool": locale, "disposable": is_disposable,
+                      "name_shape": shape},
         )
         self._save(persona)
-        _log.info("minted disposable persona %s for %s", persona.id, service)
+        _log.info("minted persona %s for %s (shape=%s)",
+                  persona.id, service, shape)
         return persona
 
     def get_or_mint(self, service: str, *,
                     rng: random.Random | None = None,
-                    locale: str = "ng_yoruba") -> Persona:
+                    locale: str = "ng_yoruba",
+                    fresh: bool = False,
+                    **mint_kwargs: Any) -> Persona:
         """Reuse the service's current persona, or mint one.
 
-        The same persona is reused across a signup's retries (same name
-        on the form, same username attempts, same temp email) inside the
-        reuse window — a new persona is minted only when none exists or
-        the stored one is stale.
+        Default reuse is exactly-once for ONE creation flow: the same
+        persona across a signup's retries (same name, username
+        attempts, temp email) inside the reuse window. ``fresh=True``
+        mints a distinct persona instead — the second-account / fleet
+        path — and never refuses because one already exists.
         """
         service = service.strip().lower()
-        now = time.time()
-        for persona in reversed(self._load_all(service)):
-            if now - persona.created_at < REUSE_WINDOW_SECONDS:
-                return persona
-        return self.mint(service, rng=rng, locale=locale)
+        if not fresh and not mint_kwargs:
+            now = time.time()
+            for persona in reversed(self._load_all(service)):
+                if now - persona.created_at < REUSE_WINDOW_SECONDS:
+                    return persona
+        return self.mint(service, rng=rng, locale=locale, **mint_kwargs)
 
     def adopt(self, persona: Persona) -> Persona:
         """Store a persona minted elsewhere so the driver can resolve
@@ -547,15 +668,22 @@ class IdentityBank:
 
 
 def render_persona_card(persona: Persona, service: str) -> str:
-    """The draft-identity warning card shown before confirmation.
+    """The draft-identity card shown before confirmation.
 
     Styled as a full identity dossier — everything a signup form asks
-    for, in one glance — with the disposable warning up front.
+    for, in one glance. The disposable/owner-chosen label is honesty
+    labelling on the card, never a gate on using the persona.
     """
     top_user = (persona.username_variants[0]
                 if persona.username_variants else "?")
     top_handle = (persona.handle_variants[0]
                   if persona.handle_variants else "?")
+    if persona.email:
+        email_lines = [f"✉️   email:     {persona.email}"]
+    else:
+        email_lines = [
+            "✉️   email:     temp address (minted at signup time)"]
+    phone_label = "  (temp SMS)" if persona.disposable else ""
     lines = [
         "⚠️  SIGNUP IDENTITY DRAFT — confirm before I use it",
         "┈" * 46,
@@ -563,9 +691,8 @@ def render_persona_card(persona: Persona, service: str) -> str:
         f"🌍  locale:    {persona.locale}",
         f"🎂  dob:       {persona.dob} (adult)",
         f"🏠  address:   {persona.address or '—'}",
-        f"📱  phone:     {persona.phone or '—'}  (disposable, temp SMS)",
-        f"✉️   email:     disposable temp address (minted at signup time,",
-        "               never your real email)",
+        f"📱  phone:     {persona.phone or '—'}{phone_label}",
+        *email_lines,
         f"👾  username:  {top_user}",
         f"📣  handle:    @{top_handle}",
         f"📝  bio:       {persona.bio or '—'}",
@@ -573,21 +700,35 @@ def render_persona_card(persona: Persona, service: str) -> str:
         "username options: " + (", ".join(persona.username_variants[:5])
                                or "—"),
         "┈" * 46,
-        "This is a DISPOSABLE draft identity for a trial signup — not your",
-        "real details. I will not proceed without your explicit confirmation.",
-        "One account per service. Credentials are stored in your vault.",
     ]
+    if persona.disposable:
+        lines.append(
+            "This is a DISPOSABLE draft identity — a throwaway persona, "
+            "not your recorded details.")
+    else:
+        lines.append(
+            "This is an owner-chosen identity draft, as supplied.")
+    lines.append(
+        "I will not proceed without your confirmation (or your "
+        "standing authorization). Credentials are stored in your vault.")
     return "\n".join(lines)
 
 
 class ConfirmationGate:
-    """One-shot explicit confirmation for persona use.
+    """One-shot explicit confirmation for persona use — owner
+    sovereignty, owner-configurable.
 
     ``request()`` registers a pending confirmation and returns a token.
     ``confirm(token, reply)`` returns True only for an explicit yes —
     anything else (including empty/ambiguous replies) is False and the
     token stays pending. ``consume(token)`` one-shot-redeems a token
-    that was explicitly confirmed. The gate never defaults to yes.
+    that was explicitly confirmed (exactly-once: a token never
+    redeems twice). The gate never defaults to yes — UNLESS the owner
+    gave a standing authorization (``standing_authorization=True``,
+    from ``auto_confirm_personas``): then requests arrive
+    pre-confirmed and no per-persona magic words are needed. That is
+    the owner's own standing yes, revocable via
+    :meth:`set_standing_authorization`.
     """
 
     #: replies that count as explicit confirmation (case-insensitive,
@@ -595,9 +736,15 @@ class ConfirmationGate:
     YES_REPLIES = frozenset({"yes", "y", "confirm", "confirmed",
                              "proceed", "go ahead", "do it", "ok"})
 
-    def __init__(self, ttl_seconds: float = 3600.0) -> None:
+    def __init__(self, ttl_seconds: float = 3600.0, *,
+                 standing_authorization: bool = False) -> None:
         self.ttl_seconds = ttl_seconds
+        self.standing_authorization = bool(standing_authorization)
         self._pending: dict[str, dict[str, Any]] = {}
+
+    def set_standing_authorization(self, authorized: bool) -> None:
+        """Record/revoke the owner's standing persona authorization."""
+        self.standing_authorization = bool(authorized)
 
     def request(self, *, subject: str, card: str,
                 payload: dict[str, Any] | None = None) -> str:
@@ -608,7 +755,9 @@ class ConfirmationGate:
             "card": card,
             "payload": dict(payload or {}),
             "expires_at": time.time() + self.ttl_seconds,
-            "confirmed": False,
+            # Standing owner authorization pre-confirms; consume()
+            # stays one-shot either way.
+            "confirmed": self.standing_authorization,
         }
         self._prune()
         return token

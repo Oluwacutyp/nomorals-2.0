@@ -1,16 +1,19 @@
-"""Single-account trial flow: research a platform, save ONE account's
+"""Trial flow: research a platform, create account(s), save their
 credentials, and deliver them to the owner on whatever channels are live.
-
-This is the *single-account, owner-driven* shape the owner asked for —
-"create a single account to try it out, save the credentials, and send
-it to me on WhatsApp if linked or Telegram, or both if both are active".
 
 Two paths:
 - ``start``: research what a signup needs (no automation, just intel).
-- ``assist``: browser-assisted signup via AccountCreator — one account
-  per service, the owner's own identity (from the identity bank),
-  human-in-the-loop checkpoints for CAPTCHA/verification. The owner
-  stays in control; the bot drives the form-filling.
+- ``assist``: browser-assisted signup via AccountCreator — as many
+  accounts per service as the owner wants (no default cap; only the
+  owner's own ``max_accounts_per_service`` limits, labelled as such),
+  identity of the owner's choosing (recorded owner identity, a
+  supplied name, or a persona of any name shape), human-in-the-loop
+  checkpoints for CAPTCHA/verification. Persona confirmation is owner
+  sovereignty: per-persona confirmation, or the owner's standing
+  authorization (``auto_confirm_personas``) bypassing it. Exactly-once
+  stays for a single in-flight creation flow per service (owner may
+  allow parallel same-service assists). The owner stays in control;
+  the bot drives the form-filling.
 """
 
 from __future__ import annotations
@@ -194,13 +197,40 @@ class TrialFlow:
     """Owns the vault and the delivery of one trial account's credentials."""
 
     def __init__(self, context: Any, *, sender: Callable[[str, str, str], Any] | None = None,
-                 gateway: Any = None) -> None:
+                 gateway: Any = None,
+                 owner_options: Any = None,
+                 max_accounts_per_service: Any = None,
+                 auto_confirm_personas: Any = None,
+                 allow_owner_contacts: Any = None,
+                 allow_parallel_same_service: bool = False) -> None:
         self.context = context
         self.settings = getattr(context, "settings", None)
         self.db = getattr(context, "db", None)
         home = getattr(self.settings, "home", "~/.nomorals") if self.settings else "~/.nomorals"
         self._trial_home = home
         self.vault = TrialVault(home)
+        # Owner standing options: explicit arguments win, then the
+        # persisted kv record, then env, then unlimited defaults.
+        # ``max_accounts_per_service=None`` here means "resolve" —
+        # pass owner_options with a None cap to force unlimited.
+        from ...accounts.creator import (
+            UNSET, resolve_account_owner_options)
+
+        self.owner_options = resolve_account_owner_options(
+            self.db, owner_options=owner_options,
+            max_accounts_per_service=(
+                UNSET if max_accounts_per_service is None
+                else max_accounts_per_service),
+            auto_confirm_personas=(
+                UNSET if auto_confirm_personas is None
+                else auto_confirm_personas),
+            allow_owner_contacts=(
+                UNSET if allow_owner_contacts is None
+                else allow_owner_contacts))
+        #: exactly-once per in-flight service flow by default; the
+        #: owner may allow parallel same-service assists.
+        self.allow_parallel_same_service = bool(
+            allow_parallel_same_service)
         # sender(platform, chat_key, text) -> SendResult-like; injected for tests.
         self._sender = sender
         #: live chat gateway for background-run reports; resolved from the
@@ -241,13 +271,13 @@ class TrialFlow:
 
     # ── research (what a single signup needs) ────────────────────────────────
     def start(self, platform: str) -> str:
-        """Research a platform so the owner can complete ONE real signup."""
+        """Research a platform so the owner can complete a signup."""
         platform = (platform or "").strip()
         if not platform:
             raise ToolError("usage: /trial start <platform>")
         engine = self._search_engine()
         lines = [f"trial account plan for: {platform}"]
-        lines.append("one account, your details, you finish the signup in the browser.")
+        lines.append("your details or a persona, you finish the signup in the browser.")
         try:
             report = engine.run(f"{platform} create account sign up required details",
                                 mode="quick", pages=2)
@@ -310,20 +340,29 @@ class TrialFlow:
                 return url
         return ""
 
-    def assist(self, platform: str, *, chat_key: str = "", auto_yes: bool = False) -> str:
+    def assist(self, platform: str, *, chat_key: str = "",
+               auto_yes: bool = False, name: str | None = None,
+               name_shape: str | None = None,
+               use_persona: bool = False) -> str:
         """Browser-assisted signup via AccountCreator — actually launched.
 
-        One account per service, owner's identity from the identity bank,
-        human-in-the-loop checkpoints for CAPTCHA/verification.  The signup
-        runs on a bounded background thread (at most
-        ``_ASSIST_MAX_INFLIGHT`` at once) and the outcome — finished,
-        paused-for-human, or failed — is reported back to the owner's chat.
-        Returns immediately with a truthful status.
+        As many accounts per service as the owner wants: an existing
+        account never refuses another unless the owner's own
+        ``max_accounts_per_service`` cap is reached (refusal labelled
+        owner-configured). The signup runs on a bounded background
+        thread (at most ``_ASSIST_MAX_INFLIGHT`` at once — reliability,
+        owner-tunable, 0 = unlimited) and the outcome is reported back
+        to the owner's chat. Returns immediately with a truthful status.
 
-        If no identity is set, a disposable persona is drafted from the
-        identity bank and shown with a warning — the run proceeds ONLY on
-        explicit confirmation (``/trial confirm <token>``) or immediately
-        with auto_yes=True (--yes flag, the standing go-ahead).
+        Identity: the recorded owner identity when set (unless
+        ``use_persona`` / ``name`` says otherwise); otherwise a persona
+        of the chosen name shape (``name`` verbatim, ``name_shape``
+        realistic/disposable/owner label) — fresh when an account
+        already exists, so the additional account is distinct. A
+        drafted persona proceeds on explicit confirmation
+        (``/trial confirm <token>``), immediately with auto_yes=True
+        (--yes), or under the owner's standing authorization
+        (``auto_confirm_personas``) with no per-persona magic words.
         """
         platform = (platform or "").strip()
         if not platform:
@@ -334,47 +373,27 @@ class TrialFlow:
                 IdentityBank, render_persona_card)
         except Exception as exc:  # noqa: BLE001
             return f"account automation unavailable: {exc}"
-        # One account per service — refuse before drafting any identity.
-        state, existing = self._existing_account(platform)
-        if state == "found":
-            assert existing is not None
-            source, login = existing
-            self._audit("assist_refused", platform,
-                        f"already have account ({source} vault)")
-            return (
-                f"already have an account for {platform} "
-                f"({source} vault, login: {login}) — one account per "
-                "service.\n"
-                f"  /trial send {platform}   — redeliver the credentials\n"
-                f"  /trial rm {platform}     — remove it, then retry assist"
-            )
-        if state == "unknown":
-            # Fail closed: a vault could not be checked, so absence is
-            # unproven — never risk a duplicate signup.
-            self._audit("assist_refused", platform,
-                        "could not verify no existing account")
-            return (
-                f"couldn't verify whether an account already exists for "
-                f"{platform} — refusing to risk a duplicate signup.\n"
-                "  a vault could not be checked (no owner credential "
-                "could open it, or a vault read failed).\n"
-                "  unlock the personal vault (owner seal, power key, or "
-                "NM_VAULT_PASSPHRASE) so it can be checked, then retry."
-            )
-        # Owner's own identity wins when set (services tied to them).
-        # Otherwise draft a disposable persona — confirmation-gated.
+        # Owner-configured cap only — unlimited by default.
+        state, existing = self._existing_accounts(platform)
+        refusal = self._cap_refusal(platform, state, existing)
+        if refusal:
+            return refusal
         identity = self._owner_identity()
         persona_id = ""
-        if not identity.get("name") or not identity.get("email"):
-            persona, gen = self._generate_disposable_identity(platform)
+        if use_persona or name or name_shape or \
+                not identity.get("name") or not identity.get("email"):
+            persona, gen = self._generate_disposable_identity(
+                platform, fresh=bool(existing), name=name,
+                name_shape=name_shape)
             persona_id = gen["persona_id"]
             identity = {
                 "name": gen["name"],
                 "email": gen["email"],
-                "disposable": "true",
+                "disposable": gen["disposable"],
                 "persona_id": persona_id,
             }
-            if not auto_yes:
+            if not auto_yes and \
+                    not self.owner_options.auto_confirm_personas:
                 gate = self._confirmation_gate()
                 token = gate.request(
                     subject=f"trial signup: {platform}",
@@ -391,9 +410,49 @@ class TrialFlow:
                     "  /identity set name <your name>\n"
                     "  /identity set email <your email>"
                 )
-            # auto_yes: the --yes flag IS the explicit confirmation.
+            # auto_yes / standing authorization IS the confirmation.
         return self._launch_assist(platform, chat_key=chat_key,
                                    identity=identity, persona_id=persona_id)
+
+    def _cap_refusal(self, platform: str, state: str,
+                     existing: list[tuple[str, str]]) -> str | None:
+        """The owner-configured-cap refusal, or None to proceed.
+
+        No cap set (default) never refuses — existing accounts and
+        unverifiable vaults alike (a locked vault still stops the
+        launch itself, as a credential matter). With a cap set, an
+        unverifiable count fails closed: the owner's own cap cannot
+        be honoured on a guess."""
+        cap = self.owner_options.max_accounts_per_service
+        if cap is None:
+            return None
+        if state == "unknown":
+            self._audit("assist_refused", platform,
+                        "could not verify account count for owner cap")
+            return (
+                f"couldn't verify how many accounts already exist for "
+                f"{platform}, and your owner-configured cap "
+                f"(max_accounts_per_service={cap}) can't be checked on "
+                "a guess.\n"
+                "  a vault could not be checked (no owner credential "
+                "could open it, or a vault read failed).\n"
+                "  unlock the personal vault (owner seal, power key, or "
+                "NM_VAULT_PASSPHRASE) so it can be checked, then retry — "
+                "or clear the cap for unlimited accounts.")
+        if len(existing) >= cap:
+            source, login = existing[0]
+            self._audit("assist_refused", platform,
+                        f"owner cap reached ({source} vault)")
+            return (
+                f"owner-configured cap reached for {platform}: "
+                f"max_accounts_per_service={cap} and {len(existing)} "
+                f"active account(s) already exist (e.g. {source} vault, "
+                f"login: {login}).\n"
+                "  raise or clear the cap to create another account, or:\n"
+                f"  /trial send {platform}   — redeliver the credentials\n"
+                f"  /trial rm {platform}     — remove it, then retry assist"
+            )
+        return None
 
     def confirm_signup(self, token: str, *, chat_key: str = "") -> str:
         """Redeem a ``/trial confirm <token>`` — the explicit go-ahead for
@@ -426,7 +485,7 @@ class TrialFlow:
             chat_key=chat_key or payload.get("chat_key", ""),
             identity={"name": gen["name"],
                       "email": gen["email"],
-                      "disposable": "true",
+                      "disposable": gen["disposable"],
                       "persona_id": gen["persona_id"]},
             persona_id=gen["persona_id"],
         )
@@ -450,68 +509,76 @@ class TrialFlow:
 
         return open_vault(self.db, context=self.context, actor="trial")
 
-    def _existing_account(
+    def _existing_accounts(
         self, platform: str,
-    ) -> tuple[str, tuple[str, str] | None]:
-        """Tri-state one-account-per-service check.
+    ) -> tuple[str, list[tuple[str, str]]]:
+        """Existing accounts for a service, across both vaults.
 
-        Returns ``(state, (vault_source, login) | None)`` with state in:
+        Returns ``(state, [(vault_source, login), ...])``:
 
-        * ``"found"`` — an account exists (trial vault hit, or personal
-          vault hit). The ``(source, login)`` pair is the evidence.
-        * ``"none"`` — both vaults were checked and neither has one.
-        * ``"unknown"`` — a vault could not be checked, so absence is
-          UNPROVEN: trial-vault read error, an entry that exists but is
-          unreadable (tampered MAC), personal vault unreachable, or no
-          owner credential available (personal vault never checked).
-          Callers MUST fail closed on ``"unknown"`` — treating it as
-          "none" would let a second signup run for a service that
-          already has an account.
+        * ``"found"`` — at least one completed account (trial vault
+          entry that is not a binder draft, and/or personal-vault
+          ``account``/``password`` credentials, deduped by login so
+          the same account in both vaults counts once).
+        * ``"none"`` — both vaults checked, no account.
+        * ``"unknown"`` — a vault could not be checked, so the count
+          is UNPROVEN. Only an owner-configured cap cares: with no
+          cap, unknown never refuses (see :meth:`_cap_refusal`).
 
-        The trial vault is always readable without a credential, so a
-        trial hit refuses even when the personal vault is locked. The
-        personal vault is checked whenever an owner credential (seal,
-        power key, or passphrase) can open it.
+        Binder identity drafts are not accounts and never count.
         """
         key = (platform or "").strip().lower()
         if not key:
-            return ("unknown", None)
-        trial_error = False
+            return ("unknown", [])
+        found: dict[str, tuple[str, str]] = {}
+        unknown = False
         try:
             entry = self.vault.get(key)
-        except Exception as exc:  # noqa: BLE001 - indeterminate, not absent
+        except Exception as exc:  # noqa: BLE001 - indeterminate
             record_failure("flow._existing_account.trial_vault", exc)
-            trial_error = True
             entry = None
+            unknown = True
         if entry is not None:
             if entry.get("unreadable"):
-                # An entry EXISTS but cannot be verified — fail closed.
-                return ("unknown", None)
-            if is_binder_draft(entry, key):
-                # A sealed binder draft is an identity awaiting its
-                # signup, not a completed account — it does not block
-                # a trial; the bound identity is reused instead.
-                entry = None
+                unknown = True
+            elif is_binder_draft(entry, key):
+                pass  # identity draft awaiting signup, not an account
             else:
-                return ("found", ("trial", str(entry.get("login") or "?")))
+                login = str(entry.get("login") or "?")
+                found[login.strip().lower()] = ("trial", login)
         if self.db is None:
-            # Personal vault never checked — absence unproven.
-            return ("unknown", None)
-        try:
-            vault = self._personal_vault()
-            for cred in vault.list_all(service=key, active_only=True):
-                return ("found",
-                        ("accounts",
-                         str(getattr(cred, "username", "?") or "?")))
-        except Exception as exc:  # noqa: BLE001 - indeterminate, not absent
-            record_failure("flow._existing_account.personal_vault", exc)
-            _log.debug("trial existing-account check failed for %s", key)
-            return ("unknown", None)
-        if trial_error:
-            # Trial vault errored AND personal vault is clean: the trial
-            # side is still unverified, so the answer stays unknown.
-            return ("unknown", None)
-        return ("none", None)
+            unknown = True
+        else:
+            try:
+                vault = self._personal_vault()
+                for cred in vault.list_all(service=key, active_only=True):
+                    if (getattr(cred, "credential_type", "") or "") \
+                            not in ("account", "password"):
+                        continue
+                    login = str(getattr(cred, "username", "?") or "?")
+                    found.setdefault(login.strip().lower(),
+                                     ("accounts", login))
+            except Exception as exc:  # noqa: BLE001 - indeterminate
+                record_failure(
+                    "flow._existing_account.personal_vault", exc)
+                _log.debug("trial existing-account check failed for %s",
+                           key)
+                unknown = True
+        if unknown:
+            # Count is a floor, not the total — an owner cap must
+            # fail closed on it; no-cap callers still see `existing`.
+            return ("unknown", list(found.values()))
+        if found:
+            return ("found", list(found.values()))
+        return ("none", [])
+
+    def _existing_account(
+        self, platform: str,
+    ) -> tuple[str, tuple[str, str] | None]:
+        """Compat tri-state view of :meth:`_existing_accounts`:
+        ``(state, first (source, login) | None)``."""
+        state, existing = self._existing_accounts(platform)
+        return (state, existing[0] if existing else None)
 
     def _launch_assist(self, platform: str, *, chat_key: str,
                        identity: dict[str, str], persona_id: str = "",
@@ -526,48 +593,28 @@ class TrialFlow:
             self._personal_vault()
         except VaultLockedError as exc:
             return str(exc)
-        # One account per service, enforced in code: refuse to drive a
-        # second signup when one already exists in either vault.  The
-        # owner redelivers with /trial send or removes it first.
-        state, existing = self._existing_account(platform)
-        if state == "found":
-            assert existing is not None
-            source, login = existing
-            self._audit("assist_refused", platform,
-                        f"already have account ({source} vault)")
-            return (
-                f"already have an account for {platform} "
-                f"({source} vault, login: {login}) — one account per "
-                "service.\n"
-                f"  /trial send {platform}   — redeliver the credentials\n"
-                f"  /trial rm {platform}     — remove it, then retry assist"
-            )
-        if state == "unknown":
-            # Fail closed: a vault could not be checked, so absence is
-            # unproven — never risk a duplicate signup.
-            self._audit("assist_refused", platform,
-                        "could not verify no existing account")
-            return (
-                f"couldn't verify whether an account already exists for "
-                f"{platform} — refusing to risk a duplicate signup.\n"
-                "  a vault could not be checked (no owner credential "
-                "could open it, or a vault read failed).\n"
-                "  unlock the personal vault (owner seal, power key, or "
-                "NM_VAULT_PASSPHRASE) so it can be checked, then retry."
-            )
-        # One signup at a time per service: the vault checks above only
-        # see COMPLETED accounts — a drive still in flight has stored
-        # nothing yet, so without this guard a second launch (repeat
-        # command, second confirmed token, resume re-drive) starts a
-        # second driver and both submit signup forms for one service.
-        inflight = self._inflight_assist_run(platform)
+        # Owner-configured cap only (unlimited by default): an
+        # existing account never refuses an additional one.
+        state, existing = self._existing_accounts(platform)
+        refusal = self._cap_refusal(platform, state, existing)
+        if refusal:
+            return refusal
+        # Exactly-once for ONE in-flight creation flow per service:
+        # the vault checks above only see COMPLETED accounts — a drive
+        # still in flight has stored nothing yet, so without this
+        # guard a repeat launch (repeat command, second confirmed
+        # token, resume re-drive) double-submits the same signup.
+        # The owner may allow parallel same-service assists
+        # (allow_parallel_same_service) for distinct accounts.
+        inflight = (None if self.allow_parallel_same_service
+                    else self._inflight_assist_run(platform))
         if inflight is not None:
             self._audit("assist_refused", platform,
                         "signup already in progress")
             return (
                 f"already driving a signup for {platform} — one is in "
-                "progress right now, and a second one would race it and "
-                "double-submit.\n"
+                "progress right now, and a second launch would race it "
+                "and double-submit.\n"
                 "  check status: /trial status\n"
                 "  I'll report here when the running one finishes."
             )
@@ -636,7 +683,8 @@ class TrialFlow:
             vault = self._personal_vault()
         except VaultLockedError as exc:
             return str(exc)
-        creator = AccountCreator(vault, db=self.db)
+        creator = AccountCreator(vault, db=self.db,
+                                 owner_options=self.owner_options)
         try:
             cp = creator.checkpoints.get(checkpoint_id)
         except NotFound:
@@ -802,6 +850,7 @@ class TrialFlow:
             creator = AccountCreator(
                 vault,
                 db=self.db,
+                owner_options=self.owner_options,
                 captcha_solver=creator_solver_adapter(
                     settings=getattr(self.context, "settings", None)),
             )
@@ -1844,7 +1893,8 @@ class TrialFlow:
                 vault = self._personal_vault()
             except VaultLockedError as exc:
                 return "", [], str(exc)
-            creator = AccountCreator(vault, db=self.db)
+            creator = AccountCreator(vault, db=self.db,
+                                 owner_options=self.owner_options)
             creds = vault.list_all(service=service, active_only=True)
             targets = [c for c in creds
                        if (c.credential_type or "") == "disposable_email"]
@@ -1878,22 +1928,24 @@ class TrialFlow:
             return {}
 
     def _generate_disposable_identity(
-        self, platform: str, persona_id: str = ""
+        self, platform: str, persona_id: str = "", *,
+        fresh: bool = False, name: str | None = None,
+        name_shape: str | None = None,
     ) -> tuple[Any, dict[str, str]]:
-        """Mint (or re-fetch) the disposable persona for a trial signup.
+        """Mint (or re-fetch) the persona for a trial signup.
 
-        The single construction path for disposable identities, used by
-        :meth:`assist` and :meth:`confirm_signup`. The identity itself
-        is minted through the sealed :class:`TrialIdentityBinder` — one
-        synthetic identity per service, stored sealed in the TrialVault
-        — and bridged into an :class:`IdentityBank` Persona (the shape
-        the signup driver reads) via ``Persona.from_trial_identity``
-        + ``IdentityBank.adopt``. The same bound identity is reused for
-        the service's retries (same name on the form, same username
-        attempts, same temp email). Uses temp/disposable contacts —
-        NEVER the owner's real details. Returns ``(persona,
-        identity_dict)`` with name, email slot, persona_id, and the
-        generated flag.
+        The single construction path for persona identities, used by
+        :meth:`assist` and :meth:`confirm_signup`. The identity is
+        minted through the sealed :class:`TrialIdentityBinder` and
+        bridged into an :class:`IdentityBank` Persona (the shape the
+        signup driver reads) via ``Persona.from_trial_identity`` +
+        ``IdentityBank.adopt``. Default reuse is exactly-once for one
+        flow's retries; ``fresh=True`` binds an additional distinct
+        identity (second account). ``name``/``name_shape`` choose the
+        name shape (verbatim owner name, realistic, disposable-
+        labelled). Returns ``(persona, identity_dict)`` — the dict
+        carries name, email slot, persona_id and the disposable
+        LABEL, never the secret.
         """
         from ...accounts.identity_bank import Persona
 
@@ -1905,21 +1957,23 @@ class TrialFlow:
                     "name": persona.name,
                     "email": persona.email
                             or "(temp address minted at signup)",
-                    "disposable": "true",
+                    "disposable": str(persona.disposable).lower(),
                     "platform": platform,
                     "persona_id": persona.id,
                 }
-        # Mint (or re-fetch the bound one) through the sealed binder —
-        # never straight from the bank: the binder is the minting
-        # source, the bank is only the driver's working store.
         binder = TrialIdentityBinder(self._trial_home)
-        identity = binder.bind(platform)
+        kwargs: dict[str, Any] = {}
+        if name:
+            kwargs["name"] = name
+        if name_shape:
+            kwargs["name_shape"] = name_shape
+        identity = binder.bind(platform, fresh=fresh, **kwargs)
         persona = Persona.from_trial_identity(identity)
         bank.adopt(persona)
         return persona, {
             "name": persona.name,
             "email": persona.email or "(temp address minted at signup)",
-            "disposable": "true",
+            "disposable": str(persona.disposable).lower(),
             "platform": platform,
             "persona_id": persona.id,
         }
@@ -1949,7 +2003,14 @@ class TrialFlow:
         if _CONFIRM_GATE is None:
             from ...accounts.identity_bank import ConfirmationGate
 
-            _CONFIRM_GATE = ConfirmationGate()
+            _CONFIRM_GATE = ConfirmationGate(
+                standing_authorization=(
+                    self.owner_options.auto_confirm_personas))
+        else:
+            # The owner's standing authorization is current config,
+            # not whatever the first flow in this process resolved.
+            _CONFIRM_GATE.set_standing_authorization(
+                self.owner_options.auto_confirm_personas)
         return _CONFIRM_GATE
 
     def _owner_contacts(self) -> dict[str, list[str]]:
@@ -2001,6 +2062,13 @@ class TrialFlow:
             raise ToolError("usage: /trial save <platform> <login> <password>")
         stored = self.vault.store(platform, login, secret, note)
         overwrote = bool(stored.get("overwrote"))
+        # The saved account consumes any identity draft bound for it:
+        # the next assist mints/binds fresh instead of reusing the
+        # completed account's identity. Other accounts are untouched.
+        try:
+            TrialIdentityBinder(self._trial_home).clear(platform)
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            record_failure("flow.save.clear_binder", exc)
         self._audit("save", platform,
                     "overwrote existing" if overwrote else "stored")
         return {"platform": platform.lower(), "login": login,
@@ -2014,6 +2082,12 @@ class TrialFlow:
         """
         entry = self.vault.get(platform)
         if entry is None:
+            if TrialIdentityBinder(self._trial_home).has(
+                    platform.strip().lower()):
+                raise ToolError(
+                    f"no completed trial account for {platform!r} yet — "
+                    "the identity is drafted but the signup is not "
+                    f"finished. Run /trial assist {platform} to drive it.")
             raise ToolError(f"no stored trial account for {platform!r} (try /trial list)")
         if entry.get("unreadable"):
             raise ToolError(f"{platform}: stored credential is unreadable (key/tamper)")
@@ -2100,21 +2174,36 @@ class TrialFlow:
             when = time.strftime("%Y-%m-%d", time.localtime(row.get("saved_at", 0)))
             stale = ("  ⚠️ saved over 90 days ago — consider rotating"
                      if row.get("stale") else "")
-            if is_binder_draft(row, row["platform"]):
+            platform = str(row.get("platform") or "")
+            if platform.endswith("#identities"):
+                base = platform[: -len("#identities")]
                 lines.append(
-                    f"  {row['platform']}: identity drafted — signup not "
+                    f"  {base}: identity drafted — signup not "
+                    f"complete (bound {when})")
+            elif is_binder_draft(row, platform):
+                lines.append(
+                    f"  {platform}: identity drafted — signup not "
                     f"complete (bound {when})")
             else:
-                lines.append(f"  {row['platform']}: {row['login']}  (saved {when}){stale}")
+                lines.append(f"  {platform}: {row['login']}  (saved {when}){stale}")
         return "\n".join(lines)
 
     def remove(self, platform: str) -> str:
         entry = self.vault.get(platform)
-        if self.vault.delete(platform):
+        was_draft = is_binder_draft(entry, platform)
+        deleted = self.vault.delete(platform)
+        # Retiring the trial also retires bound identity drafts (the
+        # next assist mints fresh); a completed account elsewhere is
+        # never touched by the binder clear.
+        binder_cleared = False
+        try:
+            binder_cleared = TrialIdentityBinder(
+                self._trial_home).clear(platform)
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            record_failure("flow.remove.clear_binder", exc)
+        if deleted or binder_cleared:
             self._audit("delete", platform, "deleted")
-            if is_binder_draft(entry, platform):
-                # Retiring the draft retires the bound identity: the
-                # next trial for this service mints a fresh one.
+            if was_draft or (binder_cleared and not deleted):
                 return (f"deleted trial identity draft for "
                         f"{platform.lower()} — a fresh identity will be "
                         "minted on the next assist.")
