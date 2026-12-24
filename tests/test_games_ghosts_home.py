@@ -7,7 +7,7 @@ hardcoded ``Path(__file__).parent / "data" / "ghosts"`` — a path
 under the repo tree — with no env knob and no test guard, and
 ``GameEngine._finish_inner`` records every finished human run
 there. Eleven games test files pollute it (see
-docs/CAPS_SWEEP_SLICE55.md for the full attribution).
+git history for the full attribution).
 
 The store now resolves as: ``$NM_GHOSTS_DIR`` override, else a
 per-process temp dir while running under pytest, else

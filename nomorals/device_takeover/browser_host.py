@@ -50,7 +50,7 @@ This wave ships the complete department over a fake driver leg;
 the real leg (Playwright ``launch_persistent_context(headless=
 False)`` under a synthesised display, CDP attach to the owner's
 Chrome, WebDriver BiDi) refuses by name until bound — see
-``UnboundBrowserHostDriver`` and docs/WAVE44_BROWSER_HOST.md.
+``UnboundBrowserHostDriver`` and git history.
 No real browsing, no credentials, no host is touched by this code.
 Standalone proof: ``python -m nomorals.device_takeover.browser_host``.
 """

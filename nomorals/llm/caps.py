@@ -20,7 +20,7 @@ assumed from the docstring (caps sweep, slice 22):
   exists when either is > 0 — 0 budgets == unlimited (pure allow,
   per the ``AdaptiveBudgetSettings`` docstring).
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_ADAPTIVE_BUDGET_DOWNGRADE_AT`` /
   ``NM_ADAPTIVE_BUDGET_TRUNCATE_AT`` / ``NM_ADAPTIVE_BUDGET_DEFER_AT``

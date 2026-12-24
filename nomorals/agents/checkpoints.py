@@ -38,7 +38,7 @@ from ..core.logging_setup import get_logger
 # Canonical dir-fsync (slice 65): the inline open/fsync/close leg this
 # module used to carry is now the single shared helper — behaviourally
 # identical on every leg (open/fsync/close failure all silent, payload
-# intact, replace failure still surfaces); see docs/CAPS_SWEEP_SLICE65.md.
+# intact, replace failure still surfaces); see git history.
 from ..storage.atomic_write import fsync_dir
 
 _log = get_logger(__name__)

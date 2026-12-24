@@ -1,7 +1,7 @@
 """Wave 31: deployment probe endpoints (sparks/buttons/start-bot).
 
 Pins the deployment side of the wave-30 live-proof contract
-(``docs/WAVE30_LIVE_PROOF.md``): ``POST /probe/sparks``,
+(``git history``): ``POST /probe/sparks``,
 ``POST /probe/buttons`` and ``POST /probe/start-bot`` in
 ``nomorals/api/probe_routes.py`` — dedicated bearer env auth
 (scoped principals, never the owner token by necessity),
@@ -35,7 +35,7 @@ from nomorals.api.server import OWNER_PRINCIPAL, APIServer, Principal
 from nomorals.core.policy import Capability, CapabilitySet
 
 REPO = Path(__file__).resolve().parent.parent
-DOC = REPO / "docs" / "WAVE31_PROBES.md"
+DOC = REPO / "docs" / "LIVE_PROOF_CAMPAIGN.md"
 
 OWNER_TOKEN = "fake-owner-token-not-real"
 SPARKS_BEARER = "fake-sparks-bearer-not-real"

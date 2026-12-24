@@ -383,11 +383,14 @@ class EasyGamesTests(unittest.TestCase):
         from nomorals.games.games.easy import EASY_GAMES
         from nomorals.games.games.medium import MEDIUM_GAMES
         from nomorals.games.games.ambitious import AMBITIOUS_GAMES
-        names = {g.name for g in (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES)}
+        games = (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES)
+        names = {g.name for g in games}
+        # no name registered twice across the three shelves
+        self.assertEqual(len(names), len(games))
         expected = {
             "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
             "spy", "auction", "trivia", "20q", "rps", "digits",
-            "party", "predict",
+            "party", "predict", "guesssong",
             "mafia", "king", "story", "rpg", "market", "duel", "case",
             "world", "arena", "escape", "political",
         }

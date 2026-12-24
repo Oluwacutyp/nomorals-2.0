@@ -122,4 +122,4 @@ cadences (scan 3600s prefetch, evaluate 1800s / benchmark 3600s
 evals, prototype 7200s speculative, assumption audit 86400s
 learning), all labelled/cooperative/preemptible for the farm idle
 lane. Re-call `idle_schedule()` after scans — new signals add jobs.
-Detail: `docs/WAVE19_LADDER.md`.
+Detail: `git history`.

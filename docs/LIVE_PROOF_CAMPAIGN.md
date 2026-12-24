@@ -2,7 +2,7 @@
 
 The capability ladder caps every claim at `local_slice_only` until three
 fresh, live, secret-free probe records exist (wave 19,
-`docs/WAVE19_LADDER.md`): **provider** (fresh 1h), **deployment**
+`git history`): **provider** (fresh 1h), **deployment**
 (24h), **surface** (6h). This doc is the campaign that produces them,
 using `scripts/probe_live_proof.py`.
 
@@ -127,7 +127,7 @@ dispatches once — numbered fallback fails), `sparks-start-bot`
 (queued card delivered exactly once via the Start deep link; there
 is no start-bot bypass and none is probed). Full checklist,
 endpoint contracts owed deployment-side, and the honest bypass
-research: `docs/WAVE30_LIVE_PROOF.md`.
+research: `git history`.
 
 ### Steps 3e–3f — Arena living day, WhatsApp poll/HD (wave 39)
 
@@ -136,7 +136,7 @@ claim pays exactly once across redelivery, journey shortest,
 poster contrast ok) and `whatsapp-poll-hd` (multi-select poll
 tallies a two-option vote, HD photo arrives at recipient long
 edge ≥ 2048, sticker-reaction shape accepted or refused by
-name). Full contracts: `docs/WAVE39_LIVE_PROOF.md`. Deployment
+name). Full contracts: `git history`. Deployment
 probe endpoints owed before either can run live.
 
 ### Steps 3g–3h — Arena claim payout, platform implemented (wave 40)
@@ -145,7 +145,7 @@ probe endpoints owed before either can run live.
 exactly once: balance delta == coins, replay delta 0,
 payout_status paid) and `platform-implemented` (Discord bot
 lifecycle legs + Telegram Stars/fiat invoice legs acked per
-leg). Full contracts: `docs/WAVE40_LIVE_PROOF.md`. Deployment
+leg). Full contracts: `git history`. Deployment
 probe endpoints owed before either can run live; preparation
 is not proof and no claim ceiling moves until Stephanie
 corroborates on her phone.
@@ -158,7 +158,7 @@ audit clean — drift/tamper named, never overwritten) and
 `platform-implemented-2` (the 19 wave-41 Discord/Telegram
 lifecycle legs acked per leg; spend legs only on real
 owner-approved sends). Full contracts:
-`docs/WAVE41_LIVE_PROOF.md`. Deployment probe endpoints
+`git history`. Deployment probe endpoints
 owed before either can run live; preparation is not proof.
 
 ### Steps 3k–3l — Arena history, platform implemented 3 (wave 42)
@@ -168,7 +168,7 @@ export/re-import replay-clean, tamper refused by name) and
 `platform-implemented-3` (the 16 wave-42 Discord/Telegram/
 WhatsApp lifecycle legs acked per leg; premium-gift spend
 only on a real owner-approved send). Full contracts:
-`docs/WAVE42_LIVE_PROOF.md`. Deployment probe endpoints
+`git history`. Deployment probe endpoints
 owed before either can run live; preparation is not proof.
 
 ### Steps 3m–3n — Arena almanac, platform implemented 4 (wave 43)
@@ -178,7 +178,7 @@ anniversaries, identical vs changed diff) and
 `platform-implemented-4` (the 16 wave-43 WhatsApp/Telegram
 lifecycle legs acked per leg; gift spend only on a real
 owner-approved send, flows only on a provisioned Cloud
-route). Full contracts: `docs/WAVE43_LIVE_PROOF.md`.
+route). Full contracts: `git history`.
 Deployment probe endpoints owed before either can run
 live; preparation is not proof.
 
@@ -250,3 +250,47 @@ MT5 on the RDP, then doctor again.
 2. The campaign itself, run live with Stephanie's go-ahead, records
    validated within freshness windows. Until then: `local_slice_only`.
 3. GoldenSwing doctor green on the RDP, reported from its own repo.
+
+## Probe endpoint contracts (folded from the wave 30–34 reports)
+
+Per-wave report docs were compacted into git history (wave 62);
+the contracts Stephanie's live run depends on live here.
+
+**Sparks / buttons / start-bot** (`scripts/probe_live_proof.py`,
+endpoints in `nomorals/api/probe_routes.py`, runners in
+`nomorals/api/probe_runners.py`, registered via
+`register_probe_routes`): `POST /probe/sparks`
+(`sparks-exactly-once`), `POST /probe/buttons`
+(`whatsapp-buttons`), `POST /probe/start-bot`
+(`sparks-start-bot`). Acks carry counts only — never member
+identities, card bodies, or phone numbers — and delivery is
+exactly-once (probe-event dedupe over the notification ledger).
+Each endpoint accepts its own dedicated bearer from deployment
+env (`LIVE_PROOF_SPARKS_BEARER`, `LIVE_PROOF_BUTTONS_BEARER`,
+`LIVE_PROOF_START_BOT_BEARER`); a probe with no runner wired
+answers an honest 503 `runner_not_wired`, and wiring mints
+no live claim. Runner destinations come from env only:
+`NM_PROBE_SPARKS_GROUP`, `NM_PROBE_BUTTONS_CHAT`,
+`NM_PROBE_BUTTONS_MEMBER`, `NM_PROBE_START_DM_ID`,
+`NM_NOTIFICATION_LEDGER_PATH`. Test-group preconditions:
+claimed + economy-on, `allow_userbot_dm` false, public bot
+username resolves, `summary_cooldown_s` elapsed. Building or
+dry-running any of this sends no real traffic.
+
+**Start-bot honesty:** there is no bypass — a Telegram bot
+can't initiate conversation with a user who has not started it
+(403), so the queued card waits for Stephanie's Start deep
+link (`t.me/botinvite/<bot>`); ephemeral in-group messages are
+the in-group alternative, not a DM bypass. No bypass is probed.
+
+**Themes/design** (`scripts/probe_themes_design.py --fake` for
+shape proof, `scripts/probe_themes_design.py --live` only with
+Stephanie tapping): Neon Empire, Royal Ledger, and Lagos Pop
+render across WhatsApp + Telegram via `POST /probe/themes-design`
+(env: `NM_PROBE_THEMES_TENANT`, `LIVE_PROOF_THEMES_BEARER`;
+unconfigured deployment answers 503). Fake transport proves
+render/tap shape only.
+
+Still owed: the live runs themselves, with Stephanie, on the
+deployment — preparation is not proof and no claim ceiling
+moves until she corroborates on her phone.

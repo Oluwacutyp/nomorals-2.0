@@ -1021,7 +1021,7 @@ def audit_rich_list() -> dict[str, Any]:
 
 # -- wave-50 naming: legacy aliases (hidden, not catalogued) ------
 # Old import/name spellings resolve to the same objects; nothing
-# here is user-facing or in any catalog (docs/WAVE50_NAMING.md).
+# here is user-facing or in any catalog (git history).
 import sys as _sys
 
 _sys.modules.setdefault(__package__ + ".wave47_forbes",

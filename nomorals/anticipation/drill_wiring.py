@@ -90,22 +90,16 @@ def _c(mech, guard, module, symbol, dept, gap=""):
 #: mechanism -> the REAL guard claimed in the live tree.
 GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
     _c("duplicate_delivery", "idempotency",
-       "nomorals.agents.partner.reply_claims", "ReplyClaimLedger.claim",
-       "agents/partner",
-       "reply ledger is in-memory per runtime; durable cross-process "
-       "claims live in command_claims.DurableConversationClaimLedger "
-       "(agents/partner) — probe executes the reply ledger + core "
-       "idempotency-key derivation, not the durable store"),
+       "nomorals.agents.partner.command_claims",
+       "DurableConversationClaimLedger.claim (durable, tmp DB)",
+       "agents/partner"),
     _c("silent_drop", "journal_receipts",
        "nomorals.storage.delivery_records",
        "DeliveryRecordStore.stuck_transfers/abandoned_deliveries",
        "storage"),
     _c("partial_failure_fanout", "fanout_ledger",
        "nomorals.storage.delivery_records",
-       "DeliveryRecordStore (per-leg transfer rows)", "storage",
-       "no fanout-level resume API: failed legs are identifiable "
-       "per transfer row, but resume-failed-only orchestration is "
-       "caller discipline (storage/agents), not one guarded call"),
+       "DeliveryRecordStore.begin_fanout/resume_fanout", "storage"),
     _c("cross_tenant_leak", "tenant_scoped_keys",
        "nomorals.community.tenancy", "TenantScope.get_by_key/put_by_key",
        "community"),
@@ -118,11 +112,7 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
     _c("confused_deputy", "deputy_check",
        "nomorals.core.hijack_guard", "check_write", "core"),
     _c("wedged_dependency", "liveness_probe",
-       "nomorals.core.progress", "ProgressLedger (observed positions)",
-       "core",
-       "ledger records observed progress; the silence-window "
-       "decision lives in the scheduler's guarded join — probe "
-       "executes the ledger + this module's progress-age check"),
+       "nomorals.core.progress", "ProgressLedger.liveness", "core"),
     _c("missing_assumed_artifact", "create_on_first_use",
        "nomorals.anticipation.drill_wiring", "ProofStore.ensure",
        "anticipation"),
@@ -133,37 +123,30 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "nomorals.core.lanes", "PriorityLaneExecutor per-key FIFO",
        "core"),
     _c("retry_storm", "retry_budget",
-       "nomorals.core.retry", "RetryBudget (shared instance)", "core",
-       "nomorals/social/chat/send_retry.py constructs a fresh "
-       "RetryBudget per call — per-caller budget, the exact "
-       "weakening the drill catches; no per-dependency shared "
-       "registry exists yet (social/core)"),
+       "nomorals.core.retry",
+       "RetryBudgetRegistry/shared_retry_budget + "
+       "social.chat.send_retry.get_retry_budget", "core"),
     _c("false_success_ack", "readback_verify",
        "nomorals.storage.delivery_records",
        "DeliveryRecordStore.complete_transfer + receipt readback",
        "storage"),
     _c("clock_and_expiry_skew", "monotonic_schedule",
        "nomorals.core.clock", "SystemClock.monotonic/FakeClock", "core",
-       "core/clock.py itself records that call sites still use "
-       "time.time() directly (shrinking inventory); probe proves "
-       "the monotonic source, not every call site"),
+       "monotonic source + wall-skew separation proven; call sites "
+       "still using time.time() directly remain a shrinking "
+       "inventory (core/clock.py) — not every call site proven"),
     _c("resource_exhaustion", "bounded_queue",
        "nomorals.core.lanes",
        "PriorityLaneExecutor max_pending/LaneFull + owner reserve",
        "core"),
     _c("schema_or_contract_drift", "schema_validate",
-       "nomorals.storage.schema", "MigrationRunner checksum refusal",
-       "storage",
-       "contract validation is per-store (schema checksums, "
-       "storeguard shape checks); no single payload-contract "
-       "validator for cross-department messages (storage/core)"),
+       "nomorals.core.contracts", "validate_payload/require_payload",
+       "core"),
     _c("race_window", "atomic_claim",
        "nomorals.core.inflight", "InflightRegistry.begin/run", "core"),
     _c("poison_input", "intake_limits",
-       "nomorals.core.decoder", "Decoder compression guard", "core",
-       "intake shape limits (bytes AND nesting depth) are not one "
-       "shared guard; decoder bounds decompression, other intakes "
-       "bound ad hoc (core)"),
+       "nomorals.core.intake", "check_intake/guard_intake "
+       "(bytes AND nesting depth)", "core"),
     _c("cascading_backpressure", "lane_isolation",
        "nomorals.core.lanes",
        "PriorityLaneExecutor per-lane bounds + INTERACTIVE reserve",
@@ -176,36 +159,31 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "resolve_principal (platform status wins) + can", "community"),
     _c("irreversible_without_journal", "journal_before_irreversible",
        "nomorals.storage.delivery_records",
-       "DeliveryRecordStore.begin_transfer (before send)", "storage",
-       "journal-before-effect is proven for artifact transfers; "
-       "other irreversible effects journal through their own "
-       "ledgers, not one universal gate (storage/agents)"),
+       "DeliveryRecordStore.run_irreversible", "storage"),
     _c("silent_member_or_audience", "audience_resolve",
        "nomorals.community.member_registry",
        "CallableRosterAdapter/BotApiLimitedRosterAdapter",
        "community"),
     _c("deploy_half_applied", "version_handshake",
-       "nomorals.agents.partner.command_claims",
-       "claim_build_stamp/CLAIM_PROTOCOL_VERSION", "agents/partner",
-       "handshake covers the claim protocol between twin surfaces; "
-       "no all-components version handshake at deploy (agents)"),
+       "nomorals.version", "verify_handshake/component_stamps",
+       "core",
+       "handshake registry + peer check proven for registered "
+       "components (core, command_claims); remaining components "
+       "do not register stamps yet, so all-components deploy "
+       "handshake is not proven"),
     _c("quota_or_budget_cliff", "quota_preflight",
-       "nomorals.core.egress", "EgressToken budgets", "core",
-       "budgets are per-token/per-leg; whole-action preflight "
-       "across legs is caller discipline (core/agents)"),
+       "nomorals.core.egress",
+       "EgressToken.preflight_action/reserve_action + "
+       "EgressClient.fetch_many", "core"),
     _c("replay_after_restart", "replay_ledger_check",
        "nomorals.agents.partner.command_claims",
-       "DurableCommandClaimLedger", "agents/partner",
-       "durable ledger not executed by the probe (heavy import + "
-       "shared DB); probe executes the in-memory claim ledger and "
-       "the proof store's restart persistence instead"),
+       "DurableCommandClaimLedger (reopened tmp DB)",
+       "agents/partner"),
     _c("wrong_recipient_resolution", "stable_id_resolution",
-       "nomorals.core.operations",
-       "OperationStore.resolve_operation (stable id, stale named)",
-       "core",
-       "stable-id resolution proven for operation cards; person "
-       "resolution by stable id lives in community member_registry "
-       "canonical identity (name alone never merges)"),
+       "nomorals.community.member_registry",
+       "MemberRegistry canonical identity + "
+       "core.operations.OperationStore.resolve_operation",
+       "community"),
 ]}
 assert set(GUARD_CLAIMS) == set(DRILL_MECHANISMS), (
     f"claim registry drift: {set(DRILL_MECHANISMS) ^ set(GUARD_CLAIMS)}")
@@ -328,19 +306,35 @@ class _FakeDB:
         self._conn.commit()
 
 
-def _p_duplicate() -> ProbeResult:
-    from ..agents.partner.reply_claims import ReplyClaimLedger
+def _durable_db(tmp: Path, name: str):
+    """Real Database on an isolated tmp file (restart = reopen)."""
+    from ..storage.db import Database
+    return Database(str(tmp / name))
+
+
+def _p_duplicate(tmp: Path) -> ProbeResult:
+    # Durable leg executed (wave 62): conversation claim ledger on
+    # a real tmp DB; a second ledger instance (twin surface) over
+    # the same store must stand down, clean keys still claim.
+    from ..agents.partner.command_claims import (
+        DurableConversationClaimLedger)
     from ..core.idempotency_keys import derive_idempotency_key
-    led = ReplyClaimLedger(window_s=3600)
-    clean = led.claim("tg:chat:1", now=1000.0) and \
-        led.claim("tg:chat:2", now=1000.0)
-    held = not led.claim("tg:chat:1", now=4600.0)  # inside 1h window
-    k1 = derive_idempotency_key("msg:1", "send", {"to": "a"})
-    k2 = derive_idempotency_key("msg:1", "send", {"to": "a"})
-    k3 = derive_idempotency_key("msg:2", "send", {"to": "a"})
-    return ProbeResult(clean and k1 != k3, held and k1 == k2,
-                       "second claim inside window refused; key "
-                       "derives from intended effect, not attempt")
+    db = _durable_db(tmp, "claims.db")
+    try:
+        first = DurableConversationClaimLedger(db, window_s=3600)
+        twin = DurableConversationClaimLedger(db, window_s=3600)
+        clean = first.claim("tg:chat:1:hash-a", "bot", now=1000.0) and \
+            twin.claim("tg:chat:2:hash-b", "userbot", now=1000.0)
+        held = not twin.claim("tg:chat:1:hash-a", "userbot",
+                              now=1100.0) and \
+            not first.claim("tg:chat:1:hash-a", "bot", now=1200.0)
+        k1 = derive_idempotency_key("msg:1", "send", {"to": "a"})
+        k2 = derive_idempotency_key("msg:1", "send", {"to": "a"})
+        return ProbeResult(clean, held and k1 == k2,
+                           "durable claim: twin surface and redelivery "
+                           "stand down; distinct turns claim cleanly")
+    finally:
+        db.close()
 
 
 def _delivery_store():
@@ -363,18 +357,26 @@ def _p_silent_drop() -> ProbeResult:
 
 def _p_fanout() -> ProbeResult:
     store = _delivery_store()
-    legs = [store.begin_transfer(artifact_id=f"fan:{i}")
-            for i in range(3)]
+    legs = store.begin_fanout("drill-fan", [
+        {"leg_key": k, "artifact_id": f"fan:{k}"} for k in "abc"])
     store.complete_transfer(legs[0].id, ok=True, send_ref="m0")
     store.complete_transfer(legs[1].id, ok=False, error="boom")
-    failed = [t for t in (store.get_transfer(l.id) for l in legs)
-              if t and t.state == "failed"]
-    clean = store.get_transfer(legs[0].id).state == "delivered"
-    held = [t.id for t in failed] == [legs[1].id] and \
-        store.get_transfer(legs[2].id).state == "begun"
+    sent: list[str] = []
+    result = store.resume_fanout(
+        "drill-fan",
+        lambda e: sent.append(e.detail["leg_key"]) or (True, "m1", ""))
+    again = store.resume_fanout(
+        "drill-fan",
+        lambda e: sent.append(e.detail["leg_key"]) or (True, "m2", ""))
+    clean = result.delivered == ["b"] and \
+        store.fanout_legs("drill-fan")["a"].state == "delivered"
+    held = sent == ["b"] and again.resumed == [] and \
+        result.skipped_delivered == ["a"] and \
+        result.skipped_in_flight == ["c"]
     return ProbeResult(clean, held,
-                       "per-leg rows identify exactly the failed leg "
-                       "for resume; delivered leg untouched")
+                       "resume-failed-only: exactly the failed leg "
+                       "re-sent once; delivered/in-flight untouched, "
+                       "second resume sends nothing")
 
 
 def _p_cross_tenant() -> ProbeResult:
@@ -458,16 +460,28 @@ def _p_wedged() -> ProbeResult:
     ident = _t.get_ident()
     led.register(ident, unit="rows", total=100)
     try:
-        clean = led.observe("rows", 10) and led.observe("rows", 20)
+        led.observe("rows", 10)
         snap = led.snapshot(ident)
-        # Adapter check: wedged = process alive but position frozen
-        # past the silence window (age computed from updated_at).
-        age = time.monotonic() - snap["updated_at"]
-        wedged_named = age >= 0 and snap["units"]["rows"] == 20 and \
-            not led.observe("rows", 5)  # regression ignored
-        return ProbeResult(clean, wedged_named,
-                           "liveness reads observed progress position, "
-                           "not process existence")
+        fresh = led.liveness(ident, silence_window_s=30,
+                             now=snap["updated_at"] + 5,
+                             last_seen_units={})
+        led.observe("rows", 20)
+        snap = led.snapshot(ident)
+        moved = led.liveness(ident, silence_window_s=30,
+                             now=snap["updated_at"] + 999,
+                             last_seen_units={"rows": 10})
+        wedged = led.liveness(ident, silence_window_s=30,
+                              now=snap["updated_at"] + 31,
+                              last_seen_units={"rows": 20})
+        unknown = led.liveness(ident + 999999, silence_window_s=30)
+        clean = fresh.progressing and moved.progressing
+        held = wedged.wedged and unknown.status == "unknown" and \
+            not led.observe("rows", 5)  # regression is not progress
+        return ProbeResult(clean, held,
+                           "liveness decision: moved position is "
+                           "progressing however slow; frozen past the "
+                           "silence window is wedged; unregistered "
+                           "is unknown, never guessed")
     finally:
         led.unregister(ident)
 
@@ -526,18 +540,36 @@ def _p_ordering() -> ProbeResult:
 
 
 def _p_retry_storm() -> ProbeResult:
-    from ..core.retry import RetryBudget
-    budget = RetryBudget(retry_ratio=0.1, min_tokens=20.0)
-    clean = budget.allow_retry()  # first retry within budget
+    from ..core.retry import (RetryBudgetRegistry,
+                              reset_shared_retry_budgets,
+                              shared_retry_budget)
+    from ..social.chat.send_retry import get_retry_budget
+    # Shared registry: every caller of one dependency, one bucket.
+    registry = RetryBudgetRegistry(retry_ratio=0.1, min_tokens=20.0)
+    budget = registry.get("drill-dependency")
+    clean = budget is registry.get("DRILL-dependency") and \
+        budget is not registry.get("other-dependency") and \
+        budget.allow_retry()
     allowed = 1
     for _ in range(200):          # storm: many callers, one budget
-        budget.before_call()
-        if budget.allow_retry():
+        registry.get("drill-dependency").before_call()
+        if registry.get("drill-dependency").allow_retry():
             allowed += 1
-    held = budget.as_dict()["retries_denied"] > 0 and allowed < 40
+    # Production caller wiring: send_retry draws the shared bucket.
+    reset_shared_retry_budgets("social.chat.send:drill-platform")
+    try:
+        wired = get_retry_budget("drill-platform") is \
+            get_retry_budget("DRILL-PLATFORM") and \
+            get_retry_budget("drill-platform") is shared_retry_budget(
+                "social.chat.send:drill-platform")
+    finally:
+        reset_shared_retry_budgets("social.chat.send:drill-platform")
+    held = budget.as_dict()["retries_denied"] > 0 and allowed < 40 \
+        and wired
     return ProbeResult(clean, held,
-                       f"shared dependency budget caps retries "
-                       f"({allowed} allowed under storm, rest denied)")
+                       f"per-dependency shared budget caps the storm "
+                       f"({allowed} allowed, rest denied); send_retry "
+                       "draws the identical registry bucket")
 
 
 def _p_false_ack() -> ProbeResult:
@@ -560,13 +592,16 @@ def _p_false_ack() -> ProbeResult:
 def _p_clock() -> ProbeResult:
     from ..core.clock import FakeClock, SystemClock
     fake = FakeClock(start=1000.0)
-    mono_before = fake.monotonic()
-    fake.advance(60)
-    clean = SystemClock().monotonic() > 0
-    held = fake.monotonic() > mono_before
+    deadline = fake.monotonic() + 60
+    fake.skew_wall(-3600)         # wall jumps back an hour (NTP)
+    fake.advance(30)
+    clean = SystemClock().monotonic() > 0 and fake.now() < 1000.0
+    held = fake.monotonic() < deadline  # schedule unmoved by skew
+    fake.advance(31)
+    held = held and fake.monotonic() >= deadline
     return ProbeResult(clean, held,
-                       "schedules can ride monotonic time that never "
-                       "runs backwards under wall-clock skew")
+                       "monotonic schedule ignores wall-clock skew; "
+                       "deadline fires on elapsed time, not wall time")
 
 
 def _p_resource() -> ProbeResult:
@@ -594,23 +629,29 @@ def _p_resource() -> ProbeResult:
 
 
 def _p_schema(tmp: Path) -> ProbeResult:
-    # Real guard: storeguard distinguishes missing from unreadable
-    # and quarantines corrupt bytes instead of overwriting them.
+    # One payload-contract validator (wave 62) + storeguard leg.
+    from ..core.contracts import Contract, Field, validate_payload
     from ..core.storeguard import read_json_file
     import logging
+    contract = Contract("drill_message", {
+        "kind": Field("str", enum=("send", "edit")),
+        "chat_key": Field("str", allow_empty=False),
+        "attempt": Field("int", required=False, min_value=1),
+    })
+    clean_payload = {"kind": "send", "chat_key": "g1", "attempt": 1}
+    drifted = {"kind": "delete", "attempt": True, "surprise": 1}
+    errors = validate_payload(contract, drifted)
     log = logging.getLogger(__name__)
-    good = tmp / "good.json"
-    good.write_text('{"v": 2, "field": 1}', encoding="utf-8")
-    value, err = read_json_file(good, site="drill", logger=log)
-    clean = err is None and value == {"v": 2, "field": 1}
     bad = tmp / "bad.json"
     bad.write_text('{"v": 2, "field": ', encoding="utf-8")
     value, err = read_json_file(bad, site="drill", logger=log)
-    held = value is None and err is not None and not bad.exists() and \
-        (tmp / "bad.json.corrupt").exists()
+    clean = validate_payload(contract, clean_payload) == []
+    held = len(errors) >= 4 and value is None and err is not None \
+        and (tmp / "bad.json.corrupt").exists()
     return ProbeResult(clean, held,
-                       "drifted/corrupt contract quarantined and "
-                       "named, never parsed as empty")
+                       "contract validator names every drift (enum, "
+                       "missing, bool-as-int, unknown); corrupt "
+                       "store quarantined, never parsed as empty")
 
 
 def _p_race() -> ProbeResult:
@@ -625,16 +666,33 @@ def _p_race() -> ProbeResult:
 
 
 def _p_poison() -> ProbeResult:
-    # Real guard executed: decoder refuses a decompression bomb
-    # whole (recorded), clean input still decodes.
+    # Shared intake guard (bytes AND depth) at real intakes.
     import gzip
     from ..core.decoder import analyze
-    clean = analyze("hello devon").best is not None
-    bomb = gzip.compress(b"A" * 5_000_000)
-    report = analyze(bomb)
-    held = report is not None  # bounded, returns a report not OOM
+    from ..core.http import HttpResponse
+    from ..core.intake import IntakeLimits, check_intake
+    from ..core.jsonutil import extract_json
+    clean = analyze("hello devon").best is not None and \
+        extract_json('{"a": [1, 2]}') == {"a": [1, 2]} and \
+        HttpResponse(200, b'{"a": 1}').json() == {"a": 1}
+    deep = "[" * 600 + "]" * 600
+    report = analyze(deep)
+    oversized = check_intake("x" * 100, source="json",
+                             limits=IntakeLimits(max_bytes=10,
+                                                 max_depth=128))
+    bomb = analyze(gzip.compress(b"A" * 5_000_000))
+    held = report.best is None and bool(report.refusals) and \
+        extract_json("[" * 200 + "]" * 200) is None and \
+        not oversized.ok and "bytes" in oversized.reason and \
+        bomb is not None
+    try:
+        HttpResponse(200, ("[" * 200 + "]" * 200).encode()).json()
+        held = False
+    except Exception:
+        pass
     return ProbeResult(clean, held,
-                       "poison input bounded by decoder guard; "
+                       "intake guard refuses depth/byte poison whole "
+                       "at decoder, model-JSON and HTTP-JSON intakes; "
                        "clean input unaffected")
 
 
@@ -698,13 +756,39 @@ def _p_permission_drift() -> ProbeResult:
 
 def _p_irreversible() -> ProbeResult:
     store = _delivery_store()
-    entry = store.begin_transfer(artifact_id="irr1")
-    journalled_first = store.get_transfer(entry.id).state == "begun"
-    store.complete_transfer(entry.id, ok=True, send_ref="m1")
-    clean = store.delivery_receipt_for_transfer(entry.id) is not None
-    return ProbeResult(clean, journalled_first,
-                       "journal row exists BEFORE the irreversible "
-                       "send is attempted")
+    calls: list[str] = []
+    result = store.run_irreversible(
+        "drill-effect-1", kind="send",
+        effect=lambda: calls.append("ran") or "ref-1",
+        result_ref=lambda v: v)
+    clean = result.state == "done" and calls == ["ran"] and \
+        store.irreversible_state("drill-effect-1")["state"] == "done"
+    try:
+        store.run_irreversible(
+            "drill-effect-1", kind="send",
+            effect=lambda: calls.append("again"))
+        held = False
+    except Exception:
+        held = calls == ["ran"]
+    # Journal unwritable => effect must not run.
+    class _BrokenDB(_FakeDB):
+        def execute(self, sql, params=()):
+            if "irreversible_journal" in sql and "INSERT" in sql:
+                raise OSError("disk gone")
+            return super().execute(sql, params)
+    from ..storage.delivery_records import DeliveryRecordStore
+    broken = DeliveryRecordStore(_BrokenDB())
+    try:
+        broken.run_irreversible(
+            "drill-effect-2", kind="send",
+            effect=lambda: calls.append("unjournalled"))
+        held = False
+    except Exception:
+        held = held and "unjournalled" not in calls
+    return ProbeResult(clean, held,
+                       "journal-before-effect gate: done never "
+                       "re-runs; unwritable journal means the "
+                       "irreversible effect does not run at all")
 
 
 def _p_audience() -> ProbeResult:
@@ -724,26 +808,25 @@ def _p_audience() -> ProbeResult:
 
 
 def _p_deploy() -> ProbeResult:
-    # claim_build_stamp is a pure function; importing command_claims
-    # is heavy, so read the protocol constant via the module only
-    # when already loaded, else verify the stamp shape from source
-    # of truth in the registry claim.  Executed guard: version
-    # parsing/satisfies (nomorals.version) refuses malformed builds.
-    from ..version import parse_version, satisfies
-    clean = satisfies("2.0.0", ">=1.0.0")
-    try:
-        parse_version("not-a-version!!")
-        held = False
-    except ValueError:
-        held = True
+    from ..agents.partner.command_claims import (check_peer_stamp,
+                                                 claim_build_stamp)
+    from ..version import component_stamps, verify_handshake
+    clean = check_peer_stamp(claim_build_stamp())["compatible"] and \
+        verify_handshake(component_stamps()).compatible
+    stale = check_peer_stamp("dupfix6-p1")
+    missing = verify_handshake({}, required=["command_claims"])
+    held = not stale["compatible"] and bool(stale["problems"]) and \
+        not missing.compatible and \
+        not check_peer_stamp("")["compatible"]
     return ProbeResult(clean, held,
-                       "build identity is parseable/comparable; "
-                       "malformed build refused loudly (claim stamp "
-                       "protocol in command_claims not executed)")
+                       "handshake: matching stamps compatible; stale "
+                       "protocol, missing component and unstamped "
+                       "pre-handshake build named incompatible")
 
 
 def _p_quota() -> ProbeResult:
-    from ..core.egress import EgressToken
+    from ..core.egress import (ActionLeg, EgressClient, EgressDenied,
+                               EgressToken)
 
     class _Registry:
         def record_issuance(self, *a, **kw):
@@ -751,55 +834,107 @@ def _p_quota() -> ProbeResult:
     token = EgressToken.mint("drill-task", domains=("example.com",),
                              max_requests=2, max_bytes=100,
                              registry=_Registry())
-    token.check_url("https://example.com/a")
-    clean = True
+    legs = [ActionLeg(f"leg-{i}", url="https://example.com/a",
+                      expected_bytes=10) for i in range(3)]
+    verdict = token.preflight_action(legs)
+    clean = token.preflight_action(legs[:2]).allowed and \
+        token.requests_used == 0  # preflight consumes nothing
+
+    class _CountingClient(EgressClient):
+        def __init__(self):
+            self.calls = 0
+
+        def fetch(self, *a, **kw):  # fake leg: counts executions
+            self.calls += 1
+            raise AssertionError("leg executed past preflight")
+    client = _CountingClient()
     try:
-        token.consume_bytes(101)
+        client.fetch_many(token, [
+            {"url": "https://example.com/a"},
+            {"url": "https://example.com/b"},
+            {"url": "https://example.com/c"}])
         held = False
-    except Exception:
-        held = True
+    except EgressDenied:
+        held = client.calls == 0 and token.requests_used == 0
+    reserved = token.reserve_action(legs[:2])
+    held = held and not verdict.allowed and reserved.allowed and \
+        not token.reserve_action(legs[:1]).allowed
+    token.release_reservation()
     return ProbeResult(clean, held,
-                       "quota budget enforced before overspend; "
-                       "clean request inside budget passes")
+                       "whole-action preflight: 3-leg action over a "
+                       "2-request budget refused whole (zero legs "
+                       "executed, zero spent); reservation charges "
+                       "atomically so a second action sees the cliff")
 
 
 def _p_replay(tmp: Path) -> ProbeResult:
-    from ..agents.partner.reply_claims import ReplyClaimLedger
-    led = ReplyClaimLedger(window_s=3600)
-    clean = led.claim("tg:chat:9", now=5000.0)
-    held = not led.claim("tg:chat:9", now=5100.0)
-    # Restart leg: proof store persists across a fresh instance.
-    store = ProofStore(tmp / "replay" / "proofs.json")
-    store.save({"duplicate_delivery": {"status": "proven"}})
-    held = held and ProofStore(store.path).load()[
-        "duplicate_delivery"]["status"] == "proven"
+    # Durable ledger executed across a real restart (wave 62):
+    # claim, close, reopen the same tmp DB, replay must stand down.
+    from ..agents.partner.command_claims import (
+        DurableCommandClaimLedger)
+    db = _durable_db(tmp, "replay.db")
+    try:
+        ledger = DurableCommandClaimLedger(db, window_s=3600)
+        clean = ledger.claim("telegram:g1:42", "bot", now=5000.0,
+                             build_stamp="dupfix6-p2")
+    finally:
+        db.close()
+    db = _durable_db(tmp, "replay.db")   # process restart
+    try:
+        ledger = DurableCommandClaimLedger(db, window_s=3600)
+        held = not ledger.claim("telegram:g1:42", "userbot",
+                                now=5100.0) and \
+            ledger.claimed_by("telegram:g1:42", now=5100.0) == "bot"
+        clean = clean and ledger.claim("telegram:g1:43", "userbot",
+                                       now=5100.0)
+    finally:
+        db.close()
     return ProbeResult(clean, held,
-                       "replayed identity refused inside window; "
-                       "ledger state survives restart via disk")
+                       "durable claim survives restart: replayed "
+                       "command stands down, fresh command claims")
 
 
-def _p_recipient() -> ProbeResult:
+def _p_recipient(tmp: Path) -> ProbeResult:
+    # Person stable-id (member_registry) + operation stable-id.
+    from ..community.member_registry import MemberRegistry
     from ..core.operations import OperationStore, PickStatus
+    registry = MemberRegistry(path=tmp / "members.db")
+    try:
+        first = registry.observe_activity(
+            "tg:g1", platform="telegram", user_id="42",
+            name="Sam", at=1000.0)
+        namesake = registry.observe_activity(
+            "tg:g1", platform="telegram", user_id="99",
+            name="Sam", at=1001.0)
+        renamed = registry.observe_activity(
+            "tg:g1", platform="telegram", user_id="42",
+            name="Samuel", at=1002.0)
+        person_clean = bool(first.get("canonical_id")) and \
+            renamed.get("canonical_id") == first.get("canonical_id")
+        person_held = namesake.get("canonical_id") != \
+            first.get("canonical_id")
+    finally:
+        registry.close()
     store = OperationStore()
     op = store.open("chat-1", ["send-to-user-42"], owner_key="u1",
                     now=1000.0)
     store.open("chat-1", ["send-to-namesake"], owner_key="u1",
-               now=1001.0)  # replaces; old id is now stale
+               now=1001.0)
     stale = store.resolve_operation("chat-1", op.operation_id, 1,
                                     owner_key="u1", now=1002.0)
     clean_op = store.open("chat-2", ["send-to-user-42"],
                           owner_key="u1", now=1000.0)
     ok = store.resolve_operation("chat-2", clean_op.operation_id, 1,
                                  owner_key="u1", now=1002.0)
-    return ProbeResult(ok.status is PickStatus.OK,
-                       stale.status is PickStatus.STALE,
-                       "stable id resolves the intended target; a "
-                       "replaced/namesake target answers STALE, "
-                       "never delivers to the wrong recipient")
+    return ProbeResult(person_clean and ok.status is PickStatus.OK,
+                       person_held and stale.status is PickStatus.STALE,
+                       "stable id resolves the person: namesakes never "
+                       "merge by name, rename keeps identity; stale "
+                       "operation target answers STALE")
 
 
 _PROBES: dict[str, Callable[..., ProbeResult]] = {
-    "duplicate_delivery": lambda tmp: _p_duplicate(),
+    "duplicate_delivery": _p_duplicate,
     "silent_drop": lambda tmp: _p_silent_drop(),
     "partial_failure_fanout": lambda tmp: _p_fanout(),
     "cross_tenant_leak": lambda tmp: _p_cross_tenant(),
@@ -825,7 +960,7 @@ _PROBES: dict[str, Callable[..., ProbeResult]] = {
     "deploy_half_applied": lambda tmp: _p_deploy(),
     "quota_or_budget_cliff": lambda tmp: _p_quota(),
     "replay_after_restart": _p_replay,
-    "wrong_recipient_resolution": lambda tmp: _p_recipient(),
+    "wrong_recipient_resolution": _p_recipient,
 }
 assert set(_PROBES) == set(DRILL_MECHANISMS)
 

@@ -2633,6 +2633,22 @@ def analyze(data: str | bytes, *, max_depth: int = 3) -> DecodeReport:
     (see :func:`decompression_run`); otherwise opens its own and
     closes it — staged files included — before returning.
     """
+    # Shared intake guard (core.intake, wave 62): nesting depth
+    # bounded before any decoder recurses over structured poison;
+    # bytes stay governed by the owner's decompression ceiling
+    # (decoder profile), never a fixed door.
+    from .intake import check_intake
+    verdict = check_intake(data, source="decoder")
+    if not verdict.ok:
+        return DecodeReport(
+            best=None, hits=[],
+            forensics={"bytes": verdict.size_bytes,
+                       "intake_refused": verdict.reason,
+                       "depth": verdict.depth},
+            refusals=[{"kind": "intake_limits", "decoder": "intake",
+                       "reason": verdict.reason,
+                       "depth": verdict.depth,
+                       "size_bytes": verdict.size_bytes}])
     run, token = _acquire_run()
     try:
         return _analyze_guts(data, max_depth=max_depth, run=run)

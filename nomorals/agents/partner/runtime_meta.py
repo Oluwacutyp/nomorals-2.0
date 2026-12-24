@@ -4943,6 +4943,17 @@ class RuntimeMetaMixin:
                 rep = _diskspace.disk_report(
                     _settings.home_path, _settings.db_path,
                     getattr(_settings, "blob_dir", None))
+                # Wave 62: judge against the WHOLE update need
+                # (snapshot + pack + checkout + headroom), not
+                # the snapshot term alone — the RDP pull passed
+                # the old line and died on tmp_pack.
+                from ...core import disk_resilience as _resilience
+                _est = _resilience.update_need_estimate(
+                    snapshot_bytes=int(rep["snapshot_bytes"]),
+                    repo_dir=_resilience.resolve_repo_dir())
+                rep = {**rep, "need_bytes": int(_est["need_bytes"]),
+                       "low": int(rep["free_bytes"])
+                       < int(_est["need_bytes"])}
                 free = _diskspace.human_bytes(rep["free_bytes"])
                 need = _diskspace.human_bytes(rep["need_bytes"])
                 store = (f"snapshots {rep['store_count']} using "
@@ -4959,7 +4970,10 @@ class RuntimeMetaMixin:
                                     f"disk: LOW — {free} free on the "
                                     f"install volume, an update needs "
                                     f"~{need}; {store}. Free space "
-                                    "before updating."))
+                                    "before updating (/storage disk "
+                                    "cleanup lists Devon's own "
+                                    "cache/log/tmp; /storage disk "
+                                    "sparse is the small-host route)."))
                 else:
                     results.append((True,
                                     f"disk: {free} free (an update "

@@ -55,7 +55,7 @@ This module is the connective boot department:
   its own healer, gate, device and journal — nothing leaks
   across tenants. The chat runtime currently binds the
   owner tenant; per-group-admin device tenants are a named
-  gap (docs/WAVE46_BOOT.md), not a hidden assumption.
+  gap (git history), not a hidden assumption.
 
 Standalone proof: ``python -m nomorals.agents.wise_selfheal_boot``
 (fake legs, synthetic scan root, no network).

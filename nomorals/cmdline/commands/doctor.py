@@ -169,10 +169,30 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
     _disk = None
     _disk_error = ""
     try:
+        from ...core import disk_resilience as _resilience
         from ...core import diskspace as _diskspace
         _disk = _diskspace.disk_report(
             settings.home_path, settings.db_path,
             getattr(settings, "blob_dir", None))
+        # Wave 62: the whole-update need (snapshot + incoming pack
+        # + checkout churn + headroom), the quota profile, and any
+        # partial-pull damage — the RDP tmp_pack failure class,
+        # visible in doctor before it bites.
+        _repo = _resilience.resolve_repo_dir()
+        _est = _resilience.update_need_estimate(
+            snapshot_bytes=int(_disk["snapshot_bytes"]),
+            repo_dir=_repo)
+        _disk["update_need"] = _est
+        _disk["quota"] = _resilience.quota_for(
+            str(getattr(settings, "profile", "") or ""),
+            total_bytes=_resilience._volume_total(
+                settings.home_path)).to_dict()
+        _disk["shortfall_bytes"] = max(
+            0, int(_est["need_bytes"]) - int(_disk["free_bytes"]))
+        if _repo is not None:
+            _diag = _resilience.diagnose_partial_update(_repo)
+            _disk["tree_damage"] = _diag["damage"]
+            _disk["tmp_pack_leftovers"] = len(_diag["tmp_pack"])
     except Exception as exc:  # noqa: BLE001 - doctor must always report
         _disk_error = f"{type(exc).__name__}: {exc}"
     payload = {**health, **report,
@@ -226,6 +246,23 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
               f"{_disk['store_count']} using "
               f"{_hb(_disk['store_bytes'])}"
               f"{f' · {_area}' if _area else ''} · {_disk_state}")
+        _est = _disk.get("update_need") or {}
+        if _est:
+            print(f"  whole-update need ~{_hb(int(_est['need_bytes']))} "
+                  f"(snapshot {_hb(int(_est['snapshot_bytes']))} + pack "
+                  f"{_hb(int(_est['pack_bytes']))} + checkout "
+                  f"{_hb(int(_est['checkout_bytes']))} + headroom "
+                  f"{_hb(int(_est['headroom_bytes']))}) · quota "
+                  f"{(_disk.get('quota') or {}).get('profile', '?')}"
+                  + (f" · SHORT by {_hb(int(_disk['shortfall_bytes']))} "
+                     "— /storage disk cleanup, or the sparse route "
+                     "(/storage disk sparse)"
+                     if _disk.get("shortfall_bytes") else "")
+                  + (f" · tree damage: {_disk['tree_damage']} "
+                     f"({_disk.get('tmp_pack_leftovers', 0)} tmp_pack "
+                     "leftover(s)) — /storage disk recover"
+                     if _disk.get("tree_damage") not in (None, "none")
+                     else ""))
     else:
         print(f"disk: check failed — {_disk_error}")
     print()

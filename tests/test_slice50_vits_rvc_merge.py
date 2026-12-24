@@ -19,7 +19,7 @@ implementation, one name at a time:
   copy of ``voice.vits.data.load_filepaths_and_text`` with zero
   callers. Now a plain alias to the ``data`` home.
 
-Deliberately NOT merged (evidence in ``docs/CAPS_SWEEP_SLICE50.md``):
+Deliberately NOT merged (evidence in ``git history``):
 the nn.Module classes (``Encoder``/``Decoder``/``MultiHeadAttention``/
 ``FFN``, the ``modules`` blocks, ``TextEncoder``/``Generator``/
 ``SynthesizerTrn*``) — every shared class differs in AST, with real

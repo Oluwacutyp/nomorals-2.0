@@ -89,7 +89,7 @@ def test_default_watchlist_shape_and_env_opt_in():
         "https://core.telegram.org/")
     # WhatsApp entry: wave 24 verified the official changelog URL
     # by corroboration but automated fetch 403s, so it still ships
-    # disabled (docs/WAVE24_RADAR.md) -- never a guessed live feed.
+    # disabled (git history) -- never a guessed live feed.
     wa = feeds["whatsapp-platform-changes"]
     assert wa.enabled is False
     assert wa.url.startswith("https://developers.facebook.com/")

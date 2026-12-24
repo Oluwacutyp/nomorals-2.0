@@ -22,6 +22,7 @@ measurement that cannot run refuses in words naming the reason.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -226,6 +227,29 @@ def _fastcom_url_for(url: str, n: int) -> str:
 _USER_AGENT = "Devon-speedtest/1.0"
 
 
+def _allow_private_for(url: str) -> bool:
+    """True only for a URL whose host is literally loopback/private.
+
+    Scope was already decided by ``is_scannable(seed.host, ...)`` in
+    ``run_speed_test``: loopback/LAN ranges pass by default, public
+    seeds only when allowlisted. The H-29 HttpClient route must not
+    re-refuse the in-scope private leg (its SSRF guard defaults to
+    refusing private IPs), and must not bless a public hostname that
+    merely resolves private (DNS rebinding): only a literal
+    non-global IP or ``localhost`` in the URL itself earns
+    ``allow_private_ips``. A fast.com target URL (public CDN host)
+    therefore stays fully guarded even though its seed was
+    allowlisted.
+    """
+    host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
+
+
 def _open(url: str, *, timeout: float, data: Any = None,
           headers: dict[str, str] | None = None):
     merged = {"User-Agent": _USER_AGENT}
@@ -234,7 +258,8 @@ def _open(url: str, *, timeout: float, data: Any = None,
     # H-29: routed through HttpClient (SSRF/redirect/TLS/caps); the
     # returned response still supports read(n) for _read_n.
     from ..core.http import http_urlopen
-    return http_urlopen(request, timeout=timeout)
+    return http_urlopen(request, timeout=timeout,
+                        allow_private_ips=_allow_private_for(url))
 
 
 def _read_n(response: Any, n: int, deadline: float) -> int:
@@ -345,7 +370,9 @@ def _measure_upload(up_url: str, size: int, timeout: float,
         raw_body = body.read(size)
         request = urllib.request.Request(
             up_url, data=raw_body, headers=headers, method="POST")
-        with http_urlopen(request, timeout=timeout) as resp:
+        with http_urlopen(
+                request, timeout=timeout,
+                allow_private_ips=_allow_private_for(up_url)) as resp:
             resp.read(4096)
     except (OSError, urllib.error.URLError) as exc:
         raise _TransferError(f"upload failed: {exc}") from exc

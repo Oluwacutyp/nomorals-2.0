@@ -112,4 +112,4 @@ simulation of likely actions (900s), evals foresight scoring
 (3600s), cache-warming pre-mortems (1800s), learning curriculum
 refresh (86400s). Scheduler callbacks only submit to the farm idle
 lane; abandoning a generator mid-cycle is a clean preemption.
-Detail: `docs/WAVE19_LADDER.md`.
+Detail: `git history`.

@@ -26,7 +26,7 @@ equivalents stay labelled (``native_*`` False where the native
 surface is not what ran), and nothing here has run live.  Rows
 whose missing leg is a native surface Devon cannot express
 (guidance/recognition/owner-client acts) stay ``partial`` in
-the catalog and are named in docs/WAVE44_PLATFORM.md.
+the catalog and are named in git history.
 """
 from __future__ import annotations
 

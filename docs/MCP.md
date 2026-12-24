@@ -5,7 +5,7 @@ clients use her memory and tools) and as a **client** (she uses
 external servers). One shared connection manager serves chat, brain,
 hub, and CLI, so status is truthful and close really closes.
 
-The server is dual-era (see `docs/MCP_STATELESS_AUDIT.md` for the
+The server is dual-era (see `git history` for the
 full audit):
 
 - **Modern — protocol 2026-07-28, stateless (default).** No
@@ -175,4 +175,4 @@ the deliberate exception: `tools.fetch_max_body_bytes` (default
 `tools.fetch_max_concurrent_extractions` (default 4). Each is
 configurable and 0 disables it — but 0 means an arbitrary URL can
 hand the fetcher an unbounded gzip bomb, so the safe defaults are
-on unless the operator opts out. See `docs/MCP_STATELESS_AUDIT.md`.
+on unless the operator opts out. See `git history`.

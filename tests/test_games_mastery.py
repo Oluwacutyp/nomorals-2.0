@@ -408,7 +408,16 @@ class TwentyFortyEightMasteryTests(unittest.TestCase):
         grid = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2]]
         room = make_room("2048", {"grid": grid, "score": 100,
                                   "won": False, "lost": True, "size": 4})
-        self.assertIsNone(game.winner(room))
+        # Not a win for the human: the house convention for solo
+        # games (snake's "The Walls", battleship's "The AI") is a
+        # real AI winner on a loss, so settle records won=False —
+        # a None winner would settle as a draw and pay/streak it
+        # as one. The board wins; the player does not.
+        w = game.winner(room)
+        self.assertIsNotNone(w)
+        self.assertNotEqual(getattr(w, "key", None), ADA.key)
+        self.assertTrue(getattr(w, "is_ai", False))
+        self.assertEqual(w.name, "The Board")
 
     def test_final_message(self):
         game = TwentyFortyEightGame()

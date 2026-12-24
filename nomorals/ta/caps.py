@@ -17,7 +17,7 @@ assumed from the docstring (caps sweep, slice 33):
   means unlimited — the requested limit is returned whole; a
   positive value bounds one fetch with ``min(limit, cap)``.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE33.md):
+Deliberately NOT here (see git history):
 
 * ``NM_TA_COINBASE_PAGE_CANDLES`` — a per-request page chunk,
   clamped to the exchange maximum of 300 (a larger page is

@@ -40,7 +40,7 @@ control/WA/parity catalogues and routes ``arena:combat_*``
 button payloads (or bare numbers against a combat menu) to
 :func:`dispatch_combat`; ``advance`` joins the arena tick.
 Nothing here opens a socket or moves money outside the arena
-ledger legs.  See docs/WAVE29_COMBAT.md.
+ledger legs.  See git history.
 """
 from __future__ import annotations
 

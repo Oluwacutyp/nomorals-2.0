@@ -149,7 +149,7 @@ def effective_caps() -> dict[str, dict[str, Any]]:
 # keep their own env reads, so behaviour is unchanged. All ten
 # registered defaults are 0.0 = unlimited.
 #
-# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE20.md):
+# Deliberately NOT here (see git history):
 # - ``NM_AUDIO_SUBPROCESS_TIMEOUT_S`` — sentinel default -1.0: each
 #   call site keeps its own protective default (30/120/300/600 s),
 #   so there is no single numeric default (slice-13 SEND_BATCH

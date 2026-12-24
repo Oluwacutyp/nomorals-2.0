@@ -1,7 +1,7 @@
 """Slice 141: the 6 dynamic imports behind ``test_dynamic_imports_are_frozen``.
 
 Four were removed for real (static imports now) and two were
-allow-listed with per-item proof in docs/CAPS_SWEEP_SLICE141.md.
+allow-listed with per-item proof in git history.
 Both tests FAIL on pristine base (the 4 removed pairs are still in
 the scan; the 2 allow-listed pairs are not yet in the frozen set)
 and PASS after the fix — they pin this slice's outcome so the
@@ -33,7 +33,7 @@ REMOVED_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
 })
 
 #: The 2 dynamic imports slice 141 allow-listed, with per-item proof
-#: in docs/CAPS_SWEEP_SLICE141.md (identity: L1 cannot statically
+#: in git history (identity: L1 cannot statically
 #: import the L4 scheduler, and no job factory exists; visuals: the
 #: dynamic import IS the per-module importability probe).
 ALLOWLISTED_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({

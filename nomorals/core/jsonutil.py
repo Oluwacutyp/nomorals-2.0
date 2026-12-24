@@ -26,6 +26,9 @@ def extract_json(text: str) -> Optional[Any]:
     """
     if not text:
         return None
+    from .intake import check_intake
+    if not check_intake(text, source="model_json").ok:
+        return None  # poison shape: refused whole, never recursed
     candidates: list[str] = []
     fence = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
     if fence:
@@ -223,6 +226,9 @@ def parse_lenient(text: str) -> Optional[Any]:
     Returns ``None`` when nothing works. Never raises.
     """
     if not text:
+        return None
+    from .intake import check_intake
+    if not check_intake(text, source="model_json").ok:
         return None
     hit = extract_json(text)
     if hit is not None:

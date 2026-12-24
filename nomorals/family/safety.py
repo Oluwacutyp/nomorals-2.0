@@ -13,7 +13,7 @@ members *that owner* assigned the ``child`` / ``teen`` roles:
   its owner explicitly chose them. The shipped default
   (child=``refuse``, teen=``mask``) therefore only ever applies
   inside a household whose owner made that role choice — see
-  ``docs/WAVE58_FAMILY_SAFETY.md`` for the audit reasoning.
+  ``git history`` for the audit reasoning.
 * The owner can turn filtering **entirely off** for their household,
   set each of child/teen independently to ``off`` | ``mask`` |
   ``refuse``, and add/remove terms overriding the locale pack

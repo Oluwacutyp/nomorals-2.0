@@ -112,7 +112,7 @@ def _legacy_quiz_enabled() -> bool:
     migrate a real file into a temp dir that tearDown deletes —
     which is exactly what the first combined run after the
     seasons move did to ``~/.devon/community/seasons`` (see
-    docs/CAPS_SWEEP_SLICE57.md). Only an explicitly patched legacy
+    git history). Only an explicitly patched legacy
     root (the migration tests) is consulted under pytest; in
     production the real legacy is always consulted."""
     if not _store_under_pytest():

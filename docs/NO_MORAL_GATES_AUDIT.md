@@ -140,11 +140,11 @@ No census/count files were touched by this audit.
 ## Wave-58 addendum (2026-12-24)
 
 The two borderline items above got their dedicated pass:
-accounts identity bank / creator / trial (`docs/WAVE58_ACCOUNTS_STRIP.md`
+accounts identity bank / creator / trial (`git history`
 — 15 labelled removals; one-account-per-service is now an owner cap,
 unlimited by default; personas any name shape; confirmation is
 owner-configurable sovereignty) and family safety
-(`docs/WAVE58_FAMILY_SAFETY.md` — per-household owner config:
+(`git history` — per-household owner config:
 on/off, per-role off|mask|refuse, owner terms; adult/owner always
 unchanged). Sibling flags carried forward: connectors'
 second-connected-account refusals, `TrialVault` one completed

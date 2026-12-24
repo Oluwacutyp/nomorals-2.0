@@ -660,7 +660,7 @@ MODULE_PINS: dict[str, int] = {
     # violations (simulated before editing,
     # ~/workspace/cap-sweep-scratch/s116/simulate.py: 55 -> 50).
     # The stream organ itself stays L5: pinning its clients down
-    # was considered and rejected (see docs/CAPS_SWEEP_SLICE116.md)
+    # was considered and rejected (see git history)
     # — they are the organ's grant-enforcing clients, not leaves.
     "nomorals.tools.stream": 5,
     # Slice 118: tools/core_surfaces is the self-inspection surface
@@ -681,7 +681,7 @@ MODULE_PINS: dict[str, int] = {
     # before editing, ~/workspace/cap-sweep-scratch/s118/simulate.py:
     # 45 -> 41). The context organ itself stays L5: pinning its
     # modules down was tested and rejected (see
-    # docs/CAPS_SWEEP_SLICE118.md) — the straight chain adds 2 new
+    # git history) — the straight chain adds 2 new
     # violations (snapshots/waste -> engine), and the extended chain
     # (7 pins + the LAYERS entry) re-layers the whole organ across
     # L1/L4 for a 4-line fix, mis-stating what the organ is.
@@ -706,7 +706,7 @@ MODULE_PINS: dict[str, int] = {
     # craft lines and adds zero new violations (simulated before
     # editing, ~/workspace/cap-sweep-scratch/s119/simulate.py:
     # 41 -> 37). The craft organ itself stays L5: pinning it down was
-    # tested and rejected (see docs/CAPS_SWEEP_SLICE119.md) — the
+    # tested and rejected (see git history) — the
     # straight chain (package + coverage/temporary/run -> L4) ADDS 15
     # new violations (craft/composer, coverage, graph, pilots, run and
     # temporary all import agents.delegation / agents.manifests /
@@ -736,7 +736,7 @@ MODULE_PINS: dict[str, int] = {
     # sync organ itself stays L5: pinning it down was simulated and
     # is mechanically clean (37 -> 33, 0 added — the organ imports
     # nothing above L4 once pinned, unlike craft's +15), but it is
-    # rejected on role (see docs/CAPS_SWEEP_SLICE120.md): sync is a
+    # rejected on role (see git history): sync is a
     # declared L5 organ (LAYERS: "multi-device state replication
     # (LWW). L5 organ; owns its store"), peer of stream/power/hub/
     # mesh at L5, consumed from L5 (the partner runtime imports
@@ -774,7 +774,7 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s121/simulate_all.py,
     # scenario A: 33 -> 29). The four organs stay L5: pinning the
     # targets down was simulated per leg and as a group and fails
-    # mechanically every time (see docs/CAPS_SWEEP_SLICE121.md) —
+    # mechanically every time (see git history) —
     # the 4-module chain adds 18 (33 -> 47), the 3-organ chain
     # adds 9 (33 -> 38), and each single-leg pin adds 2-8 — every
     # target composes its own L5 organ, so pinning any of them
@@ -812,7 +812,7 @@ MODULE_PINS: dict[str, int] = {
     # scenario A: 29 -> 26). The power organ itself stays L5:
     # pinning the targets down was simulated per leg and as a group
     # and fails mechanically in every variant that fixes more than
-    # one leg (see docs/CAPS_SWEEP_SLICE122.md) — the 3-module
+    # one leg (see git history) — the 3-module
     # chain adds 4 (29 -> 30), the organ chain adds 1 (29 -> 27),
     # jobs alone adds 5, monitor alone adds 1; only power.config
     # alone is mechanically clean (29 -> 28) and it fixes just one
@@ -839,7 +839,7 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
     # scenario A1: 26 -> 24). The notifier organ itself stays L5:
     # pinning it down was simulated and fails mechanically (see
-    # docs/CAPS_SWEEP_SLICE123.md) — the single-module chain adds
+    # git history) — the single-module chain adds
     # 21 (26 -> 44), the organ chain adds 510 (26 -> 526).
     "nomorals.legal.tools": 5,
     # Slice 123: tools/identity_standalone is the brain front door
@@ -913,7 +913,7 @@ MODULE_PINS: dict[str, int] = {
     # before editing, ~/workspace/cap-sweep-scratch/s124/
     # simulate_all.py, scenario A: 23 -> 21). The two targets stay
     # L5: pinning them down was simulated and fails mechanically (see
-    # docs/CAPS_SWEEP_SLICE124.md) — financial_expert alone adds 4
+    # git history) — financial_expert alone adds 4
     # (23 -> 26), trading alone adds 15 (23 -> 37), both together
     # add 18 (23 -> 39), and the full chain adds 512 (23 -> 527).
     "nomorals.tools.ta": 5,
@@ -942,7 +942,7 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s125/simulate_all.py, scenario
     # A: 21 -> 19). The target stays L5: pinning it down was
     # simulated and fails mechanically (see
-    # docs/CAPS_SWEEP_SLICE125.md) — the target alone adds 11
+    # git history) — the target alone adds 11
     # (21 -> 30), and the target plus its own L5 imports adds 9
     # (21 -> 28).
     "nomorals.tools.visuals_standalone": 5,
@@ -971,7 +971,7 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s126/simulate_all.py, scenario
     # A: 19 -> 17). The targets stay L5: pinning them down was
     # simulated and fails mechanically or on role (see
-    # docs/CAPS_SWEEP_SLICE126.md) — routine_jobs alone removes 1
+    # git history) — routine_jobs alone removes 1
     # (19 -> 18) but is an agents registrar re-layered as
     # foundation, group_rhythm alone adds 2 (19 -> 20), the
     # group_rhythm chain adds 22 (19 -> 40), and both targets
@@ -1007,7 +1007,7 @@ MODULE_PINS: dict[str, int] = {
     # scenario A: 17 -> 16). The target stays L5: pinning
     # os.snapshots down was simulated and is mechanically clean
     # alone (17 -> 16, scenario B) but rejected on role (see
-    # docs/CAPS_SWEEP_SLICE127.md) — it is the Fix-17 application
+    # git history) — it is the Fix-17 application
     # service (transactional snapshot/restore over storage/backup,
     # docstore, parity and archives), used by the L5 partner
     # runtime + L7 CLI; pinning it to L2 strands its archives
@@ -1037,7 +1037,7 @@ MODULE_PINS: dict[str, int] = {
     # scenario A: 16 -> 15). The mesh organ itself stays L5:
     # pinning it down was simulated and is mechanically clean at
     # every layer (16 -> 15, 0 added, scenarios B/D) but rejected
-    # on role (see docs/CAPS_SWEEP_SLICE128.md) — it is a declared
+    # on role (see git history) — it is a declared
     # L5 organ (LAYERS: "phone-to-cloud worker mesh ... L5 organ;
     # wraps storage.queue"), peer of stream/power/hub/sync, and
     # re-layering it as foundation would let any L4 module import
@@ -1067,7 +1067,7 @@ MODULE_PINS: dict[str, int] = {
     # (15 -> 24 at L4, +10, scenario B; 15 -> 30 at L2, +16,
     # scenario D — hub/server.py strands its mesh/sync legs and
     # hub/control.py strands its agents/tools legs; see
-    # docs/CAPS_SWEEP_SLICE129.md), not merely on role — this
+    # git history), not merely on role — this
     # slice's chain is bounded by mechanics, not role.
     "nomorals.tools.hub_server": 5,
     # Slice 130: games/tutorial_steps is the tutorial-chain data
@@ -1116,7 +1116,7 @@ MODULE_PINS: dict[str, int] = {
     # every variant (13 -> 12, 0 added, scenarios B/C/D — the
     # package pin matches its submodules by longest prefix, so C
     # re-layers the whole organ too) but rejected on role (see
-    # docs/CAPS_SWEEP_SLICE131.md) — it is a declared L5 organ
+    # git history) — it is a declared L5 organ
     # (LAYERS: "an L5 organ beside agents/missions"), the
     # repo-mutation engine (patch apply, commit, test runs,
     # builds); re-layering it as L4 foundation would let any L4
@@ -1156,7 +1156,7 @@ MODULE_PINS: dict[str, int] = {
     # (12 -> 13 at L4, +2, scenario B — it strands its
     # agents.scheduler :36 and triggers.engine :347 legs; the
     # extended chain adds 18, 12 -> 29, scenario C — see
-    # docs/CAPS_SWEEP_SLICE132.md). The pin also repairs
+    # git history). The pin also repairs
     # tools/scheduling's own pin rule: its minimum static
     # importer was this module at L4, so 5 <= 5 <= 4 failed on
     # exactly the line this pin removes; once pinned, scheduling
@@ -1188,7 +1188,7 @@ MODULE_PINS: dict[str, int] = {
     # pinning it down was simulated and FAILS MECHANICALLY
     # (11 -> 35 at L4, +25, scenario B — it strands its ten L5
     # health/* legs; the extended chain still adds 6, 11 -> 16,
-    # scenario C — see docs/CAPS_SWEEP_SLICE133.md). The pin also
+    # scenario C — see git history). The pin also
     # repairs health/service's own pin rule: its minimum static
     # importer was this module at L4, so 5 <= 5 <= 4 failed on
     # exactly the line this pin removes; once pinned, the service
@@ -1219,7 +1219,7 @@ MODULE_PINS: dict[str, int] = {
     # integrations/* legs; and it does not even remove the :27
     # line, which the scan attributes to the integrations
     # package, not to expose — see
-    # docs/CAPS_SWEEP_SLICE134.md). Re-layering the whole
+    # git history). Re-layering the whole
     # integrations package at L4 also fails mechanically (10 ->
     # 14, +5, scenario C). The pin also repairs the integrations
     # package's own pin rule: its minimum static importer was
@@ -1257,7 +1257,7 @@ MODULE_PINS: dict[str, int] = {
     # the extended chain still adds 105, 9 -> 113, scenario E; and
     # re-layering the whole agents.partner package at L4 gives
     # 9 -> 682, +674, scenario C — see
-    # docs/CAPS_SWEEP_SLICE135.md). The pin also repairs
+    # git history). The pin also repairs
     # runtime_meta's own pin rule: its minimum static importer was
     # this module at L4, so 5 <= 5 <= 4 failed on exactly the line
     # this pin removes; once pinned, runtime_meta has no static
@@ -1292,7 +1292,7 @@ MODULE_PINS: dict[str, int] = {
     # agents.email_triage leg; the extended chain adds 2, 8 -> 9,
     # scenario C; the pair is 8 -> 8, scenario D; the whole agents
     # package at L4 gives 8 -> 520, +515, scenario E — see
-    # docs/CAPS_SWEEP_SLICE136.md) and role-wrong (the 537-line
+    # git history) and role-wrong (the 537-line
     # host wiring the gateway/notifier/email applier plus the
     # 5-minute tick registrar, living in agents/ by design). The
     # pin also repairs offline_host's own pin rule: its minimum
@@ -1319,7 +1319,7 @@ MODULE_PINS: dict[str, int] = {
     # Slice 112: the L3 -> L4 group. Three leaves that happen to live
     # in L4 packages, plus the provisioning primitive that depends on
     # two of them. Each pin states a verifiable fact about the
-    # module's own imports (see docs/CAPS_SWEEP_SLICE112.md); the
+    # module's own imports (see git history); the
     # full scan with these pins applied removes exactly the 4
     # L3 -> L4 lines and adds zero new violations (simulated before
     # editing, ~/workspace/cap-sweep-scratch/s112/simulate.py).
@@ -1379,7 +1379,7 @@ MODULE_PINS: dict[str, int] = {
     # (run/serve/smoke lifecycle) stays L7. T1.6 re-pin (pass #96).
     "nomorals.builders.app_builder": 5,
     # Slice 115: the builders/ entry-point-vs-library split. The five
-    # primitives are core-only leaves (see docs/CAPS_SWEEP_SLICE115.md
+    # primitives are core-only leaves (see git history
     # for the full chain table, verified with the test's own scan):
     # export/install/run import core (L1) only; smoke imports core +
     # the run leaf above; style imports no nomorals module at all.
@@ -1475,7 +1475,7 @@ MODULE_PINS: dict[str, int] = {
     # chain with agents/morning_briefing -> L4 gives 7 -> 129
     # (+123), the pair gives 7 -> 104 (+98), and the whole tools
     # package -> L5 gives 7 -> 92 (+87) — see
-    # docs/CAPS_SWEEP_SLICE137.md. Moving the readers down is
+    # git history. Moving the readers down is
     # mechanically impossible too: they read agents.morning_briefing
     # (L5) themselves, so a low leaf would strand the same leg.
     "nomorals.tools.shows": 5,
@@ -1499,7 +1499,7 @@ MODULE_PINS: dict[str, int] = {
     # 6 -> 7 (+2, watchers strands connectors.registry and
     # agents.notifier), the pair gives 6 -> 18 (+13), and the whole
     # tools package -> L5 gives 6 -> 92 (+87) — see
-    # docs/CAPS_SWEEP_SLICE138.md. Moving control_travel down is
+    # git history. Moving control_travel down is
     # mechanically impossible too: it is the organ's front door, and
     # a low leaf would strand the same 13 legs. The sibling surface
     # tools/flight_track already pins L5 over the same organ.
@@ -1817,7 +1817,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.os.verifiers": 5,
     # Slice 114: three more os/ modules pinned below L6, each stating
     # a verifiable fact about its own imports (see
-    # docs/CAPS_SWEEP_SLICE114.md). The full scan with these pins
+    # git history). The full scan with these pins
     # applied removes exactly the power/jobs.py:204 and
     # tools/stream.py:98 lines and adds zero new violations
     # (simulated before editing,

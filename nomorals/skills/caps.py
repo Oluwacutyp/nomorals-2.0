@@ -29,7 +29,7 @@ the documented values are now the enforced ones, and
 tests/test_caps_slice44.py pins settings == enforcement ==
 registry for all four).
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_SKILL_PROMOTE_AFTER`` — a threshold (successes needed);
   0 means "promote on the first success", not unlimited.

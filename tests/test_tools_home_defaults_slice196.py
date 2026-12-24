@@ -1,6 +1,6 @@
 """Slice 196: the remaining ``nomorals/tools/`` home fallbacks honour NM_HOME.
 
-Census (``docs/CAPS_SWEEP_SLICE196.md``) found fourteen genuine
+Census (``git history``) found fourteen genuine
 NM_HOME-ignoring home resolutions in ``nomorals/tools/`` outside the
 already-fixed ``commerce.py`` / ``price_history.py`` / ``deals.py``:
 ten call-time defaults (one shared mechanism — resolve through the

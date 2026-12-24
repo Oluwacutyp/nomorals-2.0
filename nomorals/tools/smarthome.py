@@ -24,7 +24,7 @@ already wires, now reachable from the brain, the ``nm`` CLI and chat:
   ``presence zone|location|where`` (geofence), ``away plan|arm|
   return|simulate|auto``, ``energy optimize|battery|demand|
   forecast``, ``routines learn|accept|reject`` (see
-  ``docs/WAVE32_HOME.md``).
+  ``git history``).
 
 Usage from agent:
     smarthome(action="discover")

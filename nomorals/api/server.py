@@ -1282,7 +1282,7 @@ class APIServer:
         # Deployment probe endpoints + real runners (wave 31/32):
         # POST /probe/sparks|buttons|start-bot. Runners are built
         # from deployment env config (NM_PROBE_* — see
-        # docs/WAVE32_PROBES.md); an unconfigured probe gets no
+        # git history); an unconfigured probe gets no
         # runner and answers an honest 503, and building/registering
         # sends nothing. Runners resolve the live gateway per call,
         # so adapter pairing may attach after the API starts.

@@ -1,7 +1,7 @@
 """Deployment probe endpoints: sparks / buttons / start-bot.
 
 Wave 31.  Wave 30 shipped the live-proof probes
-(``scripts/probe_live_proof.py`` + ``docs/WAVE30_LIVE_PROOF.md``)
+(``scripts/probe_live_proof.py`` + ``git history``)
 and named the debt plainly: the deployment-side endpoints those
 probes call did not exist, so ``--live`` failed truthfully with
 404.  This module is that deployment side, code-side only —

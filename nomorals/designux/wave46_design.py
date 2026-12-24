@@ -33,7 +33,7 @@ them:
   transport legs only.
 
 Standalone stdlib-only, imports only designux siblings, sends
-nothing, persists nothing.  Docs: ``docs/WAVE46_DESIGN.md``.
+nothing, persists nothing.  Docs: ``git history``.
 """
 from __future__ import annotations
 

@@ -17,7 +17,7 @@ assumed from the docstring (caps sweep, slice 22):
 * ANALYTICS_EXPORTS_RETENTION_SECONDS (``health.py:618``): only
   purges when ``exports_retention > 0`` — 0 = never purge.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_STORAGE_HOUSEKEEPING_BLOB_TMP_OLDER_THAN_SECONDS`` — an
   age threshold, not a bound: 0 purges *every* tmp file

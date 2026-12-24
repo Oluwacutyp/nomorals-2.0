@@ -21,7 +21,7 @@ assumed from the docstring (caps sweep, slice 21):
 * ALLOCATION_FLOOR (``budget.py``): 0 disables the floor.
 * SNAPSHOT_KEEP (``snapshots.py``): 0 = nothing pruned.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE21.md):
+Deliberately NOT here (see git history):
 
 * ``NM_CONTEXT_COMPACT_KEEP_LAST_N`` — 0 keeps nothing verbatim
   (``engine.py`` compact docstring), not unlimited.

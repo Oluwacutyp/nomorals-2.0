@@ -429,7 +429,7 @@ del _name, _env, _default, _desc, _register_cap
 # * REPEAT_WINDOW (``novel_engine.py:2641``): 0 = the whole history.
 # * STYLE_SAMPLE (``novel_engine.py:3065``): ``sample <= 0`` = all chapters.
 # * CONTINUE_MAX (``runtime_search.py:2173,3643``): only caps when set > 0.
-# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE21.md): SEARCH_ENRICH
+# Deliberately NOT here (see git history): SEARCH_ENRICH
 # (0 = disable), SEARCH_WORKERS (parallelism count), CLEAR_SCORE /
 # CLEAR_MARGIN / TENSION_MIN / REPEAT_MAX / VOICE_DRIFT_MAX /
 # HUMAN_LIKENESS_MIN / AI_TELLS_MAX_PER_1K (thresholds — 0 is the

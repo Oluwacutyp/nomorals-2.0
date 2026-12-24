@@ -98,7 +98,7 @@ def power_config() -> dict[str, Any]:
 #: (``scheduler.py:152``: ``max_deferrals > 0`` guards escalation —
 #: 0 = never escalate on count). The two backoff caps are NOT here:
 #: ``BackoffPolicy._expo`` takes ``min(cap, …)``, so 0 means a zero
-#: delay, not "no cap" (``backoff.py:64``); see docs/CAPS_SWEEP_SLICE22.md.
+#: delay, not "no cap" (``backoff.py:64``); see git history.
 POWER_CAPS: tuple[tuple[str, int, str, bool], ...] = (
     (
         "NM_POWER_MAX_DEFERRALS",

@@ -3,7 +3,7 @@ group banners for every group size, scheduled wishes, cake hooks.
 
 Surpasses WhatsApp's reported birthday reminders (WABetaInfo beta teardown,
 reportedly Dec 2026; group banner capped at <=32 members there). See
-docs/WAVE25_BIRTHDAYS.md.
+git history.
 """
 from .intents import (
     COMMANDS,

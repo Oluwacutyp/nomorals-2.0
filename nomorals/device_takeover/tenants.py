@@ -59,7 +59,7 @@ Fake legs only in this wave: enrollment accepts the wave-44/45
 fake device/browser/page legs and refuses anything else by name
 until real legs are bound by the integrator. No real device,
 browser or game is touched; live proof is owed
-(docs/WAVE47_DEVICE.md). Standalone:
+(git history). Standalone:
 ``python -m nomorals.device_takeover.tenants``.
 """
 from __future__ import annotations

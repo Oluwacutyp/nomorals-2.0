@@ -29,7 +29,7 @@ kinds), ``telegram-roster`` and ``whatsapp-selfchat`` (stronger surface
 round-trips, recorded as ``surface`` records), ``sparks-exactly-once``,
 ``whatsapp-buttons`` and ``sparks-start-bot`` (wave-30: the sparks /
 buttons live test Stephanie runs from her phone -- see
-``docs/WAVE30_LIVE_PROOF.md``), and ``arena-living-day`` and ``whatsapp-poll-hd`` (wave-39: the
+``git history``), and ``arena-living-day`` and ``whatsapp-poll-hd`` (wave-39: the
 living-day claim exactly-once and the unverified-rows bridge
 legs), ``arena-claim-payout`` and ``platform-implemented``
 (wave-40: claim payout into the canonical economy exactly
@@ -43,7 +43,7 @@ next to MT5; this script refuses to fake it).
 
 The sparks probes deliberately contain **no start-bot bypass**: a bot
 cannot DM a member who never started it (Telegram rejects the send
-server-side; see ``docs/WAVE29_SPARKS.md`` and the wave-30 doc). The
+server-side; see ``git history`` and the wave-30 doc). The
 legitimate routes -- Start deep-link button, ephemeral in-group card,
 write-access grants, owner bot-invite -- are what the probes verify.
 

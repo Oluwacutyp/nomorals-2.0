@@ -26,7 +26,7 @@ from nomorals.capability_ladder.live_proof import validate_probe_record
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "probe_live_proof.py"
-DOC = REPO / "docs" / "WAVE30_LIVE_PROOF.md"
+DOC = REPO / "docs" / "LIVE_PROOF_CAMPAIGN.md"
 CAMPAIGN = REPO / "docs" / "LIVE_PROOF_CAMPAIGN.md"
 
 _spec = importlib.util.spec_from_file_location(

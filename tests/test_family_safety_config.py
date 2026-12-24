@@ -9,7 +9,7 @@ locale pack), persisted in the household root's ``safety.json``,
 owner-only to change, mode + config source reported in every
 result. Adult/owner always pass unchanged.
 
-Default reasoning (docs/WAVE58_FAMILY_SAFETY.md): child/teen roles
+Default reasoning (git history): child/teen roles
 are only ever assigned by the household owner (add_person/set_role
 are roster-owner-only; surfaces default new members to adult), so
 the shipped default applies only inside a household whose owner

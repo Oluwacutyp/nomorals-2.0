@@ -35,10 +35,13 @@ import contextlib
 import threading
 import time
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
+    "LivenessDecision",
     "ProgressLedger",
+    "liveness_for",
     "ledger",
     "observe",
     "observe_count",
@@ -49,6 +52,30 @@ __all__ = [
     "snapshot_for",
     "describe_for",
 ]
+
+
+@dataclass(frozen=True)
+class LivenessDecision:
+    """The silence-window verdict over observed progress (wave 62).
+
+    ``progressing`` — a position advanced inside the window (slow
+    is not wedged, never abandoned for slowness).  ``wedged`` —
+    registered, alive-or-not unknown, but no observed position
+    moved for the whole window.  ``unknown`` — no observation
+    registered (detached work; liveness cannot be judged here).
+    """
+    status: str            # progressing | wedged | unknown
+    age_s: float           # seconds since last observed advance
+    units: dict[str, Any]
+    silence_window_s: float
+
+    @property
+    def wedged(self) -> bool:
+        return self.status == "wedged"
+
+    @property
+    def progressing(self) -> bool:
+        return self.status == "progressing"
 
 
 class ProgressLedger:
@@ -148,6 +175,32 @@ class ProgressLedger:
                 "updated_at": entry["updated_at"],
             }
 
+    def liveness(self, ident: int, *, silence_window_s: float,
+                 now: float | None = None,
+                 last_seen_units: dict[str, Any] | None = None
+                 ) -> LivenessDecision:
+        """Decide wedged vs progressing from OBSERVED positions.
+
+        The decision the scheduler's guarded join used to inline:
+        one API, one semantics.  A position that differs from
+        ``last_seen_units`` is progress however old the entry; an
+        unchanged (or never-observed) position older than the
+        silence window is wedged.  Heartbeats/self-reports never
+        enter this ledger, so they can never fake progress here.
+        """
+        snap = self.snapshot(ident)
+        window = max(0.0, float(silence_window_s))
+        if snap is None:
+            return LivenessDecision("unknown", 0.0, {}, window)
+        moment = time.monotonic() if now is None else float(now)
+        age = max(0.0, moment - float(snap["updated_at"]))
+        units = dict(snap["units"])
+        if last_seen_units is not None and units != last_seen_units:
+            return LivenessDecision("progressing", age, units, window)
+        if window and age >= window:
+            return LivenessDecision("wedged", age, units, window)
+        return LivenessDecision("progressing", age, units, window)
+
     def describe(self, ident: int) -> str:
         """Human-readable position, e.g. ``"pages 47 of 400"``.
 
@@ -211,6 +264,15 @@ def unregister_worker(ident: int) -> None:
 def snapshot_for(ident: int) -> dict[str, Any] | None:
     """A copy of the observation for a worker thread, or None."""
     return ledger.snapshot(ident)
+
+
+def liveness_for(ident: int, *, silence_window_s: float,
+                 now: float | None = None,
+                 last_seen_units: dict[str, Any] | None = None
+                 ) -> LivenessDecision:
+    """Liveness verdict from the process-wide ledger."""
+    return ledger.liveness(ident, silence_window_s=silence_window_s,
+                           now=now, last_seen_units=last_seen_units)
 
 
 def describe_for(ident: int) -> str:

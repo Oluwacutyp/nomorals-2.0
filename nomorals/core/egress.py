@@ -50,7 +50,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .cassette import GenericCassetteStore, canonical_key
 from .errors import NoMoralsError
@@ -62,11 +62,13 @@ from .policy import Policy, TimedGrant
 _log = get_logger(__name__)
 
 __all__ = [
+    "ActionLeg",
     "EgressClient",
     "EgressController",
     "EgressDenied",
     "EgressResponse",
     "EgressToken",
+    "PreflightResult",
     "check_host_allowed",
     "check_ip_allowed",
     "default_controller",
@@ -185,6 +187,31 @@ def check_host_allowed(host: str, *, allow_private_ips: bool = False) -> list[st
 
 # ── token ──────────────────────────────────────────────────────────────────
 
+@dataclass(frozen=True)
+class ActionLeg:
+    """One leg of a whole action, priced before it runs."""
+    name: str
+    url: str = ""
+    requests: int = 1
+    expected_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class PreflightResult:
+    """Whole-action verdict: allowed, or every shortfall named."""
+    allowed: bool
+    legs: int
+    total_requests: int
+    total_bytes: int
+    problems: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"allowed": self.allowed, "legs": self.legs,
+                "total_requests": self.total_requests,
+                "total_bytes": self.total_bytes,
+                "problems": list(self.problems)}
+
+
 class EgressToken:
     """A network capability bound to one TASK.
 
@@ -237,6 +264,11 @@ class EgressToken:
         self._requests_used = 0
         self._bytes_used = 0
         self._denied = 0
+        # Whole-action reservation credits (wave 62): requests/bytes
+        # already charged to _*_used by reserve_action, drawn down
+        # by consume_* instead of double-charging each leg.
+        self._reserved_requests = 0
+        self._reserved_bytes = 0
 
     @classmethod
     def mint(
@@ -375,15 +407,95 @@ class EgressToken:
 
     def consume_request(self) -> None:
         with self._lock:
+            if self._reserved_requests > 0:
+                self._reserved_requests -= 1  # prepaid by reserve
+                return
             self._requests_used += 1
 
     def consume_bytes(self, n: int) -> None:
         with self._lock:
-            self._bytes_used += max(0, int(n))
+            n = max(0, int(n))
+            prepaid = min(self._reserved_bytes, n)
+            self._reserved_bytes -= prepaid
+            self._bytes_used += n - prepaid
             if self.max_bytes > 0 and self._bytes_used > self.max_bytes:
                 raise self._deny(
                     f"byte budget exceeded "
                     f"({self._bytes_used}/{self.max_bytes})")
+
+    # ── whole-action preflight (wave 62, quota_or_budget_cliff) ──
+    def preflight_action(self, legs: Sequence["ActionLeg"]
+                         ) -> "PreflightResult":
+        """Price the WHOLE action across its legs before any leg
+        runs.  Per-leg budgets discover the cliff mid-action —
+        half the legs spent, the rest denied.  Preflight sums
+        every leg's declared requests/bytes, checks every leg's
+        URL, and answers allowed/shortfall without consuming
+        anything."""
+        legs = list(legs)
+        total_requests = sum(max(0, int(l.requests)) for l in legs)
+        total_bytes = sum(max(0, int(l.expected_bytes)) for l in legs)
+        problems: list[str] = []
+        if not self.grant.grants("net.out"):
+            problems.append("token expired or revoked")
+        for leg in legs:
+            if leg.url:
+                try:
+                    self.check_url(leg.url)
+                except EgressDenied as exc:
+                    problems.append(f"leg {leg.name!r}: {exc}")
+        with self._lock:
+            if self.max_requests > 0 and \
+                    self._requests_used + total_requests \
+                    > self.max_requests:
+                problems.append(
+                    f"requests: action needs {total_requests}, "
+                    f"{self.max_requests - self._requests_used} left "
+                    f"({self._requests_used}/{self.max_requests} used)")
+            if self.max_bytes > 0 and \
+                    self._bytes_used + total_bytes > self.max_bytes:
+                problems.append(
+                    f"bytes: action needs {total_bytes}, "
+                    f"{self.max_bytes - self._bytes_used} left "
+                    f"({self._bytes_used}/{self.max_bytes} used)")
+        return PreflightResult(
+            allowed=not problems, legs=len(legs),
+            total_requests=total_requests, total_bytes=total_bytes,
+            problems=tuple(problems))
+
+    def reserve_action(self, legs: Sequence["ActionLeg"]
+                       ) -> "PreflightResult":
+        """Preflight + atomically charge the whole action, or
+        charge nothing.  Legs then draw down reservation credits
+        via consume_*; a concurrent action sees the true
+        remaining budget, so two actions cannot both pass
+        preflight against the same tokens."""
+        legs = list(legs)
+        with self._lock:
+            result = self.preflight_action(legs)
+            if not result.allowed:
+                self._note_denied()
+                return result
+            self._requests_used += result.total_requests
+            self._bytes_used += result.total_bytes
+            self._reserved_requests += result.total_requests
+            self._reserved_bytes += result.total_bytes
+            return result
+
+    def release_reservation(self) -> dict[str, int]:
+        """Refund unspent reservation credits (legs that never
+        ran).  Spent legs stay charged — the refund is only the
+        action's unused remainder."""
+        with self._lock:
+            refunded = {"requests": self._reserved_requests,
+                        "bytes": self._reserved_bytes}
+            self._requests_used = max(
+                0, self._requests_used - self._reserved_requests)
+            self._bytes_used = max(
+                0, self._bytes_used - self._reserved_bytes)
+            self._reserved_requests = 0
+            self._reserved_bytes = 0
+            return refunded
 
 
 # ── controller / kill switch ───────────────────────────────────────────────
@@ -589,6 +701,8 @@ class EgressResponse:
     def json(self) -> Any:
         import json as _json
 
+        from .intake import guard_intake
+        guard_intake(self.body, source="http_json")
         return _json.loads(self.text)
 
 
@@ -640,6 +754,52 @@ class EgressClient:
             headers: dict[str, str] | None = None,
             timeout: float | None = None) -> EgressResponse:
         return self.fetch(token, "GET", url, headers=headers, timeout=timeout)
+
+    def fetch_many(self, token: EgressToken,
+                   legs: Sequence[dict[str, Any]]
+                   ) -> list[EgressResponse]:
+        """Run a whole multi-leg action under one preflight.
+
+        Every leg is contract-checked and the action is priced
+        across all legs (requests + declared/expected bytes)
+        BEFORE the first leg runs: an action that would hit the
+        quota cliff on leg 3 is refused whole, with zero legs
+        executed and zero budget spent — never half-applied.
+        The reservation is charged atomically; legs draw it
+        down, and unspent remainder is refunded if a leg fails.
+        """
+        from .contracts import Contract, Field, require_payload
+        leg_contract = Contract("egress_action_leg", {
+            "method": Field("str", required=False, allow_empty=False),
+            "url": Field("str", allow_empty=False),
+            "expected_bytes": Field("int", required=False,
+                                    min_value=0),
+            "data": Field("any", required=False),
+            "headers": Field("dict", required=False),
+        })
+        normalized = []
+        for i, leg in enumerate(legs):
+            require_payload(leg_contract, leg)
+            data = leg.get("data")
+            normalized.append((leg, ActionLeg(
+                name=f"leg-{i}", url=str(leg["url"]), requests=1,
+                expected_bytes=len(data or b"")
+                + int(leg.get("expected_bytes") or 0))))
+        result = token.reserve_action([a for _l, a in normalized])
+        if not result.allowed:
+            raise EgressDenied(
+                "whole-action preflight refused; no leg executed: "
+                + "; ".join(result.problems))
+        responses: list[EgressResponse] = []
+        try:
+            for leg, _action in normalized:
+                responses.append(self.fetch(
+                    token, str(leg.get("method") or "GET"),
+                    str(leg["url"]), headers=leg.get("headers"),
+                    data=leg.get("data")))
+            return responses
+        finally:
+            token.release_reservation()
 
     def fetch(
         self,

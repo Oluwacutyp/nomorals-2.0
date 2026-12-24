@@ -49,7 +49,7 @@ after the API starts)::
 ``cell`` is the checked packet cell (message text/plain, button
 payload, card/preview hashes + alt text, palette/fonts/audit).
 Building a runner sends nothing and reads no credential.
-Checklist: ``docs/WAVE34_THEMES_LIVE_PROOF.md``.
+Checklist: ``git history``.
 """
 from __future__ import annotations
 

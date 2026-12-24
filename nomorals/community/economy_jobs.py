@@ -53,7 +53,7 @@ registrar + tick, shaped like the group-rhythm clock:
   one failover for the next pass.  No ledger resolved = the
   per-group stamps alone dedupe (single-surface truth, named
   in the truth matrix — never silently claimed as more);
-- fanout policy (wave 29, docs/WAVE29_SPARKS.md): own-account
+- fanout policy (wave 29, git history): own-account
   surfaces (WhatsApp/userbot) never bulk-DM members by default
   — members who never started the public bot queue pending in
   the shared ledger and the group gets the ONE aggregate plus
@@ -945,7 +945,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             # bot surface: ephemeral in-group delivery (admin
             # bot may reach any non-bot member privately inside
             # the group; no start, no userbot, no MTProto
-            # initiation bypass — see WAVE29_SPARKS.md).
+            # initiation bypass — see git history).
             adapter = (adapters or {}).get(platform) \
                 if isinstance(adapters, dict) else None
             ephemeral = getattr(adapter, "send_ephemeral", None)

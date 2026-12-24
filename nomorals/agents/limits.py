@@ -179,7 +179,7 @@ del _name, _env, _default, _kind, _blurb, _register_cap
 # * MAX_INTERVAL_S (``agents/scheduler.py:2516``): ``ceiling > 0`` guard.
 # * RUN_HISTORY_LIMIT (``agents/scheduler.py:4032,4052``): 0 skips the
 #   trim (keep all); protective (run-history storage bound).
-# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE21.md): CLAIM_STALE_S
+# Deliberately NOT here (see git history): CLAIM_STALE_S
 # / MISSED_GRACE_S (staleness/grace thresholds), REDELIVER_S / TICK_S
 # (cadences), DETACHED_CAP / DUE_BATCH (no single numeric default —
 # profile-adapted when unset), MAX_CONCURRENT (parallelism count,

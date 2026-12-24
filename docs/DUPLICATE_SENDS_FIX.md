@@ -1,8 +1,9 @@
 # Duplicate sends: bots vs userbot — fix design
 
 Branch: `feat/duplicate-sends`, base `origin/main` `f363a24`.
-Census (read first): `docs/DUPLICATE_CENSUS_USERBOT.md`,
-`docs/DUPLICATE_CENSUS_BOTS.md`, `docs/DUPLICATE_CENSUS_LIVENESS.md`.
+The duplicate-path census behind this design is in git
+history (compacted wave 62); the rule and inventory below
+are the living contract.
 
 ## The rule (user, 2026-12-13)
 

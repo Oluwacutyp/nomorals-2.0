@@ -26,7 +26,7 @@ assumed from the docstring (caps sweep, slice 22):
 * SNIPPET_CHARS / TITLE_CHARS (``web.py:540``): ``> 0`` guards —
   0 = unlimited.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_SEARCH_FANOUT`` / ``NM_SEARCH_FUSION`` — mode strings
   (``local`` / ``local-web`` / ``all``; ``legacy`` / ``rrf``).

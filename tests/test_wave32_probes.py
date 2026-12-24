@@ -24,7 +24,7 @@ from nomorals.social.chat.interactive import InteractiveRegistry
 from nomorals.social.chat.notification_ledger import NotificationLedger, deliver_pending_sparks
 
 REPO = Path(__file__).resolve().parent.parent
-DOC = REPO / "docs" / "WAVE32_PROBES.md"
+DOC = REPO / "docs" / "LIVE_PROOF_CAMPAIGN.md"
 WA_GROUP = "whatsapp:120363000000000000@g.us"
 WA_CHAT = "whatsapp:111@s.whatsapp.net"
 MEMBER = "111@s.whatsapp.net"

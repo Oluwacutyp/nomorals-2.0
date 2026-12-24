@@ -943,7 +943,7 @@ def saga_integrator_bundle() -> dict[str, Any]:
     verbs, catalog/control rows, WA menu kinds, parity cells,
     home action, tick hook identity and handler paths.  The
     shared-registry edits themselves are listed in
-    ``docs/WAVE47_ARENA.md``."""
+    ``git history``."""
     return {
         "kinds": list(SAGA_KINDS),
         "menu_kinds": sorted(SAGA_MENU_KINDS),

@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import disk_resilience
 from .errors import NoMoralsError
 
 __all__ = [
@@ -215,6 +216,27 @@ def ensure_resource(
         # A corrupt landing is not a landing: remove it and fetch
         # fresh, rather than serving it or failing on it.
         dest.unlink(missing_ok=True)
+    # Wave 62 disk preflight: refuse BEFORE the partial write.
+    # A download that dies at 90% on a full disk leaves a .part
+    # pile and a broken organ; the need is the remaining bytes
+    # (expected size minus any resumable .part) plus headroom, or
+    # — size unknown — the profile reserve floor.  Measurement
+    # failure never bricks provisioning (preflight says so).
+    part = dest.with_suffix(dest.suffix + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if spec.expected_bytes is not None:
+        remaining = max(0, int(spec.expected_bytes) - have)
+        need = remaining + max(remaining // 10, 1024 * 1024)
+    else:
+        need = disk_resilience.quota_for().reserve_bytes
+    verdict = disk_resilience.preflight(
+        f"provisioning {spec.name}", dest.parent, need_bytes=need,
+        home=dest.parent)
+    if not verdict["ok"] and disk_resilience.resilience_mode() != "off":
+        raise ProvisionError(
+            verdict["detail"] + " Free space or run "
+            "/storage disk cleanup, then retry.",
+            attempts=[f"disk preflight: {verdict['detail']}"])
     download = downloader or _download_url
     attempts: list[str] = []
     for url in spec.urls:
@@ -259,6 +281,19 @@ def ensure_package(package: str, *, import_name: str | None = None,
     mod = import_name or package
     if importlib.util.find_spec(mod) is not None:
         return {"package": package, "already": True}
+    # Wave 62 disk preflight: pip writes wheel + cache + unpacked
+    # tree; on a full disk it dies mid-install and can corrupt the
+    # environment.  Package size is unknowable pre-download, so
+    # the gate is the profile reserve floor on the interpreter's
+    # volume — refuse honestly before pip starts.
+    verdict = disk_resilience.preflight(
+        f"pip install of {package}", Path(sys.executable).parent,
+        need_bytes=disk_resilience.quota_for().reserve_bytes)
+    if not verdict["ok"] and disk_resilience.resilience_mode() != "off":
+        raise ProvisionError(
+            verdict["detail"] + " Free space or run "
+            "/storage disk cleanup, then retry.",
+            attempts=[f"disk preflight: {verdict['detail']}"])
     run = runner or _run_capture
     argv = [sys.executable, "-m", "pip", "install", package]
     try:

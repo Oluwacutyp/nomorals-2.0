@@ -9,7 +9,7 @@ Payloads use the Baileys-route association envelope
 (``associationType=11`` + ``parentMessageKey``).
 
 Integrator wiring (registry/census/commands surface) is deliberately
-not done here; see docs/WAVE25_STICKERS.md.
+not done here; see git history.
 """
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 Canonical: rich_list / land_card / latency / board modules,
 arena_rich_list + arena_board* commands.  Pre-rename spellings
 resolve to the same leaves but never appear in catalogs, help,
-menus, or public command lists (docs/WAVE50_NAMING.md).
+menus, or public command lists (git history).
 """
 import importlib
 

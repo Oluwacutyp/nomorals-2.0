@@ -302,14 +302,14 @@ def _msg(*, media=None):
 
 
 def _tmpdir(tmp_path):
-    """A disk-backed scratch dir: pytest's tmp_path when injected, else
-    the verify dir (never /tmp — a 512 MB tmpfs)."""
+    """A scratch dir: pytest's tmp_path when injected, else the
+    system temp dir (TMPDIR — never a hardcoded verify path that
+    may not exist on the box running the suite)."""
     if tmp_path is not None:
         return Path(tmp_path)
     import tempfile
 
-    return Path(tempfile.mkdtemp(
-        dir="/home/hatch/workspace/gapfix25-3d-verify"))
+    return Path(tempfile.mkdtemp())
 
 
 class ChatControlTests(unittest.TestCase):

@@ -17,7 +17,7 @@ assumed from the docstring (caps sweep, slice 22):
 * TOTAL_RECALL_RETENTION_DAYS (``total_recall.py:474``):
   ``days <= 0`` returns without purging — 0 = keep forever.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_MEMORY_WEIGHT_FLOOR`` / ``NM_MEMORY_WEIGHT_CEILING`` —
   tuning bounds on a weight in [0, 1] (thresholds); 0 changes the

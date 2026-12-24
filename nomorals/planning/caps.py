@@ -26,7 +26,7 @@ assumed from the docstring (caps sweep, slice 33):
   (the default) = unlimited. The module constant ``_MAX_FAILURES``
   = 0 is only the pre-config fallback for the module-level deque.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE33.md):
+Deliberately NOT here (see git history):
 
 * ``NM_PLANNING_MAX_WIDEN`` — no such knob; the widening clamp
   (``estimates.py:_MAX_WIDEN`` = 4.0) is a clamp on a derived

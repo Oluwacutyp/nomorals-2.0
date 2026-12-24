@@ -152,7 +152,7 @@ class SpawnIdentityTests(unittest.TestCase):
             # contract test_spawn_mints_task_identity pins for spawn.
             # (An instant-ok resumed worker finishes — and retires
             # its identity — inside resume(), before this assertion
-            # could ever observe it; see docs/CAPS_SWEEP_SLICE217.md.)
+            # could ever observe it; see git history.)
             self.assertEqual(manager.get_run(run.id).status, "running")
             self.assertIsNotNone(store.get(resumed.identity_id))
             event.set()

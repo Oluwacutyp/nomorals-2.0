@@ -118,7 +118,7 @@ surface (6h) + deployment (24h) are all required for
 +deployment at `deployment_verified`. The harness validates records
 only — no traffic, no credentials. CLI: `live-proof --json-file
 records.json` (exit 0 only at live ceiling), `run --live-proof-json`.
-Full detail: `docs/WAVE19_LADDER.md`.
+Full detail: `git history`.
 
 ## Wave 20: evolution velocity + three harder missions
 
@@ -149,7 +149,7 @@ native/process subprocess), `tech_radar_stale_adoption_rollback`
 staging, beta watchlisted, stale-with-no-signal left honestly open,
 rollback by hash). Seed 17: before mean 0.3603 → held-out 1.0000
 (+0.6397), 10/10, generalisation gap 0.0, 0 interventions, claim
-still `local_slice_only`. Full detail: `docs/WAVE20_LADDER.md`.
+still `local_slice_only`. Full detail: `git history`.
 
 ## Wave 21: harder combinations + live-schedule readiness
 
@@ -172,4 +172,4 @@ dir; never invokes crontab/systemctl; no real schedule installed),
 and `daily-run` itself — record-history plus tech-radar stale/lag
 inputs when present (absent recorded as absent, never invented),
 velocity alert file + exit 2 on any non-evolving verdict. Full
-detail: `docs/WAVE21_LADDER.md`.
+detail: `git history`.

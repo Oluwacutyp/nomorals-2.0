@@ -107,7 +107,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core import diskspace
+from ..core import disk_resilience, diskspace
 from ..core.filelock import lock_exclusive_nb, unlock as _unlock_file
 from ..core.logging_setup import get_logger
 from .snapshots import SnapshotError, SnapshotManager, SnapshotRefused
@@ -1489,6 +1489,25 @@ class UpdateManager:
             _log.warning("crash recovery: marked interrupted update %s"
                          " aborted (died before dangerous steps)",
                          last["run_id"])
+        if pull_begin is not None and not pull_done:
+            # Wave 62: the tree a dead pull left behind gets a
+            # named diagnosis + recovery route on the receipt —
+            # tmp_pack leftovers / partial checkout / object-store
+            # damage are different repairs, and the boot notice
+            # should say which one this is.
+            try:
+                diag = disk_resilience.diagnose_partial_update(
+                    self.repo_dir, runner=self._git_out)
+                receipt["disk_diagnosis"] = {
+                    "damage": diag["damage"],
+                    "dirty_tracked": diag["dirty_tracked"],
+                    "tmp_pack": len(diag["tmp_pack"]),
+                    "fsck_ok": diag["fsck_ok"]}
+                receipt["recovery_route"] = (
+                    disk_resilience.recovery_plan(
+                        diag, home=self.snapshots.home)["route"])
+            except Exception:  # noqa: BLE001 - receipt still stands
+                pass
         self._journal({"run_id": last["run_id"], "event": "crash_recovery",
                        "ts": time.time(), **{k: v for k, v in receipt.items()
                                              if k != "recovered"}})
@@ -2116,8 +2135,40 @@ class UpdateManager:
             return True, (f"could not measure free disk space "
                           f"({type(exc).__name__}: {exc}) — proceeding; "
                           "the snapshot step remains the guard")
-        free = diskspace.human_bytes(rep["free_bytes"])
-        need = diskspace.human_bytes(rep["need_bytes"])
+        # Wave 62 (the RDP C:\\devon pull that died on tmp_pack):
+        # the snapshot term alone is not the update's need — the
+        # incoming pack and the checkout churn are the big terms
+        # on this repo and were counted NOWHERE, so a disk could
+        # pass here and still die mid-pull, 19 files unwritten.
+        # The estimate adds pack + checkout (bounded footprint
+        # walk); snapshot+headroom land on the home volume,
+        # pack+checkout on the repo volume — measured separately
+        # when they differ, combined when they are one volume.
+        est = disk_resilience.update_need_estimate(
+            snapshot_bytes=int(rep["snapshot_bytes"]),
+            repo_dir=self.repo_dir)
+        home_need = int(rep["need_bytes"])
+        repo_need = int(est["pack_bytes"]) + int(est["checkout_bytes"])
+        free_home = int(rep["free_bytes"])
+        try:
+            same_volume = (
+                os.stat(self.snapshots.home).st_dev
+                == os.stat(self.repo_dir).st_dev)
+        except OSError:
+            same_volume = True
+        if same_volume:
+            total_need = home_need + repo_need
+            shortfall = max(0, total_need - free_home)
+            free = diskspace.human_bytes(free_home)
+            need = diskspace.human_bytes(total_need)
+        else:
+            free_repo = diskspace.free_bytes(self.repo_dir)
+            shortfall = (max(0, home_need - free_home)
+                         + max(0, repo_need - free_repo))
+            total_need = home_need + repo_need
+            free = (f"{diskspace.human_bytes(free_home)} (home) / "
+                    f"{diskspace.human_bytes(free_repo)} (repo)")
+            need = diskspace.human_bytes(total_need)
         snap = diskspace.human_bytes(rep["snapshot_bytes"])
         # The need keeps its meaning (the snapshot this update is
         # about to take, plus headroom) — but when the home
@@ -2128,19 +2179,50 @@ class UpdateManager:
         # pile just as invisible (media-cache discipline,
         # 2026-11-08).
         area = diskspace.largest_area_note(rep)
-        if rep["low"]:
+        if shortfall and os.environ.get(
+                "NM_UPDATE_DISK_FORCE", "").strip() in ("1", "yes"):
+            # Owner sovereignty: the estimate is a worst case
+            # (full-tree checkout + pack ceiling); the owner may
+            # knowingly run a small-delta update under it.  The
+            # override is named in the step, never silent.
+            return True, (
+                f"free {free} · needs ~{need} · short by "
+                f"{diskspace.human_bytes(shortfall)} — proceeding "
+                "under NM_UPDATE_DISK_FORCE (owner override of the "
+                "worst-case estimate)")
+        if shortfall:
             clear = (self._disk_clear_detail
                      or "nothing — the self-clear step did not run "
                         "before this check")
+            sparse = disk_resilience.sparse_update_need(
+                snapshot_bytes=int(rep["snapshot_bytes"]),
+                repo_dir=self.repo_dir)
             return False, (
                 f"not enough free disk to update safely — free {free}, "
                 f"this update needs ~{need} (pre-update snapshot ~{snap} "
-                "plus equal headroom for the pull). Before measuring, "
+                f"plus equal headroom, incoming pack ~"
+                f"{diskspace.human_bytes(int(est['pack_bytes']))}, "
+                f"checkout churn ~"
+                f"{diskspace.human_bytes(int(est['checkout_bytes']))}); "
+                f"short by {diskspace.human_bytes(shortfall)}. "
+                "Refusing BEFORE any partial write — no tmp_pack, "
+                "no half-checkout. Before measuring, "
                 f"the update cleared what it owns: {clear}. The pull, "
                 "the snapshot and the quiesce did not run. Free space "
                 "on the install volume and retry — what is left is a "
                 "pile this update never clears by itself."
                 + (f" Biggest consumer on disk: {area}." if area
+                   else "")
+                + " Safe cleanup of Devon's own cache/log/tmp: "
+                  "/storage disk cleanup (dry-run list), then "
+                  "/storage disk cleanup run yes. Owner override "
+                  "for a known-small delta: NM_UPDATE_DISK_FORCE=1."
+                + (f" Small-host route: a sparse update needs ~"
+                   f"{diskspace.human_bytes(int(sparse['need_bytes']))} "
+                   "(depth-1 sparse checkout, runtime identical, "
+                   "docs/tests unfetched) — /storage disk sparse "
+                   "shows the exact commands."
+                   if int(sparse["need_bytes"]) < total_need
                    else ""))
         return True, (f"free {free} · needs ~{need}"
                       + (f" · {area}" if area else ""))
@@ -2386,6 +2468,27 @@ class UpdateManager:
         out = (proc.stdout or "") + (proc.stderr or "")
         tail = "\n".join(out.strip().splitlines()[-3:])
         if proc.returncode != 0:
+            # Wave 62: a pull that died on disk space leaves a
+            # diagnosable partial tree — name the damage class and
+            # the safe resume route instead of a bare git tail.
+            lowered = out.lower()
+            if any(marker in lowered for marker in (
+                    "no space", "out of disk", "tmp_pack",
+                    "disk full", "not enough space")):
+                try:
+                    diag = disk_resilience.diagnose_partial_update(
+                        self.repo_dir, runner=self._git_out)
+                    plan = disk_resilience.recovery_plan(
+                        diag, home=self.snapshots.home)
+                    tail += (
+                        f" [disk diagnosis: {diag['damage']}, "
+                        f"{diag['dirty_tracked']} tracked file(s) "
+                        f"differ, {len(diag['tmp_pack'])} tmp_pack "
+                        f"leftover(s); recovery route: "
+                        f"{plan['route']} — /storage disk recover "
+                        "shows the plan; state is never deleted]")
+                except Exception:  # noqa: BLE001 - diagnosis is extra
+                    pass
             return False, tail or f"exit {proc.returncode}"
         return True, tail or "already up to date"
 

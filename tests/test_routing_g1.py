@@ -82,14 +82,29 @@ class _RuntimeStub:
     so the chain under test stays production code end to end. The
     inner's kind checks are pure comparisons until the chosen branch
     fires, so for kinds ``"arena"`` and ``"game"`` only the two leaf
-    handlers (plus the player helper used by both branches) need to
-    exist on the stub — plus the two unconditional pre-dispatch
-    helpers the inner calls before any branch: ``_progression_gate``
-    (open) and ``_ref_from_key`` (dummy ref).
+    handlers (plus the player helpers used by both branches) need to
+    exist on the stub — plus the unconditional helpers the wrapper /
+    inner call around any branch: ``_progression_gate`` (open),
+    ``_ref_from_key`` (dummy ref), ``_arena_ctx`` (bound real in
+    :func:`owner_dispatch` — the arena binding gets first refusal
+    on ``/arena <living-verb>`` and returns None for the preserved
+    verbs, so dispatch still lands on ``_control_arena``), and
+    ``_record_command_outcome`` (the wrapper journals every finished
+    command, success and failure alike; a stub without it masks the
+    real dispatch error behind its own AttributeError).
     """
+
+    #: gate_decision(context) reads this in the wrapper; None is the
+    #: no-brain-configured shape and its failure is swallowed there.
+    context = None
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, str]] = []
+        self.outcomes: list[tuple[str, bool]] = []
+
+    def _record_command_outcome(self, kind, success, latency_s,
+                                status="") -> None:
+        self.outcomes.append((kind, bool(success)))
 
     def _progression_gate(self, kind: str, message: object) -> None:
         return None  # gate open — the stub plays the owner
@@ -108,6 +123,9 @@ class _RuntimeStub:
     def _game_player_for_key(self, chat_key: str) -> str:
         return "stub-player"
 
+    def _game_player_for_command(self, message, chat_key: str) -> str:
+        return "stub-player"
+
 
 def owner_dispatch(text: str, chat_key: str = "test-chat"):
     """Run the real ``PartnerRuntime.handle_control`` dispatch chain on a
@@ -121,6 +139,10 @@ def owner_dispatch(text: str, chat_key: str = "test-chat"):
     # split); bind the real method so the stub runs the real dispatch.
     stub._handle_control_inner = types.MethodType(
         PartnerRuntime._handle_control_inner, stub)
+    # The real context builder is pure (message -> dataclass); bind
+    # it so the arena binding's first-refusal runs production code.
+    stub._arena_ctx = types.MethodType(
+        PartnerRuntime._arena_ctx, stub)
     reply = PartnerRuntime.handle_control(stub, text, chat_key)
     return reply, stub.calls
 

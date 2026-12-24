@@ -10,7 +10,7 @@ depending on the call path. Slice 198 unifies the fallback on
 ``nm_path("data", "captcha", ...)`` (explicit ``NOMORALS_CAPTCHA_DIR``
 still wins); the old ``~/.config/nomorals/captcha`` is NOT migrated.
 
-Deliberate move, recorded in docs/CAPS_SWEEP_SLICE198.md: with
+Deliberate move, recorded in git history: with
 NM_HOME unset the new default is ``~/.nomorals/data/captcha/``,
 not the old XDG dir.
 """

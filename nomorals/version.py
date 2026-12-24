@@ -56,6 +56,8 @@ _METRICS: dict[str, Any] = {
 __all__ = ["__version__", "version_info", "version_tuple",
            "parse_version", "VersionInfo", "DEPARTMENT", "SCHEMA",
            "compare_versions", "satisfies", "format_version",
+           "ComponentStamp", "HandshakeResult", "component_stamps",
+           "register_component", "verify_handshake",
            "metrics", "health", "qa_self_check", "main"]
 
 
@@ -232,6 +234,103 @@ def satisfies(version: str | VersionInfo, spec: str) -> bool:
         if not holds:
             return False
     return True
+
+
+# ── deploy handshake (wave 62) ────────────────────────────────────
+# Components register their stamp (name, version, protocol) as
+# they load; a peer/deploy presents its stamps and verify_handshake
+# answers compatible or names every mismatch — missing component,
+# protocol drift, version outside the accepted spec.  A half-
+# applied deploy is named at handshake time, not discovered as
+# silent misbehavior between mismatched halves.
+
+from dataclasses import dataclass as _dataclass
+
+
+@_dataclass(frozen=True)
+class ComponentStamp:
+    name: str
+    version: str = ""
+    protocol: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "version": self.version,
+                "protocol": self.protocol}
+
+
+@_dataclass(frozen=True)
+class HandshakeResult:
+    compatible: bool
+    problems: tuple[str, ...] = ()
+    checked: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"compatible": self.compatible,
+                "problems": list(self.problems),
+                "checked": list(self.checked)}
+
+
+_COMPONENTS: dict[str, ComponentStamp] = {}
+
+
+def register_component(name: str, *, version: str = "",
+                       protocol: int = 0) -> ComponentStamp:
+    """Register (or refresh) this build's stamp for a component."""
+    stamp = ComponentStamp(str(name), str(version or __version__),
+                           int(protocol))
+    with _LOCK:
+        _COMPONENTS[stamp.name] = stamp
+    return stamp
+
+
+def component_stamps() -> dict[str, dict[str, Any]]:
+    """This build's registered component stamps, core included."""
+    with _LOCK:
+        stamps = dict(_COMPONENTS)
+    stamps.setdefault("core", ComponentStamp("core", __version__, 0))
+    return {name: stamp.to_dict()
+            for name, stamp in sorted(stamps.items())}
+
+
+def verify_handshake(remote: dict[str, Any], *,
+                     required: Sequence[str] | None = None,
+                     version_specs: dict[str, str] | None = None
+                     ) -> HandshakeResult:
+    """Check a peer's component stamps against this build's.
+
+    Every required component must be present on both sides with
+    the same protocol; versions must satisfy ``version_specs``
+    when given.  All mismatches are named, not just the first."""
+    local = component_stamps()
+    names = list(required) if required is not None else sorted(local)
+    problems: list[str] = []
+    for name in names:
+        mine = local.get(name)
+        theirs = remote.get(name) if isinstance(remote, dict) else None
+        if mine is None:
+            problems.append(f"{name}: not registered in this build")
+            continue
+        if not isinstance(theirs, dict):
+            problems.append(f"{name}: missing from peer handshake")
+            continue
+        if int(theirs.get("protocol") or 0) != int(mine["protocol"]):
+            problems.append(
+                f"{name}: protocol {theirs.get('protocol')} != "
+                f"this build's {mine['protocol']}")
+        spec = (version_specs or {}).get(name)
+        if spec:
+            try:
+                if not satisfies(str(theirs.get("version") or ""), spec):
+                    problems.append(
+                        f"{name}: version {theirs.get('version')!r} "
+                        f"outside {spec!r}")
+            except ValueError:
+                problems.append(
+                    f"{name}: unparseable version "
+                    f"{theirs.get('version')!r}")
+    return HandshakeResult(compatible=not problems,
+                           problems=tuple(problems),
+                           checked=tuple(names))
 
 
 def metrics() -> dict[str, Any]:

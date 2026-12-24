@@ -16,7 +16,7 @@ constant below therefore carries an explicit provenance label:
   are standard and not WhatsApp-specific.
 
 Do not ship traffic built on the unverified constants until the verification
-plan in ``docs/WAVE25_AUDIOSTICKER.md`` has been run against a real client.
+plan in ``git history`` has been run against a real client.
 The codec is deliberately generic (unknown fields round-trip byte-exactly) so
 that correcting a field number later is a constant change, not a rewrite.
 No monkeypatching of any generated proto module is done or needed: this is a

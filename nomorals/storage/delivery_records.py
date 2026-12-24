@@ -51,9 +51,12 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 __all__ = [
+    "FanoutResumeResult",
+    "IrreversibleRefused",
+    "IrreversibleResult",
     "TRANSFER_STATES",
     "TransferEntry",
     "DeliveryReceipt",
@@ -117,6 +120,24 @@ CREATE INDEX IF NOT EXISTS idx_publication_receipts_artifact
   ON publication_receipts(artifact_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_publication_receipts_draft
   ON publication_receipts(draft_id, created_at);
+CREATE TABLE IF NOT EXISTS fanout_resume_claims (
+  fanout_id TEXT NOT NULL,
+  leg_key TEXT NOT NULL,
+  source_transfer_id TEXT NOT NULL,
+  resume_transfer_id TEXT NOT NULL DEFAULT '',
+  claimed_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (fanout_id, leg_key, source_transfer_id)
+);
+CREATE TABLE IF NOT EXISTS irreversible_journal (
+  effect_key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'begun',
+  detail TEXT NOT NULL DEFAULT '{}',
+  result_ref TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  begun_at REAL NOT NULL DEFAULT 0,
+  finished_at REAL NOT NULL DEFAULT 0
+);
 """
 
 #: Metadata keys that name an artifact for humans, in priority
@@ -193,6 +214,40 @@ class PublicationReceipt:
     created_at: float = 0.0
 
 
+@dataclass
+class FanoutResumeResult:
+    """One resume-failed-only pass over a fanout."""
+    fanout_id: str
+    resumed: list[str] = field(default_factory=list)    # leg_keys sent
+    delivered: list[str] = field(default_factory=list)  # now delivered
+    failed: list[str] = field(default_factory=list)     # failed again
+    skipped_delivered: list[str] = field(default_factory=list)
+    skipped_in_flight: list[str] = field(default_factory=list)
+    skipped_claimed: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"fanout_id": self.fanout_id, "resumed": self.resumed,
+                "delivered": self.delivered, "failed": self.failed,
+                "skipped_delivered": self.skipped_delivered,
+                "skipped_in_flight": self.skipped_in_flight,
+                "skipped_claimed": self.skipped_claimed}
+
+
+class IrreversibleRefused(DeliveryRecordError):
+    """The journal gate refused an irreversible effect: already
+    done, outcome unknown after a crash, or journal unwritable.
+    The effect did NOT run."""
+
+
+@dataclass
+class IrreversibleResult:
+    effect_key: str
+    state: str                 # done | failed
+    result_ref: str = ""
+    error: str = ""
+    value: Any = None
+
+
 def _loads(raw: Any) -> dict[str, Any]:
     try:
         data = json.loads(raw or "{}")
@@ -230,6 +285,17 @@ def _row_publication(row: Any) -> PublicationReceipt:
         media_carried=int(row["media_carried"]), error=row["error"],
         detail=_loads(row["detail"]),
         created_at=float(row["created_at"]))
+
+
+def _send_outcome(value: Any) -> tuple[bool, str, str]:
+    """Normalize a fanout send return: (ok, send_ref, error) tuple,
+    an object with ok/send_ref/error, or plain truthy/falsy."""
+    if isinstance(value, tuple) and len(value) == 3:
+        return bool(value[0]), str(value[1] or ""), str(value[2] or "")
+    if hasattr(value, "ok"):
+        return (bool(value.ok), str(getattr(value, "send_ref", "") or ""),
+                str(getattr(value, "error", "") or ""))
+    return bool(value), "", "" if value else "send returned falsy"
 
 
 class DeliveryRecordStore:
@@ -448,6 +514,227 @@ class DeliveryRecordStore:
             " ORDER BY created_at, rowid LIMIT ?",
             (draft_id, int(limit)))
         return [_row_publication(r) for r in rows]
+
+    # -- fanout: resume-failed-only (wave 62) ---------------------------
+
+    def begin_fanout(self, fanout_id: str,
+                     legs: list[dict[str, Any]]) -> list[TransferEntry]:
+        """Journal every leg of a fanout BEFORE any leg is sent.
+
+        Idempotent per (fanout_id, leg_key): re-beginning the same
+        fanout returns the existing leg rows instead of minting
+        duplicates, so a crashed coordinator can re-drive safely.
+        Leg specs are contract-checked at the seam (core.contracts).
+        """
+        from ..core.contracts import Contract, Field, require_payload
+        if not str(fanout_id or "").strip():
+            raise DeliveryRecordError("a fanout names its id")
+        leg_contract = Contract("fanout_leg", {
+            "leg_key": Field("str", allow_empty=False),
+            "artifact_id": Field("str", allow_empty=False),
+            "artifact_label": Field("str", required=False),
+            "kind": Field("str", required=False),
+            "from_surface": Field("str", required=False),
+            "platform": Field("str", required=False),
+            "chat_key": Field("str", required=False),
+            "detail": Field("dict", required=False),
+        })
+        existing = {e.detail.get("leg_key"): e
+                    for e in self._fanout_rows(fanout_id)}
+        out: list[TransferEntry] = []
+        for leg in legs:
+            require_payload(leg_contract, leg)
+            leg_key = str(leg["leg_key"])
+            if leg_key in existing:
+                out.append(existing[leg_key])
+                continue
+            detail = dict(leg.get("detail") or {})
+            detail.update({"fanout_id": str(fanout_id),
+                           "leg_key": leg_key})
+            entry = self.begin_transfer(
+                artifact_id=str(leg["artifact_id"]),
+                artifact_label=str(leg.get("artifact_label") or ""),
+                kind=str(leg.get("kind") or "send"),
+                from_surface=str(leg.get("from_surface") or ""),
+                platform=str(leg.get("platform") or ""),
+                chat_key=str(leg.get("chat_key") or ""),
+                detail=detail)
+            existing[leg_key] = entry
+            out.append(entry)
+        return out
+
+    def _fanout_rows(self, fanout_id: str) -> list[TransferEntry]:
+        rows = self.db.query(
+            "SELECT * FROM transfer_entries"
+            " WHERE json_extract(detail, '$.fanout_id') = ?"
+            " ORDER BY begun_at, rowid", (str(fanout_id),))
+        return [_row_transfer(r) for r in rows]
+
+    def fanout_legs(self, fanout_id: str) -> dict[str, TransferEntry]:
+        """Latest transfer row per leg_key — the leg's current truth
+        (a resumed leg's newest row supersedes its failed row; the
+        failed row stays in the append-only trail)."""
+        latest: dict[str, TransferEntry] = {}
+        for entry in self._fanout_rows(fanout_id):
+            latest[str(entry.detail.get("leg_key") or "")] = entry
+        return latest
+
+    def resume_fanout(
+            self, fanout_id: str,
+            send: Callable[[TransferEntry], Any]) -> FanoutResumeResult:
+        """Resume ONLY the failed legs of a fanout, one guarded call.
+
+        Delivered legs are never re-sent; begun (in-flight/unknown)
+        legs are never duplicated.  Each failed leg is claimed
+        atomically (insert-or-nothing on fanout/leg/source row)
+        before its send, so concurrent resumes — or a resume
+        racing itself after a crash — execute each leg exactly
+        once per failure.  The resumed attempt is a NEW transfer
+        row journalled before the send (append-only; the failed
+        row remains citable), routed through the irreversible
+        journal gate.  ``send(entry)`` returns ``(ok, send_ref,
+        error)`` or a truthy/falsy value; raising records failure.
+        """
+        result = FanoutResumeResult(fanout_id=str(fanout_id))
+        for leg_key, entry in sorted(self.fanout_legs(fanout_id).items()):
+            if entry.state == "delivered":
+                result.skipped_delivered.append(leg_key)
+                continue
+            if entry.state == "begun":
+                result.skipped_in_flight.append(leg_key)
+                continue
+            # failed: claim this exact failure exactly once
+            cursor = self.db.execute(
+                "INSERT INTO fanout_resume_claims (fanout_id, leg_key,"
+                " source_transfer_id, claimed_at) VALUES (?,?,?,?)"
+                " ON CONFLICT(fanout_id, leg_key, source_transfer_id)"
+                " DO NOTHING",
+                (str(fanout_id), leg_key, entry.id, time.time()))
+            if not getattr(cursor, "rowcount", 0):
+                result.skipped_claimed.append(leg_key)
+                continue
+            detail = dict(entry.detail)
+            detail["resumed_from"] = entry.id
+            resumed = self.begin_transfer(
+                artifact_id=entry.artifact_id,
+                artifact_label=entry.artifact_label, kind=entry.kind,
+                from_surface=entry.from_surface,
+                platform=entry.platform, chat_key=entry.chat_key,
+                detail=detail)
+            self.db.execute(
+                "UPDATE fanout_resume_claims"
+                " SET resume_transfer_id = ? WHERE fanout_id = ?"
+                " AND leg_key = ? AND source_transfer_id = ?",
+                (resumed.id, str(fanout_id), leg_key, entry.id))
+            result.resumed.append(leg_key)
+
+            def _effect(_entry=resumed):
+                return send(_entry)
+
+            try:
+                gate = self.run_irreversible(
+                    f"fanout:{fanout_id}:{leg_key}:{entry.id}",
+                    kind="fanout_resume", effect=_effect,
+                    detail={"fanout_id": str(fanout_id),
+                            "leg_key": leg_key})
+                ok, send_ref, error = _send_outcome(gate.value)
+            except IrreversibleRefused as exc:
+                ok, send_ref, error = False, "", str(exc)
+            except Exception as exc:  # noqa: BLE001 - recorded, not raised
+                ok, send_ref, error = False, "", f"{type(exc).__name__}: {exc}"
+            self.complete_transfer(resumed.id, ok=ok,
+                                   send_ref=send_ref, error=error)
+            (result.delivered if ok else result.failed).append(leg_key)
+        return result
+
+    # -- irreversible journal gate (wave 62) ----------------------------
+
+    def irreversible_state(self, effect_key: str) -> dict[str, Any] | None:
+        row = self.db.query_one(
+            "SELECT * FROM irreversible_journal WHERE effect_key = ?",
+            (str(effect_key),))
+        if row is None:
+            return None
+        return {"effect_key": row["effect_key"], "kind": row["kind"],
+                "state": row["state"], "detail": _loads(row["detail"]),
+                "result_ref": row["result_ref"], "error": row["error"],
+                "begun_at": float(row["begun_at"]),
+                "finished_at": float(row["finished_at"])}
+
+    def run_irreversible(
+            self, effect_key: str, *, kind: str,
+            effect: Callable[[], Any],
+            detail: dict[str, Any] | None = None,
+            result_ref: Callable[[Any], str] | None = None,
+            retry_unknown: bool = False) -> IrreversibleResult:
+        """The one journal-before-irreversible gate, for any effect.
+
+        The journal row is written BEFORE ``effect`` runs; if the
+        journal cannot be written the effect does not run
+        (:class:`IrreversibleRefused`) — no unjournalled
+        irreversible act.  A ``done`` key never re-runs.  A
+        ``begun`` key (crash mid-effect: outcome genuinely
+        unknown) refuses unless the owner explicitly passes
+        ``retry_unknown=True`` — sovereignty with eyes open, never
+        a silent double-apply.  A ``failed`` key may be retried
+        under a NEW key by the caller (each attempt its own row).
+        """
+        key = str(effect_key or "").strip()
+        if not key:
+            raise IrreversibleRefused("an irreversible effect names its key")
+        existing = self.irreversible_state(key)
+        if existing is not None:
+            if existing["state"] == "done":
+                raise IrreversibleRefused(
+                    f"irreversible effect {key!r} already done "
+                    f"(ref {existing['result_ref']!r}); refusing re-run")
+            if existing["state"] == "begun" and not retry_unknown:
+                raise IrreversibleRefused(
+                    f"irreversible effect {key!r} begun but outcome "
+                    "unknown (crash mid-effect?); pass "
+                    "retry_unknown=True to re-run knowingly")
+            if existing["state"] == "failed":
+                raise IrreversibleRefused(
+                    f"irreversible effect {key!r} already failed; "
+                    "retry under a new effect key")
+            # begun + retry_unknown: fall through and re-run knowingly
+        else:
+            try:
+                cursor = self.db.execute(
+                    "INSERT INTO irreversible_journal (effect_key, kind,"
+                    " state, detail, begun_at) VALUES (?,?, 'begun', ?, ?)"
+                    " ON CONFLICT(effect_key) DO NOTHING",
+                    (key, str(kind or ""), json.dumps(dict(detail or {})),
+                     time.time()))
+            except Exception as exc:
+                raise IrreversibleRefused(
+                    f"journal write failed for {key!r}; effect NOT "
+                    f"run: {type(exc).__name__}: {exc}") from exc
+            if not getattr(cursor, "rowcount", 0):
+                # A concurrent runner journalled first.
+                raise IrreversibleRefused(
+                    f"irreversible effect {key!r} claimed concurrently; "
+                    "refusing duplicate run")
+        try:
+            value = effect()
+        except Exception as exc:
+            self.db.execute(
+                "UPDATE irreversible_journal SET state = 'failed',"
+                " error = ?, finished_at = ? WHERE effect_key = ?",
+                (f"{type(exc).__name__}: {exc}"[:500], time.time(), key))
+            raise
+        ref = ""
+        if result_ref is not None:
+            try:
+                ref = str(result_ref(value) or "")
+            except Exception:  # noqa: BLE001 - ref is citation, not gate
+                ref = ""
+        self.db.execute(
+            "UPDATE irreversible_journal SET state = 'done',"
+            " result_ref = ?, finished_at = ? WHERE effect_key = ?",
+            (ref, time.time(), key))
+        return IrreversibleResult(effect_key=key, state="done",
+                                  result_ref=ref, value=value)
 
     def counts(self) -> dict[str, int]:
         out = {"transfers": 0, "begun": 0, "delivered": 0, "failed": 0,

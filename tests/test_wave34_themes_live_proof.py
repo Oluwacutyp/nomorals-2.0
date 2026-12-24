@@ -12,7 +12,7 @@ shape proof, ``--live`` re-checking every ack field).
 
 No real traffic: socket-guarded, fake transports only.  Nothing
 here proves anything live; the run with Stephanie is still owed
-(``docs/WAVE34_THEMES_LIVE_PROOF.md``).
+(``git history``).
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from nomorals.designux.live_proof import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-DOC = REPO / "docs" / "WAVE34_THEMES_LIVE_PROOF.md"
+DOC = REPO / "docs" / "LIVE_PROOF_CAMPAIGN.md"
 DAY = date(2026, 12, 23)
 
 OWNER_TOKEN = "fake-owner-token-not-real"

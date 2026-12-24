@@ -46,7 +46,7 @@ into the registry so dead growth is stood down and shed by the
 same loop.
 
 Every feed URL was live-fetched and classified 2026-10-18 (see
-``docs/source-verification-2026-10-18.md``): 9 dead feeds removed
+``git history``): 9 dead feeds removed
 (404 / 200-but-HTML), 7 verified-live replacements added. Feeds that
 answer bot-wall / 5xx / connection-reset from the verifier network are
 kept — they work from other networks — and ``agency.sourcehealth``

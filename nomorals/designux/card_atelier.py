@@ -53,7 +53,7 @@ department closes that gap as one pipeline, not three one-offs:
 
 Domain naming throughout: this is the Card Atelier, its surfaces
 are land / rich-list / tournament cards.  Benchmarks are credited
-in docs/WAVE50_DESIGN.md only.
+in git history only.
 """
 from __future__ import annotations
 

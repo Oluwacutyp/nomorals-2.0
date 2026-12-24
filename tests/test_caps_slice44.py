@@ -11,7 +11,7 @@ out) and pins all four sources — settings, enforcement, registry, docs
 values — so the drift cannot recur silently.
 
 These tests assert the ALIGNED values. The pre-fix behaviour is
-recorded in docs/CAPS_SWEEP_SLICE44.md (repro probe, before/after).
+recorded in git history (repro probe, before/after).
 """
 
 from __future__ import annotations

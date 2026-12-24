@@ -13,7 +13,7 @@ assumed from the docstring (caps sweep, slice 22):
   ``max(top, 1_000_000)`` — 0 = all candidates.
 * EMBED_CACHE (``spine.py:397``): ``cap > 0`` guard — 0 = unlimited.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_RETRIEVAL_MIN_SCORE`` — a relevance floor (threshold);
   0 accepts everything, never lifts a bound.

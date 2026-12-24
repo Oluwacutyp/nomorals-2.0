@@ -19,7 +19,7 @@ assumed from the docstring (caps sweep, slice 33):
   default) = unlimited. The memory analogue
   (``NM_MEMORY_WEIGHT_MAX_STEP``) is registered the same way.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE33.md):
+Deliberately NOT here (see git history):
 
 * ``NM_PREFS_FILTER_THRESHOLD`` — a learned-score floor for filter
   mode (default -1.5); a threshold, and 0 changes the verdict

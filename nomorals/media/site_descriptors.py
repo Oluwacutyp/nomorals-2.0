@@ -634,7 +634,7 @@ AUDIOMACK_DESCRIPTOR = SiteDescriptor(
 #: live site was NOT fetched, and no post page was re-verified
 #: live in this lane.  This matches the standing caveat (the
 #: source docstring: the site geo-blocks non-Nigerian networks;
-#: ``docs/source-verification-2026-10-18.md``: the film host was
+#: ``git history``: the film host was
 #: 403 bot-blocked from the verifier network) — the geo-block
 #: stands, unverified end-to-end.  A live NetNaija landing
 #: remains unproven: it needs a Nigerian network and a real

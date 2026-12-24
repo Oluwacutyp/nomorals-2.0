@@ -154,7 +154,7 @@ def test_slice21_keys_in_env_map():
     assert missing == [], missing
 
 
-# ── exclusions (verified, with evidence in docs/CAPS_SWEEP_SLICE21.md) ──
+# ── exclusions (verified, with evidence in git history) ──
 
 CONTEXT_EXCLUDED = (
     "NM_CONTEXT_COMPACT_KEEP_LAST_N",  # 0 keeps nothing verbatim

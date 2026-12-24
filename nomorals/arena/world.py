@@ -60,7 +60,7 @@ This module is that department, standalone and global:
 
 State is one file per tenant (``world.json`` beside ``arena.json``),
 flock-serialized, receipt-idempotent.  No network.  See
-docs/WAVE29_AUDIT.md for the infrastructure gap audit.
+git history for the infrastructure gap audit.
 """
 from __future__ import annotations
 
@@ -410,7 +410,7 @@ WORLD_COMMANDS: tuple[dict[str, Any], ...] = tuple(
         ("titles", "[member]", "Titles + hierarchy"),
     ))
 
-#: Infrastructure gap audit rows (docs/WAVE29_AUDIT.md mirrors this;
+#: Infrastructure gap audit rows (git history mirrors this;
 #: evidence = grep over nomorals/ at wave-29 base b99ad77f).
 INFRA_AUDIT: tuple[dict[str, str], ...] = tuple(
     {"system": s, "empire": sep, "existing": ex, "verdict": v,

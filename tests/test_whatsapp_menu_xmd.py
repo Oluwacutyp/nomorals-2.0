@@ -198,7 +198,9 @@ def test_whatsapp_group_help_framed_with_claim_block(tmp_path):
     # …in the frame grammar
     assert "╭━━〔 ᴛʜɪs ʀᴏᴏᴍ, ᴏɴ ᴡʜᴀᴛsᴀᴘᴘ: 〕━━┈⊷" in text
     assert "╭━━〔 ꜰᴏʀ ᴇᴠᴇʀʏᴏɴᴇ: 〕━━┈⊷" in text
-    assert "┃ /rules — the group rules" in text
+    # commands ride cmd() code spans (owner order 2026-11-29:
+    # triple-backtick mono on WhatsApp, copyable verbatim)
+    assert "┃ ```/rules``` — the group rules" in text
     # the platform-impossible family stays off this surface too
     assert "/mute" not in text and "/unmute" not in text
     # buttons authored from the same state still ride along

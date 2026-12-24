@@ -8,7 +8,7 @@ already-registered, env-read knob) or an exclusion with evidence
 (timeouts / TTLs / thresholds / fractions / physical-format
 limits / clamps whose 0 cannot mean unlimited / page sizes /
 sentinels). The full per-item verdict is in
-docs/CAPS_SWEEP_SLICE33.md. The genuine remaining caps were
+git history. The genuine remaining caps were
 40 env-driven knobs that no slice had ever registered — every one
 verified at its enforcement point (default, env override, 0 =
 unlimited) — plus the 2 scheduler knobs, found already registered

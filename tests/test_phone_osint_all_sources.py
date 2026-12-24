@@ -41,12 +41,25 @@ class _FakeHit:
         self.snippet = snippet
 
 
+def _phonenumbers_present() -> bool:
+    try:
+        import phonenumbers  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
 class OfflineDetailTests(unittest.TestCase):
     def test_ng_number_is_valid_mobile_mtn_lagos(self):
         from nomorals.agents.phone_osint_all_sources import (
             libphonenumber_detail)
 
         rung = libphonenumber_detail(NG)
+        if not _phonenumbers_present():
+            # bare box: honest skipped naming the lib, no invention
+            self.assertEqual(rung["status"], "skipped")
+            self.assertIn("phonenumbers", rung["tried"])
+            self.assertEqual(rung["provenance"], "prefix-derived")
+            return
         self.assertEqual(rung["status"], "found")
         self.assertTrue(rung["detail"]["valid"])
         self.assertEqual(rung["detail"]["type"], "mobile")
@@ -61,6 +74,10 @@ class OfflineDetailTests(unittest.TestCase):
             libphonenumber_detail)
 
         rung = libphonenumber_detail(US)
+        if not _phonenumbers_present():
+            self.assertEqual(rung["status"], "skipped")
+            self.assertIn("phonenumbers", rung["tried"])
+            return
         self.assertEqual(rung["status"], "not_found")
         self.assertFalse(rung["detail"]["valid"])
 

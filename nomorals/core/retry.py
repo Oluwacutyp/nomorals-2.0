@@ -47,7 +47,11 @@ __all__ = [
     "JitterStyle",
     "ResiliencePipeline",
     "RetryBudget",
+    "RetryBudgetRegistry",
     "RetryStats",
+    "reset_shared_retry_budgets",
+    "shared_retry_budget",
+    "shared_retry_budgets_snapshot",
     "TimeoutPolicy",
     "aretry",
     "aretry_call",
@@ -253,6 +257,83 @@ class RetryBudget:
                 "retries_allowed": self._allowed,
                 "retries_denied": self._denied,
             }
+
+
+class RetryBudgetRegistry:
+    """One shared :class:`RetryBudget` per named dependency (wave 62).
+
+    A budget only caps a retry storm when every caller of the same
+    dependency draws from the SAME bucket.  A fresh budget per call
+    (or per caller module) is the weakening the retry_storm drill
+    catches: each caller sees a full bucket while the dependency
+    drowns.  This registry is the one place budgets are minted:
+    ``get("telegram")`` returns the identical object to every
+    caller, thread-safe, created on first use.  Different
+    dependencies keep different buckets, so one dead platform
+    cannot spend another's retries.
+    """
+
+    def __init__(self, *, retry_ratio: float = 0.1,
+                 min_tokens: float = 20.0) -> None:
+        self._retry_ratio = retry_ratio
+        self._min_tokens = min_tokens
+        self._budgets: dict[str, RetryBudget] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def normalize(dependency: str) -> str:
+        return str(dependency or "default").strip().lower() or "default"
+
+    def get(self, dependency: str, *,
+            retry_ratio: float | None = None,
+            min_tokens: float | None = None) -> RetryBudget:
+        """The shared budget for ``dependency`` (first call's
+        sizing wins; later sizing args never fork the bucket)."""
+        key = self.normalize(dependency)
+        with self._lock:
+            budget = self._budgets.get(key)
+            if budget is None:
+                budget = RetryBudget(
+                    retry_ratio=(self._retry_ratio
+                                 if retry_ratio is None else retry_ratio),
+                    min_tokens=(self._min_tokens
+                                if min_tokens is None else min_tokens))
+                self._budgets[key] = budget
+            return budget
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {name: b.as_dict()
+                    for name, b in sorted(self._budgets.items())}
+
+    def reset(self, dependency: str | None = None) -> None:
+        """Drop one dependency's budget, or all (tests / owner)."""
+        with self._lock:
+            if dependency is None:
+                self._budgets.clear()
+            else:
+                self._budgets.pop(self.normalize(dependency), None)
+
+
+#: Process-wide registry: the shared buckets every department draws
+#: from, so a storm is capped across callers, not per caller.
+_SHARED_BUDGETS = RetryBudgetRegistry()
+
+
+def shared_retry_budget(dependency: str, *,
+                        retry_ratio: float | None = None,
+                        min_tokens: float | None = None) -> RetryBudget:
+    """The process-shared budget for one dependency."""
+    return _SHARED_BUDGETS.get(dependency, retry_ratio=retry_ratio,
+                               min_tokens=min_tokens)
+
+
+def shared_retry_budgets_snapshot() -> dict[str, Any]:
+    return _SHARED_BUDGETS.snapshot()
+
+
+def reset_shared_retry_budgets(dependency: str | None = None) -> None:
+    _SHARED_BUDGETS.reset(dependency)
 
 
 @dataclass

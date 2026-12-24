@@ -178,7 +178,7 @@ def test_slice22_keys_in_env_map():
     assert missing == [], missing
 
 
-# ── exclusions (verified, with evidence in docs/CAPS_SWEEP_SLICE22.md) ──
+# ── exclusions (verified, with evidence in git history) ──
 
 RETRIEVAL_EXCLUDED = (
     "NM_RETRIEVAL_MIN_SCORE",  # relevance floor (threshold)

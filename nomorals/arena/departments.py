@@ -951,7 +951,7 @@ for _e in SEASONAL_INTENTS:
         _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
-# help/menus (docs/WAVE49_NAMING.md).
+# help/menus (git history).
 for _e in EMPIRE_INTENTS:
     _BY_TOKEN.setdefault(
         _e["name"].replace("arena_empire", "arena_septorch"),

@@ -151,6 +151,12 @@ class HttpResponse:
             return self.body.decode(charset, errors="replace")
 
     def json(self) -> Any:
+        from .intake import IntakeRefused, guard_intake
+        try:
+            guard_intake(self.body, source="http_json")
+        except IntakeRefused as exc:
+            raise RequestError(str(exc),
+                               details={"intake": exc.verdict.to_dict()}) from exc
         try:
             return json.loads(self.text)
         except json.JSONDecodeError as exc:

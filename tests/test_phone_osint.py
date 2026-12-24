@@ -52,15 +52,40 @@ class _FakeWaAdapter:
                 else None}
 
 
+def _phonenumbers_present() -> bool:
+    """Probe the optional ``osint`` extra (phonenumbers).
+
+    The carrier rung self-provisions the lib at runtime; on a bare
+    box where that install cannot land (campaign venv, no network)
+    the honest contract is ``skipped`` naming the lib — never an
+    invented carrier. Provisioned: found/MTN. Bare: skipped, named.
+    Neither branch is a skip-as-pass.
+    """
+    try:
+        import phonenumbers  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _assert_carrier_contract(case, rung):
+    if _phonenumbers_present():
+        case.assertEqual(rung["status"], "found")
+        case.assertEqual(rung["detail"].get("carrier"), "MTN")
+    else:
+        case.assertEqual(rung["status"], "skipped")
+        case.assertIn("phonenumbers", rung["tried"])
+        case.assertNotEqual(rung["detail"].get("carrier"), "MTN")
+
 class ParseTests(unittest.TestCase):
     def test_ng_number_normalises_and_names_mtn(self):
         from nomorals.agents.phone_osint import parse_number
 
         rung = parse_number(NG)
         self.assertEqual(rung["e164"], NG)
-        self.assertEqual(rung["status"], "found")
-        self.assertEqual(rung["detail"].get("carrier"), "MTN")
-        self.assertEqual(rung["detail"].get("region"), "Nigeria")
+        _assert_carrier_contract(self, rung)
+        if _phonenumbers_present():
+            self.assertEqual(rung["detail"].get("region"), "Nigeria")
         self.assertEqual(rung["provenance"], "prefix-derived")
 
     def test_bare_national_number_gets_default_cc_234(self):
@@ -437,8 +462,7 @@ class DossierTests(unittest.TestCase):
                            "blocked", "error"), name)
             self.assertTrue(rung.get("tried"), name)
             self.assertTrue(rung.get("provenance"), name)
-        self.assertEqual(dossier["rungs"]["carrier"]["status"],
-                         "found")
+        _assert_carrier_contract(self, dossier["rungs"]["carrier"])
         self.assertEqual(dossier["rungs"]["numverify"]["status"],
                          "skipped")
         self.assertEqual(dossier["rungs"]["nin"]["status"], "skipped")
@@ -478,7 +502,12 @@ class DossierTests(unittest.TestCase):
             whatsapp_adapter=_FakeWaAdapter())
         text = render_phone_dossier(dossier)
         self.assertIn("Phone dossier — +2348035550100", text)
-        self.assertIn("MTN", text)
+        if _phonenumbers_present():
+            self.assertIn("MTN", text)
+        else:
+            # bare box: the render names the missing lib instead
+            # of inventing a carrier
+            self.assertIn("phonenumbers", text)
         self.assertIn(_section("Telegram"), text)
         self.assertIn("id 7", text)
         self.assertIn(_section("WhatsApp"), text)
@@ -566,7 +595,10 @@ class ToolAndWiringTests(unittest.TestCase):
                                   "tried": "breach: stubbed"}):
                 result = phone_lookup(None, NG)
         self.assertEqual(result["e164"], NG)
-        self.assertIn("MTN", result["text"])
+        if _phonenumbers_present():
+            self.assertIn("MTN", result["text"])
+        else:
+            self.assertIn("phonenumbers", result["text"])
         self.assertIn("SpyHuman", result["text"])
         self.assertIn("Bitdefender", result["text"])
         self.assertIn("parse", result["rungs"])

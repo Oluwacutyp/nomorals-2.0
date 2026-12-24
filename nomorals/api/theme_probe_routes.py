@@ -3,7 +3,7 @@
 ``POST /probe/themes-design`` — the deployment side of the
 themes/design live proof (Neon Empire / Royal Ledger / Lagos Pop
 rotating, fonts, cards, buttons render/tap on WhatsApp + Telegram;
-checklist ``docs/WAVE34_THEMES_LIVE_PROOF.md``, campaign script
+checklist ``git history``, campaign script
 ``scripts/probe_themes_design.py``).  Sibling of the wave-31/32
 sparks/buttons/start-bot endpoints and held to the same honesty
 contract: registering this endpoint proves nothing live, an

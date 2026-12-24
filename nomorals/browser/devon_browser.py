@@ -62,7 +62,7 @@ Honest scope (what is NOT built here, recorded not faked):
 - GoLogin has no local REST API at all (SDK only) — driving it
   needs the SDK; see ``engines.start_profile``.
 
-Pattern modules (mined 2026-12-13, ``docs/MINED_PATTERNS.md``):
+Pattern modules (mined 2026-12-13, ``git history``):
 ``fingerprint_noise`` (P1 deterministic edge-aware canvas
 noise), ``fingerprint_audit`` (P2 live consistency audit),
 ``humanize`` (P5 Bezier/digraph input), ``proxy_guard`` (P6/P7

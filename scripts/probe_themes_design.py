@@ -32,7 +32,7 @@ rotation changeover.  Three modes, in rising order of claim:
   optionally merged into ``--out records.json`` for the ladder.
 
 Checklist with expected renders per family and failure remedies:
-``docs/WAVE34_THEMES_LIVE_PROOF.md``.
+``git history``.
 """
 
 from __future__ import annotations
@@ -338,7 +338,7 @@ def fake_report(tenant: str, themes: tuple[str, ...],
         f"  verdict: {'SHAPE OK' if ack['ok'] else 'SHAPE FAILED'} "
         f"({ack['cells_ok']}/{ack['cells_total']} cells) -- live "
         "proof still owed with Stephanie (docs/"
-        "WAVE34_THEMES_LIVE_PROOF.md)")
+        "LIVE_PROOF_CAMPAIGN.md)")
     return ack, lines
 
 

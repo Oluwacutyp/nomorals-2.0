@@ -199,7 +199,7 @@ def _long_osint(tail: str) -> bool:
 
 
 # ── slice 37 sweep: the possibly-slow verbs slice 36 skipped ─────────
-# Each predicate was decided by evidence (see docs/CAPS_SWEEP_SLICE37.md):
+# Each predicate was decided by evidence (see git history):
 # a single slow batch call converts; an interactive session, a planning
 # flow, a live-session control surface, or a verb that already
 # backgrounds itself stays synchronous. The fast sub-paths stay sync

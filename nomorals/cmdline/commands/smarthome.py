@@ -170,7 +170,7 @@ def register_hub_subparsers(smarthome_sub: Any) -> None:
     """
     for action in HUB_ACTIONS:
         sub = smarthome_sub.add_parser(
-            action, help=f"home hub: {action} (see docs/WAVE28_HOME.md)")
+            action, help=f"home hub: {action}")
         sub.add_argument("rest", nargs="*", default=[],
                          help="sub-verb and arguments, chat grammar")
         sub.add_argument("--as", dest="role", default="owner",

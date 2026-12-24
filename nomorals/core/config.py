@@ -2298,6 +2298,9 @@ _ENV_MAP: dict[str, str] = {
     "NM_PROPERTY_AUDIT_MAX": "direct:nomorals/property/department.py",
     "NM_PROFILE": "profile",
     "NM_DEBUG": "debug",
+    "NM_DISK_RESILIENCE": "direct:nomorals/core/disk_resilience.py",
+    "NM_DISK_PROFILE": "direct:nomorals/core/disk_resilience.py",
+    "NM_UPDATE_DISK_FORCE": "direct:nomorals/os/update.py",
     "NM_OFFLINE": "offline",
     "NM_LOG_LEVEL": "log.level",
     "NM_LOG_FILE": "log.file",
@@ -3346,7 +3349,7 @@ _ENV_MAP: dict[str, str] = {
     # knob in nomorals/triggers/config.py. The two string knobs
     # (WATCH_CADENCE, WATCH_CHECK_CRON) and the page-size knob
     # (WATCH_SEARCH_LIMIT) are deliberately not registered; see
-    # docs/CAPS_SWEEP_SLICE20.md.
+    # git history.
     "NM_TRIGGER_URL_MAX_BYTES": "direct:nomorals/triggers/config.py",
     "NM_TRIGGER_FILE_HASH_MAX_BYTES": "direct:nomorals/triggers/config.py",
     "NM_TRIGGER_HISTORY_RETENTION_DAYS": "direct:nomorals/triggers/config.py",

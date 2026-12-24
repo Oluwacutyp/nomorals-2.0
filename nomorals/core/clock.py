@@ -79,6 +79,11 @@ class FakeClock:
         self._now += float(seconds)
         self._mono += float(seconds)
 
+    def skew_wall(self, delta_s: float) -> None:
+        """Jump ONLY the wall clock (NTP step / manual change):
+        monotonic time — what schedules ride — does not move."""
+        self._now += float(delta_s)
+
     def set(self, timestamp: float) -> None:
         """Jump both clocks to an absolute timestamp."""
         self._now = float(timestamp)

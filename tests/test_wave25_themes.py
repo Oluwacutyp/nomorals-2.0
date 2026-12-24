@@ -398,7 +398,7 @@ def test_service_unsupported_route_refuses(tmp_path):
 
 # ------------------------------------------- sender-rights preflight
 # Rule (credited to the third-party 'Rich Cards' snippet logic, see
-# docs/WAVE25_THEMES.md): WhatsApp silently discards a group theme
+# git history): WhatsApp silently discards a group theme
 # unless the *sender* can edit group info (sender admin OR
 # edit-info=all-members); 1:1 works regardless.  The command actor
 # and the sending account are different principals.

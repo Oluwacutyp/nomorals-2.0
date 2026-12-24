@@ -44,7 +44,7 @@ Standards carried from the house mandate:
   (wave-29 sparks lesson) before any surface.
 
 Designux stands alone: imports only sibling designux modules.
-Docs: ``docs/WAVE53_DESIGN.md``.
+Docs: ``git history``.
 """
 from __future__ import annotations
 

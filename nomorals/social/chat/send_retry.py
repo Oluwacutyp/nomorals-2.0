@@ -21,7 +21,6 @@ classification step is what turns a result into a retry decision.
 
 from __future__ import annotations
 
-import threading
 import time
 from typing import Any, Callable
 
@@ -37,7 +36,9 @@ from ...core.errors import (
     ValidationError,
     classify,
 )
-from ...core.retry import BackoffPolicy, RetryBudget
+from ...core.retry import (BackoffPolicy, RetryBudget,
+                           reset_shared_retry_budgets,
+                           shared_retry_budget)
 from .base import SendResult
 from .failures import record_failure
 
@@ -132,29 +133,27 @@ def classify_send_error(error: str | BaseException | None) -> str:
 classify_error = classify_send_error
 
 
-#: Per-platform retry budgets. Ratio 0.5 (a retry costs 2 tokens, a call
-#: deposits 1) bounds retry storms while letting a genuinely flaky
-#: platform recover; the 20-token floor lets a fresh platform retry
-#: through a short outage before the budget bites.
-_BUDGETS: dict[str, RetryBudget] = {}
-_BUDGETS_LOCK = threading.Lock()
-
-
+#: Per-platform retry budgets, drawn from the process-shared
+#: per-dependency registry (core.retry, wave 62): every caller of
+#: the same platform shares ONE bucket, so a storm is capped
+#: across callers — never a fresh budget per call.  Ratio 0.5 (a
+#: retry costs 2 tokens, a call deposits 1) bounds retry storms
+#: while letting a genuinely flaky platform recover; the 20-token
+#: floor lets a fresh platform retry through a short outage
+#: before the budget bites.
 def get_retry_budget(platform: str) -> RetryBudget:
-    """The retry budget for one platform (created on first use)."""
+    """The shared retry budget for one platform."""
     key = str(platform or "default").strip().lower() or "default"
-    with _BUDGETS_LOCK:
-        budget = _BUDGETS.get(key)
-        if budget is None:
-            budget = RetryBudget(retry_ratio=0.5, min_tokens=20.0)
-            _BUDGETS[key] = budget
-        return budget
+    return shared_retry_budget(f"social.chat.send:{key}",
+                               retry_ratio=0.5, min_tokens=20.0)
 
 
 def reset_retry_budgets() -> None:
-    """Drop all per-platform budgets (tests)."""
-    with _BUDGETS_LOCK:
-        _BUDGETS.clear()
+    """Drop all per-platform send budgets (tests)."""
+    from ...core.retry import shared_retry_budgets_snapshot
+    for name in shared_retry_budgets_snapshot():
+        if name.startswith("social.chat.send:"):
+            reset_shared_retry_budgets(name)
 
 
 def send_with_retry(

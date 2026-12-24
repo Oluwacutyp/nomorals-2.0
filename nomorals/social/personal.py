@@ -2276,7 +2276,8 @@ class PersonalSurfaces:
 
     def note_disk_low(self, *, free_bytes: int, need_bytes: int,
                       store_count: int, store_bytes: int,
-                      ts: float = 0.0) -> dict[str, Any]:
+                      ts: float = 0.0, level: str = "critical",
+                      shortfall_bytes: int = 0) -> dict[str, Any]:
         """Journal one low-disk observation (2026-11-08 disk
         discipline): the housekeeping beat writes this when the
         install volume's free space falls under what one update
@@ -2296,10 +2297,16 @@ class PersonalSurfaces:
             "need_bytes": int(need_bytes),
             "store_count": int(store_count),
             "store_bytes": int(store_bytes),
-            "note": (f"disk low — {int(free_bytes):,} bytes free, an "
-                     f"update needs ~{int(need_bytes):,} bytes; "
-                     f"snapshots {int(store_count)} using "
-                     f"{int(store_bytes):,} bytes")}
+            "level": str(level or "critical"),
+            "shortfall_bytes": int(shortfall_bytes),
+            "note": (f"disk low ({level or 'critical'}) — "
+                     f"{int(free_bytes):,} bytes free, an "
+                     f"update needs ~{int(need_bytes):,} bytes"
+                     + (f", short by {int(shortfall_bytes):,} bytes"
+                        if shortfall_bytes else "")
+                     + f"; snapshots {int(store_count)} using "
+                     f"{int(store_bytes):,} bytes. Safe cleanup: "
+                     "/storage disk cleanup (dry-run list first)")}
         _append_jsonl(self.vault.journal_path, entry)
         return entry
 

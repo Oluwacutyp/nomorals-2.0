@@ -50,7 +50,7 @@ deepens them into the thing Stephanie actually talks to:
 Fake legs only in this module's proofs: ``FakePageLeg``,
 ``FakeDeepGameWorld`` and the wave-44 fake browser/device
 drivers. Unbound legs refuse by name. No real device, browser
-or game is touched here; live proof is owed (docs/WAVE45_DEVICE.md).
+or game is touched here; live proof is owed (git history).
 Standalone: ``python -m nomorals.device_takeover.play_browse``.
 """
 from __future__ import annotations

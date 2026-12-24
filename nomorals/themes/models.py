@@ -209,7 +209,7 @@ def _preset(name: str, scheme: str, light: int, dark: int,
 
 
 # Scheme IDs as published by the Baileys forks that implement this
-# feature (see docs/WAVE25_THEMES.md provenance); the set is data, so a
+# feature (see git history provenance); the set is data, so a
 # scheme WhatsApp adds later is a catalog entry, not a code change.
 PRESETS: tuple[Preset, ...] = (
     _preset("Default Blue", "Default-Blue@Minimal",

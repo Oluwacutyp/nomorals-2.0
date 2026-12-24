@@ -33,8 +33,8 @@ persisted fairness, ledger notify), routes the 57 primaries +
 role/message-id exactly-once, and preserves the PvP/content
 ``/arena`` verbs untouched.
 
-See docs/WAVE26_ARENA.md, docs/WAVE27_ARENA.md and
-docs/WAVE28_ARENA.md.
+Wave-by-wave arena reports are in git history
+(compacted wave 62).
 """
 from .clock import local_date, phase_at
 from .commands import (HANDLERS, catalog_entries, dispatch,

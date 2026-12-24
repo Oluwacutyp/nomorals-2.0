@@ -184,6 +184,23 @@ class AllowlistTests(unittest.TestCase):
             server.server_close()
 
 
+    def test_private_allowance_is_literal_host_only(self):
+        # The SSRF guard is relaxed only for a URL that literally
+        # names a loopback/private host (already in scope via
+        # is_scannable); a public hostname — even an allowlisted
+        # seed or a fast.com CDN target — stays fully guarded, so
+        # DNS rebinding to a private address is still refused.
+        from nomorals.tools.speedtest import _allow_private_for
+
+        self.assertTrue(_allow_private_for("http://127.0.0.1:9/x"))
+        self.assertTrue(_allow_private_for("http://192.168.1.5/x"))
+        self.assertTrue(_allow_private_for("http://localhost:9/x"))
+        self.assertFalse(
+            _allow_private_for("https://speed.cloudflare.com/__down"))
+        self.assertFalse(_allow_private_for(
+            "https://ipv4-c001-lhr001-ix.1.oca.nflxvideo.net/x"))
+
+
 class LoopbackMeasureTests(unittest.TestCase):
     def test_download_arithmetic_reproduces(self):
         server, port = _start_fixture()
@@ -269,7 +286,7 @@ class HistoryTests(unittest.TestCase):
     def test_store_round_trip_and_baseline_median(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             self.assertIsNone(store.baseline("cloudflare"))
             for down in (10.0, 20.0, 30.0):
@@ -283,7 +300,7 @@ class HistoryTests(unittest.TestCase):
     def test_baseline_too_thin_is_none_not_a_guess(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             for down in (10.0, 20.0):
                 store.append(SpeedResult(
@@ -295,7 +312,7 @@ class HistoryTests(unittest.TestCase):
     def test_baseline_is_per_target(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             for down in (10.0, 20.0, 30.0):
                 store.append(SpeedResult(
@@ -413,7 +430,7 @@ class BriefingProviderTests(unittest.TestCase):
     def test_degraded_latest_gets_a_section(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             for down in (20.0, 20.0, 20.0):
                 store.append(SpeedResult(
@@ -433,7 +450,7 @@ class BriefingProviderTests(unittest.TestCase):
     def test_healthy_latest_is_silent(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             for down in (20.0, 20.0, 20.0, 21.0):
                 store.append(SpeedResult(
@@ -446,7 +463,7 @@ class BriefingProviderTests(unittest.TestCase):
     def test_thin_baseline_is_silent(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/fastcom-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = SpeedHistoryStore(d)
             store.append(SpeedResult(
                 target="cloudflare", down_mbps=5.0, up_mbps=5.0,

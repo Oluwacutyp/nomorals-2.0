@@ -17,7 +17,7 @@ from ...core.limits import register_cap
 # presentation; the reduced field is the shipped one.
 # (Slice 28: MAX_X / MAX_Y are world geometry, not caps — 0 has no
 # unlimited meaning there and breaks spawn/render math — so they stay
-# plain constants; see docs/CAPS_SWEEP_SLICE28.md.)
+# plain constants; see git history.)
 MAX_X = 13000
 MIN_X = -20000
 MAX_Y = 17000

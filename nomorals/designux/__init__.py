@@ -5,7 +5,7 @@ easter eggs, fun-mechanics eval, A/B attractiveness, accessibility.
 
 Standalone stdlib-only package: lifts out whole, imports nothing
 from the rest of nomorals.  Fake transport only; no push from here.
-Docs: ``docs/WAVE32_DESIGN.md``.
+Docs: ``git history``.
 """
 from .accessibility import (Audit, Finding, accessible_text, audit_card,
                             audit_identity, audit_text)

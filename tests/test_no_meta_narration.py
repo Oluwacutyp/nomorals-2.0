@@ -136,8 +136,15 @@ def test_failure_edits_the_ack_once():
     job = _collect_play_job(chat.key)
     assert job.result["sent"] is False
     assert [t for _p, _c, t in rt.gateway.sent] == ["⏳ Song"]
-    assert rt.gateway.edits == [
-        ("m1", "couldn't download the audio: DRM")]
+    # Exactly ONE edit, of the ack: the failure rides the designed
+    # music card (banner + named track) like every other stage
+    # message, with the honest failure line verbatim as its body —
+    # plainly, once, no second narration message.
+    assert len(rt.gateway.edits) == 1
+    mid, text = rt.gateway.edits[0]
+    assert mid == "m1"
+    assert text.endswith("couldn't download the audio: DRM")
+    assert "♪" in text  # the card names the track (stylized)
 
 
 def test_no_job_id_or_queue_counts_in_any_surface_text():

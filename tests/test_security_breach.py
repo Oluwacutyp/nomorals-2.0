@@ -184,7 +184,7 @@ class WatchStoreTests(unittest.TestCase):
         return BreachWatchStore(tmp / "breach_watch.json")
 
     def test_add_list_remove_round_trip(self):
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = self._store(Path(d))
             self.assertEqual(store.list_watched(), [])
             self.assertTrue(store.add("ada@example.com"))
@@ -195,7 +195,7 @@ class WatchStoreTests(unittest.TestCase):
             self.assertEqual(store.list_watched(), [])
 
     def test_seen_diff_names_only_new_breaches(self):
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = self._store(Path(d))
             store.add("ada@example.com")
             recs = [BreachRecord(name="Adobe", date="2013-10-04",
@@ -215,7 +215,7 @@ class WatchStoreTests(unittest.TestCase):
                 ["Dropbox"])
 
     def test_state_survives_reload(self):
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             store = self._store(Path(d))
             store.add("ada@example.com")
             store.record("ada@example.com", [BreachRecord(
@@ -245,7 +245,7 @@ class WatchTickTests(unittest.TestCase):
                 published.append({"kind": kind, "title": title or "",
                                   "body": body or ""})
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             ctx = self._ctx(Path(d))
             store = BreachWatchStore(Path(d) / "data" / "breach_watch.json")
             store.add("ada@example.com")
@@ -272,7 +272,7 @@ class WatchTickTests(unittest.TestCase):
             def publish(self, kind, title=None, body=None, **kw):
                 published.append({"kind": kind})
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             ctx = self._ctx(Path(d), key="")
             store = BreachWatchStore(Path(d) / "data" / "breach_watch.json")
             store.add("ada@example.com")
@@ -287,7 +287,7 @@ class WatchTickTests(unittest.TestCase):
         def boom(url, headers=None):
             raise RuntimeError("network down")
 
-        with tempfile.TemporaryDirectory(dir="/home/hatch/workspace/breach-verify") as d:
+        with tempfile.TemporaryDirectory() as d:
             ctx = self._ctx(Path(d))
             store = BreachWatchStore(Path(d) / "data" / "breach_watch.json")
             store.add("ada@example.com")

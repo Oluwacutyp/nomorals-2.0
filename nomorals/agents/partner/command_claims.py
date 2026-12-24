@@ -116,6 +116,7 @@ __all__ = [
     "WINDOW_S",
     "ANSWER_WINDOW_S",
     "MAX_KEYS",
+    "check_peer_stamp",
     "claim_build_stamp",
     "command_claim_key",
     "command_claim_key_variants",
@@ -142,6 +143,28 @@ def claim_build_stamp() -> str:
     on every claim and answer this runtime writes, so a twin
     surface can tell a current claim from a pre-dupfix6 one."""
     return f"dupfix6-p{CLAIM_PROTOCOL_VERSION}"
+
+
+def check_peer_stamp(stamp: str) -> dict[str, Any]:
+    """Deploy-handshake check for a twin surface's claim stamp
+    (wave 62): registers this component with the version
+    handshake registry and verifies the peer speaks the same
+    claim protocol.  An empty stamp is a pre-dupfix6 build —
+    named incompatible, never silently trusted."""
+    from ...version import register_component, verify_handshake
+    register_component("command_claims", protocol=CLAIM_PROTOCOL_VERSION)
+    text = str(stamp or "")
+    protocol = -1
+    if text.startswith("dupfix6-p"):
+        try:
+            protocol = int(text[len("dupfix6-p"):])
+        except ValueError:
+            protocol = -1
+    result = verify_handshake(
+        {"command_claims": {"name": "command_claims", "version": "",
+                            "protocol": protocol}},
+        required=["command_claims"])
+    return result.to_dict()
 
 
 def command_claim_key_variants(key: str) -> list[str]:

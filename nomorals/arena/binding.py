@@ -10,7 +10,7 @@ catalog primaries through control/WA/parity dispatching
 replies included, reply + notify exactly once, existing
 ``/arena`` PvP/content verbs preserved.  This module IS those
 bindings, arena-owned so the partner-runtime builder needs
-exactly two call sites (see docs/WAVE28_ARENA.md):
+exactly two call sites (see git history):
 
 * boot: ``ensure_arena_tick_jobs_at_boot(context)`` beside the
   other ``ensure_*_jobs(self._scheduler)`` calls;
@@ -561,7 +561,7 @@ _SEASONAL_VERBS: dict[str, str] = {
     'christmas_eve_carnival': 'arena_christmas_eve',
 }
 # Pre-rename /arena verbs: hidden aliases to the same primaries,
-# never catalogued (docs/WAVE49_NAMING.md).
+# never catalogued (git history).
 _EMPIRE_VERBS.update({
     verb.replace("empire", "septorch"): kind
     for verb, kind in list(_EMPIRE_VERBS.items())})

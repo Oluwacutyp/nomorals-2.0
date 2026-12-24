@@ -16,7 +16,7 @@ capabilities and a Telegram parity map.
 
 Fake transport only in this wave -- no traffic, no credentials.
 Integrator wiring (registry/census/command surface, real route) is
-deliberately not done here; see docs/WAVE25_THEMES.md.
+deliberately not done here; see git history.
 """
 from __future__ import annotations
 

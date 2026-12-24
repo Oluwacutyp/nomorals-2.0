@@ -2,7 +2,7 @@
 registry, per-tenant take-control permission, isolation, owner
 sovereignty, profile-aware sizing/profiles/skill, shared-host
 leases, fair queues, cross-surface claims. Fake legs only;
-live proof owed (docs/WAVE47_DEVICE.md).
+live proof owed (git history).
 
 Plain asserts + a local raises helper so the file runs under
 pytest and under a direct runner (no pytest in this env)."""

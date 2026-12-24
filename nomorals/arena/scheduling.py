@@ -12,7 +12,7 @@ pattern (``agents/news_jobs.py``, ``community/economy_jobs.py``):
   user disable/routine/overlap edits and run history survive a
   boot re-registration).  Payload is a tool payload
   (``__arena_tick__``); the integrator binds that tool name to
-  :func:`run_tick_batch` (see docs/WAVE27_ARENA.md — one binding).
+  :func:`run_tick_batch` (see git history — one binding).
   Per-tenant daily wall-clock specs (``daily 00:07 <tz>``) are
   generated for tenants that want their own midnight job, but the
   heartbeat alone is sufficient: every tenant's local day rolls

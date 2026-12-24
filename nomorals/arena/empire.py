@@ -1,6 +1,6 @@
 """Devon Arena Empire: the whole living-world surface, one system.
 
-Wave 48 (builder A), renamed wave 49 (docs/WAVE49_NAMING.md).
+Wave 48 (builder A), renamed wave 49 (git history).
 This is Devon's own empire department, extending the arena modules that already own pieces (careers
 promotion, justice council/jail/bail/pardon/decree, vaults
 bunker/safe, land rent, life_sim transport, board, quests)
@@ -1555,7 +1555,7 @@ def audit_empire(world: EmpireWorld | None = None,
 # -- wave-49 naming: legacy aliases (hidden, not catalogued) -------
 # Old import/name spellings resolve to the same objects so stored
 # references and external callers keep working; nothing here is
-# user-facing or in any catalog (docs/WAVE49_NAMING.md).
+# user-facing or in any catalog (git history).
 import sys as _sys
 
 _sys.modules.setdefault(__package__ + ".wave48_septorch",

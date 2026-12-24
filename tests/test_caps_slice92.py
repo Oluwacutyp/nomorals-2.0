@@ -23,7 +23,7 @@ matches the existing precedent for limits-module caps
 (``NM_AUDD_*`` -> ``nomorals/connectors/limits.py``,
 ``NM_GAMES_ARENA_HOUSE_POWER_CAP`` ->
 ``nomorals/games/limits.py``). The per-key behavioural consumers are
-recorded in ``docs/CAPS_SWEEP_SLICE92.md``.
+recorded in ``git history``.
 
 Unlike slice 91's league caps, these resolvers re-resolve at call
 time (already proven by ``test_documents_slice12``'s ``patch.dict``

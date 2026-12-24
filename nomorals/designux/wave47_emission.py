@@ -44,7 +44,7 @@ that seam, owned end to end by designux:
 
 Stdlib-only, imports only designux siblings, fake transport only.
 Live WA/TG proof remains owed and every result says so.
-Docs: ``docs/WAVE47_DESIGN.md``.
+Docs: ``git history``.
 """
 from __future__ import annotations
 

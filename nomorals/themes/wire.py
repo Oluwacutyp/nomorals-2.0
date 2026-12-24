@@ -31,7 +31,7 @@ Provenance / confidence
   but **unverified against a captured payload**.  If a live capture
   disagrees, only the constants below change; encoder, decoder, store
   and commands are number-agnostic.  Nothing here has been sent to
-  WhatsApp; live acceptance is still owed (see docs/WAVE25_THEMES.md).
+  WhatsApp; live acceptance is still owed (see git history).
 
 Presence semantics: optional fields that are set -- including
 ``dim_level=0.0`` and ``clear_theme=False`` -- are encoded explicitly;

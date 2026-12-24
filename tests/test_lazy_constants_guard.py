@@ -107,7 +107,7 @@ PKG = REPO_ROOT / "nomorals"
 TESTS_DIR = REPO_ROOT / "tests"
 
 #: (relpath -> names) The 23 lazy constants in 18 modules, verified
-#: against slice 168's inventory (docs/CAPS_SWEEP_SLICE168.md) by a
+#: against slice 168's inventory (git history) by a
 #: live re-scan in this slice's probe (proto_extract.py:
 #: CONSTANTS MATCH SLICE-168 INVENTORY: True) -- plus slice 197's
 #: ``SANDBOX_ROOT`` (nomorals/tools/sandbox_code.py), the last

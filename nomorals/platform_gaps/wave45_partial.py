@@ -35,7 +35,7 @@ rows whose missing leg is genuinely an owner-client / account
 surface (passkeys, chat lock, encrypted backup, Passport
 decrypt, two-step set, newer platform bets, Quests/Orbs claims,
 Family Center) stay ``partial`` in the catalog and are named in
-docs/WAVE45_PLATFORM.md.
+git history.
 """
 from __future__ import annotations
 

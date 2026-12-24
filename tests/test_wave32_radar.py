@@ -1,6 +1,6 @@
 """Wave 32 builder E: WABetaInfo / WhatsApp Help verification.
 
-Evidence (docs/WAVE32_RADAR.md): the WABetaInfo RSS feed
+Evidence (git history): the WABetaInfo RSS feed
 (https://wabetainfo.com/feed) and a current article were opened
 live 2026-12-23 -- current items with title/link/pubDate/guid, and
 a structured Key Points table (Feature/Status/Compatibility/

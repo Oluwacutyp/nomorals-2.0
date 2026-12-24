@@ -39,7 +39,7 @@ never be mistaken for proof:
   ``nomorals/api/theme_probe_routes.py``).
 
 Standalone like the rest of designux: stdlib + this package only.
-Checklist: ``docs/WAVE34_THEMES_LIVE_PROOF.md``.
+Checklist: ``git history``.
 """
 from __future__ import annotations
 

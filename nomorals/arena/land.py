@@ -46,7 +46,7 @@ State is one ``land.json`` per tenant beside ``arena.json`` (same
 collision-proof stem, tenant stamped inside).  No network anywhere;
 fake transport only in tests.  Integrator wiring (shared command
 registries, arena dirty/heat application, tick notifications) is
-documented in docs/WAVE29_LAND.md — this module edits no shared
+documented in git history — this module edits no shared
 file and needs none to operate standalone.
 """
 from __future__ import annotations

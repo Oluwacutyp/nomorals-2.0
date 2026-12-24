@@ -178,7 +178,7 @@ def knob_status() -> dict[str, dict[str, Any]]:
 # is unchanged. Defaults come from _DEFAULTS (0 = unlimited where
 # the knob has no named finite default); protective flags come from
 # KNOBS. The 0 semantics were verified per key against the
-# enforcement points in docs/CAPS_SWEEP_SLICE20.md.
+# enforcement points in git history.
 _SECURITY_CAP_WHAT: dict[str, str] = {
     "NM_SECURITY_EVIDENCE_ITEMS_MAX":
         "most items in an evidence list rendering",

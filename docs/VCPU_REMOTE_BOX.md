@@ -1,7 +1,7 @@
 # Remote boxes — the far side of vCPU spawning
 
 Closed 2026-12-14 (documented-gaps round) the two open items from
-`docs/vcpu-spawn-inventory.md`: **no bootstrap for the far-box poller**
+`git history`: **no bootstrap for the far-box poller**
 and **no real hub-HTTP end-to-end run**.
 
 ## What was missing (and why it was not a one-line fix)

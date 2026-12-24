@@ -3,7 +3,7 @@
 Feature idea + headline protocol claims come from a third-party snippet
 (credit: Rabbit); implementation here is original and every protocol claim
 is labelled unverified until checked against a real client.  See
-docs/WAVE25_AUDIOSTICKER.md.
+git history.
 """
 from .commands import (ALIASES, DeclaredIntent, IntentKind, ParityPlan,
                        parity_plan, parse_command)

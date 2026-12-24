@@ -255,7 +255,7 @@ def all_caps() -> dict[str, Any]:
 # caps`` lists it. Registration only — the resolvers keep their own
 # env reads, so behaviour is unchanged. Defaults are read off the
 # resolvers (verified against the enforcement points in
-# docs/CAPS_SWEEP_SLICE20.md); ``0`` means unlimited / no floor at
+# git history); ``0`` means unlimited / no floor at
 # every enforcement site (``> 0`` guards in sources.py, store.py,
 # engine.py, models.py, saved_search.py, failures.py, and
 # ``truncate``/``truncate_tail`` above).

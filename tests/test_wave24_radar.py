@@ -1,7 +1,7 @@
 """Wave 24 builder D: research-verified radar watchlist defaults.
 
 Every default URL was opened live on 2026-12-23 (evidence table in
-docs/WAVE24_RADAR.md).  These tests use fake transport only -- no
+git history).  These tests use fake transport only -- no
 real network -- with fixtures shaped like the real pages observed:
 Discord undated h2 entries, Anthropic/Gemini dated headings,
 OpenAI month headings, Python/FFmpeg RSS, Chrome/commits/tags

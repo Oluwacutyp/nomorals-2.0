@@ -2765,6 +2765,17 @@ class RuntimeProvisionMixin:
         # core.diskspace.evict_cache_dir (wave 49).
         leg("media_cache_cycle",
             lambda: svc["personal"].cycle_media_cache())
+        # Same beat: disk-resilience rotation (wave 62) — Devon's
+        # OWN cache/log/tmp/artifacts held to profile-aware quotas
+        # (tiny/standard/large; capability identical, rotation
+        # sooner on small hosts), stale tmp_pack leftovers cleared,
+        # protected state/credentials/owner files never touched.
+        # Bounded walk, exactly-once plan ledger, owner switch
+        # NM_DISK_RESILIENCE=off|dry-run.  This is the leg that
+        # keeps the next C:\\devon from filling silently between
+        # updates.
+        leg("disk_resilience_cycle",
+            lambda: self._disk_resilience_cycle(svc))
         self._housekeeping_finish(state, generation)
 
     def _housekeeping_finish(self, state: dict[str, Any],
@@ -2897,20 +2908,69 @@ class RuntimeProvisionMixin:
             cache = {"need_bytes": int(need), "ts": now}
             svc["disk_need_cache"] = cache
         need = int(cache.get("need_bytes") or 0)
-        if free >= need:
+        # Wave 62: warn BEFORE full, with hysteresis.  The watcher
+        # fires exactly once per crossing per level (warn at twice
+        # one update's need, critical at one update's need;
+        # recovery needs the hysteresis band cleared, so a disk
+        # hovering at the line does not spam the journal).  The
+        # per-day stamp remains as the outer bound per level.
+        from ...core import disk_resilience
+
+        watcher = disk_resilience.LowDiskWatcher(
+            svc.setdefault("disk_watcher_state", {}))
+        try:
+            total = int(__import__("shutil").disk_usage(home).total)
+        except OSError:
+            total = 0
+        event = watcher.observe(free, need, total_bytes=total)
+        if event is None:
+            return
+        if event["recovered"]:
             svc.pop("disk_low_day", None)
+            svc.pop("disk_low_level", None)
             return
         today = _datetime.date.today().isoformat()
-        if svc.get("disk_low_day") == today:
+        level = str(event["level"])
+        if svc.get("disk_low_day") == today and \
+                svc.get("disk_low_level") == level:
             return
         svc["disk_low_day"] = today
-        # Store footprint only on the journal path (once a day at
-        # most), bounded like every other walk now.
+        svc["disk_low_level"] = level
+        # Store footprint only on the journal path, bounded like
+        # every other walk now.
         store_count, store_bytes = diskspace.snapshot_store_stats(
             home, max_entries=100_000, time_budget_s=10.0)
         svc["personal"].note_disk_low(
             free_bytes=free, need_bytes=need,
-            store_count=store_count, store_bytes=store_bytes)
+            store_count=store_count, store_bytes=store_bytes,
+            level=level,
+            shortfall_bytes=int(event["shortfall_bytes"]))
+
+    def _disk_resilience_cycle(self, svc: dict[str, Any]) -> dict:
+        """One bounded own-consumer rotation (wave 62).
+
+        Scans NM_HOME + the repo for Devon's own cache/log/tmp/
+        artifact/pycache/tmp_pack bytes, plans against the
+        profile quota, and executes per ``NM_DISK_RESILIENCE``
+        (enforce default; dry-run lists; off skips rotation).
+        Exactly-once via the plan ledger; protected state,
+        credentials and owner files are never entries.  The
+        outcome is kept on the service bag for /storage disk."""
+        from ...core import disk_resilience
+
+        settings = self.context.settings
+        result = disk_resilience.rotate_own(
+            settings.home_path,
+            disk_resilience.resolve_repo_dir(),
+            profile_kind=str(getattr(settings, "profile", "") or ""),
+            max_entries=100_000, time_budget_s=10.0)
+        svc["disk_resilience_last"] = {
+            "mode": result["mode"],
+            "quota_profile": result["quota"]["profile"],
+            "plan_id": result["plan"]["plan_id"],
+            "outcome": result["outcome"],
+            "kinds": result["kinds"]}
+        return result
 
     def _personal_surface_turn(self, message: Any) -> bool:
         """Observe one inbound message for the §15 personal surfaces.

@@ -20,21 +20,21 @@ device registry (multi-route dedupe), local scenes/routines,
 presence, energy, safety interlocks with owner sovereignty,
 Matter/HomeKit/Alexa/Google/HA bridge translation + multi-admin,
 and away parity (offline queue, state sync), composed by
-:class:`HomeHub`.  See ``docs/WAVE27_HOME.md``.  Wave 28 wires the
+:class:`HomeHub`.  See ``git history``.  Wave 28 wires the
 hub into chat/CLI/brain surfaces (:mod:`.surface`), feeds sun
 routines from a local NOAA provider (:mod:`.sun`) and samples metered
 devices into the energy ledger (:mod:`.energy_poll`).  See
-``docs/WAVE28_HOME.md``.  Wave 32 deepens home/away: geofence
+``git history``.  Wave 32 deepens home/away: geofence
 presence + away/return planning (:mod:`.geofence`), energy
 optimization (:mod:`.energy_opt`), device health (:mod:`.health`)
 and routine learning (:mod:`.learning`), all on the shared surface.
-See ``docs/WAVE32_HOME.md``.  Wave 35 deepens home/away again:
+See ``git history``.  Wave 35 deepens home/away again:
 Matter + Home Assistant bridge adapters over strict fake transports
 (:mod:`.matter_ha`), away security patrol (:mod:`.patrol`), energy
 arbitrage with import/export spread + degradation + V2G
 (:mod:`.arbitrage`) and multi-home tenancy with per-home principals
 (:mod:`.tenants`), all on the shared surface.  See
-``docs/WAVE35_HOME.md``.
+``git history``.
 
 The emulator doubles in :mod:`.emulators` are the test oracles: strict
 protocol servers with assertion logs, implemented independently of

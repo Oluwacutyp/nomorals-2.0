@@ -46,7 +46,7 @@ import pytest
 #: pinned. 8 files read 0 now and leave the baseline. Pinned
 #: total 1,570/478 -> 1,504/470. The ratchet guards against
 #: FURTHER growth; the remaining pinned reads need per-site proof
-#: (see docs/CAPS_SWEEP_SLICE149.md). Shrink it by converting
+#: (see git history). Shrink it by converting
 #: files to tests.frozen_clock; never grow it.
 #: Re-based 2026-12-19: 10 files below exist only on the rebased
 #: tree (main-side, absent from the original chain) — grandfathered
@@ -64,7 +64,7 @@ import pytest
 #: now seam on timeline/needs_attention/attention_text/due_alerts
 #: (and check_all), so the seeds are frozen to MIDDAY_TS and the
 #: window judged against the injected now (see
-#: docs/CAPS_SWEEP_SLICE203.md). The file reads 0 now and leaves
+#: git history). The file reads 0 now and leaves
 #: the baseline. Pinned total 1,500/470 -> 1,495/469.
 #: Slice 213: tests/test_telegram_dm_loop.py re-pinned 4 -> 5
 #: (the S5 sweep reads the deferral's expiry against the real
@@ -75,7 +75,7 @@ import pytest
 #: tests, both a time.time() + 60 starts_at seed) are frozen to
 #: MIDDAY_TS + 60 — production only checks starts_at <= 0 and no
 #: driven path compares it to the real clock (see
-#: docs/CAPS_SWEEP_SLICE229.md). The file stays at baseline 9;
+#: git history). The file stays at baseline 9;
 #: pinned total is 1,496/469, live 1,496/469.
 BASELINE: dict[str, int] = {
 # Grandfathered (slice 147): date-based sweep sharding —
@@ -681,7 +681,7 @@ BASELINE: dict[str, int] = {
     # remaining real-clock seeds are frozen to MIDDAY_TS and judged
     # against the injected now via the production now seam on
     # timeline/needs_attention/attention_text/due_alerts/check_all;
-    # see docs/CAPS_SWEEP_SLICE203.md. The slice-173 grandfather
+    # see git history. The slice-173 grandfather
     # comment that lived here is superseded by that doc.)
     "tests/test_power_sweep.py": 7,
     # Grandfathered (batch H10): the pulse-marker ts must be stamped

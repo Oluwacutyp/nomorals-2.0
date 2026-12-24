@@ -235,7 +235,7 @@ def registered_caps() -> list[CapSpec]:
 # table is the single source of truth for the registry default;
 # each entry's default was read off the call site it names.
 #
-# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE19.md):
+# Deliberately NOT here (see git history):
 # - ``NM_CORE_DISPLAY_MAX_CHARS`` — no single default (call sites
 #   pass 300 / 500 / 0); ``NM_CORE_BARCODE_MAX_CANDIDATES`` — two
 #   per-call defaults (1000 EAN / 5000 C128); ``NM_CORE_BARCODE_MAX_C``

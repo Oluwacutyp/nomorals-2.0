@@ -78,7 +78,7 @@ Wave 20 adds the deletion gate (bottom of this module): a read-only
 scanner over ``$NM_HOME/data`` databases, a signed-by-digest proof
 record, and proof verification — the per-owner-machine live-row
 proof that must exist before ``nomorals/scheduler/scheduler.py``
-may be physically deleted.  See ``docs/WAVE20_LEGACY_GATE.md``.
+may be physically deleted.  See ``git history``.
 No moral/content filtering anywhere in this path: action mapping is
 a capability question (does a canonical tool twin exist), never a
 judgement about the job's content.

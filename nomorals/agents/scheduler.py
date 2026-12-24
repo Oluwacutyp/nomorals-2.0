@@ -122,10 +122,10 @@ from ..core.progress import (
     describe_for as _describe_progress_for,
 )
 from ..core.progress import (
-    register_worker as _register_progress_worker,
+    liveness_for as _liveness_for,
 )
 from ..core.progress import (
-    snapshot_for as _snapshot_progress_for,
+    register_worker as _register_progress_worker,
 )
 from ..core.progress import (
     unregister_worker as _unregister_progress_worker,
@@ -4881,12 +4881,18 @@ class Scheduler:
                                     row.get("id"), row.get("name"),
                                     _claim_token, _holder)
                                 _renew_every = 0.0
-                    snap = _snapshot_progress_for(worker.ident or 0)
-                    if snap is not None:
-                        units = snap["units"]
-                        if units != last_seen_units:
-                            last_seen_units = dict(units)
-                            deadline = time.monotonic() + float(timeout_s)
+                    # Liveness decision (core.progress, wave 62):
+                    # observed position moved = progressing (slow
+                    # is never wedged); unchanged past the silence
+                    # window = wedged and the deadline stands.
+                    decision = _liveness_for(
+                        worker.ident or 0,
+                        silence_window_s=float(timeout_s),
+                        last_seen_units=last_seen_units)
+                    if decision.progressing and \
+                            decision.units != last_seen_units:
+                        last_seen_units = dict(decision.units)
+                        deadline = time.monotonic() + float(timeout_s)
                     last_stack = self._sample_worker_stack(worker)
                     if last_stack:
                         samples[last_stack] += 1

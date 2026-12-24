@@ -8,7 +8,7 @@ loudly). Slice 53 re-targeted the actor file's copies at the pool and
 noted they mirror the canonical pool suite nearly verbatim; the two
 classes were in fact byte-identical apart from the slice-53 history
 comment on the actor side — no real behavioural difference anywhere
-(see docs/CAPS_SWEEP_SLICE67.md for the diff table).
+(see git history for the diff table).
 
 The shared mechanics live here: the pool-kill seam
 (``kill_write_agents``) and one scenario function per test, each

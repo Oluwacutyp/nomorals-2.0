@@ -1153,7 +1153,7 @@ class ResourceBudgets:
 #: Rolling sample history size. Registered cap (slice 24);
 #: 0 = unlimited (unbounded deque). The other NM_RESOURCE_*
 #: knobs are thresholds / durations / tick counts, not caps —
-#: see docs/CAPS_SWEEP_SLICE24.md.
+#: see git history.
 register_cap(
     "NM_RESOURCE_HISTORY", 120, area="resource",
     what="most rolling resource samples kept (0 = unlimited)",

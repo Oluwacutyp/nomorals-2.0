@@ -39,7 +39,7 @@ legacy module: ``scan`` is a read-only census of ``$NM_HOME/data``
 databases (live rows classified by migration dry-run), ``proof``
 freezes a scan into a digest-sealed per-machine record, ``verify``
 re-checks a proof's digest/freshness/fingerprint against the machine
-as it is now.  See ``docs/WAVE20_LEGACY_GATE.md``.
+as it is now.  See ``git history``.
 
 The ``add`` argument parsing is identical to ``/schedule add``: every word
 after ``<name>`` up to the first ``message|tool|command`` keyword is the

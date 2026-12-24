@@ -14,7 +14,7 @@ assumed from the docstring (caps sweep, slice 22):
   ``core.py:506`` ``max(0, int(raw))``): 0 disables the
   anti-repeat constraint, so any topic may repeat.
 
-Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
+Deliberately NOT here (see git history):
 
 * ``NM_ARENA_RESEARCHER_HOURS`` / ``NM_ARENA_INTERVAL_HOURS`` —
   cadences, not bounds.

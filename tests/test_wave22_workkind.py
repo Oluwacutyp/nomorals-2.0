@@ -35,7 +35,7 @@ EXCLUDED_PREFIXES = (
 
 # Executor constructions that deliberately carry no work_kind=
 # literal, by (file, enclosing function, constructor).  Every entry
-# is named with its reason in docs/WAVE22_WORKKIND.md:
+# is named with its reason in git history:
 # affinity/abandonment private pools, process pools (cpu by
 # construction; stdlib takes no work_kind), passthrough factories
 # (setdefault door), and leaf pools labelled by attribute.

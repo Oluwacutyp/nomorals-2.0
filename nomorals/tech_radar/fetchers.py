@@ -41,7 +41,7 @@ Dedupe is the radar ledger's job, as with every producer.
 
 Wave 24 fills :func:`default_watchlist` with research-verified
 entries only (every URL opened live 2026-12-23; evidence table in
-``docs/WAVE24_RADAR.md``): platform changelogs (Telegram Bot API,
+``git history``): platform changelogs (Telegram Bot API,
 Discord), model-provider changelogs (Anthropic, Gemini, OpenAI,
 OpenRouter RSS), Python/FFmpeg/Chrome feeds, commit/tag Atom feeds
 for upstreams that publish no GitHub releases (whatsmeow, TDLib,
@@ -672,7 +672,7 @@ def default_watchlist() -> WatchlistConfig:
     Every URL below was opened live on 2026-12-23 and confirmed
     as the official changelog/feed/releases source for its entry;
     the evidence table (URL, source, verified how/date, format,
-    parser route) is ``docs/WAVE24_RADAR.md``.  Nothing here is a
+    parser route) is ``git history``.  Nothing here is a
     guessed URL: sources that could not be verified as fetchable
     official feeds ship disabled with an honest note instead
     (WhatsApp changelog 403s automated fetch; the MTProto layer
@@ -885,7 +885,7 @@ def default_watchlist() -> WatchlistConfig:
                      "not platform updates -- do not use it"),
             # ---- wave-25 birthdays sources, wave-32 verified ----
             # WABetaInfo: feed + article opened live 2026-12-23
-            # (docs/WAVE32_RADAR.md) -> enabled with the beta
+            # (git history) -> enabled with the beta
             # parser.  Help Center: official, but root 403s
             # automated fetch and no feed shape verified -> stays
             # disabled.  Beta changelogs: still no canonical URL.
@@ -902,7 +902,7 @@ def default_watchlist() -> WatchlistConfig:
                      "status/compatibility/availability, parsed "
                      "by parser='whatsapp_beta'). Trust below "
                      "official sources: beta teardown, not Meta "
-                     "confirmation. Evidence: docs/WAVE32_RADAR.md"),
+                     "confirmation. Evidence: git history"),
             FeedWatch(
                 name="whatsapp-help-center",
                 url="https://faq.whatsapp.com/",
@@ -917,7 +917,7 @@ def default_watchlist() -> WatchlistConfig:
                      "-- enabling would error or guess. A "
                      "birthday-reminders article, if/when "
                      "published, remains the official rollout "
-                     "confirmation. Evidence: docs/WAVE32_RADAR.md"),
+                     "confirmation. Evidence: git history"),
             FeedWatch(
                 name="whatsapp-beta-changelogs",
                 url="", kind="platform",

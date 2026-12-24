@@ -73,12 +73,14 @@ def test_tick_runs_persists_and_clean_pass_no_overblock(tmp_path):
 
 def test_gap_claims_never_counted_proven(tmp_path):
     wiring = _wiring(tmp_path)
-    proof = wiring.drill_live_one("retry_storm")
+    # Wave 62 closed the retry_storm gap; clock remains the
+    # honest proven_with_gap example.
+    proof = wiring.drill_live_one("clock_and_expiry_skew")
     assert proof["status"] == "proven_with_gap"
-    assert "send_retry" in proof["gap"]
+    assert "time.time()" in proof["gap"]
     audit = wiring.audit_claims()
-    assert "retry_storm" in audit["named"]
-    assert "close gap" in audit["claims"]["retry_storm"]["settle_by"]
+    assert "clock_and_expiry_skew" in audit["named"]
+    assert "close gap" in audit["claims"]["clock_and_expiry_skew"]["settle_by"]
     # A gapless guard can be plain proven.
     proof = wiring.drill_live_one("cross_tenant_leak")
     assert proof["status"] == "proven"
