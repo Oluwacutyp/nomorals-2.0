@@ -329,6 +329,8 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
                   f"kill switch engaged: {out['reason']} "
                   f"(journal {out['journal_id']})")
             return 0
+        if action == "supervision":
+            return _cmd_trade_supervision(args, context)
         if action == "doctor":
             rep = bridge.doctor()
             _emit(args, rep.to_dict(), rep.summary_text())
@@ -342,6 +344,100 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
         print(f"trade: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(f"unknown trade action: {action}", file=sys.stderr)
+    return 2
+
+
+def _cmd_trade_supervision(args: argparse.Namespace,
+                           context: Any) -> int:
+    """Route `nm trade supervision <status|start|stop|reset>`.
+
+    The CLI has no live supervisor object — it builds one from env
+    for config truth and reads the durable own-process registry
+    for process truth (a ``goldenswing`` row still recorded running
+    is a process Devon spawned, whatever process launched it).
+    Start refuses when such a row already runs (no double launch);
+    stop kills only registered rows through the fenced kill (an
+    external GoldenSwing has no row and is never touched); reset
+    cannot reach the in-memory circuit from here and says so
+    honestly instead of pretending.
+    """
+    from ...connectors.mt5_bridge import (
+        GoldenSwingConfig, GoldenSwingSupervisor,
+        render_supervisor_status, stop_registered_goldenswing)
+    from ...core.own_processes import default_own_process_registry
+
+    saction = args.supervision_action
+    supervisor = GoldenSwingSupervisor(GoldenSwingConfig.from_env())
+    try:
+        registry = default_own_process_registry()
+        running = [r for r in registry.all()
+                   if str(r.get("label") or "") == "goldenswing"
+                   and str(r.get("state") or "") == "running"]
+    except Exception:  # noqa: BLE001 - a missing registry is "none running"
+        running = []
+    if saction == "status":
+        status = supervisor.status()
+        rendered = render_supervisor_status(status)
+        if running:
+            rendered += "\nregistry: " + "; ".join(
+                f"goldenswing pid {r.get('pid')} running "
+                f"(proc {r.get('proc_id')}, spawned by "
+                f"{r.get('spawned_by') or '?'})" for r in running)
+        else:
+            rendered += ("\nregistry: no GoldenSwing process recorded "
+                         "running")
+        _emit(args, {**status, "registry_running": running}, rendered)
+        return 0
+    if saction == "start":
+        if running:
+            rendered = ("a GoldenSwing process is already recorded "
+                        "running: " + "; ".join(
+                            f"pid {r.get('pid')} "
+                            f"(proc {r.get('proc_id')})" for r in running)
+                        + " — refusing a second launch; "
+                        "`nm trade supervision stop` first if it "
+                        "should not be running.")
+            _emit(args, {"ok": False, "error": rendered,
+                         "registry_running": running}, rendered)
+            return 1
+        out = supervisor.start(force=bool(getattr(args, "force", False)),
+                               by="cli")
+        rendered = render_supervisor_status(out)
+        if out.get("started"):
+            rendered += ("\nnote: this process exits after launching — "
+                         "no live monitor survives it. The runtime "
+                         "supervisor (Devon booted with NM_GS_ENABLED) "
+                         "is the monitored home; restart-on-crash and "
+                         "hang detection run there.")
+        else:
+            rendered += f"\nnot started: {out.get('reason', '')}"
+        _emit(args, out, rendered)
+        return 0 if out.get("started") else 1
+    if saction == "stop":
+        out = stop_registered_goldenswing(by="cli")
+        if out["stopped"]:
+            rendered = "\n".join(
+                f"stopped {s.get('label')} pid {s.get('pid')} "
+                f"(proc {s.get('proc_id')}, via {s.get('signal')})"
+                for s in out["stopped"])
+        else:
+            rendered = ("no registered GoldenSwing process running — "
+                        "nothing to stop (an external GoldenSwing is "
+                        "never touched).")
+        if out["refused"]:
+            rendered += "\n" + "\n".join(
+                f"refused {r.get('proc_id')}: {r.get('reason')}"
+                for r in out["refused"])
+        _emit(args, {"ok": True, **out}, rendered)
+        return 0
+    if saction == "reset":
+        rendered = ("the circuit lives in the running supervisor's "
+                    "memory, which this command cannot reach — use "
+                    "`/trade supervision reset` on the owner's chat, "
+                    "where the live supervisor runs.")
+        _emit(args, {"ok": False, "error": rendered}, rendered)
+        return 1
+    print(f"unknown supervision action: {saction}", file=sys.stderr)
     return 2
 
 

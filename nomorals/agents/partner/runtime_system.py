@@ -7107,8 +7107,29 @@ class RuntimeSystemMixin:
                 return None
             queue = self._draft_queue()
             try:
-                return land_desk_draft(
+                result = land_desk_draft(
                     db, queue, store, data, source="chat_inbound")
+                # Focus 4: a desk bundle that CLAIMED the kind but
+                # failed verification is an external GoldenSwing
+                # failure — it banners through the supervisor
+                # instead of only landing in a log line.  A
+                # non-desk bundle or a good landing reports
+                # nothing; reporting never breaks the landing.
+                if isinstance(result, dict) and result.get("error"):
+                    try:
+                        from ..goldenswing_watch import (
+                            report_desk_bundle_failure)
+
+                        sup = None
+                        extras = getattr(self.context, "extras", None)
+                        if isinstance(extras, dict):
+                            sup = extras.get("goldenswing_supervisor")
+                        report_desk_bundle_failure(sup, result)
+                    except Exception:  # noqa: BLE001 - reporting is optional
+                        _log.warning(
+                            "goldenswing desk-bundle failure not "
+                            "reported", exc_info=True)
+                return result
             finally:
                 queue.close()
 

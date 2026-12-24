@@ -833,7 +833,10 @@ _TRADE_USAGE = ("usage:\n"
                 "  /trade live unlock <phrase>  — grant the live unlock\n"
                 "  live CCXT orders go through the desk's risk policy "
                 "(HALT, loss streak, SL required, position count, "
-                "daily/weekly loss kills); a stop-loss is required.")
+                "daily/weekly loss kills); a stop-loss is required.\n"
+                "  ── GoldenSwing supervision (external observed, never owned/killed) ──\n"
+                "  /trade supervision  — mode, process, heartbeat, circuit, banners\n"
+                "  /trade supervision start|stop|reset  — owner control")
 
 
 def _mode_store(context: Any) -> Any:
@@ -1102,6 +1105,70 @@ def _trade_ta(verb: str, args: list[str], context: Any) -> str:
     return _TRADE_USAGE
 
 
+def _trade_supervisor(context: Any) -> Any:
+    """The live GoldenSwing supervisor: the runtime's from
+    ``context.extras``, else a fresh env-built one kept in extras
+    for the next verb.  Reading status never starts anything; the
+    ``start`` verb is the only one that launches."""
+    from ..connectors.mt5_bridge import (
+        GoldenSwingConfig, GoldenSwingSupervisor)
+
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict):
+        sup = extras.get("goldenswing_supervisor")
+        if sup is not None:
+            return sup
+        sup = GoldenSwingSupervisor(GoldenSwingConfig.from_env())
+        try:
+            extras["goldenswing_supervisor"] = sup
+        except Exception:  # noqa: BLE001 - extras may be read-only
+            pass
+        return sup
+    return GoldenSwingSupervisor(GoldenSwingConfig.from_env())
+
+
+def _trade_supervision(args: list[str], context: Any) -> str:
+    """``/trade supervision [start|stop|reset]`` — the supervisor
+    status surface.  Status is a read; start/stop/reset change
+    state and ride the owner-only /trade dispatch, like every
+    other /trade verb.  An external GoldenSwing is observed only:
+    start observes it, stop touches nothing owned, reset clears
+    the circuit of a supervised process (a no-op with nothing
+    supervised)."""
+    from ..connectors.mt5_bridge import render_supervisor_status
+
+    sup = _trade_supervisor(context)
+    sub = (args[0].lower() if args else "status")
+    try:
+        if sub == "status":
+            return render_supervisor_status(sup.status())
+        if sub == "start":
+            force = len(args) > 1 and args[1].lower() == "force"
+            out = sup.start(force=force, by="owner",
+                            monitor_interval_s=2.0)
+            text = render_supervisor_status(out)
+            if not out.get("started"):
+                text += f"\nnot started: {out.get('reason', '')}"
+                if out.get("state") == "circuit_open" and not force:
+                    text += ("\n(circuit is open — "
+                             "`/trade supervision reset` or "
+                             "`/trade supervision start force` reopens it)")
+            return text
+        if sub == "stop":
+            out = sup.stop(by="owner")
+            text = render_supervisor_status(out)
+            if out.get("owned") is False:
+                text += f"\n{out.get('reason', '')}"
+            return text
+        if sub == "reset":
+            sup.reset_circuit(by="owner")
+            return render_supervisor_status(sup.status())
+        return ("supervision takes status | start | stop | reset — e.g. "
+                "`/trade supervision`")
+    except Exception as exc:  # noqa: BLE001 - chat surface never tracebacks
+        return f"/trade supervision failed: {exc}"
+
+
 def control_trade(tail: str, context: Any) -> str:
     """/trade … — the trading desk's chat surface.
 
@@ -1128,6 +1195,10 @@ def control_trade(tail: str, context: Any) -> str:
     if verb in ("analyze", "backtest", "signal", "indicators", "risk",
                 "lessons", "meta", "evidence", "status"):
         return _trade_ta(verb, parts[1:], context)
+    # ── GoldenSwing supervision: no vault, no desk — the supervisor
+    # lives in context.extras (built at boot) or from env.
+    if verb == "supervision":
+        return _trade_supervision(parts[1:], context)
     # ── Mode verbs: show/flip the persistent trading mode. The flip
     # to live goes through the existing explicit confirmation
     # (unlock phrase + live_enabled); the flip to demo always works.

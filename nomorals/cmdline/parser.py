@@ -8499,6 +8499,40 @@ def _build_cmd_trade_176(sub: Any, _shared: dict[str, Any]) -> None:
     t_lorder.add_argument("--json", action="store_true", help="Output as JSON")
     t_kill = trade_sub.add_parser("kill", help="kill switch: cancel live, revoke unlocks")
     t_kill.add_argument("--json", action="store_true", help="Output as JSON")
+    t_sup = trade_sub.add_parser(
+        "supervision",
+        help="GoldenSwing supervisor: status | start | stop | reset "
+             "(external observed, never owned/killed)")
+    t_sup_sub = t_sup.add_subparsers(dest="supervision_action",
+                                     required=True)
+    t_sup_status = t_sup_sub.add_parser(
+        "status",
+        help="supervisor status: mode, process, heartbeat, circuit, "
+             "banners — config truth plus the own-process registry")
+    t_sup_status.add_argument("--json", action="store_true",
+                              help="Output as JSON")
+    t_sup_start = t_sup_sub.add_parser(
+        "start",
+        help="start GoldenSwing supervision (supervised spawns an "
+             "owned process; external only observes — no live "
+             "monitor survives this process, the runtime supervisor "
+             "owns monitoring)")
+    t_sup_start.add_argument("--force", action="store_true",
+                             help="owner force-start past an open circuit")
+    t_sup_start.add_argument("--json", action="store_true",
+                             help="Output as JSON")
+    t_sup_stop = t_sup_sub.add_parser(
+        "stop",
+        help="stop owned GoldenSwing processes through the fenced "
+             "registry kill (an external GoldenSwing is never touched)")
+    t_sup_stop.add_argument("--json", action="store_true",
+                            help="Output as JSON")
+    t_sup_reset = t_sup_sub.add_parser(
+        "reset",
+        help="reset the supervisor circuit (needs the running "
+             "supervisor — this command reports where to do it)")
+    t_sup_reset.add_argument("--json", action="store_true",
+                             help="Output as JSON")
     t_doctor = trade_sub.add_parser("doctor", help="check the Sentinel integration")
     t_doctor.add_argument("--json", action="store_true", help="Output as JSON")
     t_exness = trade_sub.add_parser("exness", help="Exness trading desk (paper-first, risk-managed)")

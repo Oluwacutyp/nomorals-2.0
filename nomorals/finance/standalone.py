@@ -60,6 +60,10 @@ EXPECTED_JOBS: tuple[dict[str, Any], ...] = (
      "tool": "trading", "args": {"action": "pipeline_audit"},
      "registrar": "finance.trading_jobs.ensure_trading_jobs",
      "routine": True},
+    {"name": "goldenswing watch", "spec": "every 15m (NM_GS_WATCH_SPEC)",
+     "tool": "trading", "args": {"action": "goldenswing_watch"},
+     "registrar": "agents.goldenswing_watch.ensure_goldenswing_watch_job",
+     "routine": True},
 )
 
 #: Brain tools registered by finance/tools.register (16 + status).

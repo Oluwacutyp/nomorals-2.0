@@ -57,7 +57,9 @@ from typing import Any
 
 __all__ = ["MT5Unavailable", "MT5BridgeConnector", "probe",
            "GoldenSwingConfig", "GoldenSwingSupervisor",
-           "BannerCoalescer", "banner_fingerprint", "notifier_sink",
+           "BannerCoalescer", "HeartbeatWatchdog",
+           "banner_fingerprint", "notifier_sink",
+           "render_supervisor_status", "stop_registered_goldenswing",
            "resolve_symbol"]
 
 
@@ -165,6 +167,27 @@ class GoldenSwingConfig:
     backoff_max_s: float = 300.0
     stable_after_s: float = 120.0
     banner_window_s: float = 600.0
+    # Hang detection (Focus 4): a live-but-wedged GoldenSwing is
+    # noticed, not just a dead one.  ``heartbeat_file`` is a file
+    # the GoldenSwing process touches while it works (its journal,
+    # a state file, a heartbeat file it writes); the newest of the
+    # file's mtime, a watcher-noted beat, and (supervised) the spawn
+    # time is the last sign of life.  ``wedged_after_s`` past it
+    # with no beat = wedged: supervised processes are killed
+    # (owned) and restarted through the exit path; external ones
+    # get a banner only, never a kill.  0 turns detection off.
+    # ``heartbeat_interval_s`` is how often the watchdog
+    # re-evaluates (the monitor ticks every 2s; the check is
+    # throttled to this cadence).  ``bundle_stale_after_s`` is the
+    # external freshness threshold: no new state bundle for this
+    # long also reads as a hang (0 = off).  ``bundle_bad_lines_max``
+    # is how many unreadable journal lines a new state bundle may
+    # carry before it banners (0 = any corrupt line banners).
+    heartbeat_file: str = ""
+    heartbeat_interval_s: float = 60.0
+    wedged_after_s: float = 600.0
+    bundle_stale_after_s: float = 172800.0
+    bundle_bad_lines_max: int = 0
 
     def __post_init__(self) -> None:
         mode = str(self.mode or "off").strip().lower()
@@ -226,6 +249,11 @@ class GoldenSwingConfig:
             "owner_override_unlimited":
                 bool(self.owner_override_unlimited),
             "problems": self.problems(),
+            "heartbeat_file": self.heartbeat_file,
+            "heartbeat_interval_s": float(self.heartbeat_interval_s),
+            "wedged_after_s": float(self.wedged_after_s),
+            "bundle_stale_after_s": float(self.bundle_stale_after_s),
+            "bundle_bad_lines_max": int(self.bundle_bad_lines_max),
         }
 
     @classmethod
@@ -268,6 +296,14 @@ class GoldenSwingConfig:
             backoff_max_s=_num("NM_GS_BACKOFF_MAX_S", 300.0),
             stable_after_s=_num("NM_GS_STABLE_AFTER_S", 120.0),
             banner_window_s=_num("NM_GS_BANNER_WINDOW_S", 600.0),
+            heartbeat_file=_get("NM_GS_HEARTBEAT_FILE"),
+            heartbeat_interval_s=_num("NM_GS_HEARTBEAT_INTERVAL_S",
+                                      60.0),
+            wedged_after_s=_num("NM_GS_WEDGED_AFTER_S", 600.0),
+            bundle_stale_after_s=_num("NM_GS_BUNDLE_STALE_AFTER_S",
+                                      172800.0),
+            bundle_bad_lines_max=int(
+                _num("NM_GS_BUNDLE_BAD_LINES_MAX", 0)),
         )
 
 
@@ -455,6 +491,160 @@ class BannerCoalescer:
                     "delivered_count": len(self.delivered)}
 
 
+class HeartbeatWatchdog:
+    """Last-sign-of-life watch for a GoldenSwing Devon does NOT
+    own (external mode) — and the shared beat bookkeeping the
+    supervisor uses for both modes.
+
+    Beats arrive two ways, and both are built (neither is picked
+    silently over the other): a file the process touches while it
+    works (``heartbeat_file`` — its journal, a state file, a
+    heartbeat file it writes) read by mtime, and explicit
+    :meth:`note_beat` calls from a watcher that observed fresh
+    output (a new state bundle).  The last beat is the newest of
+    the two.  Before ANY beat has ever been seen there is no
+    baseline and no verdict — silence from birth is not a hang,
+    it is "never observed alive" (the supervised process, by
+    contrast, judges from its spawn time inside
+    ``SupervisedProcess``).
+
+    :meth:`check` is throttled to ``interval_s`` (0 = every call):
+    the monitor ticks every 2s and a file stat on every tick would
+    be noise.  It latches: once wedged it stays wedged until a
+    fresh beat arrives, so one hang banners once.  ``wedged_after_s``
+    0 turns detection off entirely."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None,
+                 heartbeat_file: str = "",
+                 wedged_after_s: float = 600.0,
+                 interval_s: float = 60.0) -> None:
+        self._clock = clock or time.time
+        self.heartbeat_file = str(heartbeat_file or "").strip()
+        self.wedged_after_s = float(wedged_after_s or 0.0)
+        self.interval_s = float(interval_s or 0.0)
+        self._lock = threading.RLock()
+        self._manual_beat: float | None = None
+        self._manual_source: str = ""
+        self._wedged_since: float | None = None
+        self._last_check: float | None = None
+
+    def note_beat(self, ts: float | None = None, *,
+                  source: str = "") -> dict[str, Any]:
+        """Record a sign of life now (or at ``ts``).
+
+        The latch is deliberately NOT cleared here: the next
+        :meth:`check` sees the fresh beat, clears the latch, and
+        reports ``recovered`` — so a recovery notice fires exactly
+        once, from the check, instead of silently vanishing."""
+        with self._lock:
+            at = float(ts if ts is not None else self._clock())
+            if self._manual_beat is None or at > self._manual_beat:
+                self._manual_beat = at
+                self._manual_source = str(source or "manual")
+            return {"last_beat": self._manual_beat,
+                    "source": self._manual_source,
+                    "wedged": self._wedged_since is not None}
+
+    def last_beat(self) -> tuple[float | None, str]:
+        """Newest sign of life + source, or (None, "none")."""
+        candidates: list[tuple[float, str]] = []
+        if self._manual_beat is not None:
+            candidates.append((float(self._manual_beat),
+                               self._manual_source or "manual"))
+        if self.heartbeat_file:
+            try:
+                import os as _os
+
+                mtime = _os.stat(self.heartbeat_file).st_mtime
+            except OSError:
+                mtime = None
+            if mtime is not None:
+                candidates.append((float(mtime), "file"))
+        if not candidates:
+            return None, "none"
+        best = max(candidates, key=lambda c: c[0])
+        return best[0], best[1]
+
+    def check(self, now: float | None = None, *,
+              alive: bool = True) -> dict[str, Any]:
+        """Evaluate the hang verdict at ``now``.
+
+        Returns ``wedged`` (latched), ``newly_wedged`` (this call
+        tripped it), ``recovered`` (a fresh beat cleared a latch),
+        ``last_beat`` / ``age_s`` / ``source``, and ``detection``
+        ("on"/"off"/"no baseline").  Throttled: inside
+        ``interval_s`` of the last evaluation the latched state is
+        returned without re-reading the file."""
+        at = float(now if now is not None else self._clock())
+        with self._lock:
+            if (self._last_check is not None and self.interval_s > 0
+                    and at - self._last_check < self.interval_s):
+                last, source = self.last_beat()
+                return {"wedged": self._wedged_since is not None,
+                        "newly_wedged": False, "recovered": False,
+                        "last_beat": last,
+                        "age_s": (round(at - last, 3)
+                                  if last is not None else None),
+                        "source": source,
+                        "wedged_since": self._wedged_since,
+                        "detection": self._detection(last),
+                        "throttled": True}
+            self._last_check = at
+            last, source = self.last_beat()
+            detection = self._detection(last)
+            if detection != "on":
+                return {"wedged": False, "newly_wedged": False,
+                        "recovered": False, "last_beat": last,
+                        "age_s": (round(at - last, 3)
+                                  if last is not None else None),
+                        "source": source, "wedged_since": None,
+                        "detection": detection, "throttled": False}
+            age = at - last  # type: ignore[operator]  # last is not None
+            if not alive:
+                return {"wedged": False, "newly_wedged": False,
+                        "recovered": False, "last_beat": last,
+                        "age_s": round(age, 3), "source": source,
+                        "wedged_since": self._wedged_since,
+                        "detection": detection, "throttled": False}
+            if age <= self.wedged_after_s:
+                recovered = self._wedged_since is not None
+                self._wedged_since = None
+                return {"wedged": False, "newly_wedged": False,
+                        "recovered": recovered, "last_beat": last,
+                        "age_s": round(age, 3), "source": source,
+                        "wedged_since": None,
+                        "detection": detection, "throttled": False}
+            newly = self._wedged_since is None
+            if newly:
+                self._wedged_since = at
+            return {"wedged": True, "newly_wedged": newly,
+                    "recovered": False, "last_beat": last,
+                    "age_s": round(age, 3), "source": source,
+                    "wedged_since": self._wedged_since,
+                    "detection": detection, "throttled": False}
+
+    def _detection(self, last: float | None) -> str:
+        if self.wedged_after_s <= 0:
+            return "off"
+        if last is None:
+            return "no baseline"
+        return "on"
+
+    def status(self, now: float | None = None) -> dict[str, Any]:
+        at = float(now if now is not None else self._clock())
+        last, source = self.last_beat()
+        return {"last_beat": last,
+                "age_s": (round(at - last, 3)
+                          if last is not None else None),
+                "source": source,
+                "wedged_after_s": float(self.wedged_after_s),
+                "heartbeat_interval_s": float(self.interval_s),
+                "heartbeat_file": self.heartbeat_file,
+                "detection": self._detection(last),
+                "wedged": self._wedged_since is not None,
+                "wedged_since": self._wedged_since}
+
+
 class GoldenSwingSupervisor:
     """Adopted GoldenSwing supervision (supervised own-process,
     external fallback, off).  See module decision note above."""
@@ -477,6 +667,35 @@ class GoldenSwingSupervisor:
         self._overrides: list[dict[str, Any]] = []
         self._monitor: threading.Thread | None = None
         self._monitor_stop = threading.Event()
+        # External-mode hang watch: beats come from the bundle
+        # watcher (a fresh state bundle) and/or the heartbeat file.
+        # The supervised process carries its own hang check inside
+        # SupervisedProcess; this watchdog is for the process Devon
+        # does not own — it can only banner, never kill/restart.
+        self._ext_watchdog = HeartbeatWatchdog(
+            clock=self._clock,
+            heartbeat_file=self.config.heartbeat_file,
+            wedged_after_s=self.config.wedged_after_s,
+            interval_s=self.config.heartbeat_interval_s)
+        self._ext_hang_fingerprint: str | None = None
+
+    # -- external beats (bundle watcher / heartbeat file) -------------
+
+    def note_external_beat(self, ts: float | None = None, *,
+                           source: str = "") -> dict[str, Any]:
+        """A sign of life from the external GoldenSwing (a fresh
+        state bundle, a fresh heartbeat-file touch).  Feeds the
+        external watchdog AND, when a supervised process exists,
+        its own hang check — one beat, both watches."""
+        out = self._ext_watchdog.note_beat(ts, source=source)
+        if self._process is not None:
+            try:
+                self._process.beat(ts)
+            except Exception:  # noqa: BLE001 - a beat never breaks supervision
+                pass
+        return out
+
+    note_beat = note_external_beat
 
     # -- process events -> coalesced banners -------------------------
 
@@ -494,6 +713,24 @@ class GoldenSwingSupervisor:
                 f"exited with code {event.get('exit_code')} after "
                 f"{event.get('ran_for_s')}s. Restart with backoff "
                 f"is automatic; owner force/reset is unlimited.")
+            if out["fingerprint"] not in self._active_fingerprints:
+                self._active_fingerprints.append(out["fingerprint"])
+        elif kind == "wedged":
+            # Hang, distinct from a crash: the process was alive
+            # but silent past its last beat, so the fenced owned
+            # kill arrested it and the exit flow (backoff/circuit)
+            # is already running.  The banner names the hang.
+            out = self.coalescer.ingest(
+                "goldenswing-supervised", "goldenswing_hang",
+                "GoldenSwing wedged — alive but unresponsive",
+                f"GoldenSwing (supervised own process, {where}) "
+                f"ran {event.get('ran_for_s')}s with no sign of "
+                f"life for {event.get('heartbeat_age_s')}s (last "
+                f"beat {event.get('heartbeat_source')}, threshold "
+                f"{event.get('wedged_after_s')}s). It was killed "
+                f"through the fenced owned-kill and the restart "
+                f"with backoff is automatic; owner force/reset is "
+                f"unlimited.")
             if out["fingerprint"] not in self._active_fingerprints:
                 self._active_fingerprints.append(out["fingerprint"])
         elif kind == "circuit_open":
@@ -534,6 +771,8 @@ class GoldenSwingSupervisor:
                 stable_after_s=cfg.stable_after_s),
             registry=self._registry, spawn_fn=self._spawn_fn,
             clock=self._clock, on_event=self._on_process_event,
+            heartbeat_file=cfg.heartbeat_file or None,
+            wedged_after_s=cfg.wedged_after_s,
             popen_kwargs=popen_kwargs)
 
     # -- control -------------------------------------------------------
@@ -627,6 +866,38 @@ class GoldenSwingSupervisor:
         if self._process is not None:
             out = self._process.tick()
             self._state = out["state"]
+        if self._state == "external" and self._process is None:
+            # External hang watch: no handle, no kill — a stale
+            # last beat banners once (kind goldenswing_hang) and a
+            # fresh beat after one recovers it.  The check is
+            # throttled to heartbeat_interval_s inside the watchdog.
+            verdict = self._ext_watchdog.check()
+            if verdict.get("newly_wedged"):
+                cfg = self.config
+                where = (f"server {cfg.server or '?'}, symbol "
+                         f"{cfg.symbol_requested or '?'} -> "
+                         f"{cfg.resolved_symbol or '?'}")
+                out = self.coalescer.ingest(
+                    "goldenswing-external", "goldenswing_hang",
+                    "GoldenSwing wedged — alive but unresponsive",
+                    f"External GoldenSwing ({where}) shows no sign "
+                    f"of life for {verdict.get('age_s')}s (last "
+                    f"beat {verdict.get('source')}, threshold "
+                    f"{cfg.wedged_after_s}s). It runs outside Devon: "
+                    f"observed only — never killed, never restarted "
+                    f"by her. Check the GoldenSwing host; a fresh "
+                    f"state bundle or heartbeat clears this.")
+                self._ext_hang_fingerprint = out["fingerprint"]
+                if out["fingerprint"] not in self._active_fingerprints:
+                    self._active_fingerprints.append(out["fingerprint"])
+            elif verdict.get("recovered") and self._ext_hang_fingerprint:
+                self.coalescer.recover(
+                    fingerprint=self._ext_hang_fingerprint,
+                    note="GoldenSwing shows signs of life again.")
+                if self._ext_hang_fingerprint in self._active_fingerprints:
+                    self._active_fingerprints.remove(
+                        self._ext_hang_fingerprint)
+                self._ext_hang_fingerprint = None
         return self.status()
 
     # -- banners (both modes, same coalescing) -------------------------
@@ -666,6 +937,36 @@ class GoldenSwingSupervisor:
         owned = bool(process and process.get("owned"))
         healthy: Any = (bool(process["healthy"]) if process
                         else (None if state == "external" else False))
+        delivered = self.coalescer.delivered
+        last_banner: dict[str, Any] | None = None
+        if delivered:
+            last = delivered[-1]
+            last_banner = {
+                "kind": last.get("kind"), "title": last.get("title"),
+                "count": last.get("count"),
+                "first_seen": last.get("first_seen"),
+                "last_seen": last.get("last_seen"),
+                "coalesced": bool(last.get("coalesced")),
+                "recovery": bool(last.get("recovery")),
+            }
+        if process is not None:
+            heartbeat: dict[str, Any] = dict(
+                process.get("heartbeat") or {})
+            heartbeat["watched_by"] = "supervised process"
+        elif state == "external":
+            heartbeat = dict(self._ext_watchdog.status())
+            heartbeat["watched_by"] = "external watchdog (bundle/file)"
+        else:
+            heartbeat = {
+                "last_beat": None, "age_s": None, "source": "none",
+                "wedged_after_s": float(cfg.wedged_after_s),
+                "heartbeat_interval_s": float(cfg.heartbeat_interval_s),
+                "heartbeat_file": cfg.heartbeat_file,
+                "detection": ("off" if cfg.wedged_after_s <= 0
+                              else "not running"),
+                "wedged": False, "wedged_since": None,
+                "watched_by": "none (supervisor not running)",
+            }
         return {
             "goldenswing": True,
             "config": cfg.status(),
@@ -677,13 +978,127 @@ class GoldenSwingSupervisor:
             "process": process,
             "circuit_open": bool(process and process["circuit_open"]),
             "restarts": process["restarts"] if process else 0,
+            "heartbeat": heartbeat,
             "banners": self.coalescer.status(),
+            "last_banner": last_banner,
             "owner_overrides": list(self._overrides),
             "owner_override_unlimited":
                 bool(cfg.owner_override_unlimited),
         }
 
     health = status
+
+
+def render_supervisor_status(status: dict[str, Any]) -> str:
+    """One human card for a supervisor ``status()`` dict — the
+    shared rendering for the chat verb and the ``nm`` subcommand,
+    so both surfaces report the same truth: mode, process state,
+    last heartbeat, circuit state, banner counts, last banner."""
+    import datetime as _dt
+
+    def _ago(ts: Any) -> str:
+        if ts is None:
+            return "never"
+        try:
+            age = float(time.time()) - float(ts)
+        except (TypeError, ValueError):
+            return "?"
+        if age < 0:
+            age = 0.0
+        if age < 60:
+            return f"{age:.0f}s ago"
+        if age < 3600:
+            return f"{age / 60:.0f}m ago"
+        if age < 86400:
+            return f"{age / 3600:.1f}h ago"
+        return f"{age / 86400:.1f}d ago"
+
+    def _when(ts: Any) -> str:
+        if ts is None:
+            return "—"
+        try:
+            return _dt.datetime.fromtimestamp(
+                float(ts)).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, OSError, OverflowError):
+            return "?"
+
+    mode = status.get("mode", "?")
+    state = status.get("state", "?")
+    owned = status.get("owned")
+    healthy = status.get("healthy")
+    owned_txt = ("owned by Devon" if owned else
+                 "external — observed, never owned/killed"
+                 if mode == "external" else "nothing owned")
+    healthy_txt = ("healthy" if healthy is True else
+                   "unknown (external)" if healthy is None else
+                   "not healthy")
+    proc = status.get("process") or {}
+    pid = proc.get("pid")
+    hb = status.get("heartbeat") or {}
+    banners = status.get("banners") or {}
+    last = status.get("last_banner")
+    lines = [
+        "GoldenSwing supervision:",
+        f"  mode: {mode} ({'enabled' if status.get('enabled') else 'disabled'}) · state: {state} · {healthy_txt}",
+        f"  process: {owned_txt}" + (f" · pid {pid}" if pid else ""),
+        f"  server: {status.get('server') or '?'} · symbol: "
+        f"{status.get('symbol_requested') or '?'} -> "
+        f"{status.get('symbol_resolved') or '?'}",
+        f"  heartbeat: {hb.get('detection', '?')} · last beat "
+        f"{_ago(hb.get('last_beat'))}"
+        f" ({hb.get('source', '?')}) · wedged after "
+        f"{hb.get('wedged_after_s')}s"
+        + (" · ⚠️ WEDGED since " + _when(hb.get("wedged_since"))
+           if hb.get("wedged") else ""),
+        f"  circuit: {'OPEN' if status.get('circuit_open') else 'closed'}"
+        f" · restarts: {status.get('restarts', 0)}",
+        f"  banners: {banners.get('delivered_count', 0)} delivered · "
+        f"{len(banners.get('active_failures') or [])} active failure(s)",
+    ]
+    if last:
+        lines.append(
+            f"  last banner: [{last.get('kind')}] {last.get('title')} "
+            f"×{last.get('count')} ({_ago(last.get('last_seen'))})")
+    else:
+        lines.append("  last banner: none")
+    problems = (status.get("config") or {}).get("problems") or []
+    if problems:
+        lines.append("  config problems: " + "; ".join(problems))
+    return "\n".join(lines)
+
+
+def stop_registered_goldenswing(registry: Any = None, *,
+                                by: str = "") -> dict[str, Any]:
+    """Stop GoldenSwing processes Devon spawned, via the fenced
+    registry kill — the CLI path, where no live supervisor object
+    exists to stop.  Only rows labelled ``goldenswing`` that are
+    still recorded running are touched, and each kill goes through
+    :meth:`OwnProcessRegistry.kill` (start-token re-verified; a
+    recycled pid or an unregistered process refuses).  An external
+    GoldenSwing has no registry row, so this can never touch one —
+    that refusal is the fence working, and it is reported, not
+    hidden."""
+    from ..core.own_processes import (
+        OwnProcessRefusal, default_own_process_registry)
+
+    reg = registry or default_own_process_registry()
+    stopped: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    for row in reg.all():
+        if str(row.get("label") or "") != "goldenswing":
+            continue
+        if str(row.get("state") or "") != "running":
+            continue
+        proc_id = str(row.get("proc_id") or "")
+        try:
+            stopped.append(reg.kill(proc_id, actor=str(by or "cli")))
+        except OwnProcessRefusal as exc:
+            refused.append({"proc_id": proc_id, "reason": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - one row never blocks the rest
+            refused.append({"proc_id": proc_id,
+                            "reason": f"{type(exc).__name__}: {exc}"})
+    return {"stopped": stopped, "refused": refused,
+            "count": len(stopped)}
 
 
 class MT5BridgeConnector:

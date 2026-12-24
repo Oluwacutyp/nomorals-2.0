@@ -596,6 +596,20 @@ class SupervisedProcess:
     that exits cleanly unasked is still down) schedules a restart
     with backoff until the circuit opens; the owner can force a
     start or reset the circuit at any time, without limit.
+
+    Hang detection (wedged but alive): ``wedged_after_s`` > 0 arms
+    it.  The last sign of life is the newest of the heartbeat
+    file's mtime (``heartbeat_file``), ``heartbeat_fn()`` when one
+    is given, a manual :meth:`beat`, and the spawn time — a process
+    that never beats is judged from its start.  A running process
+    older than ``wedged_after_s`` past its last beat is killed
+    through the SAME fenced path as :meth:`stop` (it is an owned
+    process) and the loss runs the exact exit flow: failure counted,
+    restart with backoff, circuit after N failures in the window.
+    The event kind is ``wedged`` (not ``exited``) so the banner
+    names the hang distinctly.  ``wedged_after_s`` 0 (the default
+    here) means no hang detection; the GoldenSwing supervisor
+    passes its configured threshold in.
     """
 
     def __init__(self, argv: list, *, label: str = "",
@@ -605,7 +619,10 @@ class SupervisedProcess:
                  spawn_fn: Callable | None = None,
                  clock: Callable[[], float] | None = None,
                  on_event: Callable | None = None,
-                 popen_kwargs: dict | None = None) -> None:
+                 popen_kwargs: dict | None = None,
+                 heartbeat_fn: Callable[[], float | None] | None = None,
+                 heartbeat_file: Any = None,
+                 wedged_after_s: float = 0.0) -> None:
         self.argv = [str(a) for a in (argv or [])]
         self.label = str(label or (self.argv[0] if self.argv else ""))
         self.spawned_by = str(spawned_by or "supervisor")
@@ -615,6 +632,12 @@ class SupervisedProcess:
         self._clock = clock or time.time
         self._on_event = on_event
         self._popen_kwargs = dict(popen_kwargs or {})
+        self._heartbeat_fn = heartbeat_fn
+        self._heartbeat_file = (Path(heartbeat_file)
+                                if heartbeat_file else None)
+        self.wedged_after_s = float(wedged_after_s or 0.0)
+        self._manual_beat: float | None = None
+        self._wedged_since: float | None = None
         self._lock = threading.RLock()
         self._proc: Any = None
         self._row: dict[str, Any] | None = None
@@ -668,6 +691,8 @@ class SupervisedProcess:
             self._restarts += 1
         self._state = "running"
         self._next_restart_at = None
+        self._manual_beat = None
+        self._wedged_since = None
         self._emit("started", pid=getattr(self._proc, "pid", None),
                    proc_id=(self._row or {}).get("proc_id"),
                    starts=self._starts, restarts=self._restarts)
@@ -676,6 +701,145 @@ class SupervisedProcess:
         if self.policy.window_s > 0:
             cutoff = now - float(self.policy.window_s)
             self._failures = [t for t in self._failures if t >= cutoff]
+
+    # -- heartbeat / hang detection -----------------------------------
+
+    def beat(self, ts: float | None = None) -> None:
+        """Record a sign of life now (or at ``ts``).
+
+        The seam a watcher uses to feed activity it observed
+        elsewhere (a fresh bundle, a fresh log line) into the
+        supervised process's hang check."""
+        with self._lock:
+            self._manual_beat = float(ts if ts is not None
+                                      else self._now())
+
+    def _last_beat(self, now: float) -> tuple[float | None, str]:
+        """Newest sign of life + which source supplied it.
+
+        Sources, newest wins: heartbeat file mtime, heartbeat_fn,
+        manual beat, spawn time.  A beat source that errors (a
+        callback raising, a file that vanished) is ignored, never
+        fatal — the spawn time underneath still bounds the age."""
+        candidates: list[tuple[float, str]] = []
+        if self._started_at is not None:
+            candidates.append((float(self._started_at), "start"))
+        if self._manual_beat is not None:
+            candidates.append((float(self._manual_beat), "manual"))
+        if self._heartbeat_fn is not None:
+            try:
+                value = self._heartbeat_fn()
+            except Exception:  # noqa: BLE001 - a dead probe is not a hang
+                value = None
+            if value is not None:
+                try:
+                    candidates.append((float(value), "function"))
+                except (TypeError, ValueError):
+                    pass
+        if self._heartbeat_file is not None:
+            try:
+                mtime = self._heartbeat_file.stat().st_mtime
+            except OSError:
+                mtime = None
+            if mtime is not None:
+                candidates.append((float(mtime), "file"))
+        if not candidates:
+            return None, "none"
+        best = max(candidates, key=lambda c: c[0])
+        return best[0], best[1]
+
+    def _wedged(self, now: float) -> dict[str, Any] | None:
+        """Hang verdict for a running process, or None.
+
+        Armed only when ``wedged_after_s`` > 0.  The age is measured
+        from the newest sign of life; a process that never beats is
+        measured from its start, so silence from birth is still
+        noticed once the threshold passes."""
+        if self.wedged_after_s <= 0:
+            return None
+        last_beat, source = self._last_beat(now)
+        if last_beat is None:
+            return None
+        age = now - last_beat
+        if age <= float(self.wedged_after_s):
+            return None
+        return {"last_beat": last_beat, "heartbeat_age_s": round(age, 3),
+                "heartbeat_source": source,
+                "wedged_after_s": float(self.wedged_after_s)}
+
+    def _kill_owned(self, proc: Any, row: dict[str, Any] | None,
+                    *, by: str = "") -> dict[str, Any] | None:
+        """Terminate an owned child through the fenced registry kill
+        when registered (identity re-verified), else the process
+        handle Devon spawned.  Shared by :meth:`stop` and the hang
+        path — both act only on a process Devon owns.  Returns the
+        kill record, or None when the child was already dead."""
+        if proc is None or proc.poll() is not None:
+            return None
+        proc_id = (row or {}).get("proc_id")
+        registry = self._registry
+        if proc_id and registry is not None:
+            return registry.kill(str(proc_id), actor=str(by or "supervisor"))
+        if proc_id and self._spawn_fn is None:
+            return default_own_process_registry().kill(
+                str(proc_id), actor=str(by or "supervisor"))
+        terminate = getattr(proc, "terminate", None)
+        if callable(terminate):
+            terminate()
+        return {"killed": True, "pid": getattr(proc, "pid", None),
+                "via": "process handle"}
+
+    def _handle_loss(self, now: float, *, exit_code: Any,
+                     ran_for_s: float, kind: str,
+                     extra: dict[str, Any] | None = None) -> None:
+        """The shared loss flow for an exit AND a wedge.
+
+        A long healthy run resets the failure count first (a crash
+        after stability is a first failure, not the Nth); the loss
+        is recorded, the registry row marked, the event emitted, and
+        — when the process is still wanted — the failure counted
+        toward the circuit, else a restart scheduled with backoff.
+        ``kind`` is ``exited`` or ``wedged``; the rest of the flow
+        is identical, so a hang engages the exact restart /
+        circuit-breaker path an exit does."""
+        if ran_for_s >= float(self.policy.stable_after_s):
+            self._failures = []
+        self._last_exit = {
+            "ts": now, "exit_code": exit_code,
+            "pid": getattr(self._proc, "pid", None),
+            "ran_for_s": round(ran_for_s, 3)}
+        if self._row and self._row.get("proc_id"):
+            registry = self._registry or (
+                default_own_process_registry()
+                if self._spawn_fn is None else None)
+            if registry is not None:
+                note = (f"exit {exit_code}" if kind == "exited"
+                        else "wedged — killed, unresponsive")
+                registry.mark_exited(str(self._row["proc_id"]), note=note)
+        self._proc = None
+        self._emit(kind, **self._last_exit, **(extra or {}))
+        if not self._desired:
+            self._state = "stopped"
+            return
+        self._failures.append(now)
+        self._prune_failures(now)
+        if self.policy.max_failures > 0 and len(
+                self._failures) >= int(self.policy.max_failures):
+            self._state = "circuit_open"
+            self._circuit_opened_at = now
+            self._next_restart_at = None
+            self._emit("circuit_open",
+                       failures=len(self._failures),
+                       **self._last_exit)
+        else:
+            delay = self.policy.backoff_for(len(self._failures))
+            self._state = "backoff"
+            self._next_restart_at = now + delay
+            self._emit("restart_scheduled",
+                       failures=len(self._failures),
+                       delay_s=delay,
+                       next_restart_at=self._next_restart_at,
+                       **self._last_exit)
 
     # -- control ----------------------------------------------------
 
@@ -720,21 +884,7 @@ class SupervisedProcess:
             self._state = "stopped"
             killed: dict[str, Any] | None = None
             if proc is not None and proc.poll() is None:
-                proc_id = (row or {}).get("proc_id")
-                registry = self._registry
-                if proc_id and registry is not None:
-                    killed = registry.kill(
-                        str(proc_id), actor=str(by or "supervisor"))
-                elif proc_id and self._spawn_fn is None:
-                    killed = default_own_process_registry().kill(
-                        str(proc_id), actor=str(by or "supervisor"))
-                else:
-                    terminate = getattr(proc, "terminate", None)
-                    if callable(terminate):
-                        terminate()
-                    killed = {"killed": True,
-                              "pid": getattr(proc, "pid", None),
-                              "via": "process handle"}
+                killed = self._kill_owned(proc, row, by=by)
             elif row and (row or {}).get("proc_id"):
                 registry = self._registry or (
                     default_own_process_registry()
@@ -762,7 +912,8 @@ class SupervisedProcess:
     # -- supervision tick --------------------------------------------
 
     def tick(self) -> dict[str, Any]:
-        """One supervision step: notice exits, fire due restarts."""
+        """One supervision step: notice exits, notice hangs, fire due
+        restarts."""
         with self._lock:
             now = self._now()
             if self._state == "running" and self._proc is not None:
@@ -770,46 +921,25 @@ class SupervisedProcess:
                 if code is not None:
                     ran_for = (now - self._started_at
                                if self._started_at is not None else 0.0)
-                    if ran_for >= float(self.policy.stable_after_s):
-                        self._failures = []
-                    self._last_exit = {
-                        "ts": now, "exit_code": code,
-                        "pid": getattr(self._proc, "pid", None),
-                        "ran_for_s": round(ran_for, 3)}
-                    if self._row and self._row.get("proc_id"):
-                        registry = self._registry or (
-                            default_own_process_registry()
-                            if self._spawn_fn is None else None)
-                        if registry is not None:
-                            registry.mark_exited(
-                                str(self._row["proc_id"]),
-                                note=f"exit {code}")
-                    self._proc = None
-                    self._emit("exited", **self._last_exit)
-                    if not self._desired:
-                        self._state = "stopped"
-                        return self.status()
-                    self._failures.append(now)
-                    self._prune_failures(now)
-                    if self.policy.max_failures > 0 and len(
-                            self._failures) >= int(
-                            self.policy.max_failures):
-                        self._state = "circuit_open"
-                        self._circuit_opened_at = now
-                        self._next_restart_at = None
-                        self._emit("circuit_open",
-                                   failures=len(self._failures),
-                                   **self._last_exit)
-                    else:
-                        delay = self.policy.backoff_for(
-                            len(self._failures))
-                        self._state = "backoff"
-                        self._next_restart_at = now + delay
-                        self._emit("restart_scheduled",
-                                   failures=len(self._failures),
-                                   delay_s=delay,
-                                   next_restart_at=self._next_restart_at,
-                                   **self._last_exit)
+                    self._handle_loss(now, exit_code=code,
+                                      ran_for_s=ran_for, kind="exited")
+                    return self.status()
+                # Alive — hang check: a wedged process is a loss
+                # with kind "wedged", killed first through the
+                # fenced owned-kill, then the exact exit flow.
+                wedged = self._wedged(now)
+                if wedged is not None:
+                    ran_for = (now - self._started_at
+                               if self._started_at is not None else 0.0)
+                    self._wedged_since = now
+                    killed = self._kill_owned(
+                        self._proc, self._row, by="hang-watchdog")
+                    self._handle_loss(
+                        now, exit_code=None, ran_for_s=ran_for,
+                        kind="wedged",
+                        extra={**wedged,
+                               "killed": bool(killed and killed.get(
+                                   "killed"))})
                     return self.status()
             if self._state == "backoff" and self._desired \
                     and self._next_restart_at is not None \
@@ -849,6 +979,7 @@ class SupervisedProcess:
         self._prune_failures(now)
         running = bool(self._state == "running" and self._proc
                        is not None and self._proc.poll() is None)
+        last_beat, beat_source = self._last_beat(now)
         return {
             "label": self.label,
             "argv": list(self.argv),
@@ -869,6 +1000,17 @@ class SupervisedProcess:
             "uptime_s": (round(now - self._started_at, 3)
                          if running and self._started_at else None),
             "last_exit": dict(self._last_exit) if self._last_exit else None,
+            "heartbeat": {
+                "last_beat": last_beat,
+                "age_s": (round(now - last_beat, 3)
+                          if last_beat is not None else None),
+                "source": beat_source,
+                "wedged_after_s": float(self.wedged_after_s),
+                "detection": "on" if self.wedged_after_s > 0 else "off",
+                "wedged": self._wedged_since is not None
+                          and self._state in ("backoff", "circuit_open"),
+                "wedged_since": self._wedged_since,
+            },
             "owner_overrides": list(self._overrides),
             "policy": {
                 "max_failures": self.policy.max_failures,

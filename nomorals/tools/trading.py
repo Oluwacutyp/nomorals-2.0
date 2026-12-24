@@ -1373,6 +1373,79 @@ def pipeline_action(context: Any, action: str, **kw: Any) -> dict[str, Any]:
     raise bridge.SentinelError(f"unknown pipeline action {action!r}")
 
 
+# ── GoldenSwing supervision: bundle watch + status (Focus 4) ───────
+def goldenswing_watch_action(context: Any) -> dict[str, Any]:
+    """One bundle-watch scan (the ``goldenswing watch`` scheduler
+    job's payload, and the brain's manual trigger).
+
+    Resolves the watcher + supervisor from the runtime context
+    (both are built at boot); when absent — a bare brain call
+    without a runtime — a fresh watcher is built from env and kept
+    in extras for the next run, and the scan still reports its
+    findings read-only (no supervisor means banners are recorded
+    as unreported, never invented).  Observation only: no process
+    is spawned, restarted, or killed here."""
+    from ..agents.goldenswing_watch import GoldenSwingBundleWatcher
+    from ..connectors.mt5_bridge import GoldenSwingConfig
+
+    extras = getattr(context, "extras", None)
+    if not isinstance(extras, dict):
+        extras = {}
+    supervisor = extras.get("goldenswing_supervisor")
+    watcher = extras.get("goldenswing_bundle_watcher")
+    if watcher is None:
+        cfg = GoldenSwingConfig.from_env()
+        watcher = GoldenSwingBundleWatcher(
+            supervisor,
+            bad_lines_max=cfg.bundle_bad_lines_max,
+            stale_after_s=cfg.bundle_stale_after_s)
+        try:
+            extras["goldenswing_bundle_watcher"] = watcher
+        except Exception:  # noqa: BLE001 - extras may be read-only
+            pass
+    db = getattr(context, "db", None)
+    result = watcher.check(db, supervisor=supervisor)
+    findings = result.get("findings") or []
+    if not result.get("found"):
+        rendered = ("goldenswing watch: no state bundle in the "
+                    "artifact store yet"
+                    + (" — nothing to watch" if not result.get("stale")
+                       else " — and the last bundle is stale"))
+    elif result.get("new"):
+        rendered = (f"goldenswing watch: new state bundle "
+                    f"{(result.get('bundle') or {}).get('artifact_id')} — "
+                    f"{len(findings)} finding(s)")
+    else:
+        rendered = ("goldenswing watch: newest bundle already seen — "
+                    f"{len(findings)} finding(s)")
+    if findings:
+        rendered += "\n" + "\n".join(
+            f"  • {f.get('kind')}: "
+            f"{(f.get('banner') or {}).get('reason') or 'bannered'}"
+            for f in findings)
+    return {"ok": bool(result.get("ok")), **result, "rendered": rendered}
+
+
+def goldenswing_status_action(context: Any) -> dict[str, Any]:
+    """Read-only supervisor status for the brain: mode, process
+    state, last heartbeat, circuit state, banner counts, last
+    banner.  The live supervisor from context extras when present,
+    else a fresh env-built one (config truth; no process is
+    started by reading status)."""
+    from ..connectors.mt5_bridge import (
+        GoldenSwingConfig, GoldenSwingSupervisor,
+        render_supervisor_status)
+
+    extras = getattr(context, "extras", None)
+    supervisor = extras.get("goldenswing_supervisor") \
+        if isinstance(extras, dict) else None
+    if supervisor is None:
+        supervisor = GoldenSwingSupervisor(GoldenSwingConfig.from_env())
+    status = supervisor.status()
+    return {"ok": True, **status,
+            "rendered": render_supervisor_status(status)}
+
+
 # ── registry ────────────────────────────────────────────────────────────
 def register(registry: Any) -> None:
     context = registry.context
@@ -1453,12 +1526,18 @@ def register(registry: Any) -> None:
             "recorded owner override; symbol= picks the symbol, "
             "reason=/ttl_s= shape force_include) and stay available "
             "when trading is disabled, like doctor/kill. "
+            "goldenswing_watch runs one GoldenSwing bundle-watch "
+            "scan (new state bundle → verification/journal-health "
+            "banners, stale output → hang banner; observation "
+            "only, never spawns/kills); goldenswing_status reports "
+            "the supervisor (mode, process, heartbeat, circuit, "
+            "banners). "
             "action=..."),
         capability=Capability.NET_OUT,
         parameters={
             "action": "str — read|scan|setups|forecast|judge|judgments|audit|execute|positions|manage|pipeline|pipeline_status|pipeline_start|pipeline_stop|pipeline_tick|pipeline_audit|analyze|backtest|signal|compare|strategies|"
                       "paper_start|paper_status|paper_stop|doctor|"
-                      "live_unlock|live_status|live_order|live_audit|kill|"
+                      "live_unlock|live_status|live_order|live_audit|kill|goldenswing_watch|goldenswing_status|"
                       "exness_snapshot|exness_positions|exness_size|"
                       "exness_open|exness_close|exness_mark|exness_stats|"
                       "exness_journal|exness_unlock|exness_live_status|"
@@ -1504,7 +1583,8 @@ def register(registry: Any) -> None:
                           "force_include", "feed_force_include",
                           "retry", "feed_retry",
                           "release_override",
-                          "feed_release_override"):
+                          "feed_release_override",
+                          "goldenswing_watch", "goldenswing_status"):
             if not getattr(_trading_settings(context), "enabled", True):
                 return {"ok": False,
                         "error": "trading is disabled (NM_TRADING_ENABLED=0 / settings.trading.enabled=false)"}
@@ -1581,6 +1661,10 @@ def register(registry: Any) -> None:
                 context,
                 "pipeline_status" if action == "pipeline" else action,
                 **kwargs)
+        if action == "goldenswing_watch":
+            return goldenswing_watch_action(context)
+        if action == "goldenswing_status":
+            return goldenswing_status_action(context)
         expert = FinancialExpert(context)
         if action == "analyze":
             return expert.analyze(

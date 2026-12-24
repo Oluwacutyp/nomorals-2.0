@@ -6606,6 +6606,31 @@ class PartnerRuntime(
                     if _gs_config.enabled:
                         self._goldenswing_supervisor.start(
                             monitor_interval_s=2.0)
+                    # Bundle watch (Focus 4): the external feed — a
+                    # watcher over the newest GoldenSwing state
+                    # bundle, plus a durable 15m scan job calling
+                    # the trading tool.  Best-effort; never breaks
+                    # boot.  The watcher only observes bundles; it
+                    # never spawns, restarts, or kills anything.
+                    try:
+                        from ..goldenswing_watch import (
+                            GoldenSwingBundleWatcher,
+                            ensure_goldenswing_watch_job)
+
+                        self._goldenswing_watcher = \
+                            GoldenSwingBundleWatcher(
+                                self._goldenswing_supervisor,
+                                bad_lines_max=(
+                                    _gs_config.bundle_bad_lines_max),
+                                stale_after_s=(
+                                    _gs_config.bundle_stale_after_s))
+                        self.context.extras[
+                            "goldenswing_bundle_watcher"] = (
+                                self._goldenswing_watcher)
+                        ensure_goldenswing_watch_job(self._scheduler)
+                    except Exception as exc:  # noqa: BLE001 - optional
+                        _log.warning(
+                            "goldenswing watch not started: %s", exc)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "goldenswing supervision not started: %s", exc)
